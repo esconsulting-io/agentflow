@@ -35,9 +35,7 @@ from framework.prompts.configuration import (
 )
 from framework.prompts.metadata_overrides import (
     PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS,
-    effective_prompt_block_override,
-    prompt_block_enabled,
-    prompt_block_targets_agent,
+    prompt_block_registrations_with_overrides,
 )
 from framework.prompts.models import PromptBlock, PromptResult
 from framework.prompts.runtime_blocks import get_configurable_dynamic_block_ids, get_default_dynamic_block_ids
@@ -160,13 +158,13 @@ def list_available_blocks(
     """List all available configurable blocks with metadata."""
     overrides = prompt_block_overrides or {}
     blocks: list[PromptBlock] = []
-    for reg in prompt_block_registry.list(None if overrides else agent_name, renderable_only=True):
-        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if (
-            not reg.configurable
-            or not prompt_block_enabled(reg, override)
-            or not prompt_block_targets_agent(reg, agent_name, override)
-        ):
+    registrations = prompt_block_registrations_with_overrides(
+        agent_name=agent_name,
+        registrations=prompt_block_registry.list(None if overrides else agent_name, renderable_only=True),
+        overrides=overrides,
+    )
+    for reg, override in registrations:
+        if not reg.configurable:
             continue
         blocks.append(_apply_prompt_block_override(_reg_to_prompt_block(reg), override))
     blocks.append(_custom_instructions_prompt_block())

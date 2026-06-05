@@ -8,7 +8,7 @@ from framework.decorators import agent
     enable_planning=True,
     icon="command-line",
     icon_type="heroicon",
-    label="Success Agent",
+    label="AI Agent",
 )
 class MainAgent(Agent):
     pass

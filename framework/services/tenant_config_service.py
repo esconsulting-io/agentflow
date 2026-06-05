@@ -48,6 +48,14 @@ _CACHE_TTL_SECONDS = 60.0
 _cache: dict[str, tuple[float | None, float]] = {}
 
 
+def _validate_agent_display_name_key(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("agent_name must be a non-empty string")
+    if value != value.strip():
+        raise ValueError("agent_name cannot include leading or trailing whitespace")
+    return value
+
+
 def _cache_key() -> str:
     """Resolve the tenant name for cache keying.
 
@@ -407,7 +415,7 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     raw = row[0]
     if not isinstance(raw, dict):
         return {}
-    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str) and v.strip()}
+    return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
 async def get_agent_display_name_override(agent_name: str) -> str | None:
@@ -434,9 +442,7 @@ async def set_agent_display_name_override(
     second read.
     """
     cleaned = (value or "").strip()
-    if not agent_name or not agent_name.strip():
-        raise ValueError("agent_name must be a non-empty string")
-    key = agent_name.strip()
+    key = _validate_agent_display_name_key(agent_name)
 
     # Upsert the singleton row so a missing ``tenant_config`` row doesn't
     # silently swallow the override (UPDATE alone reports success with zero

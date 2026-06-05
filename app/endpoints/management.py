@@ -250,7 +250,7 @@ async def _build_agent_info(
         icon_type=agent.icon_type,
         icon_color=icon_color,
     )
-    display_name = await resolve_agent_display_name(
+    display_name = resolve_agent_display_name(
         name=agent.name,
         decorator_label=getattr(agent, "label", None),
         tenant_override=tenant_override,
@@ -308,7 +308,7 @@ async def _build_tool_info(
     # Deepcopy at the API boundary so a downstream mutation of ``parameters``
     # cannot corrupt the tool's cached schema.
     raw_parameters = getattr(tool, "input_schema_openai", None) or {}
-    display_name = await resolve_tool_display_name(
+    display_name = resolve_tool_display_name(
         name=tool.name,
         decorator_label=getattr(tool, "label", None),
     )

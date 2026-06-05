@@ -13,12 +13,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
     prompt_block_enabled,
     prompt_block_order,
+    prompt_block_registrations_with_overrides,
     prompt_block_targets_agent,
 )
 
@@ -60,13 +61,11 @@ def get_agent_blocks_with_overrides(
     if not prompt_block_overrides:
         return get_agent_blocks(agent_name)
 
-    registrations: list[tuple[PromptBlockRegistration, Mapping[str, Any] | None]] = []
-    for reg in prompt_block_registry.list(None, block_type="static", renderable_only=True):
-        override = effective_prompt_block_override(agent_name, prompt_block_overrides.get(reg.name))
-        if not prompt_block_enabled(reg, override) or not prompt_block_targets_agent(reg, agent_name, override):
-            continue
-        registrations.append((reg, override))
-
+    registrations = prompt_block_registrations_with_overrides(
+        agent_name=agent_name,
+        registrations=prompt_block_registry.list(None, block_type="static", renderable_only=True),
+        overrides=prompt_block_overrides,
+    )
     registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
     return [reg.name for reg, _override in registrations]
 

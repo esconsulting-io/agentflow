@@ -234,7 +234,7 @@ async def _build_sub_agent_response(
         icon_type=agent.icon_type,
         icon_color=agent.icon_color,
     )
-    display_name = await resolve_agent_display_name(
+    display_name = resolve_agent_display_name(
         name=agent.name,
         decorator_label=getattr(agent, "label", None),
         tenant_override=tenant_override,

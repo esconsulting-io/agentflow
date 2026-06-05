@@ -31,7 +31,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_agents,
     prompt_block_enabled,
     prompt_block_order,
-    prompt_block_targets_agent,
+    prompt_block_registrations_with_overrides,
     prompt_block_ttl,
 )
 
@@ -79,15 +79,6 @@ class ContextBlocksBuildRequest(BaseModel):
                 raise ValueError(f"duplicate value {item!r}")
             seen.add(item)
         return value
-
-
-def _registration_sort_key(
-    reg: PromptBlockRegistration,
-    agent_name: str,
-    prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-) -> tuple[int, str]:
-    override = effective_prompt_block_override(agent_name, (prompt_block_overrides or {}).get(reg.name))
-    return (prompt_block_order(reg, override), reg.name)
 
 
 def _block_type(reg: PromptBlockRegistration) -> str:
@@ -141,19 +132,18 @@ def _session_registrations(
         block_type="dynamic",
         renderable_only=True,
     )
-    filtered_registrations = []
     overrides = prompt_block_overrides or {}
-    for reg in registrations:
-        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
-            filtered_registrations.append(reg)
-    registrations = filtered_registrations
-    registrations.sort(key=lambda reg: _registration_sort_key(reg, agent_name, prompt_block_overrides))
+    registration_overrides = prompt_block_registrations_with_overrides(
+        agent_name=agent_name,
+        registrations=registrations,
+        overrides=overrides,
+    )
+    registration_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
     if names is None:
-        return registrations
+        return [reg for reg, _override in registration_overrides]
 
     requested = set(names)
-    return [reg for reg in registrations if reg.name in requested]
+    return [reg for reg, _override in registration_overrides if reg.name in requested]
 
 
 def _missing_block_statuses(

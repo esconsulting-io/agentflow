@@ -2868,7 +2868,7 @@ async def list_eval_agents_internal(
     for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
         if isinstance(agent, BaseException) or agent is None:
             continue
-        display_name = await resolve_agent_display_name(
+        display_name = resolve_agent_display_name(
             name=agent.name,
             decorator_label=getattr(agent, "label", None),
             tenant_override=overrides.get(agent.name),

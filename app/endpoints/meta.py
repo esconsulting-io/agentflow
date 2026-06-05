@@ -84,7 +84,7 @@ async def list_agents() -> list[dict]:
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: to_dict failed: {exc}")
             continue
-        agent_dict["display_name"] = await resolve_agent_display_name(
+        agent_dict["display_name"] = resolve_agent_display_name(
             name=agent.name,
             decorator_label=getattr(agent, "label", None),
             tenant_override=overrides.get(agent.name),

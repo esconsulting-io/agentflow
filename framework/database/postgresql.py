@@ -130,6 +130,15 @@ def _validate_optional_scope_filter(value: str | None, field_name: str) -> str |
     return value
 
 
+def _validate_agent_name(value: Any) -> str:
+    """Validate agent names at the persistence boundary without silently repairing them."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("Agent name is required")
+    if value != value.strip():
+        raise ValueError("Agent name cannot include leading or trailing whitespace")
+    return value
+
+
 def _escape_like_pattern(value: str) -> str:
     """Escape user input for a literal ILIKE substring match."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -3140,28 +3149,27 @@ class PostgreSQLDatabase(DatabaseInterface):
         exclude_agent_id: str | None = None,
     ) -> None:
         """Enforce unique agent names (case-insensitive) within a tenant DB."""
-        normalized_name = (name or "").strip()
-        if not normalized_name:
-            raise ValueError("Agent name is required")
+        agent_name = _validate_agent_name(name)
 
-        stmt = select(Agent.id).where(func.lower(Agent.name) == normalized_name.lower())
+        stmt = select(Agent.id).where(func.lower(Agent.name) == agent_name.lower())
         if exclude_agent_id:
             stmt = stmt.where(Agent.id != exclude_agent_id)
         stmt = stmt.limit(1)
 
         existing_agent_id = (await session.execute(stmt)).scalar_one_or_none()
         if existing_agent_id:
-            raise ValueError(f"Agent name '{normalized_name}' is already in use")
+            raise ValueError(f"Agent name '{agent_name}' is already in use")
 
     # Agent operations
     async def create_agent(self, agent: AgentConfig) -> AgentConfig:
         """Create a new agent."""
         try:
             async with self.async_session_factory() as session:
-                await self._assert_agent_name_available(session, name=agent.name)
+                agent_name = _validate_agent_name(agent.name)
+                await self._assert_agent_name_available(session, name=agent_name)
                 db_agent = Agent(
                     id=agent.id,
-                    name=(agent.name or "").strip(),
+                    name=agent_name,
                     description=agent.description,
                     icon=agent.icon,
                     icon_type=agent.icon_type or "heroicon",
@@ -3214,11 +3222,9 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Get an agent by name."""
         try:
             async with self.async_session_factory() as session:
-                normalized_name = (name or "").strip()
-                if not normalized_name:
-                    return None
+                agent_name = _validate_agent_name(name)
                 stmt = select(Agent).where(
-                    func.lower(Agent.name) == normalized_name.lower(),
+                    func.lower(Agent.name) == agent_name.lower(),
                     Agent.is_active,
                 )
                 result = await session.execute(stmt)
@@ -3237,16 +3243,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_agent:
                     return None
 
-                requested_name = updates.get("name")
-                if isinstance(requested_name, str):
-                    normalized_name = requested_name.strip()
-                    if normalized_name and normalized_name.lower() != (db_agent.name or "").lower():
+                if "name" in updates:
+                    agent_name = _validate_agent_name(updates["name"])
+                    updates["name"] = agent_name
+                    if agent_name.lower() != (db_agent.name or "").lower():
                         await self._assert_agent_name_available(
                             session,
-                            name=normalized_name,
+                            name=agent_name,
                             exclude_agent_id=agent_id,
                         )
-                        updates["name"] = normalized_name
 
                 self._apply_updates(db_agent, updates)
                 db_agent.updated_at = utc_now_naive()
@@ -3306,8 +3311,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                     db_agent = await session.get(Agent, agent_data["agent_id"])
 
                 if not db_agent and agent_data.get("name"):
-                    normalized_name = str(agent_data["name"]).strip()
-                    stmt = select(Agent).where(func.lower(Agent.name) == normalized_name.lower())
+                    agent_name = _validate_agent_name(agent_data["name"])
+                    stmt = select(Agent).where(func.lower(Agent.name) == agent_name.lower())
                     result = await session.execute(stmt)
                     db_agent = result.scalar_one_or_none()
 
@@ -3315,15 +3320,15 @@ class PostgreSQLDatabase(DatabaseInterface):
 
                 if db_agent:
                     requested_name = agent_data.get("name")
-                    if isinstance(requested_name, str):
-                        normalized_name = requested_name.strip()
-                        if normalized_name and normalized_name.lower() != (db_agent.name or "").lower():
+                    if requested_name is not None:
+                        agent_name = _validate_agent_name(requested_name)
+                        agent_data["name"] = agent_name
+                        if agent_name.lower() != (db_agent.name or "").lower():
                             await self._assert_agent_name_available(
                                 session,
-                                name=normalized_name,
+                                name=agent_name,
                                 exclude_agent_id=str(db_agent.id),
                             )
-                            agent_data["name"] = normalized_name
 
                     # Update existing agent
                     self._apply_updates(
@@ -3338,12 +3343,12 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # Create new agent
 
                     agent_id = agent_data.get("agent_id") or str(uuid.uuid4())
-                    normalized_name = str(agent_data.get("name") or "").strip()
-                    await self._assert_agent_name_available(session, name=normalized_name)
+                    agent_name = _validate_agent_name(agent_data.get("name"))
+                    await self._assert_agent_name_available(session, name=agent_name)
 
                     db_agent = Agent(
                         id=agent_id,
-                        name=normalized_name,
+                        name=agent_name,
                         description=agent_data.get("description"),
                         icon=agent_data.get("icon"),
                         icon_type=agent_data.get("icon_type", "heroicon"),

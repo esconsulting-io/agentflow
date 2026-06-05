@@ -4,17 +4,21 @@ overrides that live on ``tenant_config``.
 Exposes:
 - Brand-asset URLs (``website_url``, ``favicon_url``, ``logo_url``, ``icon_url``)
 - Per-agent display-name overrides (``agent_display_names`` JSONB map),
-  with one endpoint per agent_name so admins can rename a single agent
-  without round-tripping the full map.
+  with id-based settings endpoints for admin-facing updates.
 """
 
 from __future__ import annotations
+
+import asyncio
+from typing import Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.shared import get_agent_by_id, get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.agents.display_name import resolve_agent_display_name
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.services.tenant_config_service import (
     get_agent_display_name_overrides,
@@ -85,20 +89,12 @@ async def put_tenant_brand_assets(
 # --- Per-agent display-name overrides ---------------------------------------
 
 
-class AgentDisplayNameOverridesResponse(BaseModel):
-    """Full per-tenant override map. Empty when no overrides are set."""
-
-    overrides: dict[str, str] = Field(default_factory=dict)
-
-
-class AgentDisplayNameOverrideResponse(BaseModel):
-    """Single-agent view: the override (or ``None``) for ``agent_name``."""
-
-    agent_name: str
-    display_name: str | None = None
+class AgentDisplayNameSource(Protocol):
+    name: str
+    label: str | None
 
 
-class AgentDisplayNameOverrideRequest(BaseModel):
+class TenantAgentDisplayNameUpdateRequest(BaseModel):
     """Set/clear a single agent's display-name override.
 
     ``display_name=None`` or empty string clears the override so the
@@ -109,60 +105,121 @@ class AgentDisplayNameOverrideRequest(BaseModel):
 
     @field_validator("display_name", mode="before")
     @classmethod
-    def _coerce_blank_to_none(cls, value: object) -> object:
-        if isinstance(value, str) and not value.strip():
-            return None
+    def _blank_string_clears_override(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
         return value
 
 
-@router.get(
-    "/tenant/agent-display-names",
-    summary="Get all per-tenant agent display-name overrides",
-    response_model=AgentDisplayNameOverridesResponse,
-    dependencies=[Depends(get_current_user)],
-)
-async def list_tenant_agent_display_names() -> AgentDisplayNameOverridesResponse:
-    return AgentDisplayNameOverridesResponse(overrides=await get_agent_display_name_overrides())
+class TenantAgentDisplayNameSetting(BaseModel):
+    """Display-name settings for one agent."""
+
+    id: str
+    name: str
+    default_display_name: str
+    override_display_name: str | None = None
+
+
+class TenantAgentDisplayNameSettingsResponse(BaseModel):
+    """All per-agent display-name settings for this tenant."""
+
+    agents: list[TenantAgentDisplayNameSetting] = Field(default_factory=list)
+
+
+def _build_agent_display_name_setting(
+    *,
+    agent_id: str,
+    agent: AgentDisplayNameSource,
+    overrides: dict[str, str],
+) -> TenantAgentDisplayNameSetting:
+    agent_name = agent.name
+    raw_override = overrides.get(agent_name)
+    override_display_name = raw_override.strip() if isinstance(raw_override, str) and raw_override.strip() else None
+    default_display_name = resolve_agent_display_name(
+        name=agent_name,
+        decorator_label=agent.label,
+        tenant_override=None,
+    )
+    return TenantAgentDisplayNameSetting(
+        id=agent_id,
+        name=agent_name,
+        default_display_name=default_display_name,
+        override_display_name=override_display_name,
+    )
 
 
 @router.get(
-    "/tenant/agent-display-names/{agent_name}",
-    summary="Get the per-tenant display-name override for a single agent",
-    response_model=AgentDisplayNameOverrideResponse,
+    "/tenant/agents/display-names",
+    summary="Get per-agent display-name settings",
+    response_model=TenantAgentDisplayNameSettingsResponse,
     dependencies=[Depends(get_current_user)],
 )
-async def get_tenant_agent_display_name(
-    agent_name: str = Path(..., min_length=1, max_length=255, description="Agent class name"),
-) -> AgentDisplayNameOverrideResponse:
+async def list_tenant_agent_display_name_settings() -> TenantAgentDisplayNameSettingsResponse:
+    registry = get_agent_registry()
+    agent_configs = await registry.list_active_agents(include_system_agents=True)
+    agent_ids = [config.id for config in agent_configs]
+    loaded_agents = await asyncio.gather(
+        *(registry.get_agent_by_id(agent_id, use_cache=True) for agent_id in agent_ids),
+    )
     overrides = await get_agent_display_name_overrides()
-    return AgentDisplayNameOverrideResponse(
-        agent_name=agent_name,
-        display_name=overrides.get(agent_name),
+
+    settings: list[TenantAgentDisplayNameSetting] = []
+    for agent_id, agent in zip(agent_ids, loaded_agents, strict=True):
+        if agent is None:
+            raise HTTPException(status_code=500, detail=f"Active agent '{agent_id}' could not be loaded.")
+        settings.append(
+            _build_agent_display_name_setting(
+                agent_id=agent_id,
+                agent=agent,
+                overrides=overrides,
+            )
+        )
+    return TenantAgentDisplayNameSettingsResponse(agents=settings)
+
+
+@router.get(
+    "/tenant/agents/{id}/display-name",
+    summary="Get the display-name setting for one agent",
+    response_model=TenantAgentDisplayNameSetting,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_tenant_agent_display_name_setting(
+    id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
+) -> TenantAgentDisplayNameSetting:
+    agent = await get_agent_by_id(id)
+    overrides = await get_agent_display_name_overrides()
+    return _build_agent_display_name_setting(
+        agent_id=id,
+        agent=agent,
+        overrides=overrides,
     )
 
 
 @router.put(
-    "/tenant/agent-display-names/{agent_name}",
-    summary="Set or clear the per-tenant display-name override for a single agent",
-    response_model=AgentDisplayNameOverrideResponse,
+    "/tenant/agents/{id}/display-name",
+    summary="Set or clear the per-tenant display-name override for one agent",
+    response_model=TenantAgentDisplayNameSetting,
 )
-async def put_tenant_agent_display_name(
-    request: AgentDisplayNameOverrideRequest,
-    agent_name: str = Path(..., min_length=1, max_length=255, description="Agent class name"),
+async def put_tenant_agent_display_name_setting(
+    request: TenantAgentDisplayNameUpdateRequest,
+    id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
     current_user: Auth0User = Depends(get_current_user),
-) -> AgentDisplayNameOverrideResponse:
+) -> TenantAgentDisplayNameSetting:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent display-name changes."
     )
+    agent = await get_agent_by_id(id)
     try:
         updated = await set_agent_display_name_override(
-            agent_name,
+            agent.name,
             request.display_name,
             updated_by=current_user.auth0_user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    return AgentDisplayNameOverrideResponse(
-        agent_name=agent_name,
-        display_name=updated.get(agent_name),
+    return _build_agent_display_name_setting(
+        agent_id=id,
+        agent=agent,
+        overrides=updated,
     )

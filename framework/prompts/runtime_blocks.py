@@ -11,9 +11,8 @@ from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_r
 from framework.prompts.configuration import normalize_prompt_block_ids
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
-    prompt_block_enabled,
     prompt_block_order,
-    prompt_block_targets_agent,
+    prompt_block_registrations_with_overrides,
 )
 from framework.prompts.system_context import wrap_system_context, wrap_system_reminders
 
@@ -146,22 +145,17 @@ def get_configurable_dynamic_block_ids(
 ) -> list[str]:
     """Return every configurable dynamic block currently valid for ``agent_name``."""
     overrides = prompt_block_overrides or {}
-    registrations = []
-    for reg in registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True):
-        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if (
-            reg.configurable
-            and prompt_block_enabled(reg, override)
-            and prompt_block_targets_agent(reg, agent_name, override)
-        ):
-            registrations.append(reg)
-    registrations.sort(
-        key=lambda reg: (
-            prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
-            reg.name,
+    registrations = [
+        (reg, override)
+        for reg, override in prompt_block_registrations_with_overrides(
+            agent_name=agent_name,
+            registrations=registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True),
+            overrides=overrides,
         )
-    )
-    return [reg.name for reg in registrations]
+        if reg.configurable
+    ]
+    registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
+    return [reg.name for reg, _override in registrations]
 
 
 def get_default_dynamic_block_ids(
@@ -198,18 +192,13 @@ def configured_dynamic_block_names(
         return None
     selected = set(normalize_prompt_block_ids(raw_dynamic_ids))
     overrides = prompt_block_overrides or {}
-    registrations = []
-    for reg in registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True):
-        override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
-            registrations.append(reg)
-    registrations.sort(
-        key=lambda reg: (
-            prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
-            reg.name,
-        )
+    registrations = prompt_block_registrations_with_overrides(
+        agent_name=agent_name,
+        registrations=registry.list(None if overrides else agent_name, block_type="dynamic", renderable_only=True),
+        overrides=overrides,
     )
-    return [reg.name for reg in registrations if not reg.configurable or reg.name in selected]
+    registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
+    return [reg.name for reg, _override in registrations if not reg.configurable or reg.name in selected]
 
 
 def route_configured_registered_prompt_blocks(

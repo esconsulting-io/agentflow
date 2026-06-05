@@ -294,6 +294,10 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot look up the agent
         """
+        if not _is_exact_non_empty_string(name):
+            logger.debug("Rejecting malformed agent name lookup")
+            return None
+
         await self._ensure_tenant_initialized()
         tenant_key = self._tenant_key()
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})

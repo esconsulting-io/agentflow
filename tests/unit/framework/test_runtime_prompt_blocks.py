@@ -4,6 +4,7 @@ import pytest
 
 from framework.execution.runtime_context import RuntimeContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.metadata_overrides import effective_prompt_block_override
 from framework.prompts.runtime_blocks import (
     RuntimePromptBlockGroups,
     add_registered_prompt_block_groups_to_request_context,
@@ -207,6 +208,12 @@ def test_default_dynamic_block_ids_ignores_non_targeted_disabled_override():
         prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
         registry=registry,
     ) == ["shared_context"]
+
+
+@pytest.mark.parametrize("agents", [[" TestAgent"], ["TestAgent "], [""], [123]])
+def test_prompt_block_override_agent_targets_reject_malformed_entries(agents: list[object]):
+    with pytest.raises(ValueError, match="prompt block override agent target"):
+        effective_prompt_block_override("TestAgent", {"agents": agents})
 
 
 def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_configurable():

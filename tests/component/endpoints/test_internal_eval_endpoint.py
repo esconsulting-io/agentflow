@@ -176,7 +176,7 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     # the decorator label.
     assert response.json() == {
         "agents": [
-            {"id": "agent-1", "name": "MainAgent", "display_name": "Atlas Agent"},
+            {"id": "agent-1", "name": "MainAgent", "display_name": "Atlas"},
             {"id": "agent-2", "name": "ResearchAgent", "display_name": "Research Agent"},
         ]
     }

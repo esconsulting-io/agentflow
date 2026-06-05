@@ -285,6 +285,37 @@ async def test_metadata_overrides_control_dynamic_cache_and_targeting():
 
 
 @pytest.mark.asyncio
+async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides():
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+
+    async def cached_builder() -> str:
+        raise AssertionError("cached block should not rebuild")
+
+    async def built_builder() -> str:
+        return "built"
+
+    reg._register(PromptBlockRegistration(name="cached_context", agents=["Agent"], builder=cached_builder, ttl=300))
+    reg._register(PromptBlockRegistration(name="built_context", agents=["Agent"], builder=built_builder, ttl=300))
+    now = time.monotonic()
+    reg._cache["tenant-a:user-1:Agent:cached_context"] = ("<cached_context>\ncached\n</cached_context>", now, now)
+
+    result = await reg.build_blocks(
+        "Agent",
+        metadata_overrides={
+            "cached_context": {"order": 20},
+            "built_context": {"order": 10},
+        },
+    )
+
+    assert list(result) == ["built_context", "cached_context"]
+    assert result == {
+        "built_context": "<built_context>\nbuilt\n</built_context>",
+        "cached_context": "<cached_context>\ncached\n</cached_context>",
+    }
+
+
+@pytest.mark.asyncio
 async def test_build_blocks_can_raise_builder_errors_for_status_callers():
     reg = _fresh_registry()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")

@@ -8,7 +8,7 @@ from framework.database.base import PromptBlockData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_is_preloadable, prompt_block_registry
-from framework.prompts.metadata_overrides import effective_prompt_block_override
+from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
 from framework.prompts.runtime_blocks import configured_dynamic_block_names
 
 logger = get_logger()
@@ -165,10 +165,12 @@ async def build_registered_prompt_blocks(
     if preload_only:
         names = [
             reg.name
-            for reg in registry.list(None if metadata_overrides else agent_name, block_type="dynamic")
-            if prompt_block_is_preloadable(
-                reg, effective_prompt_block_override(agent_name, metadata_overrides.get(reg.name))
+            for reg, override in prompt_block_registrations_with_overrides(
+                agent_name=agent_name,
+                registrations=registry.list(None if metadata_overrides else agent_name, block_type="dynamic"),
+                overrides=metadata_overrides,
             )
+            if prompt_block_is_preloadable(reg, override)
         ]
         if not names:
             return {}, agent_db_prompt_blocks

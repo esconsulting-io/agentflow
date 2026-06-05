@@ -254,6 +254,16 @@ class TestChangeDrivenAgentCache:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["", " MainAgent", None])
+    async def test_get_agent_by_name_rejects_malformed_lookup_without_database(self, registry, monkeypatch, name):
+        async def fail_get_database():
+            raise AssertionError("malformed name lookups should not hit the database")
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fail_get_database)
+
+        assert await registry.get_agent_by_name(name) is None
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("invalid_agent_id", [None, "", " agent-x "])
     async def test_get_agent_by_name_rejects_rows_without_exact_ids(self, registry, monkeypatch, invalid_agent_id):
         from framework.agents.registry_errors import AgentRegistryUnavailable

@@ -14,10 +14,9 @@ Resolution order for tools (no tenant override yet):
     1. decorator label (``tool.label``)
     2. humanized snake_case name → Title Case
 
-The helper returns synchronous results for the pure name/label inputs;
-the tenant-override read is async because the tenant config service is
-async. Callers that already hold the override (e.g. batch endpoints that
-fetched the full override map once) should pass it in via ``tenant_override``.
+Callers are responsible for reading any tenant override first. Batch
+endpoints should fetch the full override map once and pass each resolved
+value in via ``tenant_override``.
 """
 
 from __future__ import annotations
@@ -55,27 +54,28 @@ def _ensure_agent_suffix(value: str) -> str:
     return f"{candidate}{AGENT_SUFFIX}"
 
 
-async def resolve_agent_display_name(
+def resolve_agent_display_name(
     *,
     name: str,
     decorator_label: str | None,
     tenant_override: str | None,
 ) -> str:
-    """Resolve the canonical agent display name. Always returns non-empty.
+    """Resolve the canonical agent display name.
 
-    The result is suffix-normalized: an admin that types ``"Atlas"`` gets
-    ``"Atlas Agent"``; an admin that types ``"Atlas Agent"`` gets it back
-    verbatim. This keeps the surface predictable for the SPA — every agent
-    label ends in " Agent" regardless of source.
+    Tenant overrides are public copy authored by admins, so they are returned
+    exactly after trimming. Code defaults still get the conventional
+    ``" Agent"`` suffix when omitted from the decorator label/name. For valid
+    agents this resolves to non-empty copy; empty defensive inputs resolve to
+    ``""``.
     """
     if tenant_override and tenant_override.strip():
-        return _ensure_agent_suffix(tenant_override.strip())
+        return tenant_override.strip()
     if decorator_label and decorator_label.strip():
         return _ensure_agent_suffix(decorator_label.strip())
     return _ensure_agent_suffix(humanize_identifier(name))
 
 
-async def resolve_tool_display_name(
+def resolve_tool_display_name(
     *,
     name: str,
     decorator_label: str | None,

@@ -1071,7 +1071,7 @@ class Executable(ABC):
         default; HTTP layers that have a tenant context should call
         :func:`framework.agents.display_name.resolve_agent_display_name` /
         ``resolve_tool_display_name`` instead of this dict to apply
-        tenant overrides and " Agent" suffixing.
+        tenant overrides and default agent-label suffixing.
         """
         # Resolve icon metadata
         icon_metadata = get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))

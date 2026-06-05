@@ -35,10 +35,8 @@ from typing import Any, Literal, get_args
 from framework.content_layout import normalize_agents
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.metadata_overrides import (
-    effective_prompt_block_override,
-    prompt_block_enabled,
     prompt_block_order,
-    prompt_block_targets_agent,
+    prompt_block_registrations_with_overrides,
     prompt_block_ttl,
 )
 
@@ -631,35 +629,30 @@ class PromptBlockRegistry:
         """
         overrides = metadata_overrides or {}
         candidates = self.list(None if overrides else agent_name, block_type=block_type)
-        if overrides:
-            filtered_candidates = []
-            for reg in candidates:
-                override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-                if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
-                    filtered_candidates.append(reg)
-            candidates = filtered_candidates
+        candidate_overrides = (
+            prompt_block_registrations_with_overrides(
+                agent_name=agent_name,
+                registrations=candidates,
+                overrides=overrides,
+            )
+            if overrides
+            else [(reg, None) for reg in candidates]
+        )
         if names is not None:
             name_set = set(names)
-            candidates = [c for c in candidates if c.name in name_set]
+            candidate_overrides = [(reg, override) for reg, override in candidate_overrides if reg.name in name_set]
 
-        if not candidates:
+        if not candidate_overrides:
             return {}
 
-        candidates = sorted(
-            candidates,
-            key=lambda reg: (
-                prompt_block_order(reg, effective_prompt_block_override(agent_name, overrides.get(reg.name))),
-                reg.name,
-            ),
-        )
+        candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
 
         content_by_name: dict[str, str] = {}
         cache_keys: dict[str, str | None] = {}
-        to_build: list[PromptBlockRegistration] = []
+        to_build: list[tuple[PromptBlockRegistration, Mapping[str, Any] | None]] = []
         now = time.monotonic()
 
-        for reg in candidates:
-            override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
+        for reg, override in candidate_overrides:
             if reg.content is not None and reg.builder is None:
                 wrapped = _wrap_prompt_block_output(reg, reg.content, raise_on_error=raise_on_error)
                 if wrapped:
@@ -672,7 +665,7 @@ class PromptBlockRegistry:
             effective_mode = _metadata_override_mode(reg, override)
             if reg.no_cache or effective_mode == "real_time":
                 self._emit_cache_metric("skip_no_cache", reg.name)
-                to_build.append(reg)
+                to_build.append((reg, override))
                 continue
 
             cache_key = self._cache_key(reg, agent_name)
@@ -692,17 +685,21 @@ class PromptBlockRegistry:
                 self._emit_cache_metric("miss", reg.name)
             else:
                 self._emit_cache_metric("skip_no_user", reg.name)
-            to_build.append(reg)
+            to_build.append((reg, override))
 
         if not to_build:
-            return {reg.name: content_by_name[reg.name] for reg in candidates if reg.name in content_by_name}
+            return {
+                reg.name: content_by_name[reg.name]
+                for reg, _override in candidate_overrides
+                if reg.name in content_by_name
+            }
 
         built = await asyncio.gather(
-            *(self._run_builder_timed(reg, agent_name) for reg in to_build),
+            *(self._run_builder_timed(reg, agent_name) for reg, _override in to_build),
             return_exceptions=True,
         )
 
-        for reg, result in zip(to_build, built, strict=True):
+        for (reg, override), result in zip(to_build, built, strict=True):
             if isinstance(result, SkipPromptBlockCache):
                 self._emit_cache_metric("skip_signal", reg.name)
                 if isinstance(result.content, str) and result.content.strip():
@@ -730,7 +727,6 @@ class PromptBlockRegistry:
                     raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
                 logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
                 continue
-            override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
             effective_mode = _metadata_override_mode(reg, override)
             if reg.no_cache or effective_mode == "real_time":
                 if isinstance(content, str) and content.strip():
@@ -753,7 +749,9 @@ class PromptBlockRegistry:
 
         self._evict_expired()
         self._evict_if_oversized()
-        return {reg.name: content_by_name[reg.name] for reg in candidates if reg.name in content_by_name}
+        return {
+            reg.name: content_by_name[reg.name] for reg, _override in candidate_overrides if reg.name in content_by_name
+        }
 
     @staticmethod
     async def _run_builder_timed(
