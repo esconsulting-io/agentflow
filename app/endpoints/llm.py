@@ -32,7 +32,7 @@ from config.settings import (
 )
 from framework.billing.pricing import has_model_pricing
 from framework.llm.http_client import install_shared_http_client
-from framework.llm.model_registry import get_model_provider, get_model_spec, supports_vision
+from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -655,6 +655,8 @@ class LLMConfigListResponse(BaseModel):
     mode: str
     configurations: list[LLMConfigResponse]
     allowed_models: list[str]
+    disabled_providers: list[str]
+    disabled_models: list[str]
     provider_options: list[APIKeyProviderOption]
 
 
@@ -664,6 +666,13 @@ class LLMKeyModeRequest(BaseModel):
 
 class LLMKeyModeResponse(BaseModel):
     mode: str
+
+
+class LLMModelAvailabilityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    disabled_providers: list[str] = Field(...)
+    disabled_models: list[str] = Field(...)
 
 
 class BYOModelOption(BaseModel):
@@ -767,6 +776,20 @@ def _configuration_response(config: Any) -> LLMConfigResponse:
         auth_mode=auth_mode,
         aws_region=aws_region,
         is_active=config.is_active,
+    )
+
+
+async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
+    tenant_service = get_tenant_llm_service()
+    configs = await tenant_service.get_tenant_configurations(tenant_id)
+    policy = await tenant_service.get_model_policy(tenant_id)
+    return LLMConfigListResponse(
+        mode=policy.mode,
+        configurations=[_configuration_response(config) for config in configs],
+        allowed_models=sort_model_ids_for_display(policy.allowed_models),
+        disabled_providers=sorted(policy.disabled_providers),
+        disabled_models=sort_model_ids_for_display(policy.disabled_models),
+        provider_options=_api_key_provider_options(),
     )
 
 
@@ -1082,16 +1105,7 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
         List of API key configurations (API keys are not returned, only metadata)
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    tenant_service = get_tenant_llm_service()
-
-    configs = await tenant_service.get_tenant_configurations(current_user.tenant_name)
-    policy = await tenant_service.get_model_policy(current_user.tenant_name)
-    return LLMConfigListResponse(
-        mode=policy.mode,
-        configurations=[_configuration_response(config) for config in configs],
-        allowed_models=sorted(policy.allowed_models),
-        provider_options=_api_key_provider_options(),
-    )
+    return await _configuration_list_response(current_user.tenant_name)
 
 
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
@@ -1107,6 +1121,25 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return LLMKeyModeResponse(mode=mode)
+
+
+@router.put("/config/availability", response_model=LLMConfigListResponse)
+async def set_llm_model_availability(
+    request: LLMModelAvailabilityRequest,
+    current_user: Auth0User = Depends(get_current_principal),
+):
+    """Set tenant-wide disabled LLM providers and models."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_model_availability(
+            current_user.tenant_name,
+            disabled_providers=request.disabled_providers,
+            disabled_models=request.disabled_models,
+            updated_by=current_user.auth0_user_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
 
 
 @router.get("/config/model-options", response_model=BYOModelOptionsResponse)

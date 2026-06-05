@@ -5,23 +5,25 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.llm.model_registry import get_model_provider
+from framework.llm.model_registry import get_model_provider, get_supported_model_ids
 from framework.services.tenant_llm_service import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
     get_supported_byo_model_ids,
+    is_byo_chat_model,
 )
 
 
-def _byo_policy(*, allowed: set[str]) -> TenantModelPolicy:
+def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -> TenantModelPolicy:
     return TenantModelPolicy(
         mode="byo",
         configured_providers=frozenset(
             provider for model in allowed if (provider := get_model_provider(model, default=""))
         ),
         allowed_models=frozenset(allowed),
+        disabled_models=frozenset(disabled_models or set()),
     )
 
 
@@ -69,6 +71,36 @@ async def test_resolve_model_rejects_whitespace_repaired_model_id() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resolve_model_rejects_unsupported_platform_model_even_with_fallback() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+        )
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="Unsupported model"):
+        await service.resolve_model("tenant-a", "openai/not-real")
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_rejects_unqualified_platform_model_alias() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+        )
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="provider-qualified"):
+        await service.resolve_model("tenant-a", "gpt-5.4", allow_fallback=False)
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"gemini/gemini-2.5-flash"}))
@@ -107,6 +139,57 @@ async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
         await service.resolve_model("tenant-a", "openai/text-embedding-3-small")
 
 
+@pytest.mark.asyncio
+async def test_resolve_model_blocks_disabled_platform_model_when_fallback_is_not_allowed() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+            disabled_models=frozenset({"openai/gpt-5.4"}),
+        )
+    )
+
+    with pytest.raises(TenantModelPolicyError, match="disabled"):
+        await service.resolve_model("tenant-a", "openai/gpt-5.4", allow_fallback=False)
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_remaps_disabled_platform_model_to_enabled_model() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy(
+            mode="platform",
+            configured_providers=frozenset(),
+            allowed_models=frozenset(),
+            disabled_models=frozenset({"openai/gpt-5.4"}),
+        )
+    )
+
+    resolved = await service.resolve_model("tenant-a", "openai/gpt-5.4")
+
+    assert resolved.model != "openai/gpt-5.4"
+    assert resolved.policy.is_model_enabled(resolved.model)
+    assert resolved.was_remapped is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_skips_disabled_byo_fallback_candidate() -> None:
+    service = TenantLLMService()
+    service.get_model_policy = AsyncMock(
+        return_value=_byo_policy(
+            allowed={"anthropic/claude-opus-4-8", "anthropic/claude-haiku-4-5-20251001"},
+            disabled_models={"anthropic/claude-opus-4-8"},
+        )
+    )
+
+    resolved = await service.resolve_model("tenant-a", "openai/gpt-5.4")
+
+    assert resolved.model == "anthropic/claude-haiku-4-5-20251001"
+    assert resolved.was_remapped is True
+
+
 def test_validate_model_list_rejects_old_google_gemini_model_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
         TenantLLMService._validate_model_list(["google/gemini-2.5-flash"], "google")
@@ -120,6 +203,59 @@ def test_validate_model_list_rejects_whitespace_repair() -> None:
 def test_validate_model_list_rejects_duplicates() -> None:
     with pytest.raises(ValueError, match="Duplicate BYO model id"):
         TenantLLMService._validate_model_list(["openai/gpt-5.4-mini", "openai/gpt-5.4-mini"], "openai")
+
+
+@pytest.mark.parametrize(
+    ("disabled_providers", "disabled_models", "match"),
+    [
+        ([" xai"], [], "leading or trailing whitespace"),
+        (None, [], "disabled_providers must be a list"),
+        ("xai", [], "disabled_providers must be a list"),
+        (["not-real"], [], "Unsupported disabled provider id"),
+        (["xai", "xai"], [], "Duplicate disabled provider id"),
+        ([], [" openai/gpt-5.4"], "leading or trailing whitespace"),
+        ([], None, "disabled_models must be a list"),
+        ([], "", "disabled_models must be a list"),
+        ([], ["openai/not-real"], "Unsupported disabled model id"),
+        ([], ["openai/gpt-5.4", "openai/gpt-5.4"], "Duplicate disabled model id"),
+    ],
+)
+def test_validate_model_availability_rejects_exact_contract_violations(
+    disabled_providers: object,
+    disabled_models: object,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        TenantLLMService._validate_model_availability(
+            disabled_providers=disabled_providers,
+            disabled_models=disabled_models,
+        )
+
+
+def test_validate_model_availability_rejects_disabled_default_embedding_provider() -> None:
+    with pytest.raises(ValueError, match="default embedding model"):
+        TenantLLMService._validate_model_availability(disabled_providers=["openai"], disabled_models=[])
+
+
+def test_validate_model_availability_rejects_disabling_all_chat_models() -> None:
+    disabled_providers = sorted(
+        {
+            provider
+            for model in get_supported_model_ids()
+            if (provider := get_model_provider(model, default="")) and provider != "openai"
+        }
+    )
+    disabled_models = [
+        model
+        for model in get_supported_model_ids()
+        if get_model_provider(model, default="") == "openai" and is_byo_chat_model(model)
+    ]
+
+    with pytest.raises(ValueError, match="at least one chat model"):
+        TenantLLMService._validate_model_availability(
+            disabled_providers=disabled_providers,
+            disabled_models=disabled_models,
+        )
 
 
 def test_validate_byo_policy_ready_rejects_no_configured_providers() -> None:
@@ -210,6 +346,19 @@ def test_validate_byo_policy_ready_accepts_chat_and_openai_embedding_models() ->
     service = TenantLLMService()
 
     service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini", "openai/text-embedding-3-small"}))
+
+
+def test_validate_byo_policy_ready_rejects_when_availability_disables_only_chat_model() -> None:
+    service = TenantLLMService()
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset({"anthropic", "openai"}),
+        allowed_models=frozenset({"anthropic/claude-haiku-4-5-20251001", "openai/text-embedding-3-small"}),
+        disabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+    )
+
+    with pytest.raises(ValueError, match="at least one chat model"):
+        service._validate_byo_policy_ready(policy)
 
 
 def test_xai_byo_model_options_include_current_grok_models() -> None:
@@ -346,6 +495,7 @@ async def test_resolve_model_accepts_supported_bedrock_vision_model_for_vision_r
 async def test_get_model_policy_ignores_external_api_key_configs() -> None:
     service = TenantLLMService()
     service.get_llm_key_mode = AsyncMock(return_value="platform")
+    service._get_model_availability = AsyncMock(return_value=(frozenset(), frozenset()))
     service.get_tenant_configurations = AsyncMock(
         return_value=[
             SimpleNamespace(

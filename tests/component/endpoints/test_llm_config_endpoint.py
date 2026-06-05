@@ -166,7 +166,12 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     tenant_service = AsyncMock()
     tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
     tenant_service.get_model_policy = AsyncMock(
-        return_value=SimpleNamespace(mode="platform", allowed_models=frozenset())
+        return_value=SimpleNamespace(
+            mode="platform",
+            allowed_models=frozenset(),
+            disabled_providers=frozenset(),
+            disabled_models=frozenset(),
+        )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
@@ -178,6 +183,8 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "mode": "platform",
         "configurations": [],
         "allowed_models": [],
+        "disabled_providers": [],
+        "disabled_models": [],
         "provider_options": expected_provider_options,
     }
 
@@ -592,6 +599,70 @@ def test_set_llm_key_mode_returns_validation_error(monkeypatch):
 
     assert response.status_code == 400
     assert response.json() == {"detail": "Save at least one tenant LLM provider key."}
+
+
+def test_set_llm_model_availability_for_admin_user(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_model_availability = AsyncMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
+    tenant_service.get_model_policy = AsyncMock(
+        return_value=SimpleNamespace(
+            mode="platform",
+            allowed_models=frozenset(),
+            disabled_providers=frozenset({"xai"}),
+            disabled_models=frozenset({"anthropic/claude-haiku-4-5-20251001"}),
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/availability",
+        json={
+            "disabled_providers": ["xai"],
+            "disabled_models": ["anthropic/claude-haiku-4-5-20251001"],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["disabled_providers"] == ["xai"]
+    assert body["disabled_models"] == ["anthropic/claude-haiku-4-5-20251001"]
+    tenant_service.set_model_availability.assert_awaited_once_with(
+        "tenant-a",
+        disabled_providers=["xai"],
+        disabled_models=["anthropic/claude-haiku-4-5-20251001"],
+        updated_by="service-user",
+    )
+
+
+def test_set_llm_model_availability_requires_full_policy_payload():
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    response = client.put("/llm/config/availability", json={"disabled_providers": ["xai"]})
+
+    assert response.status_code == 422
+
+
+def test_set_llm_model_availability_returns_validation_error(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_model_availability = AsyncMock(side_effect=ValueError("Unsupported disabled provider id: 'bad'"))
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put("/llm/config/availability", json={"disabled_providers": ["bad"], "disabled_models": []})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported disabled provider id: 'bad'"}
 
 
 def test_delete_llm_configuration_returns_validation_error(monkeypatch):

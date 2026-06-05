@@ -111,6 +111,29 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
+async def test_models_excludes_tenant_disabled_models_and_providers(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "platform",
+            frozenset(),
+            frozenset(),
+            disabled_providers=frozenset({"xai"}),
+            disabled_models=frozenset({"openai/gpt-5.4"}),
+        ),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert not any(item["provider"] == "xai" for item in body)
+    assert not any(item["id"] == "openai/gpt-5.4" for item in body)
+
+
+@pytest.mark.asyncio
 async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,

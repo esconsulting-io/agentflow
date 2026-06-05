@@ -113,8 +113,10 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
         provider = get_model_provider(model_str, default="unknown")
         if not spec or "/" not in model_str:
             continue
-        is_allowed = not policy.uses_byo or model_str in policy.allowed_models
-        if policy.uses_byo and not is_allowed:
+        is_available = policy.is_model_enabled(model_str) and (
+            not policy.uses_byo or model_str in policy.allowed_models
+        )
+        if not is_available:
             continue
 
         model_name = spec.name
@@ -133,8 +135,8 @@ async def list_available_models(current_user: Auth0User = Depends(get_current_us
             },
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
             "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
-            "available": is_allowed,
-            "byoAllowed": is_allowed,
+            "available": is_available,
+            "byoAllowed": is_available,
         }
         if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens

@@ -237,6 +237,9 @@ async def test_update_model_preferences_filters_to_active_configuration():
         def scalar_one_or_none(self):
             return config
 
+        def first(self):
+            return ([], [])
+
         def scalars(self):
             return self
 

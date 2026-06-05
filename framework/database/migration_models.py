@@ -1013,6 +1013,8 @@ class TenantConfigModel(Base):
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
     monthly_budget_usd = Column(sa.Numeric(10, 2), nullable=True)
     llm_key_mode = Column(String(20), nullable=False, server_default="platform")
+    llm_disabled_providers = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    llm_disabled_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     updated_by_user_id = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
