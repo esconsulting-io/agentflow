@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
-from app.endpoints.tool_permissions import require_tool_scope
+from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.registry import tool_registry
 from framework.services.customer_toolkit_service import (
@@ -114,7 +114,7 @@ async def _require_toolkit_admin(current_user: Auth0User) -> None:
         current_user,
         detail="Tenant admin permission required for customer toolkit changes.",
     )
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
 
 
 @router.post("/validate", response_model=ToolkitValidateResponse)

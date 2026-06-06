@@ -42,7 +42,7 @@ from app.endpoints.shared import (
     get_sub_agent_by_id,
     logger,
 )
-from app.endpoints.tool_permissions import require_tool_scope
+from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import local_development_features_enabled
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
@@ -649,7 +649,7 @@ async def update_global_tool_enabled(
 ):
     """Enable or disable a tool for the whole tenant environment."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     await _sync_tool_catalog_for_settings()
 
     persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
@@ -837,7 +837,7 @@ async def update_tool_approval(
     current_user: Auth0User = Depends(get_current_user),
 ):
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:approve-config")
+    require_tool_scope_for_machine(current_user, "tools:approve-config")
     agent = await get_agent_by_id(id)
     tool, _persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
     if not tool:
@@ -886,7 +886,7 @@ async def update_tool_enabled(
 ):
     """Enable or disable a tool assignment for an agent without deleting the tool."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     agent = await get_agent_by_id(id)
     tool, persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
     if tool is None:
@@ -954,7 +954,7 @@ async def register_tool(
     Tool will be saved to database and survive server restarts.
     """
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     from framework.tools.secure_executor import SecureExecutor
 
     # Async `function_code` only runs under the WASM sandbox; the
@@ -1146,7 +1146,7 @@ async def generate_tool_code(
     """Generate Python function code for a tool using the configured LLM service."""
     try:
         await _require_agent_control_plane_admin(current_user)
-        require_tool_scope(current_user, "tools:write")
+        require_tool_scope_for_machine(current_user, "tools:write")
 
         # Access LLM service via ServiceRegistry to align with existing design
         llm_service = ServiceRegistry.get("llm_service")
@@ -1280,7 +1280,7 @@ async def dry_run_tool(
 ):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     # Build a temporary Tool instance with secure execution enabled
     from framework.tools.tool import Tool
 
@@ -1317,7 +1317,7 @@ async def update_tool(
 ):
     """Update a persistent user-created tool and increment its revision."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
 
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
@@ -1425,7 +1425,7 @@ async def persist_tool(
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     if not _is_non_production_environment():
         raise HTTPException(
             status_code=403,
@@ -1464,7 +1464,7 @@ async def unregister_tool(
 ):
     """Disable a tool assignment for an agent."""
     await _require_agent_control_plane_admin(current_user)
-    require_tool_scope(current_user, "tools:write")
+    require_tool_scope_for_machine(current_user, "tools:write")
     agent = await get_agent_by_id(id)
 
     # Get the tool first to find its name for removal

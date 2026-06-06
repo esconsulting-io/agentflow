@@ -3,22 +3,23 @@
 from fastapi import HTTPException, status
 
 from app.middleware.auth0_middleware import Auth0User
-from config.settings import NON_PRODUCTION_ENVIRONMENTS, settings
 
-_ADMIN_SCOPES = {"admin", "tools:admin", "tools:*"}
+_TOOL_ADMIN_SCOPES = {"tools:admin", "tools:*"}
 
 
-def require_tool_scope(current_user: Auth0User, scope: str) -> None:
-    """Require a concrete tool scope unless running local/test code without scoped tokens."""
-    token_scopes = getattr(current_user, "token_scopes", None)
-    if token_scopes is None:
+def require_tool_scope_for_machine(current_user: Auth0User, scope: str) -> None:
+    """Require a concrete tool scope for machine principals.
+
+    Human admin authorization is resolved by the tenant-admin guard against
+    Syncly Core's ``permissionType``. Browser user tokens are not expected to
+    carry Auth0 ``tools:*`` scopes, so call sites should run the tenant-admin
+    guard first and then use this helper to keep M2M tool writes scoped.
+    """
+    if current_user.principal_type != "machine":
         return
 
-    scopes = {str(item).strip() for item in token_scopes if str(item).strip()}
-    if scope in scopes or scopes.intersection(_ADMIN_SCOPES):
-        return
-
-    if not scopes and settings.ENVIRONMENT.lower() in NON_PRODUCTION_ENVIRONMENTS:
+    scopes = set(current_user.token_scopes)
+    if scope in scopes or scopes.intersection(_TOOL_ADMIN_SCOPES):
         return
 
     raise HTTPException(

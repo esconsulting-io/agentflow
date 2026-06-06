@@ -56,6 +56,22 @@ def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(**data)
 
 
+def _user_principal(*, auth0_user_id: str = "auth0|admin-user") -> SimpleNamespace:
+    return SimpleNamespace(
+        auth0_user_id=auth0_user_id,
+        principal_type="user",
+        token_scopes=["openid", "profile"],
+    )
+
+
+def _machine_principal(*, token_scopes: list[str]) -> SimpleNamespace:
+    return SimpleNamespace(
+        auth0_user_id="machine-client",
+        principal_type="machine",
+        token_scopes=token_scopes,
+    )
+
+
 def _assignment_row(
     name: str,
     *,
@@ -605,7 +621,6 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
             cache_invalidated = True
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
     monkeypatch.setattr(ToolService, "set_tool_active", fake_set_tool_active)
@@ -616,7 +631,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
     result = await management.update_global_tool_enabled(
         management.ToolEnabledUpdate(enabled=False),
         tool_identifier="system-tool-id",
-        current_user=SimpleNamespace(),
+        current_user=_user_principal(),
     )
 
     assert set_active_calls == [("system-tool-id", False)]
@@ -672,7 +687,6 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
             raise RuntimeError("agent cache invalidation failed")
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
     monkeypatch.setattr(ToolService, "set_tool_active", fake_set_tool_active)
@@ -683,11 +697,31 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
     result = await management.update_global_tool_enabled(
         management.ToolEnabledUpdate(enabled=False),
         tool_identifier="system-tool-id",
-        current_user=SimpleNamespace(),
+        current_user=_user_principal(),
     )
 
     assert result.id == "system-tool-id"
     assert result.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_update_global_tool_enabled_rejects_admin_machine_without_tool_write_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_sync_catalog():
+        raise AssertionError("machine tokens without tools:write must fail before catalog mutation work")
+
+    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fail_sync_catalog)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management.update_global_tool_enabled(
+            management.ToolEnabledUpdate(enabled=False),
+            tool_identifier="system-tool-id",
+            current_user=_machine_principal(token_scopes=["agentflow:admin"]),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Missing required tool scope: tools:write"
 
 
 @pytest.mark.asyncio
@@ -800,7 +834,6 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
             return None
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -812,7 +845,7 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
         management.ToolEnabledUpdate(enabled=True),
         id="agent-main",
         tool_identifier="planning-tool-id",
-        current_user=SimpleNamespace(),
+        current_user=_user_principal(),
     )
 
     assert fake_db.assigned == [("agent-main", "planning")]
@@ -865,7 +898,6 @@ async def test_update_tool_enabled_rejects_agent_enable_when_tool_is_globally_di
         }
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -876,7 +908,7 @@ async def test_update_tool_enabled_rejects_agent_enable_when_tool_is_globally_di
             management.ToolEnabledUpdate(enabled=True),
             id="agent-main",
             tool_identifier="search-web-tool-id",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 409
@@ -930,7 +962,6 @@ async def test_update_tool_enabled_rejects_stale_agent_enable_when_persisted_too
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -941,7 +972,7 @@ async def test_update_tool_enabled_rejects_stale_agent_enable_when_persisted_too
             management.ToolEnabledUpdate(enabled=True),
             id="agent-main",
             tool_identifier="persisted-search-web",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 409
@@ -981,7 +1012,6 @@ async def test_update_tool_enabled_rejects_unassigned_registry_tool(monkeypatch:
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -992,7 +1022,7 @@ async def test_update_tool_enabled_rejects_unassigned_registry_tool(monkeypatch:
             management.ToolEnabledUpdate(enabled=True),
             id="agent-unrelated",
             tool_identifier="search-web-tool-id",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 404
@@ -1019,7 +1049,6 @@ async def test_update_tool_enabled_rejects_sub_agent_entries(monkeypatch: pytest
         return sub_agent_entry, None
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -1029,7 +1058,7 @@ async def test_update_tool_enabled_rejects_sub_agent_entries(monkeypatch: pytest
             management.ToolEnabledUpdate(enabled=False),
             id="agent-main",
             tool_identifier="research-agent-id",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 404
@@ -1069,7 +1098,6 @@ async def test_update_tool_approval_rejects_unassigned_tool(monkeypatch: pytest.
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
@@ -1080,7 +1108,7 @@ async def test_update_tool_approval_rejects_unassigned_tool(monkeypatch: pytest.
             id="agent-unrelated",
             tool_identifier="search-web-tool-id",
             update=management.ToolApprovalUpdate(enabled=True),
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 404
@@ -1165,7 +1193,6 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
             cache_invalidated_for.append(agent_id)
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
     monkeypatch.setattr(ToolService, "update_tool", fake_update_tool)
@@ -1177,7 +1204,7 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         management.ToolUpdateRequest(description="New description."),
         id="agent-db-id",
         tool_identifier="customer-tool-id",
-        current_user=SimpleNamespace(auth0_user_id="admin-user"),
+        current_user=_user_principal(auth0_user_id="admin-user"),
     )
 
     assert get_tool_calls == ["customer-tool-id"]
@@ -1216,7 +1243,6 @@ async def test_update_tool_rejects_name_identifier(monkeypatch: pytest.MonkeyPat
         return None
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
 
@@ -1225,7 +1251,7 @@ async def test_update_tool_rejects_name_identifier(monkeypatch: pytest.MonkeyPat
             management.ToolUpdateRequest(description="New description."),
             id="agent-db-id",
             tool_identifier="customer_echo",
-            current_user=SimpleNamespace(auth0_user_id="admin-user"),
+            current_user=_user_principal(auth0_user_id="admin-user"),
         )
 
     assert get_tool_calls == ["customer_echo"]
@@ -1298,7 +1324,6 @@ async def test_unregister_tool_uses_persisted_tool_id(monkeypatch: pytest.Monkey
             cache_invalidated_for.append(agent_id)
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
@@ -1308,7 +1333,7 @@ async def test_unregister_tool_uses_persisted_tool_id(monkeypatch: pytest.Monkey
     result = await management.unregister_tool(
         id="agent-db-id",
         tool_identifier="customer-tool-id",
-        current_user=SimpleNamespace(),
+        current_user=_user_principal(),
     )
 
     assert get_tool_calls == ["customer-tool-id"]
@@ -1357,7 +1382,6 @@ async def test_unregister_tool_rejects_name_identifier(monkeypatch: pytest.Monke
         return FakeDB()
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
@@ -1366,7 +1390,7 @@ async def test_unregister_tool_rejects_name_identifier(monkeypatch: pytest.Monke
         await management.unregister_tool(
             id="agent-db-id",
             tool_identifier="customer_echo",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert get_tool_calls == ["customer_echo"]
@@ -1386,7 +1410,6 @@ async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatc
             raise AssertionError("dry-run must not execute invalid arguments")
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "require_tool_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -1401,7 +1424,7 @@ async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatc
                 arguments={},
             ),
             id="agent-main",
-            current_user=SimpleNamespace(),
+            current_user=_user_principal(),
         )
 
     assert exc_info.value.status_code == 422
