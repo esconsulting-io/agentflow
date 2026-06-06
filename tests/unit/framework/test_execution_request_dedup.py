@@ -168,6 +168,7 @@ def _patch_common_chat_dependencies(
 
     try_lock_mock = AsyncMock(return_value=lock_acquired)
     release_lock_mock = AsyncMock(return_value=None)
+    auto_skip_mock = AsyncMock(return_value=None)
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
@@ -201,9 +202,11 @@ def _patch_common_chat_dependencies(
         "finish_conversation_run_best_effort",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "auto_skip_pending_question_requests", auto_skip_mock)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(exec_mod, "release_request_lock", release_lock_mock)
     _patch_common_chat_dependencies.last_agent = fake_agent
+    _patch_common_chat_dependencies.last_auto_skip = auto_skip_mock
 
     return try_lock_mock, release_lock_mock
 
@@ -768,6 +771,67 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+        ),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    _patch_common_chat_dependencies.last_auto_skip.assert_awaited_once_with(
+        conversation_id="conv-lock",
+        user_id="test-user",
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_replay_does_not_auto_skip_pending_question(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+        ),
+    )
+    existing_response = {
+        "events": [{"type": "end", "content": {"result": "already done"}}],
+        "conversation_id": "conv-lock",
+        "message_id": "msg-lock",
+    }
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=existing_response))
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response is existing_response
+    _patch_common_chat_dependencies.last_auto_skip.assert_not_awaited()
 
 
 @pytest.mark.asyncio

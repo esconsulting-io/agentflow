@@ -20,9 +20,11 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.models.question_models import QuestionPermissionError
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
+from framework.services.question_manager import get_question_manager
 from framework.utils.request_dedup import release_request_lock
 
 logger = get_logger()
@@ -64,6 +66,51 @@ class AgentChatConsumptionResult:
 def conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
     key = f"{conversation_id}:{kind}:{request_id}"
     return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
+async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: str) -> None:
+    """Skip active question requests and resolve stale question markers for a fresh user prompt."""
+    try:
+        markers = await ConversationService.list_markers(
+            conversation_id,
+            user_id=user_id,
+            kind="needs_reply",
+            state="active",
+            limit=100,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"Failed to list pending question markers for conversation_id={conversation_id}: {exc}")
+        return
+    if not markers:
+        return
+
+    question_manager = get_question_manager()
+    for marker in markers:
+        if marker.source_type != "question_request" or not marker.source_id:
+            continue
+
+        request_id = marker.source_id
+        try:
+            accepted = await question_manager.respond_to_question(
+                request_id=request_id,
+                responder=user_id,
+                answers={},
+            )
+        except QuestionPermissionError as exc:
+            logger.warning(
+                f"Not auto-skipping question {request_id} for conversation_id={conversation_id}: {exc}",
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Failed to auto-skip question {request_id}: {exc}", exc_info=True)
+            continue
+        if not accepted:
+            logger.info(f"Resolving stale question marker {marker.id} for unavailable question {request_id}")
+
+        try:
+            await ConversationService.resolve_marker(marker.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"Failed to resolve question marker {marker.id}: {exc}", exc_info=True)
 
 
 def event_type_value(event: Any) -> str | None:

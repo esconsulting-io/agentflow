@@ -1302,6 +1302,12 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
+    if not is_new_conversation and not request.regenerate_after_user_part_id:
+        await agent_chat_runtime.auto_skip_pending_question_requests(
+            conversation_id=conversation_id,
+            user_id=current_user.auth0_user_id,
+        )
+
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
     history_task = asyncio.create_task(
         _rebuild_chat_history_for_request(

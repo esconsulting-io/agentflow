@@ -80,6 +80,103 @@ async def test_touch_conversation_run_refreshes_run_timestamp(monkeypatch) -> No
     touch_run.assert_awaited_once_with("run_123")
 
 
+@pytest.mark.asyncio
+async def test_auto_skip_pending_question_requests_answers_active_question_markers(monkeypatch) -> None:
+    marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
+    list_markers = AsyncMock(return_value=[marker])
+    resolve_marker = AsyncMock()
+    question_manager = SimpleNamespace(respond_to_question=AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
+    monkeypatch.setattr(agent_chat_runtime, "get_question_manager", lambda: question_manager)
+
+    await agent_chat_runtime.auto_skip_pending_question_requests(
+        conversation_id="conv_123",
+        user_id="auth0|u",
+    )
+
+    list_markers.assert_awaited_once_with(
+        "conv_123",
+        user_id="auth0|u",
+        kind="needs_reply",
+        state="active",
+        limit=100,
+    )
+    question_manager.respond_to_question.assert_awaited_once_with(
+        request_id="question_123",
+        responder="auth0|u",
+        answers={},
+    )
+    resolve_marker.assert_awaited_once_with("marker_123")
+
+
+@pytest.mark.asyncio
+async def test_auto_skip_pending_question_requests_resolves_stale_question_markers(monkeypatch) -> None:
+    marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
+    list_markers = AsyncMock(return_value=[marker])
+    resolve_marker = AsyncMock(return_value=marker)
+    question_manager = SimpleNamespace(respond_to_question=AsyncMock(return_value=False))
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
+    monkeypatch.setattr(agent_chat_runtime, "get_question_manager", lambda: question_manager)
+
+    await agent_chat_runtime.auto_skip_pending_question_requests(
+        conversation_id="conv_123",
+        user_id="auth0|u",
+    )
+
+    question_manager.respond_to_question.assert_awaited_once_with(
+        request_id="question_123",
+        responder="auth0|u",
+        answers={},
+    )
+    resolve_marker.assert_awaited_once_with("marker_123")
+
+
+@pytest.mark.asyncio
+async def test_auto_skip_pending_question_requests_keeps_marker_when_user_cannot_answer(monkeypatch) -> None:
+    marker = SimpleNamespace(id="marker_123", source_type="question_request", source_id="question_123")
+    list_markers = AsyncMock(return_value=[marker])
+    resolve_marker = AsyncMock()
+    question_manager = SimpleNamespace(
+        respond_to_question=AsyncMock(side_effect=agent_chat_runtime.QuestionPermissionError("auth0|u", "question_123"))
+    )
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
+    monkeypatch.setattr(agent_chat_runtime, "get_question_manager", lambda: question_manager)
+
+    await agent_chat_runtime.auto_skip_pending_question_requests(
+        conversation_id="conv_123",
+        user_id="auth0|u",
+    )
+
+    question_manager.respond_to_question.assert_awaited_once_with(
+        request_id="question_123",
+        responder="auth0|u",
+        answers={},
+    )
+    resolve_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_auto_skip_pending_question_requests_does_not_block_chat_when_marker_lookup_fails(monkeypatch) -> None:
+    list_markers = AsyncMock(side_effect=RuntimeError("marker store unavailable"))
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "list_markers", list_markers)
+
+    await agent_chat_runtime.auto_skip_pending_question_requests(
+        conversation_id="conv_123",
+        user_id="auth0|u",
+    )
+
+    list_markers.assert_awaited_once_with(
+        "conv_123",
+        user_id="auth0|u",
+        kind="needs_reply",
+        state="active",
+        limit=100,
+    )
+
+
 def test_error_info_from_event_preserves_explicit_empty_message() -> None:
     info = agent_chat_runtime.error_info_from_event(
         {"type": "error", "content": {"error_type": "ValueError", "error_message": ""}}
