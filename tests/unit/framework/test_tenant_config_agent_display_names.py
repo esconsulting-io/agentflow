@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -29,6 +30,27 @@ class _Session:
 
     async def execute(self, *_args: object, **_kwargs: object) -> _Result:
         return _Result((self._raw_agent_display_names,))
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+        self.parameters: list[dict[str, object]] = []
+        self.commits = 0
+
+    async def __aenter__(self) -> _RecordingSession:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    async def execute(self, statement: object, parameters: dict[str, object]) -> _Result:
+        self.statements.append(str(statement))
+        self.parameters.append(parameters)
+        return _Result(None)
+
+    async def commit(self) -> None:
+        self.commits += 1
 
 
 @pytest.mark.asyncio
@@ -64,3 +86,58 @@ async def test_set_agent_display_name_override_rejects_non_exact_agent_name(monk
             "Acme Copilot",
             updated_by="auth0|admin",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("display_name", "expected_sql_fragment", "expected_sql_fragment_count", "expected_parameters"),
+    [
+        (
+            "Acme Copilot",
+            "jsonb_build_object(CAST(:key AS text), CAST(:value AS text))",
+            2,
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "key": "MainAgent",
+                "value": "Acme Copilot",
+                "updated_by": "auth0|admin",
+            },
+        ),
+        (
+            None,
+            "COALESCE(tenant_config.agent_display_names, '{}'::jsonb) - CAST(:key AS text)",
+            1,
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "key": "MainAgent",
+                "updated_by": "auth0|admin",
+            },
+        ),
+    ],
+)
+async def test_set_agent_display_name_override_casts_jsonb_text_parameters(
+    monkeypatch,
+    display_name: str | None,
+    expected_sql_fragment: str,
+    expected_sql_fragment_count: int,
+    expected_parameters: dict[str, object],
+) -> None:
+    session = _RecordingSession()
+
+    async def fake_get_database():
+        return SimpleNamespace(async_session_factory=lambda: session)
+
+    monkeypatch.setattr(tenant_config_service, "get_database", fake_get_database)
+    monkeypatch.setattr(tenant_config_service, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+
+    await tenant_config_service.set_agent_display_name_override(
+        "MainAgent",
+        display_name,
+        updated_by="auth0|admin",
+    )
+
+    assert len(session.statements) == 1
+    assert expected_sql_fragment in session.statements[0]
+    assert session.statements[0].count(expected_sql_fragment) == expected_sql_fragment_count
+    assert session.parameters == [expected_parameters]
+    assert session.commits == 1

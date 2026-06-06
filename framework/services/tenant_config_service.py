@@ -421,11 +421,7 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
 async def get_agent_display_name_override(agent_name: str) -> str | None:
     """Return the per-tenant override for ``agent_name``, or ``None`` when unset."""
     overrides = await get_agent_display_name_overrides()
-    value = overrides.get(agent_name)
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped or None
+    return overrides.get(agent_name)
 
 
 async def set_agent_display_name_override(
@@ -459,14 +455,14 @@ async def set_agent_display_name_override(
                     INSERT INTO tenant_config (id, agent_display_names, updated_by_user_id, updated_at)
                     VALUES (
                         CAST(:id AS UUID),
-                        jsonb_build_object(:key, :value),
+                        jsonb_build_object(CAST(:key AS text), CAST(:value AS text)),
                         :updated_by,
                         NOW()
                     )
                     ON CONFLICT (id) DO UPDATE SET
                         agent_display_names =
                             COALESCE(tenant_config.agent_display_names, '{}'::jsonb)
-                            || jsonb_build_object(:key, :value),
+                            || jsonb_build_object(CAST(:key AS text), CAST(:value AS text)),
                         updated_by_user_id = EXCLUDED.updated_by_user_id,
                         updated_at = NOW()
                     """
@@ -489,7 +485,7 @@ async def set_agent_display_name_override(
                     )
                     ON CONFLICT (id) DO UPDATE SET
                         agent_display_names =
-                            COALESCE(tenant_config.agent_display_names, '{}'::jsonb) - :key,
+                            COALESCE(tenant_config.agent_display_names, '{}'::jsonb) - CAST(:key AS text),
                         updated_by_user_id = EXCLUDED.updated_by_user_id,
                         updated_at = NOW()
                     """

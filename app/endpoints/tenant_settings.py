@@ -134,8 +134,6 @@ def _build_agent_display_name_setting(
     overrides: dict[str, str],
 ) -> TenantAgentDisplayNameSetting:
     agent_name = agent.name
-    raw_override = overrides.get(agent_name)
-    override_display_name = raw_override.strip() if isinstance(raw_override, str) and raw_override.strip() else None
     default_display_name = resolve_agent_display_name(
         name=agent_name,
         decorator_label=agent.label,
@@ -145,7 +143,7 @@ def _build_agent_display_name_setting(
         id=agent_id,
         name=agent_name,
         default_display_name=default_display_name,
-        override_display_name=override_display_name,
+        override_display_name=overrides.get(agent_name),
     )
 
 
