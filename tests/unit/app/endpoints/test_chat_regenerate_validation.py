@@ -108,6 +108,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "marked_replaced_return": 1,
         "agent_run_calls": [],
         "cancel_active_runs_calls": [],
+        "auto_skip_calls": [],
+        "events": [],
     }
 
     async def _override_principal() -> Auth0User:
@@ -137,6 +139,10 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["cancel_active_runs_calls"].append((conversation_id, kwargs))
         return []
 
+    async def _stub_auto_skip_pending_question_requests(**kwargs: Any) -> None:
+        captured["events"].append("auto_skip_pending_questions")
+        captured["auto_skip_calls"].append(kwargs)
+
     async def _stub_invalidate_checkpoint(conversation_id: str) -> None:
         captured["invalidated_for"].append(conversation_id)
 
@@ -155,6 +161,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         min_seq: int | None,
         user_timezone: str | None,
     ):
+        captured["events"].append("rebuild_history")
         return [], None
 
     async def _stub_resolve_entities(_refs: list[Any]) -> list[Any]:
@@ -250,6 +257,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         execution_module.agent_chat_runtime,
         "finish_conversation_run_best_effort",
         _stub_finish_conversation_run,
+    )
+    monkeypatch.setattr(
+        execution_module.agent_chat_runtime,
+        "auto_skip_pending_question_requests",
+        _stub_auto_skip_pending_question_requests,
     )
     monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
     monkeypatch.setattr(execution_module, "_build_request_context", _stub_build_request_context)
@@ -505,6 +517,16 @@ def test_regenerate_skips_preloaded_last_response(regenerate_client) -> None:
     assert run_kwargs["preloaded_last_response"] is None
 
 
+def test_regenerate_does_not_auto_skip_pending_questions(regenerate_client) -> None:
+    client, captured = regenerate_client
+    captured["target_part"] = _make_part(seq=5)
+
+    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+
+    assert response.status_code == 200
+    assert captured["auto_skip_calls"] == []
+
+
 def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     """Fix 2 regression guard: without ``regenerate_after_user_part_id``,
     the cached ``LAST_RESPONSE_ID_METADATA_KEY`` is read off the
@@ -530,3 +552,7 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     assert run_kwargs["preloaded_last_response"] == ("openai", "resp_active_123")
     # And the regenerate cascade must not have run on a non-regenerate request.
     assert captured["marked_replaced_calls"] == []
+    assert captured["auto_skip_calls"] == [
+        {"conversation_id": _CONVERSATION_ID, "user_id": _USER_ID},
+    ]
+    assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")

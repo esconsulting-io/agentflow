@@ -199,6 +199,7 @@ _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 _FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
+_GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
 _CALL_ID_MAX_LENGTH = 200
 _CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
@@ -1303,9 +1304,14 @@ async def _prepare_agent_chat_run(
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
     if not is_new_conversation and not request.regenerate_after_user_part_id:
-        await agent_chat_runtime.auto_skip_pending_question_requests(
-            conversation_id=conversation_id,
-            user_id=current_user.auth0_user_id,
+        await _with_timeout(
+            agent_chat_runtime.auto_skip_pending_question_requests(
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
+            ),
+            _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS,
+            None,
+            timeout_label("auto_skip_pending_questions"),
         )
 
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
