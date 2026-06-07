@@ -1,14 +1,16 @@
 """Reusable principal guard helpers for endpoint modules.
 
-Tenant-admin identity is the Syncly Core API's responsibility — the product
-``users`` table (Sequelize ``User`` model) carries ``permissionType`` and
-that field is the source of truth. AgentFlow's user-principal admin guards
-forward the verified Auth0 JWT to Core API's ``{ me { permissionType } }``
-GraphQL query and gate on the result. Machine principals (M2M client-
-credentials tokens — there's no User row for service accounts) keep the
-explicit ``agentflow:admin`` scope check.
+Tenant-admin identity has two trusted sources:
 
-See ``framework/services/syncly_user_service.py`` for the lookup + cache.
+- AgentFlow Auth user-exchange tokens carry signed scopes. A user-exchange
+  token with ``agentflow:admin`` is authoritative for standalone AgentFlow
+  tenants such as Honeycomb apps.
+- Legacy user tokens still resolve admin status through Syncly Core API's
+  ``{ me { permissionType } }`` GraphQL query.
+
+Machine principals (M2M client-credentials tokens) also use the explicit
+``agentflow:admin`` scope check because service accounts do not have a
+product user row.
 """
 
 from fastapi import HTTPException, status
@@ -29,6 +31,7 @@ MACHINE_EVAL_CHAT_SCOPE = "agentflow:evals:chat"
 MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
 MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
+AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 
 # Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
 # token, so we can't call the Core API on its behalf. Treat it as admin so
@@ -116,13 +119,23 @@ def require_user_principal(current_principal: Auth0User, *, detail: str) -> None
         )
 
 
+def _auth_service_user_has_tenant_admin_scope(current_principal: Auth0User) -> bool:
+    return (
+        current_principal.principal_type == "user"
+        and current_principal.token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE
+        and principal_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE)
+    )
+
+
 async def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
-    User principals: looked up against the Syncly product ``users`` table
-    via the Core API (``permissionType == "admin"``). Machine principals
-    (M2M): keep the explicit ``agentflow:admin`` scope check, since service
-    accounts don't have a User row.
+    AgentFlow Auth user-exchange tokens authorize directly from the signed
+    ``agentflow:admin`` scope. Legacy user principals are looked up against
+    the Syncly product ``users`` table via the Core API
+    (``permissionType == "admin"``). Machine principals (M2M) use the same
+    explicit ``agentflow:admin`` scope check because service accounts do not
+    have a User row.
 
     Local-dev bypass: the ``dev|local-dev-user`` mock principal is treated
     as admin so integration tests don't need a Core API mock for every
@@ -137,6 +150,9 @@ async def require_tenant_admin_principal(current_principal: Auth0User, *, detail
 
     if principal_type != "user":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    if _auth_service_user_has_tenant_admin_scope(current_principal):
+        return
 
     if current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS:
         return

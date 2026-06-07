@@ -10,9 +10,10 @@ on write so the new value is live on the next LLM call, not after the 60s
 TTL.
 
 All routes are gated by ``get_current_user`` **and** ``require_tenant_admin_principal``:
-the latter checks the Syncly product ``users`` table (``permissionType == "admin"``)
-via the Core API for user principals, and the explicit ``agentflow:admin`` scope
-for machine principals.
+the latter accepts trusted auth-service user-exchange tokens with
+``agentflow:admin``, checks the Syncly product ``users`` table
+(``permissionType == "admin"``) for legacy user principals, and uses the
+explicit ``agentflow:admin`` scope for machine principals.
 """
 
 from __future__ import annotations

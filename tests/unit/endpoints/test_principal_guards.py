@@ -1,9 +1,9 @@
 """Tests for the principal guards.
 
-Tenant-admin identity for user principals now flows through the Syncly
-Core API's ``permissionType`` field rather than Auth0 token scopes — the
-tests below mock ``framework.services.syncly_user_service`` so they
-remain hermetic.
+Auth-service user-exchange admin tokens authorize from signed scopes. Legacy
+user principals still flow through Syncly Core API's ``permissionType`` field;
+the tests below mock ``framework.services.syncly_user_service`` so they remain
+hermetic.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ def _principal(
     scopes: list[str] | None = None,
     auth0_user_id: str = "auth0|test",
     raw_token: str | None = "fake-jwt",
+    token_use: str | None = None,
 ) -> Auth0User:
     return Auth0User(
         auth0_user_id=auth0_user_id,
@@ -37,6 +38,7 @@ def _principal(
         tenant_name="test-tenant",
         principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
+        token_use=token_use,
         raw_token=raw_token,
     )
 
@@ -61,6 +63,51 @@ async def test_admin_user_via_core_api_permission_type():
         new=AsyncMock(return_value="admin"),
     ):
         await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
+
+
+@pytest.mark.asyncio
+async def test_auth_service_user_exchange_admin_scope_accepted_without_core_lookup():
+    mock_lookup = AsyncMock()
+    with patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup):
+        await require_tenant_admin_principal(
+            _principal(scopes=["agentflow:admin"], token_use="user_exchange"),
+            detail="Tenant admin required.",
+        )
+    mock_lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_legacy_user_admin_scope_still_uses_core_lookup():
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ) as mock_lookup,
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(
+            _principal(scopes=["agentflow:admin"]),
+            detail="Tenant admin required.",
+        )
+    assert exc_info.value.status_code == 403
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+
+
+@pytest.mark.asyncio
+async def test_auth_service_user_exchange_without_admin_scope_falls_back_to_core_lookup():
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ) as mock_lookup,
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(
+            _principal(scopes=["agentflow:conversations"], token_use="user_exchange"),
+            detail="Tenant admin required.",
+        )
+    assert exc_info.value.status_code == 403
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
