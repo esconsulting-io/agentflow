@@ -312,7 +312,7 @@ class TestRemovedFieldsRejected:
 
     @pytest.mark.asyncio
     async def test_recall_archival_for_memory_policy_passes_none_through(self, monkeypatch):
-        """Underlying ``recall_archival`` returns ``None`` when no blocks exist at all."""
+        """Underlying ``recall_archival`` returns ``None`` when no memories exist at all."""
         recall_archival_mock = AsyncMock(return_value=None)
         monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
 

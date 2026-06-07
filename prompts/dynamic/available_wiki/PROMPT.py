@@ -50,7 +50,7 @@ def _render_xml(
         "Use the Wiki as a Confluence-style notebook for longer-term project notes, decisions, procedures, policies, "
         "reference guides, research summaries, and reusable context. Do not use it for short-lived task state, small "
         "atomic facts or preferences that belong in Core/Archival memory, or raw source material that belongs in "
-        "attachments/files. Create pages only for stable, reusable knowledge too rich for a memory block. Read before "
+        "attachments/files. Create pages only for stable, reusable knowledge too rich for a memory row. Read before "
         "updating or deleting, then pass expected_updated_at. Use edit_wiki for narrow exact changes, write_wiki for "
         "new pages or deliberate whole-page rewrites, and delete_wiki only for obsolete, misleading, duplicate, or "
         "user-removed pages. Keep paths stable, markdown concise, and home.md as a conventional map when useful."

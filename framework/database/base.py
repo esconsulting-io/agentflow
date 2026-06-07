@@ -18,7 +18,7 @@ from framework.models.enums import ExecutionType
 if TYPE_CHECKING:
     from sqlalchemy.orm import sessionmaker
 
-    from framework.memory.recall import ArchivalBlockMatch
+    from framework.memory.recall import ArchivalMemoryMatch
     from framework.models.agent_models import AgentConfig
 
 
@@ -623,17 +623,29 @@ class PromptBlockData(BaseModel):
     updated_at: datetime
 
 
-class MemoryBlockData(BaseModel):
-    """Data structure for memory block records."""
+class MemoryData(BaseModel):
+    """Data structure for a user-owned memory row."""
 
     id: str
-    subject_type: str
-    subject_id: str
-    block_type: str
-    content: str
     owner_user_id: str
+    scope: Literal["user", "agent"]
+    agent_id: str | None = None
+    kind: Literal["core", "archival"]
+    content: str
     created_at: datetime
     updated_at: datetime
+    deleted_at: datetime | None = None
+
+
+class MemoryMutationData(BaseModel):
+    """Validated memory write operation for database batch application."""
+
+    action: Literal["add", "update", "delete"]
+    id: str | None = None
+    scope: Literal["user", "agent"] = "user"
+    agent_id: str | None = None
+    kind: Literal["core", "archival"] | None = None
+    content: str | None = None
 
 
 class WikiPageData(BaseModel):
@@ -1198,79 +1210,85 @@ class DatabaseInterface(ABC):
 
     # Memory operations
     @abstractmethod
-    async def get_memory_block(
+    async def get_memory(
         self,
         owner_user_id: str,
-        subject_type: str,
-        subject_id: str,
-        block_type: str,
-    ) -> MemoryBlockData | None:
-        """Get a memory block by its composite key."""
+        memory_id: str,
+    ) -> MemoryData | None:
+        """Get an active memory by id."""
         pass
 
     @abstractmethod
-    async def upsert_memory_block(
+    async def create_memory(
         self,
         owner_user_id: str,
-        subject_type: str,
-        subject_id: str,
-        block_type: str,
+        scope: str,
+        agent_id: str | None,
+        kind: str,
         content: str,
+    ) -> MemoryData:
+        """Create a memory row."""
+        pass
+
+    @abstractmethod
+    async def update_memory(
+        self,
+        owner_user_id: str,
+        memory_id: str,
         *,
-        expected_updated_at: datetime | None = None,
-        check_cas: bool = False,
-    ) -> MemoryBlockData | None:
-        """Create or update a memory block, optionally guarded by updated_at CAS."""
+        content: str | None = None,
+        kind: str | None = None,
+    ) -> MemoryData | None:
+        """Update an active memory by id."""
         pass
 
     @abstractmethod
-    async def cas_update_memory_blocks_atomic(
+    async def list_memories(
         self,
         owner_user_id: str,
-        updates: list[tuple[str, str, str, str, datetime | None]],
-    ) -> list[MemoryBlockData] | None:
-        """CAS-update multiple memory blocks in a single transaction."""
+        *,
+        scope: str | None = None,
+        agent_id: str | None = None,
+        kind: str | None = None,
+    ) -> list[MemoryData]:
+        """List active memories for a user, optionally filtered by scope/kind."""
         pass
 
     @abstractmethod
-    async def list_memory_blocks(
+    async def delete_memory(
         self,
         owner_user_id: str,
-        subject_type: str | None = None,
-        subject_id: str | None = None,
-    ) -> list[MemoryBlockData]:
-        """List memory blocks for a user, optionally filtered by subject scope."""
-        pass
-
-    @abstractmethod
-    async def delete_memory_block(
-        self,
-        owner_user_id: str,
-        subject_type: str,
-        subject_id: str,
-        block_type: str,
+        memory_id: str,
     ) -> bool:
-        """Delete a memory block."""
+        """Soft-delete an active memory."""
         pass
 
     @abstractmethod
-    async def recall_archival_blocks(
+    async def apply_memory_operations(
+        self,
+        owner_user_id: str,
+        operations: Sequence[MemoryMutationData],
+    ) -> list[MemoryData]:
+        """Apply memory row mutations in one transaction."""
+        pass
+
+    @abstractmethod
+    async def recall_archival_memories(
         self,
         user_id: str,
         query: str,
         *,
         agent_id: str | None = None,
-        block_type: str = "archival",
         limit: int,
         min_score: float = 0.0,
-    ) -> "list[ArchivalBlockMatch] | None":
-        """Rank archival memory blocks by FTS ``ts_rank`` for ``user_id``.
+    ) -> "list[ArchivalMemoryMatch] | None":
+        """Rank archival memories by FTS ``ts_rank`` for ``user_id``.
 
         ``limit`` is required and must be a positive integer; callers own the
-        cap (MemoryPolicy enforces 1..50 at the API surface).
+        cap (API/tool callers enforce their own public limits).
 
-        Returns ``None`` when the user has zero archival blocks stored; an
-        empty list means "blocks exist but nothing cleared ``min_score``" so
+        Returns ``None`` when the user has zero archival memories stored; an
+        empty list means "memories exist but nothing cleared ``min_score``" so
         the tool surface can distinguish "no data" from "no match".
         """
         pass

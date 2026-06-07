@@ -1097,39 +1097,37 @@ class PromptBlock(Base):
     )
 
 
-class MemoryBlock(Base):
-    """Agent-maintained memory blocks.
+class Memory(Base):
+    """Agent-maintained user memory rows."""
 
-    subject_type + subject_id scope what the memory is about (user now, contact/account later).
-    owner_user_id tracks who created the block.
-    """
-
-    __tablename__ = "memory_blocks"
+    __tablename__ = "memories"
     __mapper_args__ = {"eager_defaults": True}
 
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    subject_type = Column(String(50), nullable=False)
-    subject_id = Column(String(255), nullable=False)
-    block_type = Column(String(100), nullable=False)
-    content = Column(Text, nullable=False, server_default="")
+    owner_user_id = Column(String(255), nullable=False)
+    scope = Column(String(50), nullable=False)
+    agent_id = Column(String(255), nullable=True)
+    kind = Column(String(50), nullable=False)
+    content = Column(Text, nullable=False)
     content_tsvector = Column(
         TSVECTOR,
         sa.Computed("to_tsvector('english', content)", persisted=True),
     )
-    owner_user_id = Column(String(255), nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    deleted_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
-        Index("idx_memory_blocks_owner_subject", "owner_user_id", "subject_type"),
-        Index("idx_memory_blocks_fts", "content_tsvector", postgresql_using="gin"),
-        sa.UniqueConstraint(
-            "subject_type",
-            "subject_id",
-            "block_type",
-            "owner_user_id",
-            name="uq_memory_blocks_subject_block_owner",
+        CheckConstraint("scope IN ('user', 'agent')", name="ck_memories_scope"),
+        CheckConstraint("kind IN ('core', 'archival')", name="ck_memories_kind"),
+        CheckConstraint(
+            "(scope = 'user' AND agent_id IS NULL) OR (scope = 'agent' AND agent_id IS NOT NULL)",
+            name="ck_memories_agent_scope",
         ),
+        CheckConstraint("btrim(content) <> ''", name="ck_memories_content_nonempty"),
+        Index("idx_memories_owner_scope_kind", "owner_user_id", "scope", "kind"),
+        Index("idx_memories_owner_agent_kind", "owner_user_id", "agent_id", "kind"),
+        Index("idx_memories_fts", "content_tsvector", postgresql_using="gin"),
     )
 
 

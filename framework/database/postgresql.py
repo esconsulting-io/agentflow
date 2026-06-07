@@ -54,7 +54,8 @@ from framework.database.base import (
     DatabaseConfig,
     DatabaseInterface,
     ExecutionMetricData,
-    MemoryBlockData,
+    MemoryData,
+    MemoryMutationData,
     PromptBlockData,
     PromptConfigData,
     UserSettingsData,
@@ -83,7 +84,7 @@ from framework.database.migration_models import (
     ConversationRun,
     ConversationUserState,
     ExecutionMetric,
-    MemoryBlock,
+    Memory,
     PromptBlock,
     PromptConfig,
     UserSettings,
@@ -91,7 +92,7 @@ from framework.database.migration_models import (
     active_parts_filter,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import ARCHIVAL_RECALL_SQL, FTS_QUERY_TSQUERY_SQL, ArchivalBlockMatch
+from framework.memory.recall import ARCHIVAL_RECALL_SQL, FTS_QUERY_TSQUERY_SQL, ArchivalMemoryMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.conversation_stream_signatures import pending_execution_signature
@@ -5634,266 +5635,273 @@ class PostgreSQLDatabase(DatabaseInterface):
             updated_at=row.updated_at,
         )
 
-    # Memory block operations
+    # Memory operations
 
-    async def get_memory_block(
-        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str
-    ) -> MemoryBlockData | None:
-        """Get a memory block by its composite key."""
+    async def get_memory(self, owner_user_id: str, memory_id: str) -> MemoryData | None:
+        """Get an active memory by id."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(MemoryBlock).where(
-                    MemoryBlock.owner_user_id == owner_user_id,
-                    MemoryBlock.subject_type == subject_type,
-                    MemoryBlock.subject_id == subject_id,
-                    MemoryBlock.block_type == block_type,
+                memory_uuid = uuid.UUID(memory_id)
+                stmt = select(Memory).where(
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.id == memory_uuid,
+                    Memory.deleted_at.is_(None),
                 )
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
-                return self._memory_block_to_data(row) if row else None
+                return self._memory_to_data(row) if row else None
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            logger.error(f"Failed to get memory {memory_id} for {owner_user_id}: {e}")
             raise
 
-    async def upsert_memory_block(
+    async def create_memory(
         self,
         owner_user_id: str,
-        subject_type: str,
-        subject_id: str,
-        block_type: str,
+        scope: str,
+        agent_id: str | None,
+        kind: str,
         content: str,
-        *,
-        expected_updated_at: datetime | None = None,
-        check_cas: bool = False,
-    ) -> MemoryBlockData | None:
-        """Create or update a memory block.
-
-        When ``check_cas`` is True, the write is rejected (returns None)
-        unless row presence and ``updated_at`` match expectation:
-        ``expected_updated_at=None`` means "expect no row to exist";
-        a datetime means "expect a row with this updated_at". Background
-        writers use this to avoid clobbering concurrent user/agent edits.
-        """
+    ) -> MemoryData:
+        """Create a memory row."""
         try:
             async with self.async_session_factory() as session:
-                # SELECT FOR UPDATE locks the row so the CAS check + UPDATE
-                # are atomic against concurrent writers in the same table.
+                now = utc_now_naive()
+                row = Memory(
+                    owner_user_id=owner_user_id,
+                    scope=scope,
+                    agent_id=agent_id,
+                    kind=kind,
+                    content=content,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+                await session.commit()
+                return self._memory_to_data(row)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create memory for {owner_user_id}/{scope}/{kind}: {e}")
+            raise
+
+    async def update_memory(
+        self,
+        owner_user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        kind: str | None = None,
+    ) -> MemoryData | None:
+        """Update an active memory by id."""
+        try:
+            async with self.async_session_factory() as session:
+                memory_uuid = uuid.UUID(memory_id)
                 stmt = (
-                    select(MemoryBlock)
+                    select(Memory)
                     .where(
-                        MemoryBlock.owner_user_id == owner_user_id,
-                        MemoryBlock.subject_type == subject_type,
-                        MemoryBlock.subject_id == subject_id,
-                        MemoryBlock.block_type == block_type,
+                        Memory.owner_user_id == owner_user_id,
+                        Memory.id == memory_uuid,
+                        Memory.deleted_at.is_(None),
                     )
                     .with_for_update()
                 )
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
+                if not row:
+                    return None
 
-                if check_cas:
-                    expected_present = expected_updated_at is not None
-                    if (row is not None) != expected_present:
-                        return None
-                    if row is not None and row.updated_at != expected_updated_at:
-                        return None
-
-                now = utc_now_naive()
-                if row:
+                if content is not None:
                     row.content = content
-                    row.updated_at = now
-                else:
-                    # Set timestamps explicitly; model's default=func.now() is not
-                    # reliably fetched via eager_defaults RETURNING (SA #7438).
-                    row = MemoryBlock(
-                        owner_user_id=owner_user_id,
-                        subject_type=subject_type,
-                        subject_id=subject_id,
-                        block_type=block_type,
-                        content=content,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    session.add(row)
-
+                if kind is not None:
+                    row.kind = kind
+                row.updated_at = utc_now_naive()
                 await session.commit()
-                return self._memory_block_to_data(row)
-        except IntegrityError:
-            if check_cas and expected_updated_at is None:
-                return None
-            raise
+                return self._memory_to_data(row)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            logger.error(f"Failed to update memory {memory_id} for {owner_user_id}: {e}")
             raise
 
-    async def cas_update_memory_blocks_atomic(
+    async def list_memories(
         self,
         owner_user_id: str,
-        updates: list[tuple[str, str, str, str, datetime | None]],
-    ) -> list[MemoryBlockData] | None:
-        """CAS-update multiple memory blocks in one transaction, possibly across
-        different ``(subject_type, subject_id)`` pairs.
-
-        ``updates`` is a list of
-        ``(subject_type, subject_id, block_type, content, expected_updated_at)``.
-        Returns None if any CAS check fails — no writes are committed in that
-        case. Prevents silent data loss when the LLM moves entries between
-        blocks or scopes and one row's CAS succeeds while another's fails.
-        """
+        *,
+        scope: str | None = None,
+        agent_id: str | None = None,
+        kind: str | None = None,
+    ) -> list[MemoryData]:
+        """List active memories for a user, optionally filtered by scope/kind."""
         try:
             async with self.async_session_factory() as session:
-                rows: list[MemoryBlock] = []
-                for subject_type, subject_id, block_type, content, expected_updated_at in updates:
-                    stmt = (
-                        select(MemoryBlock)
-                        .where(
-                            MemoryBlock.owner_user_id == owner_user_id,
-                            MemoryBlock.subject_type == subject_type,
-                            MemoryBlock.subject_id == subject_id,
-                            MemoryBlock.block_type == block_type,
-                        )
-                        .with_for_update()
-                    )
-                    result = await session.execute(stmt)
-                    row = result.scalar_one_or_none()
-
-                    expected_present = expected_updated_at is not None
-                    if (row is not None) != expected_present:
-                        return None
-                    if row is not None and row.updated_at != expected_updated_at:
-                        return None
-
-                    now = utc_now_naive()
-                    if row:
-                        row.content = content
-                        row.updated_at = now
-                    else:
-                        row = MemoryBlock(
-                            owner_user_id=owner_user_id,
-                            subject_type=subject_type,
-                            subject_id=subject_id,
-                            block_type=block_type,
-                            content=content,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        session.add(row)
-                    rows.append(row)
-
-                await session.commit()
-                return [self._memory_block_to_data(row) for row in rows]
-        except IntegrityError:
-            return None
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to atomically upsert memory blocks for {owner_user_id}: {e}")
-            raise
-
-    async def list_memory_blocks(
-        self,
-        owner_user_id: str,
-        subject_type: str | None = None,
-        subject_id: str | None = None,
-    ) -> list[MemoryBlockData]:
-        """List memory blocks for a user, optionally filtered by subject scope."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(MemoryBlock).where(MemoryBlock.owner_user_id == owner_user_id)
-                if subject_type:
-                    stmt = stmt.where(MemoryBlock.subject_type == subject_type)
-                if subject_id:
-                    stmt = stmt.where(MemoryBlock.subject_id == subject_id)
+                stmt = select(Memory).where(
+                    Memory.owner_user_id == owner_user_id,
+                    Memory.deleted_at.is_(None),
+                )
+                if scope:
+                    stmt = stmt.where(Memory.scope == scope)
+                if agent_id:
+                    stmt = stmt.where(Memory.agent_id == agent_id)
+                if kind:
+                    stmt = stmt.where(Memory.kind == kind)
+                stmt = stmt.order_by(
+                    case((Memory.kind == "core", 0), else_=1),
+                    case((Memory.scope == "user", 0), else_=1),
+                    desc(Memory.updated_at),
+                )
                 result = await session.execute(stmt)
-                return [self._memory_block_to_data(row) for row in result.scalars().all()]
+                return [self._memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list memory blocks for {owner_user_id}: {e}")
+            logger.error(f"Failed to list memories for {owner_user_id}: {e}")
             raise
 
-    async def delete_memory_block(
-        self, owner_user_id: str, subject_type: str, subject_id: str, block_type: str
-    ) -> bool:
-        """Delete a memory block. Returns True if a row was deleted."""
+    async def delete_memory(self, owner_user_id: str, memory_id: str) -> bool:
+        """Soft-delete an active memory."""
         try:
             async with self.async_session_factory() as session:
-                stmt = select(MemoryBlock).where(
-                    MemoryBlock.owner_user_id == owner_user_id,
-                    MemoryBlock.subject_type == subject_type,
-                    MemoryBlock.subject_id == subject_id,
-                    MemoryBlock.block_type == block_type,
+                memory_uuid = uuid.UUID(memory_id)
+                stmt = (
+                    select(Memory)
+                    .where(
+                        Memory.owner_user_id == owner_user_id,
+                        Memory.id == memory_uuid,
+                        Memory.deleted_at.is_(None),
+                    )
+                    .with_for_update()
                 )
                 result = await session.execute(stmt)
                 row = result.scalar_one_or_none()
                 if not row:
                     return False
-                await session.delete(row)
+                now = utc_now_naive()
+                row.deleted_at = now
+                row.updated_at = now
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
-            logger.error(f"Failed to delete memory block for {owner_user_id}/{subject_type}/{block_type}: {e}")
+            logger.error(f"Failed to delete memory {memory_id} for {owner_user_id}: {e}")
             raise
 
-    def _memory_block_to_data(self, row: MemoryBlock) -> MemoryBlockData:
-        return MemoryBlockData(
+    async def apply_memory_operations(
+        self,
+        owner_user_id: str,
+        operations: Sequence[MemoryMutationData],
+    ) -> list[MemoryData]:
+        """Apply memory row mutations in one transaction."""
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                target_ids = [
+                    uuid.UUID(operation.id)
+                    for operation in operations
+                    if operation.action in {"update", "delete"} and operation.id is not None
+                ]
+                existing_by_id: dict[str, Memory] = {}
+                if target_ids:
+                    stmt = (
+                        select(Memory)
+                        .where(
+                            Memory.owner_user_id == owner_user_id,
+                            Memory.id.in_(target_ids),
+                            Memory.deleted_at.is_(None),
+                        )
+                        .with_for_update()
+                    )
+                    result = await session.execute(stmt)
+                    existing_by_id = {str(row.id): row for row in result.scalars().all()}
+                    missing_ids = [str(target_id) for target_id in target_ids if str(target_id) not in existing_by_id]
+                    if missing_ids:
+                        raise ValueError(f"memory operation target not found: {', '.join(missing_ids)}")
+
+                now = utc_now_naive()
+                result_rows: list[Memory] = []
+                for operation in operations:
+                    if operation.action == "add":
+                        if operation.kind is None or operation.content is None:
+                            raise ValueError("add memory operation requires kind and content")
+                        row = Memory(
+                            owner_user_id=owner_user_id,
+                            scope=operation.scope,
+                            agent_id=operation.agent_id,
+                            kind=operation.kind,
+                            content=operation.content,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        session.add(row)
+                        result_rows.append(row)
+                    elif operation.action == "update":
+                        if operation.id is None:
+                            raise ValueError("update memory operation requires id")
+                        row = existing_by_id[operation.id]
+                        if operation.content is not None:
+                            row.content = operation.content
+                        if operation.kind is not None:
+                            row.kind = operation.kind
+                        row.updated_at = now
+                        result_rows.append(row)
+                    elif operation.action == "delete":
+                        if operation.id is None:
+                            raise ValueError("delete memory operation requires id")
+                        row = existing_by_id[operation.id]
+                        row.deleted_at = now
+                        row.updated_at = now
+                    else:
+                        raise ValueError(f"unknown memory operation action {operation.action!r}")
+
+                await session.flush()
+                return [self._memory_to_data(row) for row in result_rows]
+        except ValueError:
+            raise
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to apply memory operations for {owner_user_id}: {e}")
+            raise
+
+    def _memory_to_data(self, row: Memory) -> MemoryData:
+        return MemoryData(
             id=str(row.id),
-            subject_type=row.subject_type,
-            subject_id=row.subject_id,
-            block_type=row.block_type,
-            content=row.content,
             owner_user_id=row.owner_user_id,
+            scope=row.scope,
+            agent_id=row.agent_id,
+            kind=row.kind,
+            content=row.content,
             created_at=row.created_at,
             updated_at=row.updated_at,
+            deleted_at=row.deleted_at,
         )
 
-    async def recall_archival_blocks(
+    async def recall_archival_memories(
         self,
         user_id: str,
         query: str,
         *,
         agent_id: str | None = None,
-        block_type: str = "archival",
         limit: int,
         min_score: float = 0.0,
-    ) -> list[ArchivalBlockMatch] | None:
-        """Rank archival memory blocks by ``ts_rank`` for ``user_id``.
+    ) -> list[ArchivalMemoryMatch] | None:
+        """Rank archival memories by ``ts_rank`` for ``user_id``.
 
-        ``user_id`` is matched on ``owner_user_id``. Visibility is
-        ``subject_type='user' AND subject_id=user_id`` for cross-agent
-        blocks, plus ``subject_type='agent' AND subject_id='{user_id}:{agent_id}'``
-        when ``agent_id`` is provided.
+        ``limit`` is required and must be a positive integer; callers own their
+        public caps at the API/tool boundary.
 
-        ``limit`` is required and must be a positive integer; callers own the
-        cap (MemoryPolicy enforces 1..50 at the API surface).
-
-        Returns ``None`` only when the user has zero archival blocks stored;
-        an empty list means "blocks exist but nothing cleared ``min_score``"
+        Returns ``None`` only when the user has zero archival memories stored;
+        an empty list means "memories exist but nothing cleared ``min_score``"
         so the tool surface can tell those cases apart.
         """
         if limit <= 0:
-            raise ValueError(f"recall_archival_blocks: limit must be a positive integer, got {limit}")
+            raise ValueError(f"recall_archival_memories: limit must be a positive integer, got {limit}")
         try:
             async with self.async_session_factory() as session:
-                # ``None`` (not ``""``) when no agent — keeps the SQL agent
-                # branch NULL-guarded so it can't match rogue blocks with
-                # ``subject_id = ''``. See ``ARCHIVAL_RECALL_SQL``.
-                agent_subject_id = f"{user_id}:{agent_id}" if agent_id else None
-
-                # Are there any blocks at all? Cheaper than counting FTS
+                # Are there any memories at all? Cheaper than counting FTS
                 # matches — we only need to distinguish "nothing stored"
                 # (return None) from "stored but below threshold" (return []).
-                user_scope = and_(MemoryBlock.subject_type == "user", MemoryBlock.subject_id == user_id)
-                if agent_subject_id is not None:
-                    agent_scope = and_(
-                        MemoryBlock.subject_type == "agent",
-                        MemoryBlock.subject_id == agent_subject_id,
-                    )
+                user_scope = Memory.scope == "user"
+                if agent_id is not None:
+                    agent_scope = and_(Memory.scope == "agent", Memory.agent_id == agent_id)
                     scope_filter = or_(user_scope, agent_scope)
                 else:
                     scope_filter = user_scope
                 presence_stmt = (
-                    select(func.count(MemoryBlock.id))
+                    select(func.count(Memory.id))
                     .where(
-                        MemoryBlock.owner_user_id == user_id,
-                        MemoryBlock.block_type == block_type,
-                        MemoryBlock.content != "",
+                        Memory.owner_user_id == user_id,
+                        Memory.kind == "archival",
+                        Memory.deleted_at.is_(None),
                     )
                     .where(scope_filter)
                 )
@@ -5907,8 +5915,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     text(ARCHIVAL_RECALL_SQL),
                     {
                         "user_id": user_id,
-                        "block_type": block_type,
-                        "agent_subject_id": agent_subject_id,
+                        "agent_id": agent_id,
                         "query": search_text,
                         "min_score": min_score,
                         "limit": limit,
@@ -5916,11 +5923,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                 )
                 rows = result.mappings().all()
                 return [
-                    ArchivalBlockMatch(
-                        block_id=row["block_id"],
-                        subject_type=row["subject_type"],
-                        subject_id=row["subject_id"],
-                        block_type=row["block_type"],
+                    ArchivalMemoryMatch(
+                        memory_id=row["memory_id"],
+                        scope=row["scope"],
+                        agent_id=row["agent_id"],
+                        kind=row["kind"],
                         content=row["content"],
                         # ``score`` is computed via a CASE that always returns
                         # a value (1.0 for empty query, ts_rank otherwise) —
@@ -5932,5 +5939,5 @@ class PostgreSQLDatabase(DatabaseInterface):
                     for row in rows
                 ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to recall archival blocks for {user_id}: {e}")
+            logger.error(f"Failed to recall archival memories for {user_id}: {e}")
             raise

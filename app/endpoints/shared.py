@@ -642,7 +642,7 @@ class MemoryPolicy(BaseModel):
 
     ``min_score`` is the unified PG FTS ``ts_rank`` threshold applied to both
     archival recall and conversation auto-recall (Stage 4). The default was
-    calibrated against seeded archival blocks and conversation parts via
+    calibrated against seeded archival memories and conversation parts via
     ``scripts/calibrate_recall_min_score.py``: scores above this cut had clear
     topical overlap with the query; below it ranked at conversational-stopword
     noise.
@@ -673,8 +673,8 @@ async def recall_archival_for_memory_policy(
 
     Returns ``None`` when disabled, on empty/whitespace queries, on empty /
     below-threshold matches, on timeout, or on any failure. ``recall_archival``
-    already distinguishes "no blocks stored" (None) from "stored but no
-    matches" ([]); we collapse both into ``None`` here so the
+    already distinguishes "no archival memories stored" (None) from "stored
+    but no matches" ([]); we collapse both into ``None`` here so the
     reminder-injection guard at the call site is a simple truthiness check.
     """
     if not memory_policy or not memory_policy.archival_auto_recall:

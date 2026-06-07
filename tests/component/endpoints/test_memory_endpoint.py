@@ -1,10 +1,4 @@
-"""Tests for the /memory endpoint surface.
-
-Covers list, get, put, and delete on the memory-block CRUD paths. Service-layer
-behavior (CAS, size validation, prompt cache invalidation) is covered by
-``tests/unit/framework/test_memory_service*.py`` — these tests only exercise
-the HTTP surface.
-"""
+"""Tests for the /memories endpoint surface."""
 
 from __future__ import annotations
 
@@ -20,6 +14,8 @@ from app.endpoints import memory
 from app.middleware.auth0_middleware import Auth0User
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
+
+TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
 
 
 def _build_test_app(current_user_dependency):
@@ -38,151 +34,123 @@ def _test_user() -> Auth0User:
     )
 
 
-def _make_block(
-    block_type: str = "core",
-    content: str = "- likes Python",
+def _make_memory(
+    kind: str = "core",
+    content: str = "likes Python",
     *,
-    subject_type: str = "user",
-    subject_id: str = "auth0|user_test",
+    scope: str = "user",
+    agent_id: str | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
-        id=f"{subject_type}-{block_type}",
-        subject_type=subject_type,
-        subject_id=subject_id,
-        block_type=block_type,
+        id=TEST_MEMORY_ID,
+        kind=kind,
         content=content,
+        scope=scope,
+        agent_id=agent_id,
         owner_user_id="auth0|user_test",
         created_at=now,
         updated_at=now,
     )
 
 
-def test_list_memory_blocks_returns_empty_list_for_new_user():
+def test_list_memories_returns_empty_list_for_new_user():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(memory, "list_memory_blocks_service", new=AsyncMock(return_value=[])) as mock_list:
-        response = client.get("/memory/blocks")
+    with patch.object(memory, "list_memories_service", new=AsyncMock(return_value=[])) as mock_list:
+        response = client.get("/memories")
 
     assert response.status_code == 200
     assert response.json() == []
-    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None)
+    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
 
 
-def test_list_memory_blocks_returns_core_and_archival():
+def test_list_memories_returns_core_and_archival_rows():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     with patch.object(
         memory,
-        "list_memory_blocks_service",
-        new=AsyncMock(return_value=[_make_block("core", "- core fact"), _make_block("archival", "- archival fact")]),
+        "list_memories_service",
+        new=AsyncMock(return_value=[_make_memory("core", "core fact"), _make_memory("archival", "archival fact")]),
     ):
-        response = client.get("/memory/blocks")
+        response = client.get("/memories")
 
     assert response.status_code == 200
     payload = response.json()
     assert len(payload) == 2
-    assert {b["block_type"] for b in payload} == {"core", "archival"}
-    assert {b["scope"] for b in payload} == {"user"}
+    assert {item["kind"] for item in payload} == {"core", "archival"}
+    assert {item["scope"] for item in payload} == {"user"}
 
 
-def test_get_memory_block_404_for_missing_block():
+def test_create_memory_delegates_to_service():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    new_memory = _make_memory("core", "new fact")
+
+    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+        response = client.post("/memories", json={"kind": "core", "content": "new fact"})
+
+    assert response.status_code == 201
+    assert response.json()["content"] == "new fact"
+    mock_create.assert_awaited_once_with("auth0|user_test", "new fact", "core", scope="user", agent_id=None)
+
+
+def test_create_agent_memory_delegates_scope_to_service():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    new_memory = _make_memory("archival", "agent fact", scope="agent", agent_id="agent-x")
+
+    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+        response = client.post(
+            "/memories",
+            json={"kind": "archival", "content": "agent fact", "scope": "agent", "agent_id": "agent-x"},
+        )
+
+    assert response.status_code == 201
+    assert response.json()["scope"] == "agent"
+    assert response.json()["agent_id"] == "agent-x"
+    mock_create.assert_awaited_once_with("auth0|user_test", "agent fact", "archival", scope="agent", agent_id="agent-x")
+
+
+def test_patch_memory_updates_existing_row():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    updated = _make_memory("archival", "updated fact")
+
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
+        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"kind": "archival", "content": "updated fact"})
+
+    assert response.status_code == 200
+    assert response.json()["kind"] == "archival"
+    mock_update.assert_awaited_once_with(
+        "auth0|user_test",
+        TEST_MEMORY_ID,
+        content="updated fact",
+        kind="archival",
+    )
+
+
+def test_patch_memory_returns_404_for_missing_row():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    with patch.object(memory, "get_memory_block", new=AsyncMock(return_value=None)):
-        response = client.get("/memory/blocks/core")
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=None)):
+        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"content": "new"})
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
 
 
-def test_get_memory_block_returns_content():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    block = _make_block("core", "- remembered fact")
-
-    with patch.object(memory, "get_memory_block", new=AsyncMock(return_value=block)):
-        response = client.get("/memory/blocks/core")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["block_type"] == "core"
-    assert payload["content"] == "- remembered fact"
-    assert payload["scope"] == "user"
-    assert "updated_at" in payload
-
-
-def test_get_agent_memory_block_returns_agent_scope_metadata():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    block = _make_block(
-        "core",
-        "- agent fact",
-        subject_type="agent",
-        subject_id="auth0|user_test:agent-x",
-    )
-
-    with patch.object(memory, "get_memory_block", new=AsyncMock(return_value=block)) as mock_get:
-        response = client.get("/memory/blocks/core?scope=agent&agent_id=agent-x")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["scope"] == "agent"
-    assert payload["agent_id"] == "agent-x"
-    mock_get.assert_awaited_once_with("auth0|user_test", "core", scope="agent", agent_id="agent-x")
-
-
-def test_put_memory_block_delegates_expected_updated_at_to_service():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    block = _make_block("core", "- new fact")
-    expected_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    with patch.object(memory, "update_memory_block_with_expected", new=AsyncMock(return_value=block)) as mock_update:
-        response = client.put(
-            "/memory/blocks/core",
-            json={"content": "- new fact", "expected_updated_at": expected_at.isoformat()},
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["content"] == "- new fact"
-    mock_update.assert_awaited_once_with(
-        "auth0|user_test",
-        "- new fact",
-        "core",
-        expected_updated_at=datetime(2026, 1, 1),
-        scope="user",
-        agent_id=None,
-    )
-
-
-def test_put_memory_block_returns_409_on_cas_conflict():
+def test_delete_memory_returns_deleted_status():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    with patch.object(
-        memory,
-        "update_memory_block_with_expected",
-        new=AsyncMock(side_effect=memory.MemoryBlockConflict("memory block was modified concurrently")),
-    ):
-        response = client.put("/memory/blocks/core", json={"content": "- stale write"})
-
-    assert response.status_code == 409
-    assert "modified concurrently" in response.json()["detail"]
-
-
-def test_delete_memory_block_delegates_scope_to_service():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    with patch.object(memory, "delete_memory_block", new=AsyncMock(return_value=True)) as mock_delete:
-        response = client.delete("/memory/blocks/core?scope=agent&agent_id=agent-x")
+    with patch.object(memory, "delete_memory", new=AsyncMock(return_value=True)) as mock_delete:
+        response = client.delete(f"/memories/{TEST_MEMORY_ID}")
 
     assert response.status_code == 200
     assert response.json() == {"status": "deleted"}
-    mock_delete.assert_awaited_once_with("auth0|user_test", "core", scope="agent", agent_id="agent-x")
+    mock_delete.assert_awaited_once_with("auth0|user_test", TEST_MEMORY_ID)
 
 
 def test_recall_memory_returns_lightweight_metadata():
@@ -196,9 +164,10 @@ def test_recall_memory_returns_lightweight_metadata():
         new=AsyncMock(
             return_value=[
                 SimpleNamespace(
-                    content="- launch date is May 1",
+                    id=TEST_MEMORY_ID,
+                    content="launch date is May 1",
                     score=1.25,
-                    block_type="archival",
+                    kind="archival",
                     scope="user",
                     agent_id=None,
                     updated_at=updated_at,
@@ -206,17 +175,32 @@ def test_recall_memory_returns_lightweight_metadata():
             ]
         ),
     ) as mock_recall:
-        response = client.post("/memory/recall", json={"query": "launch", "limit": 5})
+        response = client.post("/memories/recall", json={"query": "launch", "limit": 5})
 
     assert response.status_code == 200
     assert response.json() == [
         {
-            "content": "- launch date is May 1",
+            "id": TEST_MEMORY_ID,
+            "content": "launch date is May 1",
             "score": 1.25,
-            "block_type": "archival",
+            "kind": "archival",
             "scope": "user",
             "agent_id": None,
             "updated_at": updated_at.isoformat(),
         }
     ]
     mock_recall.assert_awaited_once_with("auth0|user_test", "launch", agent_id=None, limit=5)
+
+
+def test_recall_memory_rejects_oversized_query():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(memory, "recall_archival_entries", new=AsyncMock()) as mock_recall:
+        response = client.post(
+            "/memories/recall",
+            json={"query": "x" * (memory.MAX_MEMORY_QUERY_CHARS + 1)},
+        )
+
+    assert response.status_code == 422
+    mock_recall.assert_not_awaited()

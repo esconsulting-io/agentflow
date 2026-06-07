@@ -3,20 +3,20 @@
 import asyncio
 from collections import OrderedDict
 import contextlib
-from dataclasses import dataclass
 from datetime import datetime
 import json
 import logging
 from typing import Any
+from uuid import UUID
 
 import redis.exceptions
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
-from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, SYSTEM_EVENT_PART_TYPES
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, SYSTEM_EVENT_PART_TYPES, MemoryData
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.memory_service import BLOCK_SIZE_LIMITS, Scope
+from framework.memory.memory_service import MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
 from framework.utils.async_tasks import fire_and_forget
 
@@ -78,116 +78,121 @@ MIN_NEW_PARTS = 2
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
 This memory carries across all conversations. Review the conversation below and
-return the complete updated memory in TWO sections.
+return only row-level memory operations.
 
-Current core memory (always visible to the assistant):
-<core_memory>
-{current_core}
-</core_memory>
-
-Current archival memory (searched per-request, not always visible):
-<archival_memory>
-{current_archival}
-</archival_memory>
+Current memories:
+<memories>
+{current_memories}
+</memories>
 
 Recent conversation:
 <conversation>
 {conversation}
 </conversation>
 
-Return the complete updated memory as JSON with three fields: `unchanged` \
-(boolean), `core` (updated core memory string; may be empty when unchanged=true), \
-and `archival` (updated archival memory string; may be empty when unchanged=true).
+Return JSON with one field: `operations`.
 
-CORE MEMORY contains durable facts the assistant should ALWAYS have in context:
+Each operation has six fields:
+- action: "add", "update", or "delete"
+- id: existing memory id for update/delete, null for add
+- scope: "user"
+- agent_id: null
+- kind: "core" or "archival" for add; "core", "archival", or null for update/delete
+- content: the full memory content for add/update, null for delete
+
+CORE memories contain durable facts the assistant should ALWAYS have in context:
 - Communication preferences (format, tone, style)
 - Identity (role, team, company, manager, timezone)
 - Corrections the user has made (terminology, tools, processes)
 - Behavioral patterns the user explicitly states or repeatedly demonstrates
-Keep core memory under 20 entries. Every entry should matter on most turns.
+Keep core memories sparse. Every core memory should matter on most turns.
 
-ARCHIVAL MEMORY contains specific facts useful when relevant:
+ARCHIVAL memories contain specific facts useful when relevant:
 - Active projects, deals, accounts, deadlines
 - Specific decisions and their rationale
 - People mentioned and their relationships
 - Time-bound context (current quarter focus, upcoming events)
-One fact per line, each starting with "- ". Typically 20-50 entries.
 
-Update rules for BOTH sections:
+Update rules:
 - ADD facts only when they are stated by the user, are explicit corrections, are
   accepted decisions, or are tool-grounded facts the user relied on.
 - DO NOT save assistant speculation, draft content, rejected suggestions,
   secrets, credentials, or one-off operational chatter.
-- MERGE overlapping or redundant entries into a single line.
+- UPDATE an existing memory when the new fact refines, corrects, or combines it.
+- DELETE a memory contradicted by this conversation or clearly no longer relevant.
 - REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
-- MOVE entries between sections when appropriate (e.g. a finished project \
-leaves archival; a new preference goes to core).
 - Aim for the smallest set that captures everything durable and useful.
 - PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
-entry so future turns can still reason about "when" after this compaction.
+memory so future turns can still reason about "when".
 
-If nothing should change in either section, set `unchanged` to true."""
+If nothing should change, return an empty operations array."""
 
 
-_MEMORY_UPDATE_SCHEMA = strict_json_schema(
-    "memory_update",
-    properties={
-        "unchanged": {"type": "boolean"},
-        "core": {"type": "string"},
-        "archival": {"type": "string"},
+_MEMORY_OPERATION_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["add", "update", "delete"]},
+        "id": {"type": ["string", "null"]},
+        "scope": {"type": "string", "enum": ["user", "agent"]},
+        "agent_id": {"type": ["string", "null"]},
+        "kind": {"type": ["string", "null"], "enum": ["core", "archival", None]},
+        "content": {"type": ["string", "null"]},
     },
-    required=["unchanged", "core", "archival"],
+    "required": ["action", "id", "scope", "agent_id", "kind", "content"],
+    "additionalProperties": False,
+}
+
+
+_MEMORY_OPERATION_SCHEMA = strict_json_schema(
+    "memory_operations",
+    properties={
+        "operations": {
+            "type": "array",
+            "items": _MEMORY_OPERATION_ITEM_SCHEMA,
+            "maxItems": 20,
+        },
+    },
+    required=["operations"],
 )
 
 
 _CREATION_PROMPT_WITH_AGENT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
 The user is currently interacting with the {agent_label} agent. Memory is split
-into TWO scopes and FOUR sections:
+into TWO scopes:
 
 USER scope (shared across every agent serving this user):
-- USER CORE: durable facts every agent should always see.
-- USER ARCHIVAL: specific facts every agent should be able to recall on demand.
+- USER CORE memories: durable facts every agent should always see.
+- USER ARCHIVAL memories: specific facts every agent should be able to recall on demand.
 
 AGENT scope (only loaded when {agent_label} is active):
-- AGENT CORE: durable facts that only matter when {agent_label} is running.
-- AGENT ARCHIVAL: specific facts that only matter when {agent_label} is running.
+- AGENT CORE memories: durable facts that only matter when {agent_label} is running.
+- AGENT ARCHIVAL memories: specific facts that only matter when {agent_label} is running.
 
-Review the conversation below and return the complete updated memory for ALL
-FOUR sections.
+Review the conversation below and return only row-level memory operations.
 
-Current USER core (shared, always visible):
-<user_core>
-{current_user_core}
-</user_core>
-
-Current USER archival (shared, searched per-request):
-<user_archival>
-{current_user_archival}
-</user_archival>
-
-Current {agent_label} core (only visible when {agent_label} runs):
-<agent_core>
-{current_agent_core}
-</agent_core>
-
-Current {agent_label} archival (only searchable when {agent_label} runs):
-<agent_archival>
-{current_agent_archival}
-</agent_archival>
+Current memories:
+<memories>
+{current_memories}
+</memories>
 
 Recent conversation:
 <conversation>
 {conversation}
 </conversation>
 
-Return the complete updated memory as JSON with five fields: `unchanged` \
-(boolean), `user_core`, `user_archival`, `agent_core`, `agent_archival` (each \
-a string; any field may be empty when that section should be left as-is, or \
-when `unchanged=true`).
+Return JSON with one field: `operations`.
+
+Each operation has six fields:
+- action: "add", "update", or "delete"
+- id: existing memory id for update/delete, null for add
+- scope: "user" or "agent"
+- agent_id: null for user scope, "{agent_id}" for agent scope
+- kind: "core" or "archival" for add; "core", "archival", or null for update/delete
+- content: the full memory content for add/update, null for delete
 
 ROUTING — USER vs AGENT scope:
 - A fact belongs in USER scope if it would matter to a different agent. \
@@ -204,49 +209,31 @@ CORE vs ARCHIVAL (applies to both scopes):
 - CORE contains durable facts the assistant should ALWAYS have in context: \
 preferences (format, tone, style), identity (role, team, company, manager, \
 timezone), corrections, and behavioral patterns the user explicitly states or \
-repeatedly demonstrates. Keep each core section under 20 entries — every entry \
+repeatedly demonstrates. Keep each core set under 20 rows — every row \
 should matter on most turns.
 - ARCHIVAL contains specific facts useful when relevant: active projects, \
 deals, accounts, deadlines, decisions and rationale, people mentioned and \
-their relationships, time-bound context. One fact per line, each starting \
-with "- ". Typically 20-50 entries per archival section.
+their relationships, time-bound context. Use one fact per memory row.
 
-Update rules for ALL FOUR sections:
+Update rules:
 - ADD facts only when they are stated by the user, are explicit corrections, are \
 accepted decisions, or are tool-grounded facts the user relied on.
 - DO NOT save assistant speculation, draft content, rejected suggestions, \
 secrets, credentials, or one-off operational chatter.
-- MERGE overlapping or redundant entries into a single line.
+- UPDATE an existing memory when the new fact refines, corrects, or combines it.
 - REMOVE facts contradicted by this conversation.
 - REMOVE stale or time-bound facts that are clearly no longer relevant.
 - REMOVE trivial details that won't matter in future conversations.
-- MOVE entries between sections (core/archival) AND between scopes \
-(user/agent) when appropriate. A finished project leaves archival; a new \
-preference goes to core; a fact that turns out to be {agent_label}-specific \
-moves from user to agent scope (and vice versa).
+- DELETE a memory contradicted by this conversation or clearly no longer relevant.
+- To move a memory between scopes, delete the old row and add a new row.
+- To move a memory between core and archival, update its kind.
 - Aim for the smallest set that captures everything durable and useful.
 - PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
-entry so future turns can still reason about "when" after this compaction.
-- DEDUP across scopes: never store the same fact in both USER and AGENT \
-scope. Pick the right scope and remove it from the other.
+memory so future turns can still reason about "when".
+- DEDUP across scopes: never store the same fact in both USER and AGENT scope. Pick the right scope.
 
-If nothing should change in any section, set `unchanged` to true. If only \
-some sections change, return the unchanged sections empty (`""`) and only \
-fill in the sections you are rewriting."""
-
-
-_MEMORY_UPDATE_SCHEMA_WITH_AGENT = strict_json_schema(
-    "memory_update_with_agent",
-    properties={
-        "unchanged": {"type": "boolean"},
-        "user_core": {"type": "string"},
-        "user_archival": {"type": "string"},
-        "agent_core": {"type": "string"},
-        "agent_archival": {"type": "string"},
-    },
-    required=["unchanged", "user_core", "user_archival", "agent_core", "agent_archival"],
-)
+If nothing should change, return an empty operations array."""
 
 
 def suppress_memory_creation(conversation_id: str) -> None:
@@ -359,7 +346,7 @@ def schedule_memory_creation(
         msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
         logger.log(level, msg)
         # Operators alert on failure outcomes (skipped_malformed,
-        # skipped_oversize, skipped_cas_conflict, error). Only tag with
+        # skipped_oversize, skipped_invariant, error). Only tag with
         # tenant when it's set — a literal "tenant:None" string is noisy
         # data in the metric pipeline.
         tags = [f"outcome:{name}"]
@@ -442,23 +429,6 @@ def schedule_memory_creation(
     fire_and_forget(_create(), description="sleep-time memory creation")
 
 
-@dataclass(frozen=True)
-class _SleepSection:
-    """One memory section the sleep-time LLM rewrites.
-
-    The user-scope path emits 2 sections (``core``, ``archival``); the
-    agent-scope path emits 4 (each scope × each block_type). Both paths
-    feed the same post-LLM pipeline in :func:`_run_sleep_time_creation`.
-    """
-
-    payload_key: str
-    block_type: str
-    scope: Scope
-    agent_id: str | None
-    current_content: str
-    expected_updated_at: datetime | None
-
-
 async def _run_sleep_time_creation(
     *,
     conversation_id: str,
@@ -467,20 +437,10 @@ async def _run_sleep_time_creation(
     outcome: Any,
     prompt: str,
     schema: dict,
-    sections: list[_SleepSection],
+    active_agent_id: str | None,
 ) -> None:
-    """Shared post-LLM pipeline for both 2-block and 4-block sleep-time paths.
-
-    Calls the LLM, parses the JSON response, applies the empty-string
-    sentinel per section (LLM signals "no change to this section" by
-    returning it empty), enforces ``BLOCK_SIZE_LIMITS`` per ``block_type``,
-    and writes the changed sections in one atomic CAS batch. Logs ``outcome``
-    with a ``scope:user|agent|both`` tag so DD can split routing quality.
-    """
-    from framework.memory.memory_service import (
-        MemoryUpdate,
-        cas_update_memory_blocks_atomic,
-    )
+    """Call the LLM and apply row-level memory operations."""
+    from framework.memory.memory_service import apply_memory_operations
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
@@ -509,73 +469,121 @@ async def _run_sleep_time_creation(
     except json.JSONDecodeError as exc:
         outcome("skipped_malformed", level=logging.WARNING, error=repr(str(exc)))
         return
-    if payload.get("unchanged"):
+
+    try:
+        operations = _parse_memory_operations(payload, active_agent_id=active_agent_id)
+    except ValueError as e:
+        outcome("skipped_malformed", level=logging.WARNING, error=repr(str(e)))
+        return
+    if not operations:
         outcome("unchanged")
         return
 
-    resolved = [(sec, str(payload.get(sec.payload_key) or "").strip() or sec.current_content) for sec in sections]
-    if all(new == sec.current_content for sec, new in resolved):
-        outcome("unchanged")
-        return
-
-    if any(len(new) > BLOCK_SIZE_LIMITS[sec.block_type] for sec, new in resolved):
-        outcome(
-            "skipped_oversize",
-            level=logging.WARNING,
-            **{f"{sec.payload_key}_chars": len(new) for sec, new in resolved},
-        )
-        return
-
-    updates: list[MemoryUpdate] = []
     scope_changed: dict[Scope, bool] = {"user": False, "agent": False}
-    for sec, new in resolved:
-        if new == sec.current_content:
-            continue
-        updates.append(
-            MemoryUpdate(
-                block_type=sec.block_type,
-                content=new,
-                expected_updated_at=sec.expected_updated_at,
-                scope=sec.scope,
-                agent_id=sec.agent_id,
-            )
-        )
-        scope_changed[sec.scope] = True
-
+    for operation in operations:
+        scope_changed[operation.scope] = True
     scope_tag = _scope_tag(scope_changed["user"], scope_changed["agent"])
     try:
-        result = await cas_update_memory_blocks_atomic(user_id, updates)
-        if result is None:
-            outcome("skipped_cas_conflict", scope_tag=scope_tag)
-            return
+        results = await apply_memory_operations(user_id, operations)
     except ValueError as e:
-        outcome("skipped_invariant", level=logging.WARNING, error=repr(str(e)))
+        outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
+        outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
 
-    outcome(
-        "updated",
-        scope_tag=scope_tag,
-        **{f"{sec.payload_key}_delta": f"{len(sec.current_content)}->{len(new)}" for sec, new in resolved},
-    )
+    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(results))
 
 
-def _section_from_block(
-    *,
-    payload_key: str,
-    block_type: str,
-    scope: Scope,
-    agent_id: str | None,
-    block: Any,
-) -> _SleepSection:
-    """Build a section spec from a (possibly missing) memory block."""
-    return _SleepSection(
-        payload_key=payload_key,
-        block_type=block_type,
-        scope=scope,
-        agent_id=agent_id,
-        current_content=block.content if block else "",
-        expected_updated_at=block.updated_at if block else None,
-    )
+def _format_current_memories(memories: list[MemoryData]) -> str:
+    if not memories:
+        return "(none)"
+    lines: list[str] = []
+    for memory in memories:
+        agent_value = json.dumps(memory.agent_id) if memory.agent_id is not None else "null"
+        lines.append(
+            "- "
+            f"id={memory.id}; "
+            f"scope={memory.scope}; "
+            f"agent_id={agent_value}; "
+            f"kind={memory.kind}; "
+            f"content={json.dumps(memory.content)}"
+        )
+    return "\n".join(lines)
+
+
+def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | None) -> list[MemoryOperation]:
+    raw_operations = payload.get("operations")
+    if not isinstance(raw_operations, list):
+        raise ValueError("operations must be a list")
+
+    operations: list[MemoryOperation] = []
+    for index, raw_operation in enumerate(raw_operations):
+        if not isinstance(raw_operation, dict):
+            raise ValueError(f"operation {index} must be an object")
+        action = raw_operation.get("action")
+        if action not in {"add", "update", "delete"}:
+            raise ValueError(f"operation {index} has invalid action")
+        memory_id = raw_operation.get("id")
+        if memory_id is not None and (not isinstance(memory_id, str) or not memory_id):
+            raise ValueError(f"operation {index} has invalid id")
+        if memory_id is not None:
+            try:
+                UUID(memory_id)
+            except ValueError as exc:
+                raise ValueError(f"operation {index} has invalid id") from exc
+        scope = raw_operation.get("scope")
+        if scope not in {"user", "agent"}:
+            raise ValueError(f"operation {index} has invalid scope")
+        agent_id = raw_operation.get("agent_id")
+        if agent_id is not None and (not isinstance(agent_id, str) or not agent_id):
+            raise ValueError(f"operation {index} has invalid agent_id")
+        if scope == "user":
+            if agent_id is not None:
+                raise ValueError(f"operation {index} user scope must not include agent_id")
+        else:
+            if active_agent_id is None:
+                raise ValueError(f"operation {index} cannot use agent scope without an active agent")
+            if agent_id != active_agent_id:
+                raise ValueError(f"operation {index} agent_id must match the active agent")
+        raw_kind = raw_operation.get("kind")
+        if raw_kind is not None and raw_kind not in {"core", "archival"}:
+            raise ValueError(f"operation {index} has invalid kind")
+        content = raw_operation.get("content")
+        if content is not None and not isinstance(content, str):
+            raise ValueError(f"operation {index} has invalid content")
+
+        if action == "add":
+            if memory_id is not None:
+                raise ValueError(f"operation {index} add must not include id")
+            if raw_kind is None:
+                raise ValueError(f"operation {index} add requires kind")
+            if content is None or not content.strip():
+                raise ValueError(f"operation {index} add requires content")
+        elif action == "update":
+            if memory_id is None:
+                raise ValueError(f"operation {index} update requires id")
+            if raw_kind is None and content is None:
+                raise ValueError(f"operation {index} update requires kind or content")
+            if content is not None and not content.strip():
+                raise ValueError(f"operation {index} update content cannot be empty")
+        else:
+            if memory_id is None:
+                raise ValueError(f"operation {index} delete requires id")
+            if content is not None:
+                raise ValueError(f"operation {index} delete content must be null")
+            if raw_kind is not None:
+                raise ValueError(f"operation {index} delete kind must be null")
+
+        operations.append(
+            MemoryOperation(
+                action=action,
+                id=memory_id,
+                content=content,
+                kind=raw_kind,
+                scope=scope,
+                agent_id=agent_id,
+            )
+        )
+    return operations
 
 
 async def _run_wiki_curation(
@@ -604,21 +612,11 @@ async def _create_user_only(
     outcome: Any,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
-    from framework.memory.memory_service import get_memory_block
+    from framework.memory.memory_service import list_memories
 
-    core_block, archival_block = await asyncio.gather(
-        get_memory_block(user_id, "core"),
-        get_memory_block(user_id, "archival"),
-    )
-    sections = [
-        _section_from_block(payload_key="core", block_type="core", scope="user", agent_id=None, block=core_block),
-        _section_from_block(
-            payload_key="archival", block_type="archival", scope="user", agent_id=None, block=archival_block
-        ),
-    ]
+    memories = await list_memories(user_id, scope="user")
     prompt = _CREATION_PROMPT.format(
-        current_core=sections[0].current_content or "(empty)",
-        current_archival=sections[1].current_content or "(empty)",
+        current_memories=_format_current_memories(memories),
         conversation=conversation_text,
     )
     await _run_sleep_time_creation(
@@ -627,8 +625,8 @@ async def _create_user_only(
         substantive_count=substantive_count,
         outcome=outcome,
         prompt=prompt,
-        schema=_MEMORY_UPDATE_SCHEMA,
-        sections=sections,
+        schema=_MEMORY_OPERATION_SCHEMA,
+        active_agent_id=None,
     )
 
 
@@ -642,51 +640,19 @@ async def _create_with_agent_scope(
     substantive_count: int,
     outcome: Any,
 ) -> None:
-    """4-block sleep-time path: routes facts across user + agent scopes."""
-    from framework.memory.memory_service import get_memory_block
+    """Agent-aware sleep-time path: routes facts across user + agent scopes."""
+    from framework.memory.memory_service import list_memories
 
-    # Block fetches are independent — gather in parallel to halve the
-    # pre-LLM latency vs. four sequential round-trips.
-    agent_label, user_core_block, user_archival_block, agent_core_block, agent_archival_block = await asyncio.gather(
+    agent_label, user_memories, agent_memories = await asyncio.gather(
         _resolve_agent_label(db, agent_id),
-        get_memory_block(user_id, "core"),
-        get_memory_block(user_id, "archival"),
-        get_memory_block(user_id, "core", scope="agent", agent_id=agent_id),
-        get_memory_block(user_id, "archival", scope="agent", agent_id=agent_id),
+        list_memories(user_id, scope="user"),
+        list_memories(user_id, scope="agent", agent_id=agent_id),
     )
 
-    sections = [
-        _section_from_block(
-            payload_key="user_core", block_type="core", scope="user", agent_id=None, block=user_core_block
-        ),
-        _section_from_block(
-            payload_key="user_archival",
-            block_type="archival",
-            scope="user",
-            agent_id=None,
-            block=user_archival_block,
-        ),
-        _section_from_block(
-            payload_key="agent_core",
-            block_type="core",
-            scope="agent",
-            agent_id=agent_id,
-            block=agent_core_block,
-        ),
-        _section_from_block(
-            payload_key="agent_archival",
-            block_type="archival",
-            scope="agent",
-            agent_id=agent_id,
-            block=agent_archival_block,
-        ),
-    ]
     prompt = _CREATION_PROMPT_WITH_AGENT.format(
         agent_label=agent_label,
-        current_user_core=sections[0].current_content or "(empty)",
-        current_user_archival=sections[1].current_content or "(empty)",
-        current_agent_core=sections[2].current_content or "(empty)",
-        current_agent_archival=sections[3].current_content or "(empty)",
+        agent_id=agent_id,
+        current_memories=_format_current_memories([*user_memories, *agent_memories]),
         conversation=conversation_text,
     )
     await _run_sleep_time_creation(
@@ -695,8 +661,8 @@ async def _create_with_agent_scope(
         substantive_count=substantive_count,
         outcome=outcome,
         prompt=prompt,
-        schema=_MEMORY_UPDATE_SCHEMA_WITH_AGENT,
-        sections=sections,
+        schema=_MEMORY_OPERATION_SCHEMA,
+        active_agent_id=agent_id,
     )
 
 

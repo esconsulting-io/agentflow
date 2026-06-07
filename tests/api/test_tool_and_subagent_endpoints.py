@@ -417,7 +417,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
         )
 
     assert resp.status_code == 200
-    # PR #540 routes archival recall through the user-block reminder pipeline
+    # PR #540 routes archival recall through the user reminder pipeline
     # rather than splicing it into the message body, so the sub-agent sees the
     # bare user message and the reminder block lands in the request context.
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"

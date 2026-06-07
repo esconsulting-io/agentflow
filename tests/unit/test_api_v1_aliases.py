@@ -45,7 +45,7 @@ class TestV1RoutesMounted:
             "/api/v1/s3/stats",
             "/api/v1/artifacts/{artifact_id}",
             "/api/v1/cancel/{call_id}",
-            "/api/v1/memory/blocks",
+            "/api/v1/memories",
             "/api/v1/settings",
             "/api/v1/tasks/",
             "/api/v1/knowledge-bases",

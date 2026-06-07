@@ -17,7 +17,7 @@ def _scope_key() -> str:
 
 @prompt_block(name="user_memory", agents=[], ttl=600, scope_key=_scope_key)
 async def render() -> str:
-    from framework.memory.memory_service import get_memory_block
+    from framework.memory.memory_service import CORE_MEMORY_PROMPT_MAX_CHARS, format_memory_contents, list_core_memories
 
     user_id = get_user_id()
     if not user_id:
@@ -27,19 +27,21 @@ async def render() -> str:
     include_user_core = bool(policy.get("include_user_core", True))
     include_agent_core = bool(policy.get("include_agent_core", True))
 
-    user_task = get_memory_block(user_id, "core") if include_user_core else None
+    user_task = list_core_memories(user_id) if include_user_core else None
     agent_task = (
-        get_memory_block(user_id, "core", scope="agent", agent_id=agent_id) if include_agent_core and agent_id else None
+        list_core_memories(user_id, scope="agent", agent_id=agent_id) if include_agent_core and agent_id else None
     )
     results = await asyncio.gather(*(task for task in (user_task, agent_task) if task is not None))
-    user_block = results[0] if user_task is not None and results else None
-    user_content = user_block.content if user_block and user_block.content else ""
+    user_memories = results[0] if user_task is not None and results else []
+    user_content = (
+        format_memory_contents(user_memories, max_chars=CORE_MEMORY_PROMPT_MAX_CHARS) if user_memories else ""
+    )
 
     agent_content = ""
     if agent_task is not None:
-        agent_block = results[-1] if results else None
-        if agent_block and agent_block.content:
-            agent_content = agent_block.content
+        agent_memories = results[-1] if results else []
+        if agent_memories:
+            agent_content = format_memory_contents(agent_memories, max_chars=CORE_MEMORY_PROMPT_MAX_CHARS)
 
     sections: list[str] = []
     if user_content:

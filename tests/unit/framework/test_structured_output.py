@@ -479,8 +479,8 @@ class TestCompanyNewsSchemaShape:
     [
         (
             "framework.memory.sleep_time",
-            "_MEMORY_UPDATE_SCHEMA",
-            {"unchanged", "core", "archival"},
+            "_MEMORY_OPERATION_SCHEMA",
+            {"operations"},
         ),
         (
             "framework.knowledge.metadata_extractor",

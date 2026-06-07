@@ -1,306 +1,280 @@
-"""User memory service.
-
-Memory rows are scoped along a ``(subject_type, subject_id)`` tuple stored on
-``memory_blocks``. The service exposes ``scope`` + ``agent_id`` to callers so
-they don't need to know the storage encoding:
-
-- ``scope="user"`` → ``subject_type="user"``, ``subject_id=user_id``.
-  Cross-agent memory: every agent serving this user sees the same row.
-- ``scope="agent"`` → ``subject_type="agent"``,
-  ``subject_id=f"{user_id}:{agent_id}"``. Per-(user, agent) memory: only loaded
-  when that specific agent is active.
-
-``owner_user_id`` always equals ``user_id`` — it's about ownership/auth, not
-scope.
-
-- ``update_memory_block`` is last-write-wins and should only be used by
-  internal callers that already own the merge decision.
-- ``update_memory_block_with_cas`` is optimistic compare-and-set with no
-  retry. Used by tool paths so two concurrent calls cannot silently clobber
-  each other. Raises ``MemoryBlockConflict`` on conflict so the caller
-  surfaces it to the LLM as a retry/refresh signal.
-- ``update_memory_block_with_expected`` is explicit compare-and-set for API
-  and SDK clients: callers pass the ``updated_at`` they read; ``None`` means
-  create-only.
-- ``cas_update_memory_blocks_atomic`` is compare-and-set on row presence +
-  ``updated_at`` across multiple ``MemoryUpdate`` entries (any mix of
-  scopes and block_types) in one transaction. Used by sleep-time so it
-  never overwrites a user/agent edit (or insert) made during its LLM
-  window, and so cross-block / cross-scope moves can't silently drop
-  entries. Returns None on conflict.
-
-Content is **full replace per block**, never a patch.
-"""
+"""User memory service."""
 
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from framework.database.base import MemoryBlockData
+from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 
-BLOCK_SIZE_LIMITS = {"core": 4000, "archival": 8000}
-CORE_MAX_ENTRIES = 20
-
+MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
 
-
-@dataclass(kw_only=True)
-class MemoryUpdate:
-    """One memory block update for atomic multi-block CAS.
-
-    Keyword-only construction prevents the silent footgun of positional
-    ``MemoryUpdate("core", "x", "agent", "agent-id")`` (which would land
-    ``"agent"`` into ``expected_updated_at``).
-
-    ``scope='agent'`` requires ``agent_id``; ``scope='user'`` rejects
-    ``agent_id`` so callers can't accidentally drop scope and write to
-    user-scope while thinking they're writing to agent-scope.
-
-    ``expected_updated_at=None`` means "expect no row to exist"; a
-    datetime means "expect a row with this ``updated_at``".
-    """
-
-    block_type: str
-    content: str
-    expected_updated_at: datetime | None = None
-    scope: Scope = "user"
-    agent_id: str | None = None
-
-    def __post_init__(self) -> None:
-        if self.scope == "agent" and not self.agent_id:
-            raise ValueError("scope='agent' requires agent_id")
-        if self.scope == "user" and self.agent_id is not None:
-            raise ValueError("agent_id is only valid with scope='agent'")
-
-
-class MemoryBlockConflict(RuntimeError):
-    """Raised when a CAS-guarded memory write fails.
-
-    Signals that another writer (another tab, another agent turn, the
-    sleep-time path) updated the same block between the read and the
-    write. The caller should re-read the current block and merge
-    rather than retrying blindly.
-    """
+MEMORY_KINDS: frozenset[str] = frozenset({"core", "archival"})
+MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
+MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 8000}
+MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
+MAX_MEMORY_QUERY_CHARS = 500
+CORE_MEMORY_PROMPT_MAX_CHARS = 12000
 
 
 @dataclass(kw_only=True)
 class MemoryRecallResult:
-    """Structured archival-memory recall match (one whole block).
+    """Structured archival-memory recall match."""
 
-    Match unit is the whole archival block — there is at most one block per
-    ``(owner_user_id, subject_type, subject_id, block_type)``, ranked by
-    Postgres FTS against the query.
-    """
-
+    id: str
     content: str
     score: float
-    block_type: str
+    kind: MemoryKind
     scope: Scope
     agent_id: str | None
     updated_at: datetime
 
 
-def _scope_to_subject(user_id: str, scope: Scope, agent_id: str | None) -> tuple[str, str]:
-    """Translate caller vocabulary (``scope`` + ``agent_id``) to the storage key.
+@dataclass(kw_only=True)
+class MemoryOperation:
+    """One sleep-time memory operation."""
 
-    ``user`` → ``("user", user_id)``. ``agent`` → ``("agent", "{user_id}:{agent_id}")``.
-    Raises ``ValueError`` on agent-scope without ``agent_id``, on user-scope with
-    a stray ``agent_id`` (the silent footgun), or on an unknown scope value.
-    """
-    if scope == "user":
-        if agent_id is not None:
-            raise ValueError("agent_id is only valid with scope='agent'")
-        return "user", user_id
-    if scope == "agent":
-        if not agent_id:
-            raise ValueError("scope='agent' requires agent_id")
-        return "agent", f"{user_id}:{agent_id}"
-    raise ValueError(f"unknown scope {scope!r}; expected 'user' or 'agent'")
+    action: Literal["add", "update", "delete"]
+    id: str | None = None
+    content: str | None = None
+    kind: MemoryKind | None = None
+    scope: Scope = "user"
+    agent_id: str | None = None
 
 
-def _validate_block_content(content: str, block_type: str) -> None:
-    if block_type not in BLOCK_SIZE_LIMITS:
-        raise ValueError(f"unknown block_type {block_type!r}; expected one of {sorted(BLOCK_SIZE_LIMITS)}")
-    limit = BLOCK_SIZE_LIMITS[block_type]
+def _validate_kind(kind: str) -> MemoryKind:
+    if kind not in MEMORY_KINDS:
+        raise ValueError(f"unknown memory kind {kind!r}; expected one of {sorted(MEMORY_KINDS)}")
+    return kind  # type: ignore[return-value]
+
+
+def _validate_scope(scope: str, agent_id: str | None) -> Scope:
+    if scope not in MEMORY_SCOPES:
+        raise ValueError(f"unknown memory scope {scope!r}; expected one of {sorted(MEMORY_SCOPES)}")
+    if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
+        raise ValueError("scope='agent' requires agent_id")
+    if scope == "user" and agent_id is not None:
+        raise ValueError("agent_id is only valid with scope='agent'")
+    return scope  # type: ignore[return-value]
+
+
+def _validate_content(content: str, kind: MemoryKind) -> None:
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("memory content is required")
+    limit = MEMORY_CONTENT_LIMITS[kind]
     if len(content) > limit:
-        raise ValueError(f"Memory block exceeds maximum size ({limit} chars)")
-    if block_type == "core":
-        entry_count = sum(1 for line in content.splitlines() if line.strip())
-        if entry_count > CORE_MAX_ENTRIES:
-            raise ValueError(f"Core memory exceeds maximum entries ({CORE_MAX_ENTRIES})")
+        raise ValueError(f"memory content exceeds maximum size ({limit} chars)")
 
 
-async def get_memory_block(
-    user_id: str,
-    block_type: str = "core",
-    *,
-    scope: Scope = "user",
-    agent_id: str | None = None,
-) -> MemoryBlockData | None:
-    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
-    db = await get_database()
-    return await db.get_memory_block(user_id, subject_type, subject_id, block_type)
+def _validate_memory_id(memory_id: str) -> str:
+    if not isinstance(memory_id, str) or not memory_id:
+        raise ValueError("memory_id must be a UUID string")
+    try:
+        parsed = UUID(memory_id)
+    except ValueError as e:
+        raise ValueError("memory_id must be a UUID string") from e
+    return str(parsed)
 
 
-async def update_memory_block(
+def _invalidate_memory_prompt_cache(user_id: str) -> None:
+    invalidate_user_prompt_block_cache(user_id=user_id)
+
+
+async def create_memory(
     user_id: str,
     content: str,
-    block_type: str = "core",
+    kind: MemoryKind = "core",
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
-) -> MemoryBlockData:
-    """Last-write-wins upsert. Kept for admin PUT paths; use
-    ``update_memory_block_with_cas`` from the tool path instead.
-    """
-    _validate_block_content(content, block_type)
-    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
+) -> MemoryData:
+    """Create one memory row."""
+    checked_kind = _validate_kind(kind)
+    checked_scope = _validate_scope(scope, agent_id)
+    _validate_content(content, checked_kind)
     db = await get_database()
-    result = await db.upsert_memory_block(user_id, subject_type, subject_id, block_type, content)
-    if result is None:
-        raise RuntimeError(f"upsert_memory_block returned None for user_id={user_id} block_type={block_type}")
-    if block_type == "core":
-        invalidate_user_prompt_block_cache()
+    result = await db.create_memory(user_id, checked_scope, agent_id, checked_kind, content)
+    _invalidate_memory_prompt_cache(user_id)
     return result
 
 
-async def update_memory_block_with_cas(
+async def update_memory(
     user_id: str,
-    content: str,
-    block_type: str = "core",
+    memory_id: str,
     *,
-    scope: Scope = "user",
-    agent_id: str | None = None,
-) -> MemoryBlockData:
-    """CAS-guarded upsert. Fails loud on concurrent writes.
-
-    Reads the current block's ``updated_at`` and attempts a single
-    CAS upsert. On conflict, raises ``MemoryBlockConflict`` immediately
-    so the tool caller can surface "memory was updated elsewhere" to
-    the LLM — which will see the current state on the next turn and
-    can reconcile its intended change against it.
-
-    We intentionally do NOT retry: a retry would have to either
-    (a) re-use the original stale ``content`` — which silently
-    overwrites the concurrent writer, defeating the whole point of
-    CAS; or (b) reconcile the caller's intent against the fresh state,
-    which is a decision only the LLM can make. Option (a) is a bug,
-    option (b) lives above this function.
-    """
-    _validate_block_content(content, block_type)
-    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
+    content: str | None = None,
+    kind: MemoryKind | None = None,
+) -> MemoryData | None:
+    """Update one active memory row."""
+    checked_memory_id = _validate_memory_id(memory_id)
+    checked_kind = _validate_kind(kind) if kind is not None else None
+    if content is None and checked_kind is None:
+        raise ValueError("at least one of content or kind is required")
     db = await get_database()
-    existing = await db.get_memory_block(user_id, subject_type, subject_id, block_type)
-    expected_at = existing.updated_at if existing else None
-    result = await db.upsert_memory_block(
-        user_id,
-        subject_type,
-        subject_id,
-        block_type,
-        content,
-        expected_updated_at=expected_at,
-        check_cas=True,
-    )
-    if result is None:
-        scope_label = f"{scope}:{agent_id}" if scope == "agent" else scope
-        raise MemoryBlockConflict(f"memory block {block_type!r} ({scope_label}) was modified concurrently")
-    if block_type == "core":
-        invalidate_user_prompt_block_cache()
+    needs_existing = (content is not None and checked_kind is None) or (content is None and checked_kind is not None)
+    existing = await db.get_memory(user_id, checked_memory_id) if needs_existing else None
+    if needs_existing and existing is None:
+        return None
+    if content is not None:
+        content_kind = checked_kind
+        if content_kind is None:
+            if existing is None:
+                return None
+            content_kind = _validate_kind(existing.kind)
+        _validate_content(content, content_kind)
+    elif checked_kind is not None and existing is not None:
+        _validate_content(existing.content, checked_kind)
+    result = await db.update_memory(user_id, checked_memory_id, content=content, kind=checked_kind)
+    if result is not None:
+        _invalidate_memory_prompt_cache(user_id)
     return result
 
 
-async def update_memory_block_with_expected(
-    user_id: str,
-    content: str,
-    block_type: str = "core",
-    *,
-    expected_updated_at: datetime | None = None,
-    scope: Scope = "user",
-    agent_id: str | None = None,
-) -> MemoryBlockData:
-    """CAS upsert using an explicit caller-supplied ``updated_at`` expectation.
-
-    ``expected_updated_at=None`` means "create this block only if it does not
-    already exist." A datetime means "replace only if the existing row still
-    has exactly that timestamp."
-    """
-    _validate_block_content(content, block_type)
-    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
+async def delete_memory(user_id: str, memory_id: str) -> bool:
+    """Soft-delete one active memory row."""
+    checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
-    result = await db.upsert_memory_block(
-        user_id,
-        subject_type,
-        subject_id,
-        block_type,
-        content,
-        expected_updated_at=expected_updated_at,
-        check_cas=True,
-    )
-    if result is None:
-        scope_label = f"{scope}:{agent_id}" if scope == "agent" else scope
-        raise MemoryBlockConflict(f"memory block {block_type!r} ({scope_label}) was modified concurrently")
-    if block_type == "core":
-        invalidate_user_prompt_block_cache()
-    return result
+    deleted = await db.delete_memory(user_id, checked_memory_id)
+    if deleted:
+        _invalidate_memory_prompt_cache(user_id)
+    return deleted
 
 
-async def list_memory_blocks(
+async def get_memory(user_id: str, memory_id: str) -> MemoryData | None:
+    checked_memory_id = _validate_memory_id(memory_id)
+    db = await get_database()
+    return await db.get_memory(user_id, checked_memory_id)
+
+
+async def list_memories(
     user_id: str,
     *,
     scope: Scope | Literal["all"] = "user",
     agent_id: str | None = None,
-) -> list[MemoryBlockData]:
-    """List memory blocks visible under a user, agent, or all owned scopes."""
-    if scope != "agent" and agent_id is not None:
-        raise ValueError("agent_id is only valid with scope='agent'")
-    db = await get_database()
-    if scope == "user":
-        return await db.list_memory_blocks(user_id, subject_type="user", subject_id=user_id)
-    if scope == "agent":
-        _, subject_id = _scope_to_subject(user_id, "agent", agent_id)
-        return await db.list_memory_blocks(user_id, subject_type="agent", subject_id=subject_id)
+    kind: MemoryKind | None = None,
+) -> list[MemoryData]:
+    """List active memories visible under a user, agent, or all owned scopes."""
+    checked_kind = _validate_kind(kind) if kind is not None else None
     if scope == "all":
-        return await db.list_memory_blocks(user_id)
-    raise ValueError(f"unknown scope {scope!r}; expected 'user', 'agent', or 'all'")
-
-
-async def cas_update_memory_blocks_atomic(
-    user_id: str,
-    updates: list[MemoryUpdate],
-) -> list[MemoryBlockData] | None:
-    """CAS-update multiple blocks (any mix of scopes) in one transaction.
-
-    Returns None if any CAS check fails — no writes are committed in that
-    case. Prevents silent data loss when the LLM moves entries between
-    blocks or scopes.
-    """
-    db_updates: list[tuple[str, str, str, str, datetime | None]] = []
-    for upd in updates:
-        _validate_block_content(upd.content, upd.block_type)
-        subject_type, subject_id = _scope_to_subject(user_id, upd.scope, upd.agent_id)
-        db_updates.append((subject_type, subject_id, upd.block_type, upd.content, upd.expected_updated_at))
+        if agent_id is not None:
+            raise ValueError("agent_id is only valid with scope='agent'")
+        db_scope = None
+    else:
+        db_scope = _validate_scope(scope, agent_id)
     db = await get_database()
-    result = await db.cas_update_memory_blocks_atomic(user_id, db_updates)
-    if result is not None and any(upd.block_type == "core" for upd in updates):
-        invalidate_user_prompt_block_cache()
-    return result
+    return await db.list_memories(user_id, scope=db_scope, agent_id=agent_id, kind=checked_kind)
 
 
-async def delete_memory_block(
+async def list_core_memories(
     user_id: str,
-    block_type: str = "core",
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
-) -> bool:
-    subject_type, subject_id = _scope_to_subject(user_id, scope, agent_id)
+) -> list[MemoryData]:
+    return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core")
+
+
+def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
+    """Render memory rows as a compact prompt list."""
+    lines: list[str] = []
+    used_chars = 0
+    for memory in memories:
+        content = memory.content.strip()
+        line = content if content.startswith("- ") else f"- {content}"
+        if max_chars is not None:
+            separator_chars = 1 if lines else 0
+            if used_chars + separator_chars + len(line) > max_chars:
+                if not lines and max_chars > 0:
+                    lines.append(line[:max_chars].rstrip())
+                break
+            used_chars += separator_chars + len(line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+async def apply_memory_operations(user_id: str, operations: list[MemoryOperation]) -> list[MemoryData]:
+    """Apply sleep-time operations against individual memory rows."""
+    existing_by_id: dict[str, MemoryData | None] = {}
+    touched_ids: set[str] = set()
+    canonical_ids: list[str | None] = []
+
+    async def _existing(memory_id: str) -> MemoryData | None:
+        if memory_id not in existing_by_id:
+            db = await get_database()
+            existing_by_id[memory_id] = await db.get_memory(user_id, memory_id)
+        return existing_by_id[memory_id]
+
+    async def _validate_existing_scope(operation: MemoryOperation, memory_id: str) -> MemoryData:
+        _validate_scope(operation.scope, operation.agent_id)
+        existing = await _existing(memory_id)
+        if existing is None:
+            raise ValueError(f"memory operation target not found: {memory_id}")
+        if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
+            raise ValueError(f"memory operation scope does not match existing row {memory_id}")
+        return existing
+
+    for operation in operations:
+        checked_operation_id: str | None = None
+        if operation.action == "add":
+            if operation.kind is None:
+                raise ValueError("add memory operation requires kind")
+            if operation.content is None:
+                raise ValueError("add memory operation requires content")
+            checked_kind = _validate_kind(operation.kind)
+            _validate_scope(operation.scope, operation.agent_id)
+            _validate_content(operation.content, checked_kind)
+        elif operation.action == "update":
+            if operation.id is None:
+                raise ValueError("update memory operation requires id")
+            checked_memory_id = _validate_memory_id(operation.id)
+            checked_operation_id = checked_memory_id
+            if checked_memory_id in touched_ids:
+                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
+            touched_ids.add(checked_memory_id)
+            checked_kind = _validate_kind(operation.kind) if operation.kind is not None else None
+            existing = await _validate_existing_scope(operation, checked_memory_id)
+            if operation.content is None and checked_kind is None:
+                raise ValueError("update memory operation requires content or kind")
+            if operation.content is not None and checked_kind is not None:
+                _validate_content(operation.content, checked_kind)
+            elif operation.content is not None:
+                _validate_content(operation.content, _validate_kind(existing.kind))
+            elif checked_kind is not None:
+                _validate_content(existing.content, checked_kind)
+        elif operation.action == "delete":
+            if operation.id is None:
+                raise ValueError("delete memory operation requires id")
+            checked_memory_id = _validate_memory_id(operation.id)
+            checked_operation_id = checked_memory_id
+            if checked_memory_id in touched_ids:
+                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
+            touched_ids.add(checked_memory_id)
+            await _validate_existing_scope(operation, checked_memory_id)
+        else:
+            raise ValueError(f"unknown memory operation action {operation.action!r}")
+        canonical_ids.append(checked_operation_id)
+
+    mutations = [
+        MemoryMutationData(
+            action=operation.action,
+            id=canonical_id,
+            scope=operation.scope,
+            agent_id=operation.agent_id,
+            kind=operation.kind,
+            content=operation.content,
+        )
+        for operation, canonical_id in zip(operations, canonical_ids, strict=True)
+    ]
+    if not mutations:
+        return []
+
     db = await get_database()
-    deleted = await db.delete_memory_block(user_id, subject_type, subject_id, block_type)
-    if deleted and block_type == "core":
-        invalidate_user_prompt_block_cache()
-    return deleted
+    results = await db.apply_memory_operations(user_id, mutations)
+    _invalidate_memory_prompt_cache(user_id)
+    return results
 
 
 async def recall_archival(
@@ -311,16 +285,7 @@ async def recall_archival(
     limit: int = 10,
     min_score: float = 0.0,
 ) -> list[str] | None:
-    """Return matching archival blocks (whole content) ranked by PG FTS.
-
-    Empty query falls back to view-all: returns every archival block visible
-    to the user (user-scope, plus agent-scope when ``agent_id`` is set), in
-    stable scope-then-recency order. Score-based filtering is skipped in that
-    branch.
-
-    Returns ``None`` only when the user has no archival blocks at all, so the
-    caller can distinguish "no memories stored" from "no matching memories".
-    """
+    """Return matching archival memories ranked by PG FTS."""
     entries = await recall_archival_entries(
         user_id,
         query,
@@ -343,11 +308,10 @@ async def recall_archival_entries(
 ) -> list[MemoryRecallResult] | None:
     """Structured archival recall across user scope plus optional agent scope."""
     db = await get_database()
-    rows = await db.recall_archival_blocks(
+    rows = await db.recall_archival_memories(
         user_id,
         query,
         agent_id=agent_id,
-        block_type="archival",
         limit=limit,
         min_score=min_score,
     )
@@ -356,15 +320,14 @@ async def recall_archival_entries(
 
     results: list[MemoryRecallResult] = []
     for row in rows:
-        scope: Scope = "user" if row.subject_type == "user" else "agent"
-        scoped_agent_id = agent_id if scope == "agent" else None
         results.append(
             MemoryRecallResult(
+                id=row.memory_id,
                 content=row.content,
                 score=row.score,
-                block_type=row.block_type,
-                scope=scope,
-                agent_id=scoped_agent_id,
+                kind=_validate_kind(row.kind),
+                scope=_validate_scope(row.scope, row.agent_id),
+                agent_id=row.agent_id,
                 updated_at=row.updated_at,
             )
         )
