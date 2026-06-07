@@ -161,7 +161,11 @@ async def _upsert_system_tool(*, db: Any, tool_data: dict[str, Any]) -> None:
     """
     now = utc_now_naive()
     metadata_value = tool_data.get("metadata")
-    metadata_json = json.dumps(metadata_value) if metadata_value is not None else None
+    if metadata_value is None:
+        metadata_value = {}
+    if not isinstance(metadata_value, dict):
+        raise ValueError("System tool metadata must be a JSON object")
+    metadata_json = json.dumps(metadata_value)
     async with db.async_session_factory() as session:
         await session.execute(
             text(

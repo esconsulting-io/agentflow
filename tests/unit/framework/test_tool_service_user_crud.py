@@ -13,6 +13,10 @@ from framework.services.tool_service import (
     ToolService,
 )
 
+_EXPECTED_METADATA_OBJECT_SQL = (
+    "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
+)
+
 
 class _FakeResult:
     def __init__(self, *, rowcount: int = 1, scalar_value: int | None = None, row=None) -> None:  # noqa: ANN001
@@ -216,6 +220,8 @@ async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatc
 
     sql, params = fake_session.executions[0]
     assert "jsonb_set" in sql
+    assert _EXPECTED_METADATA_OBJECT_SQL in sql
+    assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
     assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
     assert params["inactive_reason"] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
     assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
@@ -232,7 +238,8 @@ async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypat
     assert await ToolService.set_tool_active("tool-1", True) is None
 
     sql, params = fake_session.executions[0]
-    assert "COALESCE(extra_metadata, '{}'::jsonb) - 'inactive_reason'" in sql
+    assert f"({_EXPECTED_METADATA_OBJECT_SQL}) - 'inactive_reason'" in sql
+    assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
     assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert params["enabled"] is True
     assert fake_session.commits == 1
@@ -250,6 +257,8 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
     sql_statements = [sql for sql, _params in fake_session.executions]
     assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
     assert any("UPDATE tools" in sql and "is_system_tool = false" in sql for sql in sql_statements)
+    assert any(_EXPECTED_METADATA_OBJECT_SQL in sql for sql in sql_statements)
+    assert all("COALESCE(extra_metadata, '{}'::jsonb)" not in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
     tool_update_params = next(params for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert tool_update_params["inactive_reason"] == TOOL_INACTIVE_REASON_DELETED

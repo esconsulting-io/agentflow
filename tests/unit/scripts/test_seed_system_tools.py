@@ -83,6 +83,28 @@ async def test_upsert_system_tool_writes_system_row_with_conflict_update() -> No
 
 
 @pytest.mark.asyncio
+async def test_upsert_system_tool_defaults_missing_metadata_to_object() -> None:
+    db = _FakeDB()
+
+    await seed_system_tools._upsert_system_tool(db=db, tool_data=_registered_tool())
+
+    _sql, params = db.session.executions[0]
+    assert json.loads(params["metadata"]) == {}
+
+
+@pytest.mark.asyncio
+async def test_upsert_system_tool_rejects_non_object_metadata() -> None:
+    db = _FakeDB()
+    tool_data = _registered_tool()
+    tool_data["metadata"] = []
+
+    with pytest.raises(ValueError, match="System tool metadata must be a JSON object"):
+        await seed_system_tools._upsert_system_tool(db=db, tool_data=tool_data)
+
+    assert db.session.executions == []
+
+
+@pytest.mark.asyncio
 async def test_seed_tools_upserts_system_tool_and_assigns_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeDB()
     upsert_system_tool = AsyncMock()

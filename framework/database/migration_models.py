@@ -1171,7 +1171,7 @@ class ToolModel(Base):
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
-    extra_metadata = Column(JSONB, nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
 
     # Indexes
     __table_args__ = (
@@ -1180,6 +1180,7 @@ class ToolModel(Base):
         Index("idx_tools_is_active", "is_active"),
         Index("idx_tools_tool_type", "tool_type"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
+        CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_tools_extra_metadata_object"),
     )
 
 

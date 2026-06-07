@@ -28,6 +28,7 @@ _ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
 TOOL_INACTIVE_REASON_KEY = "inactive_reason"
 TOOL_INACTIVE_REASON_GLOBAL_DISABLED = "global_disabled"
 TOOL_INACTIVE_REASON_DELETED = "deleted"
+_TOOL_METADATA_OBJECT_SQL = "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 
 
 class UnencryptedToolCredentialsError(ValueError):
@@ -442,16 +443,16 @@ class ToolService:
         """Update the tenant-global enabled flag for a tool row."""
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
-                sa.text("""
+                sa.text(f"""
                     UPDATE tools
                     SET
                         is_active = :enabled,
                         updated_at = :updated_at,
                         extra_metadata = CASE
-                            WHEN :enabled THEN COALESCE(extra_metadata, '{}'::jsonb) - 'inactive_reason'
+                            WHEN :enabled THEN ({_TOOL_METADATA_OBJECT_SQL}) - 'inactive_reason'
                             ELSE jsonb_set(
-                                COALESCE(extra_metadata, '{}'::jsonb),
-                                '{inactive_reason}',
+                                ({_TOOL_METADATA_OBJECT_SQL}),
+                                '{{inactive_reason}}',
                                 to_jsonb(CAST(:inactive_reason AS text)),
                                 true
                             )
@@ -611,14 +612,14 @@ class ToolService:
                 logger.info(f"Skipped deleting tool '{tool.name}': active assignments exist")
                 return False
             await session.execute(
-                sa.text("""
+                sa.text(f"""
                     UPDATE tools
                     SET
                         is_active = false,
                         updated_at = :updated_at,
                         extra_metadata = jsonb_set(
-                            COALESCE(extra_metadata, '{}'::jsonb),
-                            '{inactive_reason}',
+                            ({_TOOL_METADATA_OBJECT_SQL}),
+                            '{{inactive_reason}}',
                             to_jsonb(CAST(:inactive_reason AS text)),
                             true
                         )
