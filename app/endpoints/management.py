@@ -321,7 +321,9 @@ async def _build_tool_info(
     else:
         is_system_tool = not bool(getattr(tool, "function_code", None))
     tool_info_id = persisted_tool.id if persisted_tool is not None else tool.id
-    if metadata.get("origin") == "customer_toolkit" or persistent_tool_type == "customer_toolkit":
+    if persistent_tool_type == "mcp":
+        origin = "mcp"
+    elif metadata.get("origin") == "customer_toolkit" or persistent_tool_type == "customer_toolkit":
         origin = "customer_toolkit"
     elif is_system_tool:
         origin = "system"
@@ -382,7 +384,7 @@ def _tool_data_from_assignment_row(row) -> ToolData:
         id=str(row.tool_id),
         name=str(row.persisted_tool_name),
         description=row.description,
-        function_code=row.function_code or "",
+        function_code=row.function_code,
         configuration=row.configuration or {},
         created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
         is_system_tool=bool(row.is_system_tool),

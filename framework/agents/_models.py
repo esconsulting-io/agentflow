@@ -120,3 +120,4 @@ class _RunState:
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
+    mcp_use_user_credential: bool = False

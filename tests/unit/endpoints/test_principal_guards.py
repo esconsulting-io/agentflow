@@ -8,6 +8,7 @@ hermetic.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -91,6 +92,22 @@ async def test_legacy_user_admin_scope_still_uses_core_lookup():
         )
     assert exc_info.value.status_code == 403
     mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+
+
+@pytest.mark.asyncio
+async def test_plain_user_principal_without_token_use_uses_core_lookup():
+    current_principal = SimpleNamespace(
+        principal_type="user",
+        auth0_user_id="auth0|plain",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"],
+    )
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ) as mock_lookup:
+        await require_tenant_admin_principal(current_principal, detail="Tenant admin required.")
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|plain", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio

@@ -621,6 +621,14 @@ def _normalize_background_timeout_seconds(value: Any) -> float:
     return timeout_seconds
 
 
+def _mcp_use_user_credential_from_payload(value: Any) -> bool:
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError("mcp_use_user_credential must be a boolean")
+    return value
+
+
 def _runtime_context_payload(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -757,6 +765,9 @@ async def process_async_job(
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
+                mcp_use_user_credential=_mcp_use_user_credential_from_payload(
+                    request_payload.get("mcp_use_user_credential")
+                ),
                 request_context=request_context,
                 timeout_seconds=timeout_seconds,
             )
@@ -785,6 +796,9 @@ async def process_async_job(
                 frequency_penalty=request_payload.get("frequency_penalty"),
                 presence_penalty=request_payload.get("presence_penalty"),
                 reasoning_effort=request_payload.get("reasoning_effort"),
+                mcp_use_user_credential=_mcp_use_user_credential_from_payload(
+                    request_payload.get("mcp_use_user_credential")
+                ),
                 request_context=request_context,
                 approval_config_override=(
                     parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
@@ -1640,12 +1654,15 @@ async def process_sub_agent_job(
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
+    mcp_use_user_credential: bool = False,
     request_context: RuntimeContext | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
         model = normalize_supported_model_id(model, field_name="background sub-agent model override")
         runner = _sub_agent_runner(
             sub_agent,
@@ -1670,6 +1687,7 @@ async def process_sub_agent_job(
             voice=voice,
             style=style,
             verbosity=verbosity,
+            mcp_use_user_credential=mcp_use_user_credential,
             request_context=request_context,
             cancellation_token=cancellation_token,
         )
@@ -1707,6 +1725,7 @@ async def process_tool_job(
     frequency_penalty: float | None = None,
     presence_penalty: float | None = None,
     reasoning_effort: str | None = None,
+    mcp_use_user_credential: bool = False,
     request_context: RuntimeContext | None = None,
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
@@ -1715,6 +1734,8 @@ async def process_tool_job(
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
         model = normalize_supported_model_id(model, field_name="background tool model override")
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
@@ -1735,6 +1756,8 @@ async def process_tool_job(
             "request_context": request_context,
             "cancellation_token": cancellation_token,
         }
+        if mcp_use_user_credential:
+            run_kwargs["mcp_use_user_credential"] = True
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
         runner = tool_obj.run(**run_kwargs)

@@ -1491,6 +1491,7 @@ class Agent(PromptMixin, Executable):
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
+        mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         capability_query: str | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
@@ -1517,6 +1518,8 @@ class Agent(PromptMixin, Executable):
             non-chat call sites keep the synchronous behaviour.
         """
         self._ensure_initialized()
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
         execution_start = time.perf_counter()
 
         set_agent_id(self.config.id)
@@ -1558,6 +1561,7 @@ class Agent(PromptMixin, Executable):
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
             selected_tools=selected_tools,
+            mcp_use_user_credential=mcp_use_user_credential,
             request_context=request_context,
             capability_query=normalized_capability_query,
             conversation_history_seq_map=conversation_history_seq_map,
@@ -1622,6 +1626,7 @@ class Agent(PromptMixin, Executable):
         enable_planning: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
+        mcp_use_user_credential: bool,
         request_context: RuntimeContext | None,
         capability_query: str | None,
         conversation_history_seq_map: list[int | None] | None,
@@ -1820,6 +1825,7 @@ class Agent(PromptMixin, Executable):
                 max_turns=resolved_max_turns,
                 max_reflection_attempts=max_reflection_attempts,
                 effective_capabilities=effective_capabilities,
+                mcp_use_user_credential=mcp_use_user_credential,
                 normalized_user_input=normalized_user_input,
                 reflection_history=[],
                 turn_state=TurnState(),
@@ -2238,6 +2244,7 @@ class Agent(PromptMixin, Executable):
             frequency_penalty=kw.get("frequency_penalty"),
             presence_penalty=kw.get("presence_penalty"),
             reasoning_effort=kw.get("reasoning_effort"),
+            mcp_use_user_credential=run_state.mcp_use_user_credential,
             request_context=run_state.request_context,
         ):
             if context.cancellation_token and context.cancellation_token.is_set():
@@ -3124,10 +3131,17 @@ class Agent(PromptMixin, Executable):
             _reflect_handle.close()
 
     async def call_tool(
-        self, tool_or_name: str | Tool, arguments: dict[str, Any], context: ExecutionContext | None = None
+        self,
+        tool_or_name: str | Tool,
+        arguments: dict[str, Any],
+        context: ExecutionContext | None = None,
+        *,
+        mcp_use_user_credential: bool = False,
     ) -> AsyncIterator[Event]:
         """Call a tool and stream its events."""
         self._ensure_initialized()
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
         if isinstance(tool_or_name, str):
             tool = self.tool_manager.get_tool(tool_or_name)
             if tool is None:
@@ -3143,17 +3157,20 @@ class Agent(PromptMixin, Executable):
                 conversation_history=[],
             )
 
-        async for event in tool.run(
-            input=json.dumps(arguments),
-            call_id=context.call_id,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            stream=context.stream,
-            verbose=context.verbose,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-            conversation_history=getattr(context, "conversation_history", []),
-        ):
+        run_kwargs = {
+            "input": json.dumps(arguments),
+            "call_id": context.call_id,
+            "parent_call_id": context.parent_call_id,
+            "root_call_id": context.root_call_id,
+            "stream": context.stream,
+            "verbose": context.verbose,
+            "conversation_id": context.conversation_id,
+            "message_id": context.message_id,
+            "conversation_history": getattr(context, "conversation_history", []),
+        }
+        if mcp_use_user_credential:
+            run_kwargs["mcp_use_user_credential"] = True
+        async for event in tool.run(**run_kwargs):
             yield event
 
     def to_dict(self) -> dict[str, Any]:

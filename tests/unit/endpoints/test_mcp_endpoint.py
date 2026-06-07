@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+import uuid
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from app.asgi import app
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from framework.mcp.credentials import McpCredentialRecord
+from framework.mcp.models import McpServerRecord
+from framework.mcp.service import McpService
+
+pytestmark = pytest.mark.unit
+
+
+def _principal(
+    *,
+    principal_type: str = "machine",
+    scopes: list[str] | None = None,
+    user_id: str = "auth0|admin",
+) -> Auth0User:
+    return Auth0User(
+        auth0_user_id=user_id,
+        email="admin@example.com",
+        tenant_name="agentflow",
+        principal_type=principal_type,
+        token_scopes=scopes or ["agentflow:admin", "tools:write"],
+        raw_token=None,
+    )
+
+
+@asynccontextmanager
+async def _client(current_user: Auth0User) -> AsyncIterator[AsyncClient]:
+    previous = app.dependency_overrides.get(get_current_user)
+    app.dependency_overrides[get_current_user] = lambda: current_user
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            yield client
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_current_user, None)
+        else:
+            app.dependency_overrides[get_current_user] = previous
+
+
+def _server(**overrides: Any) -> McpServerRecord:
+    payload = {
+        "id": str(uuid.uuid4()),
+        "name": "retail_demo",
+        "display_name": "Retail Demo",
+        "description": None,
+        "endpoint_url": "https://mcpdemo.tools/mcp",
+        "status": "active",
+        "allowed_credential_scopes": ("tenant", "user"),
+        "default_credential_scope": "tenant",
+        "tenant_context_header": None,
+        "last_catalog": None,
+        "catalog_digest": None,
+        "last_discovered_at": None,
+    }
+    payload.update(overrides)
+    return McpServerRecord(**payload)
+
+
+def _none_credential(server_id: str) -> McpCredentialRecord:
+    return McpCredentialRecord(
+        id=str(uuid.uuid4()),
+        server_id=server_id,
+        credential_scope="tenant",
+        user_id=None,
+        auth_strategy="none",
+        encrypted_payload=None,
+        status="active",
+    )
+
+
+def _discovery() -> McpDiscoveryResult:
+    input_schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    }
+    tool = DiscoveredMcpTool(
+        remote_tool_name="return_policy",
+        title="Return Policy",
+        description="Return policy",
+        input_schema=input_schema,
+        output_schema=None,
+        digest="a" * 64,
+    )
+    return McpDiscoveryResult(
+        server_name="mcp-retail-server",
+        server_version="1.0.0",
+        protocol_version="2025-11-25",
+        tools=[tool],
+        catalog_digest="b" * 64,
+    )
+
+
+async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _create_server(**kwargs: Any) -> McpServerRecord:
+        return _server(
+            name=kwargs["name"],
+            display_name=kwargs["display_name"],
+            endpoint_url=kwargs["endpoint_url"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+        )
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+                "allowed_credential_scopes": ["tenant"],
+                "default_credential_scope": "tenant",
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["name"] == "retail_demo"
+    assert body["credentials"] == []
+    assert "payload" not in body
+
+
+async def test_create_mcp_server_rejects_machine_without_tool_write_scope() -> None:
+    async with _client(_principal(scopes=["agentflow:admin"])) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Missing required tool scope: tools:write"
+
+
+async def test_create_mcp_server_rejects_private_endpoint_before_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _create_server(**_kwargs: Any) -> McpServerRecord:
+        raise AssertionError("service should not be called for an unsafe endpoint")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "local_demo",
+                "display_name": "Local Demo",
+                "endpoint_url": "https://127.0.0.1/mcp",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "endpoint_url host must be public" in response.text
+
+
+async def test_create_mcp_server_duplicate_maps_to_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _create_server(**_kwargs: Any) -> McpServerRecord:
+        raise IntegrityError("INSERT INTO mcp_servers", {}, Exception("duplicate"))
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "MCP server named 'retail_demo' already exists"
+
+
+async def test_discover_mcp_server_missing_server_maps_to_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _get_server(_server_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{uuid.uuid4()}/discover", json={})
+
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"]
+
+
+async def test_user_mcp_credential_requires_user_principal() -> None:
+    async with _client(_principal(principal_type="machine")) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}/credentials",
+            json={"credential_scope": "user", "auth_strategy": "none"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "User MCP credentials require a user principal."
+
+
+async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+        return _none_credential(server.id)
+
+    async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        assert headers == {}
+        return _discovery()
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["server_name"] == "mcp-retail-server"
+    assert body["tools"][0]["remote_tool_name"] == "return_policy"
+    assert body["tools"][0]["imported_enabled"] is False

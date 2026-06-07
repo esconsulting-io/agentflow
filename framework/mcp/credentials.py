@@ -1,0 +1,190 @@
+"""MCP credential policy and encrypted payload helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from typing import Any, cast
+
+from framework.mcp.models import (
+    AUTH_STRATEGIES,
+    CREDENTIAL_SCOPES,
+    MCP_CREDENTIAL_STATUSES,
+    AuthStrategy,
+    CredentialScope,
+    CredentialScopePolicy,
+    McpCredentialStatus,
+    validate_header_name,
+    validate_uuid_string,
+)
+from framework.utils.encryption import get_encryption_service
+
+_ENCRYPTED_MCP_CREDENTIALS_MARKER = "agentflow.encrypted_mcp_credentials.v1"
+
+
+class McpCredentialError(ValueError):
+    """Raised when an MCP credential cannot satisfy a runtime policy."""
+
+
+def _is_encrypted_mcp_payload(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_MCP_CREDENTIALS_MARKER
+
+
+def encrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if payload is None:
+        return None
+    plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    ciphertext = get_encryption_service().encrypt(plaintext)
+    return {"__type": _ENCRYPTED_MCP_CREDENTIALS_MARKER, "ciphertext": ciphertext}
+
+
+def decrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if payload is None:
+        return None
+    if not _is_encrypted_mcp_payload(payload):
+        raise McpCredentialError("MCP credential payload is not encrypted with the expected marker")
+    ciphertext = payload.get("ciphertext")
+    if not isinstance(ciphertext, str) or not ciphertext:
+        raise McpCredentialError("Encrypted MCP credential payload is missing ciphertext")
+    parsed = json.loads(get_encryption_service().decrypt(ciphertext))
+    if not isinstance(parsed, dict):
+        raise McpCredentialError("Encrypted MCP credential payload must decrypt to an object")
+    return parsed
+
+
+@dataclass(frozen=True)
+class McpCredentialRecord:
+    id: str
+    server_id: str
+    credential_scope: CredentialScope
+    user_id: str | None
+    auth_strategy: AuthStrategy
+    encrypted_payload: dict[str, Any] | None
+    status: McpCredentialStatus
+    background_safe: bool = False
+    refreshable: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="credential.id"))
+        object.__setattr__(self, "server_id", validate_uuid_string(self.server_id, field_name="credential.server_id"))
+        if not isinstance(self.credential_scope, str) or self.credential_scope not in CREDENTIAL_SCOPES:
+            raise McpCredentialError(f"Invalid MCP credential_scope: {self.credential_scope!r}")
+        if self.credential_scope == "tenant" and self.user_id is not None:
+            raise McpCredentialError("Tenant MCP credentials must not include user_id")
+        if self.credential_scope == "user" and (
+            not isinstance(self.user_id, str) or self.user_id != self.user_id.strip() or not self.user_id
+        ):
+            raise McpCredentialError("User MCP credentials require a non-empty unpadded user_id")
+        if not isinstance(self.auth_strategy, str) or self.auth_strategy not in AUTH_STRATEGIES:
+            raise McpCredentialError(f"Invalid MCP auth_strategy: {self.auth_strategy!r}")
+        if not isinstance(self.status, str) or self.status not in MCP_CREDENTIAL_STATUSES:
+            raise McpCredentialError(f"Invalid MCP credential status: {self.status!r}")
+        if self.auth_strategy == "none":
+            if self.encrypted_payload is not None:
+                raise McpCredentialError("MCP auth_strategy none must not include payload")
+        elif self.encrypted_payload is None:
+            raise McpCredentialError(f"MCP auth_strategy {self.auth_strategy} requires encrypted_payload")
+        if not isinstance(self.background_safe, bool):
+            raise McpCredentialError("MCP background_safe must be a boolean")
+        if not isinstance(self.refreshable, bool):
+            raise McpCredentialError("MCP refreshable must be a boolean")
+
+    def plaintext_payload(self) -> dict[str, Any] | None:
+        return decrypt_mcp_credential_payload(self.encrypted_payload)
+
+
+def choose_credential_scope(
+    *,
+    policy: CredentialScopePolicy,
+    explicit_user_credential: bool,
+) -> CredentialScope:
+    if policy == "tenant_required":
+        if explicit_user_credential:
+            raise McpCredentialError("This MCP tool is tenant-auth only and cannot use user credentials")
+        return "tenant"
+    if policy == "user_required":
+        return "user"
+    if policy == "tenant_default_user_override":
+        return "user" if explicit_user_credential else "tenant"
+    raise McpCredentialError(f"Unsupported MCP credential_scope_policy: {policy!r}")
+
+
+def _headers_from_static_payload(payload: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(payload, dict):
+        raise McpCredentialError("MCP static_headers credentials require an encrypted payload object")
+    extras = sorted(set(payload) - {"headers"})
+    if extras:
+        raise McpCredentialError(f"MCP static_headers payload has unsupported keys: {extras}")
+    raw_headers = payload.get("headers")
+    if not isinstance(raw_headers, dict) or not raw_headers:
+        raise McpCredentialError("MCP static_headers credentials require a non-empty headers object")
+    headers: dict[str, str] = {}
+    for key, value in raw_headers.items():
+        header = validate_header_name(key)
+        if not isinstance(value, str) or not value:
+            raise McpCredentialError(f"MCP header {header!r} value must be a non-empty string")
+        headers[header] = value
+    return headers
+
+
+def validate_mcp_credential_payload(
+    *,
+    auth_strategy: AuthStrategy,
+    payload: dict[str, Any] | None,
+) -> None:
+    if not isinstance(auth_strategy, str) or auth_strategy not in AUTH_STRATEGIES:
+        raise McpCredentialError(f"Unsupported MCP auth strategy: {auth_strategy!r}")
+
+    if auth_strategy == "none":
+        if payload is not None:
+            raise McpCredentialError("MCP auth_strategy none must not include payload")
+        return
+    if auth_strategy == "static_headers":
+        _headers_from_static_payload(payload)
+        return
+    raise McpCredentialError(f"Unsupported MCP auth strategy: {auth_strategy}")
+
+
+def headers_for_credential(
+    credential: McpCredentialRecord,
+    *,
+    credential_scope: CredentialScope,
+    supports_async: bool,
+    tenant_id: str | None = None,
+    tenant_context_header: str | None = None,
+) -> dict[str, str]:
+    if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
+        raise McpCredentialError(f"Invalid MCP credential_scope: {credential_scope!r}")
+    strategy = cast(AuthStrategy, credential.auth_strategy)
+    if not isinstance(strategy, str) or strategy not in AUTH_STRATEGIES:
+        raise McpCredentialError(f"Unsupported MCP auth strategy: {strategy!r}")
+    if credential.status != "active":
+        raise McpCredentialError(f"MCP credential is not active: {credential.status}")
+    if credential.credential_scope != credential_scope:
+        raise McpCredentialError("MCP credential scope mismatch")
+    if strategy == "none":
+        headers: dict[str, str] = {}
+    else:
+        user_async_without_background_grant = (
+            credential_scope == "user"
+            and supports_async
+            and not (credential.background_safe and credential.refreshable)
+        )
+        if user_async_without_background_grant:
+            raise McpCredentialError(
+                "User-scoped MCP credentials can run asynchronously only when refreshable and background-safe"
+            )
+        payload = credential.plaintext_payload()
+        if strategy == "static_headers":
+            headers = _headers_from_static_payload(payload)
+        else:
+            raise McpCredentialError(f"Unsupported MCP auth strategy: {strategy}")
+
+    if tenant_context_header is not None:
+        header_name = validate_header_name(tenant_context_header, field_name="tenant_context_header")
+        if not tenant_id:
+            raise McpCredentialError("tenant_context_header requires tenant_id at runtime")
+        if header_name in headers:
+            raise McpCredentialError("tenant_context_header must not collide with credential headers")
+        headers[header_name] = tenant_id
+    return headers

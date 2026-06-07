@@ -1,0 +1,789 @@
+"""Tenant-scoped MCP server, credential, discovery, and import service."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, cast
+import uuid
+
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.connection import get_database
+from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
+from framework.mcp.credentials import (
+    McpCredentialRecord,
+    encrypt_mcp_credential_payload,
+    validate_mcp_credential_payload,
+)
+from framework.mcp.models import (
+    AUTH_STRATEGIES,
+    CATALOG_STATUSES,
+    CREDENTIAL_SCOPE_POLICIES,
+    CREDENTIAL_SCOPES,
+    CatalogStatus,
+    CredentialScope,
+    CredentialScopePolicy,
+    McpServerRecord,
+    build_agentflow_tool_name,
+    validate_allowed_credential_scopes,
+    validate_credential_scope_allowed,
+    validate_credential_scope_policy_allowed,
+    validate_mcp_name_segment,
+    validate_streamable_http_endpoint,
+    validate_uuid_string,
+)
+from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED
+from framework.utils.datetime_utils import utc_now_naive
+
+
+class McpServiceError(ValueError):
+    """Raised for MCP management contract violations."""
+
+
+_UNSET = object()
+
+
+def _require_uuid(value: str, *, field_name: str) -> str:
+    try:
+        return validate_uuid_string(value, field_name=field_name)
+    except ValueError as exc:
+        raise McpServiceError(str(exc)) from exc
+
+
+def _row_to_server(row: Any) -> McpServerRecord:
+    return McpServerRecord(
+        id=str(row.id),
+        name=row.name,
+        display_name=row.display_name,
+        description=row.description,
+        endpoint_url=row.endpoint_url,
+        status=row.status,
+        allowed_credential_scopes=tuple(row.allowed_credential_scopes),
+        default_credential_scope=row.default_credential_scope,
+        tenant_context_header=row.tenant_context_header,
+        last_catalog=row.last_catalog,
+        catalog_digest=row.catalog_digest,
+        last_discovered_at=row.last_discovered_at,
+    )
+
+
+def _row_to_credential(row: Any) -> McpCredentialRecord:
+    return McpCredentialRecord(
+        id=str(row.id),
+        server_id=str(row.server_id),
+        credential_scope=row.credential_scope,
+        user_id=row.user_id,
+        auth_strategy=row.auth_strategy,
+        encrypted_payload=row.encrypted_payload,
+        status=row.status,
+        background_safe=row.background_safe,
+        refreshable=row.refreshable,
+    )
+
+
+def _catalog_status_for_imported_tool(
+    *,
+    latest_tool_digests: dict[str, str],
+    remote_tool_name: str,
+    imported_tool_digest: str,
+) -> CatalogStatus:
+    latest_digest = latest_tool_digests.get(remote_tool_name)
+    if latest_digest is None:
+        return "unavailable"
+    if latest_digest != imported_tool_digest:
+        return "needs_review"
+    return "active"
+
+
+def _discovered_tool_from_catalog(entry: dict[str, Any]) -> DiscoveredMcpTool:
+    required_fields = ("remote_tool_name", "input_schema", "tool_digest")
+    missing = [field for field in required_fields if field not in entry]
+    if missing:
+        raise McpServiceError(f"Stored MCP catalog entry is missing required fields: {missing}")
+    return DiscoveredMcpTool(
+        remote_tool_name=entry["remote_tool_name"],
+        title=entry.get("title"),
+        description=entry.get("description"),
+        input_schema=entry["input_schema"],
+        output_schema=entry.get("output_schema"),
+        digest=entry["tool_digest"],
+    )
+
+
+def _server_update_invalidates_imported_tools(current: McpServerRecord, updated: McpServerRecord) -> bool:
+    return (
+        updated.endpoint_url != current.endpoint_url
+        or updated.allowed_credential_scopes != current.allowed_credential_scopes
+    )
+
+
+class McpService:
+    """Management service for tenant-local MCP configuration."""
+
+    _client = StreamableHttpMcpClient()
+
+    @staticmethod
+    async def create_server(
+        *,
+        name: str,
+        display_name: str,
+        endpoint_url: str,
+        description: str | None = None,
+        allowed_credential_scopes: list[str] | tuple[str, ...] = ("tenant",),
+        default_credential_scope: str = "tenant",
+        tenant_context_header: str | None = None,
+        status: str = "active",
+        session: AsyncSession | None = None,
+    ) -> McpServerRecord:
+        server = McpServerRecord(
+            id=str(uuid.uuid4()),
+            name=name,
+            display_name=display_name,
+            description=description,
+            endpoint_url=validate_streamable_http_endpoint(endpoint_url),
+            status=cast(Any, status),
+            allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
+            default_credential_scope=cast(Any, default_credential_scope),
+            tenant_context_header=tenant_context_header,
+        )
+
+        async def insert(write_session: AsyncSession) -> None:
+            await write_session.execute(
+                sa.text("""
+                    INSERT INTO mcp_servers (
+                        id, name, display_name, description, endpoint_url, status,
+                        allowed_credential_scopes, default_credential_scope, tenant_context_header,
+                        created_at, updated_at
+                    )
+                    VALUES (
+                        :id, :name, :display_name, :description, :endpoint_url, :status,
+                        :allowed_credential_scopes, :default_credential_scope, :tenant_context_header,
+                        :created_at, :updated_at
+                    )
+                """),
+                {
+                    "id": server.id,
+                    "name": server.name,
+                    "display_name": server.display_name,
+                    "description": server.description,
+                    "endpoint_url": server.endpoint_url,
+                    "status": server.status,
+                    "allowed_credential_scopes": list(server.allowed_credential_scopes),
+                    "default_credential_scope": server.default_credential_scope,
+                    "tenant_context_header": server.tenant_context_header,
+                    "created_at": utc_now_naive(),
+                    "updated_at": utc_now_naive(),
+                },
+            )
+
+        if session is not None:
+            await insert(session)
+            return server
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            await insert(db_session)
+            await db_session.commit()
+        return server
+
+    @staticmethod
+    async def get_server(server_id: str, *, session: AsyncSession | None = None) -> McpServerRecord | None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+
+        async def fetch(read_session: AsyncSession) -> McpServerRecord | None:
+            result = await read_session.execute(
+                sa.text("SELECT * FROM mcp_servers WHERE id = :server_id"),
+                {"server_id": server_uuid},
+            )
+            row = result.fetchone()
+            return _row_to_server(row) if row else None
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def list_servers(*, session: AsyncSession | None = None) -> list[McpServerRecord]:
+        async def fetch(read_session: AsyncSession) -> list[McpServerRecord]:
+            result = await read_session.execute(sa.text("SELECT * FROM mcp_servers ORDER BY created_at DESC"))
+            return [_row_to_server(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def update_server(
+        server_id: str,
+        *,
+        display_name: Any = _UNSET,
+        description: Any = _UNSET,
+        endpoint_url: Any = _UNSET,
+        allowed_credential_scopes: Any = _UNSET,
+        default_credential_scope: Any = _UNSET,
+        tenant_context_header: Any = _UNSET,
+        status: Any = _UNSET,
+        session: AsyncSession | None = None,
+    ) -> McpServerRecord | None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+
+        async def update(write_session: AsyncSession) -> McpServerRecord | None:
+            current = await McpService.get_server(server_uuid, session=write_session)
+            if current is None:
+                return None
+
+            next_endpoint_url = (
+                current.endpoint_url if endpoint_url is _UNSET else validate_streamable_http_endpoint(endpoint_url)
+            )
+            next_allowed_scopes = (
+                current.allowed_credential_scopes
+                if allowed_credential_scopes is _UNSET
+                else validate_allowed_credential_scopes(allowed_credential_scopes)
+            )
+            next_default_scope = (
+                current.default_credential_scope if default_credential_scope is _UNSET else default_credential_scope
+            )
+            validate_credential_scope_allowed(
+                credential_scope=cast(CredentialScope, next_default_scope),
+                allowed_credential_scopes=next_allowed_scopes,
+                field_name="default_credential_scope",
+            )
+            next_server = McpServerRecord(
+                id=current.id,
+                name=current.name,
+                display_name=current.display_name if display_name is _UNSET else display_name,
+                description=current.description if description is _UNSET else description,
+                endpoint_url=next_endpoint_url,
+                status=current.status if status is _UNSET else cast(Any, status),
+                allowed_credential_scopes=next_allowed_scopes,
+                default_credential_scope=cast(Any, next_default_scope),
+                tenant_context_header=(
+                    current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
+                ),
+                last_catalog=current.last_catalog,
+                catalog_digest=current.catalog_digest,
+                last_discovered_at=current.last_discovered_at,
+            )
+            endpoint_changed = next_server.endpoint_url != current.endpoint_url
+            invalidates_imported_tools = _server_update_invalidates_imported_tools(current, next_server)
+
+            await write_session.execute(
+                sa.text("""
+                    UPDATE mcp_servers
+                    SET display_name = :display_name,
+                        description = :description,
+                        endpoint_url = :endpoint_url,
+                        status = :status,
+                        allowed_credential_scopes = :allowed_credential_scopes,
+                        default_credential_scope = :default_credential_scope,
+                        tenant_context_header = :tenant_context_header,
+                        last_catalog = CASE WHEN :endpoint_changed THEN NULL ELSE last_catalog END,
+                        catalog_digest = CASE WHEN :endpoint_changed THEN NULL ELSE catalog_digest END,
+                        last_discovered_at = CASE WHEN :endpoint_changed THEN NULL ELSE last_discovered_at END,
+                        updated_at = :updated_at
+                    WHERE id = :server_id
+                """),
+                {
+                    "server_id": server_uuid,
+                    "display_name": next_server.display_name,
+                    "description": next_server.description,
+                    "endpoint_url": next_server.endpoint_url,
+                    "status": next_server.status,
+                    "allowed_credential_scopes": list(next_server.allowed_credential_scopes),
+                    "default_credential_scope": next_server.default_credential_scope,
+                    "tenant_context_header": next_server.tenant_context_header,
+                    "endpoint_changed": endpoint_changed,
+                    "updated_at": utc_now_naive(),
+                },
+            )
+            if invalidates_imported_tools:
+                await McpService.mark_imported_tools_catalog_status(
+                    server_uuid,
+                    catalog_status="needs_review",
+                    session=write_session,
+                )
+            return await McpService.get_server(server_uuid, session=write_session)
+
+        if session is not None:
+            return await update(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            updated = await update(db_session)
+            await db_session.commit()
+            return updated
+
+    @staticmethod
+    async def delete_server(server_id: str, *, session: AsyncSession | None = None) -> int | None:
+        """Delete an MCP server and retire imported tools that depend on it."""
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+
+        async def delete(write_session: AsyncSession) -> int | None:
+            server = await McpService.get_server(server_uuid, session=write_session)
+            if server is None:
+                return None
+            imported_tools = await McpService.list_imported_tools(server_uuid, session=write_session)
+            now = utc_now_naive()
+            for tool in imported_tools:
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE tools
+                        SET is_active = false,
+                            updated_at = :updated_at,
+                            extra_metadata = jsonb_set(
+                                COALESCE(extra_metadata, '{}'::jsonb),
+                                '{inactive_reason}',
+                                to_jsonb(CAST(:inactive_reason AS text)),
+                                true
+                            )
+                        WHERE id = :tool_id
+                    """),
+                    {
+                        "tool_id": tool.id,
+                        "updated_at": now,
+                        "inactive_reason": TOOL_INACTIVE_REASON_DELETED,
+                    },
+                )
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE agent_tools
+                        SET is_active = false, updated_at = :updated_at
+                        WHERE tool_name = :tool_name
+                    """),
+                    {"tool_name": tool.name, "updated_at": now},
+                )
+            await write_session.execute(
+                sa.text("DELETE FROM mcp_credentials WHERE server_id = :server_id"),
+                {"server_id": server_uuid},
+            )
+            await write_session.execute(
+                sa.text("DELETE FROM mcp_servers WHERE id = :server_id"),
+                {"server_id": server_uuid},
+            )
+            return len(imported_tools)
+
+        if session is not None:
+            return await delete(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            deleted_tool_count = await delete(db_session)
+            await db_session.commit()
+            return deleted_tool_count
+
+    @staticmethod
+    async def list_imported_tools(server_id: str, *, session: AsyncSession | None = None):
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+
+        async def fetch(read_session: AsyncSession):
+            from framework.services.tool_service import ToolService
+
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT *
+                    FROM tools
+                    WHERE tool_type = 'mcp'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    ORDER BY created_at DESC
+                """),
+                {
+                    "server_id": server_uuid,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+            return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def mark_imported_tools_catalog_status(
+        server_id: str,
+        *,
+        catalog_status: CatalogStatus,
+        session: AsyncSession | None = None,
+    ) -> None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        if catalog_status not in CATALOG_STATUSES:
+            raise McpServiceError("catalog_status is not supported")
+
+        async def update(write_session: AsyncSession) -> None:
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, configuration
+                    FROM tools
+                    WHERE tool_type = 'mcp'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"server_id": server_uuid},
+            )
+            for row in rows.fetchall():
+                configuration = row.configuration
+                if not isinstance(configuration, dict):
+                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
+                mcp_config = configuration.get("mcp")
+                if not isinstance(mcp_config, dict):
+                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
+                updated_mcp_config = dict(mcp_config)
+                updated_mcp_config["catalog_status"] = catalog_status
+                updated_configuration = dict(configuration)
+                updated_configuration["mcp"] = updated_mcp_config
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE tools
+                        SET configuration = CAST(:configuration AS jsonb),
+                            updated_at = :updated_at
+                        WHERE id = :tool_id
+                    """),
+                    {
+                        "configuration": json.dumps(updated_configuration),
+                        "tool_id": str(row.id),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+
+        if session is not None:
+            await update(session)
+            return
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            await update(db_session)
+            await db_session.commit()
+
+    @staticmethod
+    async def upsert_credential(
+        *,
+        server_id: str,
+        credential_scope: str,
+        user_id: str | None,
+        auth_strategy: str,
+        payload: dict[str, Any] | None,
+        background_safe: bool = False,
+        refreshable: bool = False,
+        status: str = "active",
+        session: AsyncSession | None = None,
+    ) -> McpCredentialRecord:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
+            raise McpServiceError("credential_scope must be tenant or user")
+        if credential_scope == "tenant" and user_id is not None:
+            raise McpServiceError("Tenant MCP credentials must not include user_id")
+        if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("User MCP credentials require a non-empty unpadded user_id")
+        if not isinstance(auth_strategy, str) or auth_strategy not in AUTH_STRATEGIES:
+            raise McpServiceError("auth_strategy is not supported")
+        server = await McpService.get_server(server_uuid, session=session)
+        if server is None:
+            raise McpServiceError(f"MCP server '{server_id}' was not found")
+        try:
+            validate_credential_scope_allowed(
+                credential_scope=cast(CredentialScope, credential_scope),
+                allowed_credential_scopes=server.allowed_credential_scopes,
+            )
+        except ValueError as exc:
+            raise McpServiceError(str(exc)) from exc
+        if status != "active":
+            raise McpServiceError("MCP credential upsert only supports active credentials")
+        if not isinstance(background_safe, bool):
+            raise McpServiceError("background_safe must be a boolean")
+        if not isinstance(refreshable, bool):
+            raise McpServiceError("refreshable must be a boolean")
+        validate_mcp_credential_payload(
+            auth_strategy=cast(Any, auth_strategy),
+            payload=payload,
+        )
+        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_strategy != "none" else None
+        credential_id = str(uuid.uuid4())
+
+        async def write(write_session: AsyncSession) -> McpCredentialRecord:
+            result = await write_session.execute(
+                sa.text("""
+                    INSERT INTO mcp_credentials (
+                        id, server_id, credential_scope, user_id, auth_strategy, encrypted_payload,
+                        status, background_safe, refreshable, created_at, updated_at
+                    )
+                    VALUES (
+                        :id, :server_id, :credential_scope, :user_id, :auth_strategy, CAST(:encrypted_payload AS jsonb),
+                        :status, :background_safe, :refreshable, :created_at, :updated_at
+                    )
+                    ON CONFLICT (server_id, credential_scope, (COALESCE(user_id, ''))) DO UPDATE SET
+                        auth_strategy = EXCLUDED.auth_strategy,
+                        encrypted_payload = EXCLUDED.encrypted_payload,
+                        status = EXCLUDED.status,
+                        background_safe = EXCLUDED.background_safe,
+                        refreshable = EXCLUDED.refreshable,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING *
+                """),
+                {
+                    "id": credential_id,
+                    "server_id": server_uuid,
+                    "credential_scope": credential_scope,
+                    "user_id": user_id,
+                    "auth_strategy": auth_strategy,
+                    "encrypted_payload": json.dumps(encrypted_payload) if encrypted_payload is not None else None,
+                    "status": status,
+                    "background_safe": background_safe,
+                    "refreshable": refreshable,
+                    "created_at": utc_now_naive(),
+                    "updated_at": utc_now_naive(),
+                },
+            )
+            return _row_to_credential(result.fetchone())
+
+        if session is not None:
+            return await write(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            credential = await write(db_session)
+            await db_session.commit()
+            return credential
+
+    @staticmethod
+    async def list_credentials(
+        *,
+        server_id: str,
+        user_id: str | None,
+        session: AsyncSession | None = None,
+    ) -> list[McpCredentialRecord]:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("user_id must be a non-empty unpadded string")
+
+        async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT *
+                    FROM mcp_credentials
+                    WHERE server_id = :server_id
+                      AND (
+                        credential_scope = 'tenant'
+                        OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
+                      )
+                    ORDER BY credential_scope ASC, created_at DESC
+                """),
+                {"server_id": server_uuid, "user_id": user_id},
+            )
+            return [_row_to_credential(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def get_runtime_credential(
+        *,
+        server_id: str,
+        credential_scope: CredentialScope,
+        user_id: str | None,
+        session: AsyncSession | None = None,
+    ) -> McpCredentialRecord | None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
+            raise McpServiceError("credential_scope must be tenant or user")
+        if credential_scope == "tenant" and user_id is not None:
+            raise McpServiceError("Tenant MCP credentials must not include user_id")
+        if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("User MCP credentials require a non-empty unpadded user_id")
+
+        async def fetch(read_session: AsyncSession) -> McpCredentialRecord | None:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT *
+                    FROM mcp_credentials
+                    WHERE server_id = :server_id
+                      AND credential_scope = :credential_scope
+                      AND (
+                        (CAST(:user_id AS text) IS NULL AND user_id IS NULL)
+                        OR user_id = CAST(:user_id AS text)
+                      )
+                """),
+                {"server_id": server_uuid, "credential_scope": credential_scope, "user_id": user_id},
+            )
+            rows = result.fetchall()
+            if len(rows) > 1:
+                raise McpServiceError("Multiple MCP credentials matched the runtime credential lookup")
+            return _row_to_credential(rows[0]) if rows else None
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @classmethod
+    async def discover_url(
+        cls,
+        endpoint_url: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> McpDiscoveryResult:
+        return await cls._client.discover(endpoint_url, headers=headers)
+
+    @classmethod
+    async def discover_server(
+        cls,
+        server_id: str,
+        *,
+        headers: dict[str, str] | None = None,
+        session: AsyncSession | None = None,
+    ) -> McpDiscoveryResult:
+        server = await cls.get_server(server_id, session=session)
+        if server is None:
+            raise McpServiceError(f"MCP server '{server_id}' was not found")
+        if server.status != "active":
+            raise McpServiceError(f"MCP server '{server.name}' is not active")
+        discovery = await cls._client.discover(server.endpoint_url, headers=headers)
+        await cls.update_server_catalog(server.id, discovery=discovery, session=session)
+        return discovery
+
+    @staticmethod
+    async def update_server_catalog(
+        server_id: str,
+        *,
+        discovery: McpDiscoveryResult,
+        session: AsyncSession | None = None,
+    ) -> None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        payload = discovery.catalog_payload()
+        latest_tool_digests = {tool.remote_tool_name: tool.digest for tool in discovery.tools}
+
+        async def update(write_session: AsyncSession) -> None:
+            await write_session.execute(
+                sa.text("""
+                    UPDATE mcp_servers
+                    SET
+                        last_catalog = CAST(:last_catalog AS jsonb),
+                        catalog_digest = :catalog_digest,
+                        last_discovered_at = :last_discovered_at,
+                        updated_at = :updated_at
+                    WHERE id = :server_id
+                """),
+                {
+                    "server_id": server_uuid,
+                    "last_catalog": json.dumps(payload),
+                    "catalog_digest": discovery.catalog_digest,
+                    "last_discovered_at": utc_now_naive(),
+                    "updated_at": utc_now_naive(),
+                },
+            )
+            rows = await write_session.execute(
+                sa.text("""
+                    SELECT id, configuration
+                    FROM tools
+                    WHERE tool_type = 'mcp'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                """),
+                {"server_id": server_uuid},
+            )
+            for row in rows.fetchall():
+                configuration = row.configuration
+                if not isinstance(configuration, dict):
+                    raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
+                mcp_config = configuration.get("mcp")
+                if not isinstance(mcp_config, dict):
+                    raise McpServiceError(f"Imported MCP tool '{row.id}' is missing configuration.mcp")
+                remote_tool_name = mcp_config.get("remote_tool_name")
+                imported_tool_digest = mcp_config.get("tool_digest")
+                if not isinstance(remote_tool_name, str) or not isinstance(imported_tool_digest, str):
+                    raise McpServiceError(f"Imported MCP tool '{row.id}' has invalid MCP catalog metadata")
+
+                next_status = _catalog_status_for_imported_tool(
+                    latest_tool_digests=latest_tool_digests,
+                    remote_tool_name=remote_tool_name,
+                    imported_tool_digest=imported_tool_digest,
+                )
+                if mcp_config.get("catalog_status") == next_status:
+                    continue
+
+                updated_mcp_config = dict(mcp_config)
+                updated_mcp_config["catalog_status"] = next_status
+                updated_configuration = dict(configuration)
+                updated_configuration["mcp"] = updated_mcp_config
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE tools
+                        SET configuration = CAST(:configuration AS jsonb),
+                            updated_at = :updated_at
+                        WHERE id = :tool_id
+                    """),
+                    {
+                        "configuration": json.dumps(updated_configuration),
+                        "tool_id": str(row.id),
+                        "updated_at": utc_now_naive(),
+                    },
+                )
+
+        if session is not None:
+            await update(session)
+            return
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            await update(db_session)
+            await db_session.commit()
+
+    @classmethod
+    async def import_tool(
+        cls,
+        *,
+        server_id: str,
+        remote_tool_name: str,
+        created_by_user_id: str,
+        credential_scope_policy: CredentialScopePolicy,
+        catalog_status: CatalogStatus = "active",
+        session: AsyncSession | None = None,
+    ):
+        try:
+            remote_tool_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
+        except ValueError as exc:
+            raise McpServiceError(str(exc)) from exc
+        if not isinstance(credential_scope_policy, str) or credential_scope_policy not in CREDENTIAL_SCOPE_POLICIES:
+            raise McpServiceError("credential_scope_policy is not supported")
+        if not isinstance(catalog_status, str) or catalog_status not in CATALOG_STATUSES:
+            raise McpServiceError("catalog_status is not supported")
+        server = await cls.get_server(server_id, session=session)
+        if server is None:
+            raise McpServiceError(f"MCP server '{server_id}' was not found")
+        if server.status != "active":
+            raise McpServiceError(f"MCP server '{server.name}' is not active")
+        try:
+            validate_credential_scope_policy_allowed(
+                credential_scope_policy=credential_scope_policy,
+                allowed_credential_scopes=server.allowed_credential_scopes,
+            )
+        except ValueError as exc:
+            raise McpServiceError(str(exc)) from exc
+        catalog = server.last_catalog
+        if not isinstance(catalog, dict) or not isinstance(catalog.get("tools"), list):
+            raise McpServiceError("Discover the MCP server catalog before importing tools")
+
+        tool_entry = None
+        for entry in catalog["tools"]:
+            if isinstance(entry, dict) and entry.get("remote_tool_name") == remote_tool_name:
+                tool_entry = entry
+                break
+        if tool_entry is None:
+            raise McpServiceError(f"MCP tool '{remote_tool_name}' was not found in the server catalog")
+        discovered = _discovered_tool_from_catalog(tool_entry)
+
+        from framework.services.tool_service import ToolService
+
+        return await ToolService.create_mcp_tool(
+            user_id=created_by_user_id,
+            name=build_agentflow_tool_name(server_name=server.name, remote_tool_name=discovered.remote_tool_name),
+            description=discovered.description,
+            mcp_config={
+                "server_id": server.id,
+                "remote_tool_name": discovered.remote_tool_name,
+                "input_schema": discovered.input_schema,
+                "output_schema": discovered.output_schema,
+                "tool_digest": discovered.digest,
+                "credential_scope_policy": credential_scope_policy,
+                "catalog_status": catalog_status,
+            },
+            display_name=discovered.title,
+            session=session,
+        )

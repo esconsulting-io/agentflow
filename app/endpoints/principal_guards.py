@@ -121,8 +121,8 @@ def require_user_principal(current_principal: Auth0User, *, detail: str) -> None
 
 def _auth_service_user_has_tenant_admin_scope(current_principal: Auth0User) -> bool:
     return (
-        current_principal.principal_type == "user"
-        and current_principal.token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE
+        getattr(current_principal, "principal_type", None) == "user"
+        and getattr(current_principal, "token_use", None) == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE
         and principal_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE)
     )
 

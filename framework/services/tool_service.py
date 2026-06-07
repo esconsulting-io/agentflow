@@ -28,6 +28,27 @@ _ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
 TOOL_INACTIVE_REASON_KEY = "inactive_reason"
 TOOL_INACTIVE_REASON_GLOBAL_DISABLED = "global_disabled"
 TOOL_INACTIVE_REASON_DELETED = "deleted"
+_MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
+    {
+        "animation_type",
+        "auth",
+        "display_name",
+        "evictable",
+        "execution_timeout",
+        "group",
+        "icon",
+        "icon_color",
+        "icon_type",
+        "icon_variant",
+        "mcp",
+        "require_approval",
+        "show_in_panel",
+        "show_in_timeline",
+        "source_type",
+        "supports_async",
+        "tags",
+    }
+)
 _TOOL_METADATA_OBJECT_SQL = "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 
 
@@ -96,7 +117,7 @@ class ToolData:
     id: str
     name: str
     description: str | None
-    function_code: str
+    function_code: str | None
     configuration: dict[str, Any] = field(default_factory=dict)
     created_by_user_id: str | None = None  # Auth0 user ID
     is_system_tool: bool = False
@@ -120,10 +141,48 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     /tools API and tenant lazy-load both produce identical Tool instances,
     including version/updated_at metadata used by tool info responses.
     """
-    from framework.models.approval_models import ApprovalConfig
     from framework.tools.tool import Tool
 
     config = tool_data.configuration or {}
+    if tool_data.tool_type == "mcp":
+        from framework.mcp.models import parse_mcp_tool_configuration
+        from framework.mcp.runtime_tool import McpTool
+
+        mcp_config = parse_mcp_tool_configuration(config)
+        require_approval = config.get("require_approval", True)
+        if not isinstance(require_approval, bool):
+            raise ValueError("configuration.require_approval must be a boolean")
+        execution_timeout = config.get("execution_timeout")
+        mcp_tool = McpTool(
+            name=tool_data.name,
+            description=tool_data.description,
+            mcp_config=mcp_config,
+            label=config.get("display_name"),
+            require_approval=require_approval,
+            tags=config.get("tags", []),
+            group=config.get("group", "MCP"),
+            icon=config.get("icon"),
+            icon_type=config.get("icon_type"),
+            icon_color=config.get("icon_color"),
+            icon_variant=config.get("icon_variant"),
+            animation_type=config.get("animation_type"),
+            source_type=config.get("source_type"),
+            show_in_timeline=config.get("show_in_timeline", True),
+            show_in_panel=config.get("show_in_panel", False),
+            evictable=config.get("evictable", False),
+            auth=config.get("auth"),
+            supports_async=config.get("supports_async", False),
+            execution_timeout=30.0 if execution_timeout is None else execution_timeout,
+        )
+        mcp_tool._id = tool_data.id
+        mcp_tool.version = int((tool_data.metadata or {}).get("version") or 1)
+        mcp_tool.updated_at = tool_data.updated_at
+        mcp_tool.persistent_metadata = dict(tool_data.metadata or {})
+        mcp_tool.persistent_tool_type = tool_data.tool_type
+        return mcp_tool
+
+    from framework.models.approval_models import ApprovalConfig
+
     approval_cfg = (
         ApprovalConfig(enabled=True, timeout_seconds=300, auto_approve_after_success=0)
         if config.get("require_approval")
@@ -182,8 +241,29 @@ def _validate_tool_runtime_contract(
     description: str | None,
     function_code: Any,
     configuration: dict[str, Any],
+    tool_type: str = "custom",
 ) -> None:
     from framework.tools.tool import Tool
+
+    if tool_type == "mcp":
+        from framework.mcp.models import parse_mcp_tool_configuration
+
+        if function_code is not None:
+            raise ValueError("MCP tools must persist function_code=NULL")
+        extras = sorted(set(configuration) - _MCP_TOOL_CONFIGURATION_KEYS)
+        if extras:
+            raise ValueError(f"Unsupported MCP tool configuration keys: {extras}")
+        execution_timeout = configuration.get("execution_timeout")
+        if execution_timeout is not None and (
+            isinstance(execution_timeout, bool)
+            or not isinstance(execution_timeout, int | float)
+            or execution_timeout <= 0
+        ):
+            raise ValueError("MCP tool configuration.execution_timeout must be a positive number")
+        parse_mcp_tool_configuration(configuration)
+        return
+    if function_code is None:
+        raise ValueError("Only MCP tools may persist function_code=NULL")
 
     execution_timeout = configuration.get("execution_timeout")
     Tool(
@@ -239,6 +319,8 @@ class ToolService:
         session: AsyncSession | None = None,
     ) -> ToolData:
         """Create a new user tool."""
+        if tool_type == "mcp":
+            raise ValueError("Use ToolService.create_mcp_tool() to create MCP tools")
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
             auth=auth,
@@ -277,6 +359,7 @@ class ToolService:
             description=description,
             function_code=function_code,
             configuration=configuration,
+            tool_type=tool_type,
         )
 
         metadata_payload = {
@@ -309,6 +392,93 @@ class ToolService:
         await ToolService._save_tool(tool_data, session=session)
 
         logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}")
+        return tool_data
+
+    @staticmethod
+    async def create_mcp_tool(
+        *,
+        user_id: str,
+        name: str,
+        description: str | None,
+        mcp_config: dict[str, Any],
+        display_name: str | None = None,
+        tags: list[str] | None = None,
+        group: str | None = "MCP",
+        icon: str | None = "plug",
+        icon_type: str | None = None,
+        icon_color: str | None = None,
+        icon_variant: str | None = None,
+        animation_type: str | None = None,
+        source_type: str | None = "mcp",
+        show_in_timeline: bool = True,
+        show_in_panel: bool = False,
+        execution_timeout: float | None = 30.0,
+        require_approval: bool = True,
+        evictable: bool = False,
+        auth: str | None = None,
+        supports_async: bool = False,
+        metadata: dict[str, Any] | None = None,
+        session: AsyncSession | None = None,
+    ) -> ToolData:
+        """Create an imported MCP tool row without assigning it to an agent."""
+        tool_auth = validate_tool_execution_policy(
+            tool_name=name,
+            auth=auth,
+            supports_async=supports_async,
+        )
+        configuration = {
+            "tags": tags or [],
+            "group": group,
+            "icon": icon,
+            "icon_type": icon_type,
+            "icon_color": icon_color,
+            "icon_variant": icon_variant,
+            "animation_type": animation_type,
+            "source_type": source_type,
+            "show_in_timeline": show_in_timeline,
+            "show_in_panel": show_in_panel,
+            "execution_timeout": execution_timeout,
+            "require_approval": require_approval,
+            "evictable": evictable,
+            "auth": tool_auth,
+            "supports_async": supports_async,
+            "display_name": display_name,
+            "mcp": mcp_config,
+        }
+        _validate_tool_runtime_contract(
+            name=name,
+            description=description,
+            function_code=None,
+            configuration=configuration,
+            tool_type="mcp",
+        )
+        metadata_payload = {
+            "ui_created": False,
+            "created_via": "mcp_import",
+            "version": 1,
+        }
+        metadata_payload.update(metadata or {})
+        metadata_payload[TOOL_INACTIVE_REASON_KEY] = TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+        metadata_payload["version"] = int(metadata_payload.get("version") or 1)
+
+        tool_id = str(uuid.uuid4())
+        now = utc_now_naive()
+        tool_data = ToolData(
+            id=tool_id,
+            created_by_user_id=user_id,
+            name=name,
+            description=description,
+            function_code=None,
+            configuration=configuration,
+            is_system_tool=False,
+            tool_type="mcp",
+            created_at=now,
+            updated_at=now,
+            is_active=False,
+            metadata=metadata_payload,
+        )
+        await ToolService._save_tool(tool_data, session=session)
+        logger.info(f"Imported MCP tool '{name}' (ID: {tool_id})")
         return tool_data
 
     @staticmethod
@@ -519,6 +689,7 @@ class ToolService:
             description=updated_description,
             function_code=updated_function_code,
             configuration=updated_configuration,
+            tool_type=tool.tool_type,
         )
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",

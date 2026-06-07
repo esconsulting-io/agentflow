@@ -453,6 +453,12 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         group="Custom",
         function_code="def disabled_customer_echo(value: str): return value",
     )
+    mcp_tool = _runtime_tool(
+        "mcp_retail_demo_return_policy",
+        id="mcp-runtime-id",
+        description="Return policy.",
+        group="MCP",
+    )
     persisted_rows = [
         ToolData(
             id="system-tool-id",
@@ -476,6 +482,16 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             description="Echo disabled customer data.",
             function_code="def disabled_customer_echo(value: str): return value",
             is_system_tool=False,
+            is_active=False,
+            metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_GLOBAL_DISABLED},
+        ),
+        ToolData(
+            id="mcp-tool-id",
+            name="mcp_retail_demo_return_policy",
+            description="Return policy.",
+            function_code=None,
+            is_system_tool=False,
+            tool_type="mcp",
             is_active=False,
             metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_GLOBAL_DISABLED},
         ),
@@ -514,6 +530,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             "search_web": system_tool,
             "customer_echo": user_tool,
             "disabled_customer_echo": disabled_user_tool,
+            "mcp_retail_demo_return_policy": mcp_tool,
         }[persisted.name]
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
@@ -534,6 +551,10 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     assert by_name["customer_echo"].is_system_tool is False
     assert by_name["disabled_customer_echo"].id == "disabled-user-tool-id"
     assert by_name["disabled_customer_echo"].enabled is False
+    assert by_name["mcp_retail_demo_return_policy"].id == "mcp-tool-id"
+    assert by_name["mcp_retail_demo_return_policy"].origin == "mcp"
+    assert by_name["mcp_retail_demo_return_policy"].persistent_tool_type == "mcp"
+    assert by_name["mcp_retail_demo_return_policy"].enabled is False
     assert "deleted_customer_echo" not in by_name
     assert "legacy_inactive_customer_echo" not in by_name
 

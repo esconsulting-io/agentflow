@@ -111,6 +111,9 @@ def build_execution_kwargs(
         if value is not None:
             kwargs[field] = value
 
+    if getattr(request, "mcp_use_user_credential", False) is True:
+        kwargs["mcp_use_user_credential"] = True
+
     return kwargs
 
 

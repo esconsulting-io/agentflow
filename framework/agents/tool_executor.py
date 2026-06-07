@@ -379,11 +379,14 @@ class ToolExecutor:
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
         reasoning_effort: str | None = None,
+        mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
     ) -> "AsyncIterator[Event]":
         """Execute tool calls concurrently and yield events."""
         if not tool_calls:
             return
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
 
         ensure_request_cache()
 
@@ -428,6 +431,7 @@ class ToolExecutor:
         self._frequency_penalty_override = frequency_penalty
         self._presence_penalty_override = presence_penalty
         self._reasoning_effort = reasoning_effort
+        self._mcp_use_user_credential = mcp_use_user_credential
         self._request_context = request_context
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
@@ -772,6 +776,8 @@ class ToolExecutor:
         }
         if extra_config:
             config_payload.update(extra_config)
+        if self._mcp_use_user_credential:
+            config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
         metadata = JobMetadata(
             operation=operation,
@@ -1218,6 +1224,7 @@ class ToolExecutor:
                         style=sa_style_override,
                         verbosity=sa_verbosity_override,
                         request_context=self._request_context,
+                        mcp_use_user_credential=self._mcp_use_user_credential,
                         cancellation_token=context.cancellation_token,
                         depth=context.depth + 1,
                     )
@@ -1266,6 +1273,8 @@ class ToolExecutor:
                     }
                     if self.tool_manager.has_approval_override(tool_name):
                         run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
+                    if self._mcp_use_user_credential:
+                        run_kwargs["mcp_use_user_credential"] = True
                     runner = tool_obj.run(**run_kwargs)
             else:
                 raise ValueError(f"Unknown tool or sub-agent: {tool_name}")

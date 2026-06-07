@@ -1,0 +1,219 @@
+"""Official MCP SDK client helpers for the single Streamable HTTP transport."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from pydantic import BaseModel
+
+from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.mcp.models import (
+    catalog_digest,
+    tool_digest,
+    validate_header_name,
+    validate_json_schema,
+    validate_mcp_name_segment,
+    validate_streamable_http_endpoint,
+)
+from framework.security.redaction import redact_text, redact_value
+
+
+class McpClientError(RuntimeError):
+    """Raised when an MCP server call fails."""
+
+
+@dataclass(frozen=True)
+class DiscoveredMcpTool:
+    remote_tool_name: str
+    title: str | None
+    description: str | None
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any] | None
+    digest: str
+
+    def catalog_entry(self) -> dict[str, Any]:
+        return {
+            "description": self.description,
+            "input_schema": self.input_schema,
+            "output_schema": self.output_schema,
+            "remote_tool_name": self.remote_tool_name,
+            "title": self.title,
+            "tool_digest": self.digest,
+        }
+
+
+@dataclass(frozen=True)
+class McpDiscoveryResult:
+    server_name: str
+    server_version: str | None
+    protocol_version: str
+    tools: list[DiscoveredMcpTool]
+    catalog_digest: str
+
+    def catalog_payload(self) -> dict[str, Any]:
+        tools = [tool.catalog_entry() for tool in self.tools]
+        return {
+            "catalog_digest": self.catalog_digest,
+            "protocol_version": self.protocol_version,
+            "server_name": self.server_name,
+            "server_version": self.server_version,
+            "tools": tools,
+        }
+
+
+def _model_to_jsonable(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if isinstance(value, list):
+        return [_model_to_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _model_to_jsonable(item) for key, item in value.items()}
+    return value
+
+
+def _headers_for_sdk(headers: dict[str, str] | None) -> dict[str, str] | None:
+    if headers is None:
+        return None
+    clean: dict[str, str] = {}
+    for key, value in headers.items():
+        header_name = validate_header_name(key, field_name="MCP header")
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"MCP header {header_name!r} value must be a non-empty string")
+        clean[header_name] = value
+    return clean
+
+
+async def _resolve_public_mcp_endpoint(endpoint_url: str) -> str:
+    endpoint = validate_streamable_http_endpoint(endpoint_url)
+    try:
+        return await assert_url_fetch_allowed(endpoint)
+    except UnsafeUrlError as exc:
+        raise McpClientError(f"MCP endpoint is not allowed: {exc}") from exc
+
+
+def _create_mcp_http_client(
+    *,
+    headers: dict[str, str] | None,
+    timeout: httpx.Timeout,
+) -> httpx.AsyncClient:
+    kwargs: dict[str, Any] = {"follow_redirects": False, "timeout": timeout}
+    clean_headers = _headers_for_sdk(headers)
+    if clean_headers is not None:
+        kwargs["headers"] = clean_headers
+    return httpx.AsyncClient(**kwargs)
+
+
+class StreamableHttpMcpClient:
+    """Small wrapper around the MCP SDK's Streamable HTTP client."""
+
+    def __init__(self, *, timeout_seconds: float = 30.0, read_timeout_seconds: float = 300.0) -> None:
+        self.timeout_seconds = timeout_seconds
+        self.read_timeout_seconds = read_timeout_seconds
+
+    async def discover(self, endpoint_url: str, *, headers: dict[str, str] | None = None) -> McpDiscoveryResult:
+        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
+        http_client = _create_mcp_http_client(
+            headers=headers,
+            timeout=httpx.Timeout(self.timeout_seconds, read=self.read_timeout_seconds),
+        )
+        try:
+            async with (
+                http_client,
+                streamable_http_client(
+                    endpoint,
+                    http_client=http_client,
+                ) as (read, write, _get_session_id),
+                ClientSession(read, write) as session,
+            ):
+                initialized = await session.initialize()
+                listed = await session.list_tools()
+        except Exception as exc:
+            raise McpClientError(redact_text(f"MCP discovery failed for {endpoint}: {exc}")) from exc
+
+        tools: list[DiscoveredMcpTool] = []
+        for tool in listed.tools:
+            remote_tool_name = validate_mcp_name_segment(tool.name, field_name="MCP tool name")
+            input_schema = validate_json_schema(
+                _model_to_jsonable(tool.inputSchema),
+                field_name=f"MCP tool {remote_tool_name!r} inputSchema",
+                require_object=True,
+            )
+            output_schema = _model_to_jsonable(tool.outputSchema)
+            if output_schema is not None and not isinstance(output_schema, dict):
+                raise McpClientError(f"MCP tool {remote_tool_name!r} returned a non-object outputSchema")
+            if output_schema is not None:
+                output_schema = validate_json_schema(
+                    output_schema,
+                    field_name=f"MCP tool {remote_tool_name!r} outputSchema",
+                )
+            description = tool.description
+            tools.append(
+                DiscoveredMcpTool(
+                    remote_tool_name=remote_tool_name,
+                    title=getattr(tool, "title", None),
+                    description=description,
+                    input_schema=input_schema,
+                    output_schema=output_schema,
+                    digest=tool_digest(
+                        remote_tool_name=remote_tool_name,
+                        description=description,
+                        input_schema=input_schema,
+                        output_schema=output_schema,
+                    ),
+                )
+            )
+
+        tools.sort(key=lambda item: item.remote_tool_name)
+        catalog_entries = [tool.catalog_entry() for tool in tools]
+        return McpDiscoveryResult(
+            server_name=initialized.serverInfo.name,
+            server_version=initialized.serverInfo.version,
+            protocol_version=initialized.protocolVersion,
+            tools=tools,
+            catalog_digest=catalog_digest(catalog_entries),
+        )
+
+    async def call_tool(
+        self,
+        endpoint_url: str,
+        *,
+        remote_tool_name: str,
+        arguments: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        endpoint = await _resolve_public_mcp_endpoint(endpoint_url)
+        remote_tool_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
+        if not isinstance(arguments, dict):
+            raise TypeError("MCP tools/call arguments must be an object")
+        http_client = _create_mcp_http_client(
+            headers=headers,
+            timeout=httpx.Timeout(self.timeout_seconds, read=self.read_timeout_seconds),
+        )
+        try:
+            async with (
+                http_client,
+                streamable_http_client(
+                    endpoint,
+                    http_client=http_client,
+                ) as (read, write, _get_session_id),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                result = await session.call_tool(remote_tool_name, arguments)
+        except Exception as exc:
+            safe_args = redact_value(arguments)
+            raise McpClientError(
+                redact_text(f"MCP tools/call failed for {remote_tool_name!r} with args {safe_args}: {exc}")
+            ) from exc
+
+        payload = _model_to_jsonable(result)
+        if not isinstance(payload, dict):
+            raise McpClientError(f"MCP tools/call for {remote_tool_name!r} returned a non-object result")
+        if payload.get("isError") is True:
+            safe_payload = redact_value(payload)
+            raise McpClientError(redact_text(f"MCP tool {remote_tool_name!r} returned isError=true: {safe_payload}"))
+        return payload

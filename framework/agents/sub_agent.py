@@ -324,6 +324,7 @@ class SubAgent(Agent):
         selected_tools: list[str] | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
+        mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
@@ -345,6 +346,8 @@ class SubAgent(Agent):
                 ``call_id`` would never receive the parent's cancel signal.
         """
         active_control_fields = self.control_field_names
+        if not isinstance(mcp_use_user_credential, bool):
+            raise ValueError("mcp_use_user_credential must be a boolean")
         if model is not None:
             if "model" in active_control_fields:
                 model = normalize_supported_model_id(model, field_name="sub-agent model override")
@@ -437,6 +440,8 @@ class SubAgent(Agent):
             "cancellation_token": cancellation_token,
             "depth": depth,
         }
+        if mcp_use_user_credential:
+            run_kwargs["mcp_use_user_credential"] = True
         async for event in self.run(**run_kwargs):
             yield event
 

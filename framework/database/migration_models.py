@@ -1133,6 +1133,85 @@ class MemoryBlock(Base):
     )
 
 
+class McpServer(Base):
+    """Tenant-local MCP Streamable HTTP server configuration."""
+
+    __tablename__ = "mcp_servers"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String(255), nullable=False, unique=True)
+    display_name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    endpoint_url = Column(Text, nullable=False)
+    status = Column(String(32), nullable=False, server_default="active")
+    allowed_credential_scopes = Column(postgresql.ARRAY(String(16)), nullable=False)
+    default_credential_scope = Column(String(16), nullable=False)
+    tenant_context_header = Column(String(255), nullable=True)
+    last_catalog = Column(JSONB, nullable=True)
+    catalog_digest = Column(String(64), nullable=True)
+    last_discovered_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'disabled')", name="check_mcp_servers_status"),
+        CheckConstraint(
+            "cardinality(allowed_credential_scopes) > 0 "
+            "AND allowed_credential_scopes <@ ARRAY['tenant', 'user']::varchar[]",
+            name="check_mcp_servers_allowed_credential_scopes",
+        ),
+        CheckConstraint(
+            "default_credential_scope = ANY(allowed_credential_scopes)",
+            name="check_mcp_servers_default_scope_allowed",
+        ),
+        Index("idx_mcp_servers_name", "name", unique=True),
+        Index("idx_mcp_servers_status", "status"),
+    )
+
+
+class McpCredential(Base):
+    """Encrypted tenant/user credentials for MCP servers."""
+
+    __tablename__ = "mcp_credentials"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
+    credential_scope = Column(String(16), nullable=False)
+    user_id = Column(String(255), nullable=True)
+    auth_strategy = Column(String(64), nullable=False)
+    encrypted_payload = Column(JSONB, nullable=True)
+    status = Column(String(32), nullable=False, server_default="active")
+    background_safe = Column(Boolean, nullable=False, server_default=sa.text("false"))
+    refreshable = Column(Boolean, nullable=False, server_default=sa.text("false"))
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("credential_scope IN ('tenant', 'user')", name="check_mcp_credentials_scope"),
+        CheckConstraint(
+            "(credential_scope = 'tenant' AND user_id IS NULL) OR "
+            "(credential_scope = 'user' AND user_id IS NOT NULL AND user_id = btrim(user_id) AND user_id <> '')",
+            name="check_mcp_credentials_user_scope",
+        ),
+        CheckConstraint(
+            "auth_strategy IN ('none', 'static_headers')",
+            name="check_mcp_credentials_auth_strategy",
+        ),
+        CheckConstraint("status IN ('active', 'disabled')", name="check_mcp_credentials_status"),
+        Index("idx_mcp_credentials_server", "server_id"),
+        Index("idx_mcp_credentials_user", "user_id"),
+        Index(
+            "uq_mcp_credentials_server_scope_user",
+            "server_id",
+            "credential_scope",
+            sa.text("COALESCE(user_id, '')"),
+            unique=True,
+        ),
+    )
+
+
 class ToolModel(Base):
     """Tool table for persistent tool storage.
 

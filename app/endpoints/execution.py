@@ -3132,6 +3132,8 @@ async def run_tool_directly(
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
+            if request.mcp_use_user_credential:
+                run_kwargs["mcp_use_user_credential"] = True
 
             event_generator = _direct_tool_persisting_stream(
                 event_generator=tool.run(**run_kwargs),

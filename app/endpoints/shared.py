@@ -554,7 +554,7 @@ class ToolInfo(BaseModel):
     client_dependencies: list[str] = Field(default_factory=list)
     has_credentials: bool = False
     is_system_tool: bool = False
-    origin: Literal["system", "custom", "customer_toolkit"] = "system"
+    origin: Literal["system", "custom", "customer_toolkit", "mcp"] = "system"
     persistent_tool_type: str | None = None
     toolkit_id: str | None = None
     toolkit_version: str | None = None
@@ -927,6 +927,7 @@ class BaseAgentRequest(BaseModel):
     # Execution control
     stream: bool = True
     verbose: bool = False
+    mcp_use_user_credential: StrictBool = False
 
     # Conversation-specific capability overrides. These default from user
     # settings when absent and are passed through to Agent._do().
@@ -1131,6 +1132,7 @@ class ToolCallRequest(BaseModel):
     message_id: str | None = None
     idempotency_key: str | None = None
     stream: bool = True
+    mcp_use_user_credential: StrictBool = False
 
     @field_validator("conversation_id", "message_id", "idempotency_key")
     @classmethod

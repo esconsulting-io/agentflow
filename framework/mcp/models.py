@@ -1,0 +1,370 @@
+"""Exact MCP runtime contracts used by AgentFlow."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+import hashlib
+import ipaddress
+import json
+import re
+from typing import Any, Literal, TypeAlias, cast
+from urllib.parse import urlparse
+import uuid
+
+from jsonschema.exceptions import SchemaError
+from jsonschema.validators import validator_for
+
+from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+
+MCP_TOOL_TYPE = "mcp"
+MCP_CONFIG_KEY = "mcp"
+
+CredentialScope: TypeAlias = Literal["tenant", "user"]
+AuthStrategy: TypeAlias = Literal["none", "static_headers"]
+CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
+CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
+McpServerStatus: TypeAlias = Literal["active", "disabled"]
+McpCredentialStatus: TypeAlias = Literal["active", "disabled"]
+
+CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
+AUTH_STRATEGIES: frozenset[str] = frozenset(("none", "static_headers"))
+CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
+    ("tenant_required", "user_required", "tenant_default_user_override")
+)
+CATALOG_STATUSES: frozenset[str] = frozenset(("active", "unavailable", "needs_review"))
+MCP_SERVER_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
+MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
+
+_TOOL_NAME_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$")
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+
+def _require_literal(value: Any, *, field_name: str, allowed: frozenset[str]) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    if value not in allowed:
+        allowed_values = ", ".join(sorted(allowed))
+        raise ValueError(f"{field_name} must be one of {allowed_values}; got {value!r}")
+    return value
+
+
+def validate_mcp_name_segment(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    if not _TOOL_NAME_SEGMENT_RE.fullmatch(value):
+        raise ValueError(
+            f"{field_name} must match {_TOOL_NAME_SEGMENT_RE.pattern}. "
+            "AgentFlow v1 rejects MCP names that require local alias repair."
+        )
+    return value
+
+
+def validate_mcp_display_name(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    if len(value) > 255:
+        raise ValueError(f"{field_name} must be 255 characters or fewer")
+    return value
+
+
+def validate_streamable_http_endpoint(endpoint_url: Any) -> str:
+    """Validate the single v1 MCP transport URL contract."""
+    if not isinstance(endpoint_url, str) or endpoint_url != endpoint_url.strip() or not endpoint_url:
+        raise ValueError("endpoint_url must be a non-empty unpadded string")
+    parsed = urlparse(endpoint_url)
+    if parsed.scheme != "https":
+        raise ValueError("endpoint_url must use https")
+    try:
+        parsed_http = parse_http_url(endpoint_url)
+    except UnsafeUrlError as exc:
+        raise ValueError(str(exc)) from exc
+    if not parsed.netloc:
+        raise ValueError("endpoint_url must include a host")
+    if not parsed.path or parsed.path == "/":
+        raise ValueError("endpoint_url must include the Streamable HTTP path, for example /mcp")
+    if parsed.path.rstrip("/").endswith("/sse"):
+        raise ValueError("endpoint_url must be a Streamable HTTP endpoint, not an /sse endpoint")
+    if parsed.params or parsed.query or parsed.fragment:
+        raise ValueError("endpoint_url must not include params, query, or fragment")
+    host = parsed_http.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if not is_public_ip(host):
+            raise ValueError("endpoint_url host must be public")
+    return endpoint_url
+
+
+def validate_header_name(value: Any, *, field_name: str = "header") -> str:
+    if value is None:
+        raise TypeError(f"{field_name} must be a string")
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    if not _HEADER_NAME_RE.fullmatch(value):
+        raise ValueError(f"{field_name} is not a valid HTTP header name")
+    return value
+
+
+def validate_uuid_string(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or value != value.strip():
+        raise ValueError(f"{field_name} must be a canonical UUID string")
+    try:
+        parsed = uuid.UUID(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be a UUID string") from exc
+    if str(parsed) != value:
+        raise ValueError(f"{field_name} must be a canonical UUID string")
+    return value
+
+
+def validate_json_schema(schema: Any, *, field_name: str, require_object: bool = False) -> dict[str, Any]:
+    if not isinstance(schema, dict):
+        raise TypeError(f"{field_name} must be a JSON schema object")
+    if require_object and schema.get("type") != "object":
+        raise ValueError(f"{field_name}.type must be 'object'")
+    properties = schema.get("properties")
+    if properties is not None and not isinstance(properties, dict):
+        raise TypeError(f"{field_name}.properties must be an object when provided")
+    required = schema.get("required")
+    if required is not None:
+        if not isinstance(required, list) or not all(isinstance(item, str) and item for item in required):
+            raise TypeError(f"{field_name}.required must be a list of non-empty strings when provided")
+        if len(required) != len(set(required)):
+            raise ValueError(f"{field_name}.required entries must be unique")
+        if isinstance(properties, dict):
+            missing = [item for item in required if item not in properties]
+            if missing:
+                raise ValueError(f"{field_name}.required contains keys not present in properties: {missing}")
+    try:
+        validator_for(schema).check_schema(schema)
+    except SchemaError as exc:
+        raise ValueError(f"{field_name} is not a valid JSON schema: {exc.message}") from exc
+    return copy.deepcopy(schema)
+
+
+def validate_allowed_credential_scopes(value: Any) -> tuple[CredentialScope, ...]:
+    if not isinstance(value, list | tuple) or not value:
+        raise ValueError("allowed_credential_scopes must be a non-empty list")
+    seen: set[str] = set()
+    scopes: list[CredentialScope] = []
+    for scope in value:
+        literal = cast(
+            CredentialScope,
+            _require_literal(scope, field_name="credential_scope", allowed=CREDENTIAL_SCOPES),
+        )
+        if literal in seen:
+            raise ValueError("allowed_credential_scopes entries must be unique")
+        seen.add(literal)
+        scopes.append(literal)
+    return tuple(scopes)
+
+
+def validate_credential_scope_allowed(
+    *,
+    credential_scope: CredentialScope,
+    allowed_credential_scopes: tuple[CredentialScope, ...],
+    field_name: str = "credential_scope",
+) -> None:
+    if credential_scope not in allowed_credential_scopes:
+        allowed_values = ", ".join(allowed_credential_scopes)
+        raise ValueError(f"{field_name} must be allowed by the MCP server; allowed scopes: {allowed_values}")
+
+
+def required_scopes_for_policy(policy: CredentialScopePolicy) -> tuple[CredentialScope, ...]:
+    literal = cast(
+        CredentialScopePolicy,
+        _require_literal(policy, field_name="credential_scope_policy", allowed=CREDENTIAL_SCOPE_POLICIES),
+    )
+    if literal == "tenant_required":
+        return ("tenant",)
+    if literal == "user_required":
+        return ("user",)
+    return ("tenant", "user")
+
+
+def validate_credential_scope_policy_allowed(
+    *,
+    credential_scope_policy: CredentialScopePolicy,
+    allowed_credential_scopes: tuple[CredentialScope, ...],
+) -> None:
+    missing = [
+        scope for scope in required_scopes_for_policy(credential_scope_policy) if scope not in allowed_credential_scopes
+    ]
+    if missing:
+        allowed_values = ", ".join(allowed_credential_scopes)
+        missing_values = ", ".join(missing)
+        raise ValueError(
+            f"credential_scope_policy requires unavailable MCP credential scopes: {missing_values}; "
+            f"allowed scopes: {allowed_values}"
+        )
+
+
+def tool_digest(
+    *,
+    remote_tool_name: str,
+    description: str | None,
+    input_schema: dict[str, Any],
+    output_schema: Any,
+) -> str:
+    payload = {
+        "description": description,
+        "input_schema": input_schema,
+        "output_schema": output_schema,
+        "remote_tool_name": remote_tool_name,
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def catalog_digest(tools: list[dict[str, Any]]) -> str:
+    encoded = json.dumps(tools, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def build_agentflow_tool_name(*, server_name: str, remote_tool_name: str) -> str:
+    clean_server_name = validate_mcp_name_segment(server_name, field_name="server_name")
+    clean_remote_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
+    name = f"mcp_{clean_server_name}_{clean_remote_name}"
+    if len(name) > 255:
+        raise ValueError("Imported MCP tool name exceeds 255 characters")
+    return name
+
+
+@dataclass(frozen=True)
+class McpServerRecord:
+    id: str
+    name: str
+    display_name: str
+    description: str | None
+    endpoint_url: str
+    status: McpServerStatus
+    allowed_credential_scopes: tuple[CredentialScope, ...]
+    default_credential_scope: CredentialScope
+    tenant_context_header: str | None = None
+    last_catalog: dict[str, Any] | None = None
+    catalog_digest: str | None = None
+    last_discovered_at: Any | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="server.id"))
+        object.__setattr__(self, "name", validate_mcp_name_segment(self.name, field_name="server.name"))
+        object.__setattr__(
+            self,
+            "display_name",
+            validate_mcp_display_name(self.display_name, field_name="server.display_name"),
+        )
+        object.__setattr__(self, "endpoint_url", validate_streamable_http_endpoint(self.endpoint_url))
+        object.__setattr__(
+            self,
+            "status",
+            cast(
+                McpServerStatus,
+                _require_literal(self.status, field_name="server.status", allowed=MCP_SERVER_STATUSES),
+            ),
+        )
+        scopes = validate_allowed_credential_scopes(list(self.allowed_credential_scopes))
+        object.__setattr__(self, "allowed_credential_scopes", scopes)
+        default_scope = cast(
+            CredentialScope,
+            _require_literal(
+                self.default_credential_scope,
+                field_name="server.default_credential_scope",
+                allowed=CREDENTIAL_SCOPES,
+            ),
+        )
+        if default_scope not in scopes:
+            raise ValueError("default_credential_scope must be included in allowed_credential_scopes")
+        object.__setattr__(self, "default_credential_scope", default_scope)
+        if self.tenant_context_header is not None:
+            object.__setattr__(
+                self,
+                "tenant_context_header",
+                validate_header_name(self.tenant_context_header, field_name="tenant_context_header"),
+            )
+
+
+@dataclass(frozen=True)
+class McpToolConfiguration:
+    server_id: str
+    remote_tool_name: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any] | None
+    tool_digest: str
+    credential_scope_policy: CredentialScopePolicy
+    catalog_status: CatalogStatus
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "server_id", validate_uuid_string(self.server_id, field_name="mcp.server_id"))
+        object.__setattr__(
+            self,
+            "remote_tool_name",
+            validate_mcp_name_segment(self.remote_tool_name, field_name="mcp.remote_tool_name"),
+        )
+        object.__setattr__(
+            self,
+            "input_schema",
+            validate_json_schema(self.input_schema, field_name="mcp.input_schema", require_object=True),
+        )
+        if self.output_schema is not None:
+            object.__setattr__(
+                self,
+                "output_schema",
+                validate_json_schema(self.output_schema, field_name="mcp.output_schema"),
+            )
+        if not isinstance(self.tool_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", self.tool_digest):
+            raise ValueError("mcp.tool_digest must be a lowercase SHA-256 hex digest")
+        object.__setattr__(
+            self,
+            "credential_scope_policy",
+            cast(
+                CredentialScopePolicy,
+                _require_literal(
+                    self.credential_scope_policy,
+                    field_name="mcp.credential_scope_policy",
+                    allowed=CREDENTIAL_SCOPE_POLICIES,
+                ),
+            ),
+        )
+        object.__setattr__(
+            self,
+            "catalog_status",
+            cast(
+                CatalogStatus,
+                _require_literal(self.catalog_status, field_name="mcp.catalog_status", allowed=CATALOG_STATUSES),
+            ),
+        )
+
+
+def parse_mcp_tool_configuration(configuration: dict[str, Any]) -> McpToolConfiguration:
+    if not isinstance(configuration, dict):
+        raise TypeError("Tool configuration must be an object")
+    raw = configuration.get(MCP_CONFIG_KEY)
+    if not isinstance(raw, dict):
+        raise ValueError("MCP tools require configuration.mcp")
+    allowed_keys = {
+        "catalog_status",
+        "credential_scope_policy",
+        "input_schema",
+        "output_schema",
+        "remote_tool_name",
+        "server_id",
+        "tool_digest",
+    }
+    extras = sorted(set(raw) - allowed_keys)
+    if extras:
+        raise ValueError(f"Unsupported configuration.mcp keys: {extras}")
+    missing = sorted(allowed_keys - {"output_schema"} - set(raw))
+    if missing:
+        raise ValueError(f"Missing configuration.mcp keys: {missing}")
+    return McpToolConfiguration(
+        server_id=raw["server_id"],
+        remote_tool_name=raw["remote_tool_name"],
+        input_schema=raw["input_schema"],
+        output_schema=raw.get("output_schema"),
+        tool_digest=raw["tool_digest"],
+        credential_scope_policy=raw["credential_scope_policy"],
+        catalog_status=raw["catalog_status"],
+    )
