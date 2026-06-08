@@ -52,6 +52,8 @@ jobs:
       repository: ${{ steps.image.outputs.repository }}
     steps:
       - name: Validate environment configuration
+        env:
+          WORKFLOW_DISPATCH_TOKEN: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
         run: |
           set -euo pipefail
           missing=()
@@ -60,6 +62,17 @@ jobs:
               missing+=("$key")
             fi
           done
+
+          should_dispatch_deploy=false
+          if { [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ] && [ "${DEPLOY_ENV}" = "dev" ]; } || \
+            { [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${DEPLOY_ENV}" = "prod" ]; }; then
+            should_dispatch_deploy=true
+          fi
+
+          if [ "${should_dispatch_deploy}" = "true" ] && [ -z "${WORKFLOW_DISPATCH_TOKEN:-}" ]; then
+            missing+=("WORKFLOW_DISPATCH_TOKEN")
+          fi
+
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing required ${DEPLOY_ENV} GitHub environment configuration: ${missing[*]}"
             exit 1
@@ -149,6 +162,19 @@ jobs:
           ref: main
           inputs-json: >-
             {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}"}
+          wait: "true"
+          timeout-seconds: "2400"
+
+      - name: Trigger prod deploy
+        if: github.event_name == 'workflow_dispatch' && env.DEPLOY_ENV == 'prod'
+        uses: esconsulting-io/actions/workflow-dispatch@main
+        with:
+          github-token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
+          repository: esconsulting-io/agentflow-infra
+          workflow: terraform-deploy.yml
+          ref: main
+          inputs-json: >-
+            {"environment":"prod","image_tag":"${{ steps.image.outputs.image_tag }}"}
           wait: "true"
           timeout-seconds: "2400"
 

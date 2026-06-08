@@ -96,8 +96,12 @@ Application deploys are split across two repositories:
 4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
 
 On push to `main`, `publish-image.yml` publishes the dev image and triggers the
-dev `agentflow-infra` deploy with the exact image tag it just pushed. Production
-still requires an explicit manual image publish and infra deploy.
+dev `agentflow-infra` deploy with the exact image tag it just pushed. Manual
+production runs of `publish-image.yml` publish the prod image and then trigger
+the prod `agentflow-infra` deploy with that same image tag.
+
+The app repo's `dev` and `prod` GitHub environments must provide
+`WORKFLOW_DISPATCH_TOKEN` so the image workflow can dispatch the infra workflow.
 
 The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
 there is one deployment authority for ECS.
