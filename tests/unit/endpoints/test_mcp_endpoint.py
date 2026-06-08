@@ -55,6 +55,7 @@ def _server(**overrides: Any) -> McpServerRecord:
         "name": "retail_demo",
         "display_name": "Retail Demo",
         "description": None,
+        "icon": None,
         "endpoint_url": "https://mcpdemo.tools/mcp",
         "status": "active",
         "allowed_credential_scopes": ("tenant", "user"),
@@ -109,6 +110,7 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
         return _server(
             name=kwargs["name"],
             display_name=kwargs["display_name"],
+            icon=kwargs["icon"],
             endpoint_url=kwargs["endpoint_url"],
             allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
             default_credential_scope=kwargs["default_credential_scope"],
@@ -126,6 +128,7 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
             json={
                 "name": "retail_demo",
                 "display_name": "Retail Demo",
+                "icon": "https://example.com/datadog.svg",
                 "endpoint_url": "https://mcpdemo.tools/mcp",
                 "allowed_credential_scopes": ["tenant"],
                 "default_credential_scope": "tenant",
@@ -135,8 +138,53 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["name"] == "retail_demo"
+    assert body["icon"] == "https://example.com/datadog.svg"
     assert body["credentials"] == []
     assert "payload" not in body
+
+
+async def test_create_mcp_server_rejects_http_icon_url_before_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _create_server(**_kwargs: Any) -> McpServerRecord:
+        raise AssertionError("service should not be called for an invalid icon")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "icon": "http://example.com/icon.svg",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "icon URL must use https" in response.text
+
+
+async def test_create_mcp_server_rejects_icon_query_credentials_before_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _create_server(**_kwargs: Any) -> McpServerRecord:
+        raise AssertionError("service should not be called for a credential-bearing icon")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "icon": "https://example.com/icon.svg?api_key=secret",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "icon URL query must not include credentials" in response.text
 
 
 async def test_create_mcp_server_rejects_machine_without_tool_write_scope() -> None:

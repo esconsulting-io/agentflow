@@ -11,10 +11,10 @@ from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.mcp.credentials import validate_mcp_header_map
 from framework.mcp.models import (
     catalog_digest,
     tool_digest,
-    validate_header_name,
     validate_json_schema,
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
@@ -78,13 +78,7 @@ def _model_to_jsonable(value: Any) -> Any:
 def _headers_for_sdk(headers: dict[str, str] | None) -> dict[str, str] | None:
     if headers is None:
         return None
-    clean: dict[str, str] = {}
-    for key, value in headers.items():
-        header_name = validate_header_name(key, field_name="MCP header")
-        if not isinstance(value, str) or not value:
-            raise ValueError(f"MCP header {header_name!r} value must be a non-empty string")
-        clean[header_name] = value
-    return clean
+    return validate_mcp_header_map(headers)
 
 
 async def _resolve_public_mcp_endpoint(endpoint_url: str) -> str:

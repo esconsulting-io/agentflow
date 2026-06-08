@@ -30,7 +30,6 @@ from framework.mcp.models import (
     validate_credential_scope_allowed,
     validate_credential_scope_policy_allowed,
     validate_mcp_name_segment,
-    validate_streamable_http_endpoint,
     validate_uuid_string,
 )
 from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED
@@ -62,6 +61,7 @@ def _row_to_server(row: Any) -> McpServerRecord:
         allowed_credential_scopes=tuple(row.allowed_credential_scopes),
         default_credential_scope=row.default_credential_scope,
         tenant_context_header=row.tenant_context_header,
+        icon=row.icon,
         last_catalog=row.last_catalog,
         catalog_digest=row.catalog_digest,
         last_discovered_at=row.last_discovered_at,
@@ -130,6 +130,7 @@ class McpService:
         display_name: str,
         endpoint_url: str,
         description: str | None = None,
+        icon: str | None = None,
         allowed_credential_scopes: list[str] | tuple[str, ...] = ("tenant",),
         default_credential_scope: str = "tenant",
         tenant_context_header: str | None = None,
@@ -141,7 +142,8 @@ class McpService:
             name=name,
             display_name=display_name,
             description=description,
-            endpoint_url=validate_streamable_http_endpoint(endpoint_url),
+            icon=icon,
+            endpoint_url=endpoint_url,
             status=cast(Any, status),
             allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
             default_credential_scope=cast(Any, default_credential_scope),
@@ -152,12 +154,12 @@ class McpService:
             await write_session.execute(
                 sa.text("""
                     INSERT INTO mcp_servers (
-                        id, name, display_name, description, endpoint_url, status,
+                        id, name, display_name, description, icon, endpoint_url, status,
                         allowed_credential_scopes, default_credential_scope, tenant_context_header,
                         created_at, updated_at
                     )
                     VALUES (
-                        :id, :name, :display_name, :description, :endpoint_url, :status,
+                        :id, :name, :display_name, :description, :icon, :endpoint_url, :status,
                         :allowed_credential_scopes, :default_credential_scope, :tenant_context_header,
                         :created_at, :updated_at
                     )
@@ -167,6 +169,7 @@ class McpService:
                     "name": server.name,
                     "display_name": server.display_name,
                     "description": server.description,
+                    "icon": server.icon,
                     "endpoint_url": server.endpoint_url,
                     "status": server.status,
                     "allowed_credential_scopes": list(server.allowed_credential_scopes),
@@ -220,6 +223,7 @@ class McpService:
         *,
         display_name: Any = _UNSET,
         description: Any = _UNSET,
+        icon: Any = _UNSET,
         endpoint_url: Any = _UNSET,
         allowed_credential_scopes: Any = _UNSET,
         default_credential_scope: Any = _UNSET,
@@ -234,9 +238,7 @@ class McpService:
             if current is None:
                 return None
 
-            next_endpoint_url = (
-                current.endpoint_url if endpoint_url is _UNSET else validate_streamable_http_endpoint(endpoint_url)
-            )
+            next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
             next_allowed_scopes = (
                 current.allowed_credential_scopes
                 if allowed_credential_scopes is _UNSET
@@ -255,6 +257,7 @@ class McpService:
                 name=current.name,
                 display_name=current.display_name if display_name is _UNSET else display_name,
                 description=current.description if description is _UNSET else description,
+                icon=current.icon if icon is _UNSET else icon,
                 endpoint_url=next_endpoint_url,
                 status=current.status if status is _UNSET else cast(Any, status),
                 allowed_credential_scopes=next_allowed_scopes,
@@ -274,6 +277,7 @@ class McpService:
                     UPDATE mcp_servers
                     SET display_name = :display_name,
                         description = :description,
+                        icon = :icon,
                         endpoint_url = :endpoint_url,
                         status = :status,
                         allowed_credential_scopes = :allowed_credential_scopes,
@@ -289,6 +293,7 @@ class McpService:
                     "server_id": server_uuid,
                     "display_name": next_server.display_name,
                     "description": next_server.description,
+                    "icon": next_server.icon,
                     "endpoint_url": next_server.endpoint_url,
                     "status": next_server.status,
                     "allowed_credential_scopes": list(next_server.allowed_credential_scopes),

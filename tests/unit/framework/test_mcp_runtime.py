@@ -17,11 +17,13 @@ from framework.mcp.credentials import (
     encrypt_mcp_credential_payload,
     headers_for_credential,
     validate_mcp_credential_payload,
+    validate_mcp_header_map,
 )
 from framework.mcp.models import (
     McpServerRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
+    validate_mcp_icon,
     validate_streamable_http_endpoint,
 )
 from framework.mcp.runtime_tool import McpTool
@@ -129,6 +131,42 @@ def test_validate_streamable_http_endpoint_rejects_legacy_sse() -> None:
 def test_validate_streamable_http_endpoint_rejects_private_ip_literal() -> None:
     with pytest.raises(ValueError, match="endpoint_url host must be public"):
         validate_streamable_http_endpoint("https://127.0.0.1/mcp")
+
+
+def test_validate_streamable_http_endpoint_allows_toolset_query() -> None:
+    endpoint = "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=apm,llmobs"
+
+    assert validate_streamable_http_endpoint(endpoint) == endpoint
+
+
+def test_validate_streamable_http_endpoint_rejects_query_credentials() -> None:
+    for query_key in ("api_key", "application_key", "applicationKey", "application.key", "token", "key"):
+        with pytest.raises(ValueError, match="query must not include credentials"):
+            validate_streamable_http_endpoint(f"https://example.com/mcp?{query_key}=secret")
+
+
+def test_validate_streamable_http_endpoint_rejects_fragment() -> None:
+    with pytest.raises(ValueError, match="params or fragment"):
+        validate_streamable_http_endpoint("https://example.com/mcp#tools")
+
+
+def test_validate_mcp_icon_accepts_inline_and_https_url() -> None:
+    assert validate_mcp_icon("DD") == "DD"
+    assert validate_mcp_icon("https://example.com/datadog.svg") == "https://example.com/datadog.svg"
+    assert validate_mcp_icon("") is None
+
+
+def test_validate_mcp_icon_rejects_loose_values() -> None:
+    with pytest.raises(ValueError, match="unpadded"):
+        validate_mcp_icon(" DD")
+    with pytest.raises(ValueError, match="https"):
+        validate_mcp_icon("http://example.com/datadog.svg")
+    with pytest.raises(ValueError, match="query must not include credentials"):
+        validate_mcp_icon("https://example.com/datadog.svg?application_key=secret")
+    with pytest.raises(ValueError, match="host must be public"):
+        validate_mcp_icon("https://127.0.0.1/datadog.svg")
+    with pytest.raises(ValueError, match="16 characters"):
+        validate_mcp_icon("this-inline-icon-is-too-long")
 
 
 @pytest.mark.asyncio
@@ -572,6 +610,52 @@ def test_mcp_none_credential_rejects_payload() -> None:
             auth_strategy="none",
             payload={"headers": {"Authorization": "Bearer secret"}},
         )
+
+
+def test_mcp_static_headers_reject_control_characters_and_case_duplicate_names() -> None:
+    with pytest.raises(ValueError, match="control characters"):
+        validate_mcp_credential_payload(
+            auth_strategy="static_headers",
+            payload={"headers": {"Authorization": "Bearer token\nInjected: x"}},
+        )
+    with pytest.raises(ValueError, match="names must be unique"):
+        validate_mcp_credential_payload(
+            auth_strategy="static_headers",
+            payload={"headers": {"Authorization": "Bearer one", "authorization": "Bearer two"}},
+        )
+
+
+def test_mcp_runtime_headers_reject_case_insensitive_tenant_header_collision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        credential = McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=str(uuid.uuid4()),
+            credential_scope="tenant",
+            user_id=None,
+            auth_strategy="static_headers",
+            encrypted_payload=encrypt_mcp_credential_payload({"headers": {"X-Tenant-ID": "tenant-from-credential"}}),
+            status="active",
+        )
+
+        with pytest.raises(ValueError, match="tenant_context_header must not collide"):
+            headers_for_credential(
+                credential,
+                credential_scope="tenant",
+                supports_async=False,
+                tenant_id="agentflow",
+                tenant_context_header="x-tenant-id",
+            )
+    finally:
+        get_encryption_service.cache_clear()
+
+
+def test_validate_mcp_header_map_rejects_raw_sdk_header_controls() -> None:
+    with pytest.raises(ValueError, match="control characters"):
+        validate_mcp_header_map({"Authorization": "Bearer token\r\nInjected: x"})
 
 
 def test_mcp_rejects_unimplemented_auth_strategies() -> None:

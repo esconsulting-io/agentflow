@@ -25,6 +25,7 @@ from framework.mcp.models import (
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
     validate_mcp_display_name,
+    validate_mcp_icon,
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
 )
@@ -39,6 +40,7 @@ class McpServerCreateRequest(BaseModel):
     name: str
     display_name: str
     description: str | None = None
+    icon: str | None = None
     endpoint_url: str
     allowed_credential_scopes: list[CredentialScope] = Field(default_factory=lambda: ["tenant"])
     default_credential_scope: CredentialScope = "tenant"
@@ -53,6 +55,11 @@ class McpServerCreateRequest(BaseModel):
     @classmethod
     def validate_display_name(cls, value: str) -> str:
         return validate_mcp_display_name(value, field_name="display_name")
+
+    @field_validator("icon")
+    @classmethod
+    def validate_icon(cls, value: str | None) -> str | None:
+        return validate_mcp_icon(value)
 
     @field_validator("endpoint_url")
     @classmethod
@@ -70,6 +77,7 @@ class McpServerUpdateRequest(BaseModel):
 
     display_name: str | None = None
     description: str | None = None
+    icon: str | None = None
     endpoint_url: str | None = None
     allowed_credential_scopes: list[CredentialScope] | None = None
     default_credential_scope: CredentialScope | None = None
@@ -80,6 +88,11 @@ class McpServerUpdateRequest(BaseModel):
     @classmethod
     def validate_display_name(cls, value: str | None) -> str | None:
         return None if value is None else validate_mcp_display_name(value, field_name="display_name")
+
+    @field_validator("icon")
+    @classmethod
+    def validate_icon(cls, value: str | None) -> str | None:
+        return validate_mcp_icon(value)
 
     @field_validator("endpoint_url")
     @classmethod
@@ -106,6 +119,7 @@ class McpServerResponse(BaseModel):
     name: str
     display_name: str
     description: str | None
+    icon: str | None
     endpoint_url: str
     status: McpServerStatus
     allowed_credential_scopes: list[CredentialScope]
@@ -235,6 +249,7 @@ def _server_response(
         name=server.name,
         display_name=server.display_name,
         description=server.description,
+        icon=server.icon,
         endpoint_url=server.endpoint_url,
         status=server.status,
         allowed_credential_scopes=list(server.allowed_credential_scopes),
@@ -306,6 +321,7 @@ async def create_mcp_server(
             name=request.name,
             display_name=request.display_name,
             description=request.description,
+            icon=request.icon,
             endpoint_url=request.endpoint_url,
             allowed_credential_scopes=request.allowed_credential_scopes,
             default_credential_scope=request.default_credential_scope,

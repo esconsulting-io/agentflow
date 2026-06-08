@@ -9,7 +9,7 @@ import ipaddress
 import json
 import re
 from typing import Any, Literal, TypeAlias, cast
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 import uuid
 
 from jsonschema.exceptions import SchemaError
@@ -38,6 +38,22 @@ MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
 
 _TOOL_NAME_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+_ICON_CONTROL_RE = re.compile(r"[\u0000-\u001f\u007f]")
+_SENSITIVE_QUERY_PARAM_RE = re.compile(
+    r"(^|[_\-.])("
+    r"api[_\-.]?key|app(?:lication)?[_\-.]?key|access[_\-.]?token|refresh[_\-.]?token|auth[_\-.]?token|"
+    r"bearer|authorization|password|secret|credential|token|key"
+    r")s?($|[_\-.])",
+    re.IGNORECASE,
+)
+
+
+def _reject_sensitive_query_params(raw_query: str, *, field_name: str) -> None:
+    if not raw_query:
+        return
+    query_keys = [key for key, _value in parse_qsl(raw_query, keep_blank_values=True)]
+    if any(_SENSITIVE_QUERY_PARAM_RE.search(key) for key in query_keys):
+        raise ValueError(f"{field_name} query must not include credentials; use MCP credentials instead")
 
 
 def _require_literal(value: Any, *, field_name: str, allowed: frozenset[str]) -> str:
@@ -68,6 +84,43 @@ def validate_mcp_display_name(value: Any, *, field_name: str) -> str:
     return value
 
 
+def validate_mcp_icon(value: Any, *, field_name: str = "icon") -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    if value != value.strip():
+        raise ValueError(f"{field_name} must be unpadded")
+    if not value:
+        return None
+    if _ICON_CONTROL_RE.search(value):
+        raise ValueError(f"{field_name} must not contain control characters")
+    if "://" in value:
+        if len(value) > 2048:
+            raise ValueError(f"{field_name} URL must be 2048 characters or fewer")
+        try:
+            parsed = parse_http_url(value)
+        except UnsafeUrlError as exc:
+            raise ValueError(f"{field_name} URL is invalid: {exc}") from exc
+        if parsed.scheme != "https":
+            raise ValueError(f"{field_name} URL must use https")
+        host = parsed.hostname or ""
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if not is_public_ip(host):
+                raise ValueError(f"{field_name} URL host must be public")
+        if parsed.fragment:
+            raise ValueError(f"{field_name} URL must not include a fragment")
+        _reject_sensitive_query_params(parsed.query, field_name=f"{field_name} URL")
+        return value
+    if len(value) > 16:
+        raise ValueError(f"{field_name} inline icon must be 16 characters or fewer")
+    return value
+
+
 def validate_streamable_http_endpoint(endpoint_url: Any) -> str:
     """Validate the single v1 MCP transport URL contract."""
     if not isinstance(endpoint_url, str) or endpoint_url != endpoint_url.strip() or not endpoint_url:
@@ -85,8 +138,9 @@ def validate_streamable_http_endpoint(endpoint_url: Any) -> str:
         raise ValueError("endpoint_url must include the Streamable HTTP path, for example /mcp")
     if parsed.path.rstrip("/").endswith("/sse"):
         raise ValueError("endpoint_url must be a Streamable HTTP endpoint, not an /sse endpoint")
-    if parsed.params or parsed.query or parsed.fragment:
-        raise ValueError("endpoint_url must not include params, query, or fragment")
+    if parsed.params or parsed.fragment:
+        raise ValueError("endpoint_url must not include params or fragment")
+    _reject_sensitive_query_params(parsed.query, field_name="endpoint_url")
     host = parsed_http.hostname or ""
     try:
         ipaddress.ip_address(host)
@@ -244,6 +298,7 @@ class McpServerRecord:
     allowed_credential_scopes: tuple[CredentialScope, ...]
     default_credential_scope: CredentialScope
     tenant_context_header: str | None = None
+    icon: str | None = None
     last_catalog: dict[str, Any] | None = None
     catalog_digest: str | None = None
     last_discovered_at: Any | None = None
@@ -256,6 +311,7 @@ class McpServerRecord:
             "display_name",
             validate_mcp_display_name(self.display_name, field_name="server.display_name"),
         )
+        object.__setattr__(self, "icon", validate_mcp_icon(self.icon, field_name="server.icon"))
         object.__setattr__(self, "endpoint_url", validate_streamable_http_endpoint(self.endpoint_url))
         object.__setattr__(
             self,

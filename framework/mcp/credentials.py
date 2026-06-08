@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 from typing import Any, cast
 
 from framework.mcp.models import (
@@ -20,6 +21,7 @@ from framework.mcp.models import (
 from framework.utils.encryption import get_encryption_service
 
 _ENCRYPTED_MCP_CREDENTIALS_MARKER = "agentflow.encrypted_mcp_credentials.v1"
+_HEADER_VALUE_CONTROL_RE = re.compile(r"[\u0000-\u001f\u007f]")
 
 
 class McpCredentialError(ValueError):
@@ -28,6 +30,23 @@ class McpCredentialError(ValueError):
 
 def _is_encrypted_mcp_payload(value: Any) -> bool:
     return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_MCP_CREDENTIALS_MARKER
+
+
+def validate_mcp_header_map(raw_headers: dict[str, Any], *, field_name: str = "MCP header") -> dict[str, str]:
+    headers: dict[str, str] = {}
+    seen_names: set[str] = set()
+    for key, value in raw_headers.items():
+        header = validate_header_name(key, field_name=field_name)
+        header_key = header.casefold()
+        if header_key in seen_names:
+            raise McpCredentialError(f"{field_name} names must be unique")
+        seen_names.add(header_key)
+        if not isinstance(value, str) or not value:
+            raise McpCredentialError(f"{field_name} {header!r} value must be a non-empty string")
+        if _HEADER_VALUE_CONTROL_RE.search(value):
+            raise McpCredentialError(f"{field_name} {header!r} value must not contain control characters")
+        headers[header] = value
+    return headers
 
 
 def encrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -118,13 +137,7 @@ def _headers_from_static_payload(payload: dict[str, Any] | None) -> dict[str, st
     raw_headers = payload.get("headers")
     if not isinstance(raw_headers, dict) or not raw_headers:
         raise McpCredentialError("MCP static_headers credentials require a non-empty headers object")
-    headers: dict[str, str] = {}
-    for key, value in raw_headers.items():
-        header = validate_header_name(key)
-        if not isinstance(value, str) or not value:
-            raise McpCredentialError(f"MCP header {header!r} value must be a non-empty string")
-        headers[header] = value
-    return headers
+    return validate_mcp_header_map(raw_headers)
 
 
 def validate_mcp_credential_payload(
@@ -184,7 +197,7 @@ def headers_for_credential(
         header_name = validate_header_name(tenant_context_header, field_name="tenant_context_header")
         if not tenant_id:
             raise McpCredentialError("tenant_context_header requires tenant_id at runtime")
-        if header_name in headers:
+        if header_name.casefold() in {existing.casefold() for existing in headers}:
             raise McpCredentialError("tenant_context_header must not collide with credential headers")
         headers[header_name] = tenant_id
     return headers

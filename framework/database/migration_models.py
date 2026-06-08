@@ -1141,6 +1141,7 @@ class McpServer(Base):
     name = Column(String(255), nullable=False, unique=True)
     display_name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
+    icon = Column(String(2048), nullable=True)
     endpoint_url = Column(Text, nullable=False)
     status = Column(String(32), nullable=False, server_default="active")
     allowed_credential_scopes = Column(postgresql.ARRAY(String(16)), nullable=False)
