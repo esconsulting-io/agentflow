@@ -901,6 +901,100 @@ async def test_chat_stream_replay_returns_recovery_event_without_relinking_attac
 
 
 @pytest.mark.asyncio
+async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    duplicate_error = HTTPException(
+        status_code=409,
+        detail=(
+            "Message has already been processed. Reconnect to "
+            "/api/v1/conversations/conv_test/stream or fetch conversation history."
+        ),
+    )
+    existing_response = {
+        "success": True,
+        "events": [],
+        "conversation_id": "conv_test",
+        "message_id": "msg-lock",
+        "already_processed": True,
+        "in_progress": True,
+        "run_status": "running",
+    }
+    existing_response_mock = AsyncMock(side_effect=[None, existing_response])
+    persist_user_message_mock = AsyncMock(side_effect=duplicate_error)
+    start_run_mock = AsyncMock(side_effect=AssertionError("duplicate insert race must not start a second run"))
+    captured: dict[str, Any] = {}
+
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
+        return [
+            {
+                "metadata": {
+                    "file_id": "file-1",
+                    "original_name": "artifactfs_implementation_plan.md",
+                    "file_type": ".md",
+                },
+                "content": {"text": "implementation notes"},
+            }
+        ]
+
+    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
+        captured["event_generator"] = event_generator
+        captured["kwargs"] = kwargs
+        return {"stream": True}
+
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", existing_response_mock)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "create_sse_response", _fake_create_sse_response)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(
+            exec_mod,
+            stream=True,
+            conversation_id=None,
+            origin_type="user_chat",
+            origin_id="client-created-conversation",
+            attachment_ids=["file-1"],
+        ),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    try_lock_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+    assert existing_response_mock.await_args_list == [
+        (("conv_test", "msg-lock"),),
+        (("conv_test", "msg-lock"),),
+    ]
+    persist_user_message_mock.assert_awaited_once()
+    start_run_mock.assert_not_awaited()
+    assert captured["kwargs"]["cancel_on_disconnect"] is False
+    events = [event async for event in captured["event_generator"]]
+    assert events == [
+        {
+            "type": "stream_recovery",
+            "content": {
+                "terminal": True,
+                "conversation_id": "conv_test",
+                "message_id": "msg-lock",
+                "recovery_stream": "/api/v1/conversations/conv_test/stream",
+                "already_processed": True,
+                "in_progress": True,
+                "run_status": "running",
+                "message": (
+                    "Message has already been accepted. Use the conversation stream to recover the current state."
+                ),
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_chat_does_not_preload_child_sub_agent_prompt_blocks(monkeypatch):
     from app.endpoints import execution as exec_mod
 

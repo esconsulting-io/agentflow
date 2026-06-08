@@ -1144,6 +1144,43 @@ async def _existing_chat_stream_events(existing_response: dict[str, Any]) -> Asy
     yield _existing_chat_stream_event(existing_response)
 
 
+def _is_duplicate_user_message_error(exc: HTTPException) -> bool:
+    """Identify the duplicate-part error emitted when a retry loses the DB insert race."""
+    return (
+        exc.status_code == 409
+        and isinstance(exc.detail, str)
+        and exc.detail.startswith("Message has already been processed.")
+    )
+
+
+async def _existing_chat_turn_response(
+    *,
+    existing_response: dict[str, Any],
+    stream: bool,
+    tenant_name: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+) -> tuple[Any, bool]:
+    if request_lock_acquired and request_lock_key is not None:
+        await release_request_lock(
+            tenant_name,
+            request_lock_key[0],
+            request_lock_key[1],
+            owner_token=request_lock_owner_token,
+        )
+        request_lock_acquired = False
+    if stream:
+        return (
+            create_sse_response(
+                _existing_chat_stream_events(existing_response),
+                cancel_on_disconnect=False,
+            ),
+            request_lock_acquired,
+        )
+    return existing_response, request_lock_acquired
+
+
 def _resolve_checkpoint_window(
     agent: Any,
     conversation: Any,
@@ -2568,38 +2605,48 @@ async def chat_with_agent(
         if not request.regenerate_after_user_part_id:
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
-                if _request_lock_acquired and _request_lock_key is not None:
-                    await release_request_lock(
-                        current_user.tenant_name,
-                        _request_lock_key[0],
-                        _request_lock_key[1],
-                        owner_token=_request_lock_owner_token,
-                    )
-                    _request_lock_acquired = False
-                if request.stream:
-                    response = create_sse_response(
-                        _existing_chat_stream_events(existing_response),
-                        cancel_on_disconnect=False,
-                    )
-                    _execution_handed_off = True
-                    return response
+                response, _request_lock_acquired = await _existing_chat_turn_response(
+                    existing_response=existing_response,
+                    stream=request.stream,
+                    tenant_name=current_user.tenant_name,
+                    request_lock_acquired=_request_lock_acquired,
+                    request_lock_key=_request_lock_key,
+                    request_lock_owner_token=_request_lock_owner_token,
+                )
                 _execution_handed_off = True
-                return existing_response
+                return response
 
-        prepared_run = await _prepare_agent_chat_run(
-            request=request,
-            current_user=current_user,
-            agent=agent,
-            request_agent_id=id,
-            agent_db_id=agent_db_id,
-            user_settings=user_settings,
-            allowed_kb_ids=allowed_kb_ids,
-            conversation=conversation,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            is_new_conversation=is_new_conversation,
-            origin_type=origin_type,
-        )
+        try:
+            prepared_run = await _prepare_agent_chat_run(
+                request=request,
+                current_user=current_user,
+                agent=agent,
+                request_agent_id=id,
+                agent_db_id=agent_db_id,
+                user_settings=user_settings,
+                allowed_kb_ids=allowed_kb_ids,
+                conversation=conversation,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                is_new_conversation=is_new_conversation,
+                origin_type=origin_type,
+            )
+        except HTTPException as exc:
+            if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
+                raise
+            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if existing_response is None:
+                raise
+            response, _request_lock_acquired = await _existing_chat_turn_response(
+                existing_response=existing_response,
+                stream=request.stream,
+                tenant_name=current_user.tenant_name,
+                request_lock_acquired=_request_lock_acquired,
+                request_lock_key=_request_lock_key,
+                request_lock_owner_token=_request_lock_owner_token,
+            )
+            _execution_handed_off = True
+            return response
         if tool_approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         _persisted_conversation_id = conversation_id
