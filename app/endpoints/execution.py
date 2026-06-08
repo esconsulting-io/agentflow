@@ -1117,6 +1117,33 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
     }
 
 
+def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, Any]:
+    """Build a terminal SSE event for a retry of an already accepted chat turn."""
+    conversation_id = existing_response["conversation_id"]
+    message_id = existing_response["message_id"]
+    content: dict[str, Any] = {
+        "terminal": True,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
+        "already_processed": True,
+        "in_progress": existing_response.get("in_progress", False),
+        "run_status": existing_response.get("run_status"),
+        "message": "Message has already been accepted. Use the conversation stream to recover the current state.",
+    }
+    for key in ("assistant_message", "assistant_part_id", "error"):
+        if key in existing_response:
+            content[key] = existing_response[key]
+    return {
+        "type": "stream_recovery",
+        "content": content,
+    }
+
+
+async def _existing_chat_stream_events(existing_response: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    yield _existing_chat_stream_event(existing_response)
+
+
 def _resolve_checkpoint_window(
     agent: Any,
     conversation: Any,
@@ -2538,7 +2565,7 @@ async def chat_with_agent(
         conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
-        if not request.stream and not request.regenerate_after_user_part_id:
+        if not request.regenerate_after_user_part_id:
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
                 if _request_lock_acquired and _request_lock_key is not None:
@@ -2549,6 +2576,13 @@ async def chat_with_agent(
                         owner_token=_request_lock_owner_token,
                     )
                     _request_lock_acquired = False
+                if request.stream:
+                    response = create_sse_response(
+                        _existing_chat_stream_events(existing_response),
+                        cancel_on_disconnect=False,
+                    )
+                    _execution_handed_off = True
+                    return response
                 _execution_handed_off = True
                 return existing_response
 

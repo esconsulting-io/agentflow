@@ -835,6 +835,72 @@ async def test_chat_replay_does_not_auto_skip_pending_question(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_stream_replay_returns_recovery_event_without_relinking_attachments(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    existing_response = {
+        "success": True,
+        "events": [],
+        "conversation_id": "conv-lock",
+        "message_id": "msg-lock",
+        "already_processed": True,
+        "in_progress": True,
+        "run_status": "running",
+    }
+    existing_response_mock = AsyncMock(return_value=existing_response)
+    persist_user_message_mock = AsyncMock(side_effect=AssertionError("stream replay must not persist the turn again"))
+    gather_attachments_mock = AsyncMock(side_effect=AssertionError("stream replay must not reload attachments"))
+    start_run_mock = AsyncMock(side_effect=AssertionError("stream replay must not start a second run"))
+    captured: dict[str, Any] = {}
+
+    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
+        captured["event_generator"] = event_generator
+        captured["kwargs"] = kwargs
+        return {"stream": True}
+
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", existing_response_mock)
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
+    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", gather_attachments_mock)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "create_sse_response", _fake_create_sse_response)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True, attachment_ids=["file-1"]),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    existing_response_mock.assert_awaited_once_with("conv-lock", "msg-lock")
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    persist_user_message_mock.assert_not_awaited()
+    gather_attachments_mock.assert_not_awaited()
+    start_run_mock.assert_not_awaited()
+    assert captured["kwargs"]["cancel_on_disconnect"] is False
+    events = [event async for event in captured["event_generator"]]
+    assert events == [
+        {
+            "type": "stream_recovery",
+            "content": {
+                "terminal": True,
+                "conversation_id": "conv-lock",
+                "message_id": "msg-lock",
+                "recovery_stream": "/api/v1/conversations/conv-lock/stream",
+                "already_processed": True,
+                "in_progress": True,
+                "run_status": "running",
+                "message": (
+                    "Message has already been accepted. Use the conversation stream to recover the current state."
+                ),
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_chat_does_not_preload_child_sub_agent_prompt_blocks(monkeypatch):
     from app.endpoints import execution as exec_mod
 

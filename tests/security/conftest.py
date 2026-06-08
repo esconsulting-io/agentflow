@@ -56,7 +56,7 @@ _sync_postgres_env_from_database_url()
 # distinct from the dev tenant and from any parallel CI shard. The UUID
 # suffix is short because Postgres database names have a 63-char cap.
 def _unique_tenant_name(role: str) -> str:
-    return f"isolation_{role}_{uuid.uuid4().hex[:8]}"
+    return f"isolation-{role}-{uuid.uuid4().hex[:8]}"
 
 
 def _pg_available() -> bool:
@@ -198,7 +198,12 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     all_names: list[str] = [tenant_a, tenant_b]
     try:
         for name in all_names:
-            result = await provisioner.provision_tenant(name, run_migrations=True, seed_data=True)
+            result = await provisioner.provision_tenant(
+                name,
+                run_migrations=True,
+                seed_data=True,
+                provision_s3_bucket=False,
+            )
             # Provisioner returns a dict with ``errors`` populated on failure; we
             # fail the whole fixture (so tests skip) rather than teach each test
             # to cope with a half-initialised tenant.
