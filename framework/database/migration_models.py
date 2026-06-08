@@ -782,10 +782,12 @@ class SkillModel(Base):
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
         Index("idx_skills_name", "name", unique=True),
+        Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_is_active", "is_active"),
         Index("idx_skills_created_at", "created_at"),
         Index("idx_skills_created_by", "created_by_user_id"),
@@ -849,10 +851,12 @@ class ArtifactModel(Base):
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
         Index("idx_artifacts_name", "name", unique=True),
+        Index("idx_artifacts_enabled_active", "enabled", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),
         Index("idx_artifacts_created_at", "created_at"),
         Index("idx_artifacts_created_by", "created_by_user_id"),

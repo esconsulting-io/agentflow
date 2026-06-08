@@ -164,7 +164,7 @@ class TestListArtifacts:
 
         assert [artifact.name for artifact in artifacts] == ["calendar", "report"]
         assert session.executed[0].params is None
-        assert "WHERE is_active = true ORDER BY name" in session.executed[0].statement
+        assert "WHERE is_active = true AND enabled = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:
@@ -184,7 +184,7 @@ class TestGetArtifact:
         row = _artifact_row(
             artifact_id="id-report",
             name="report",
-            label="Report",
+            label="HTML Canvas",
             default_status="Ready",
             actions={"viewed": "viewed_at"},
             requires_review=True,
@@ -204,7 +204,7 @@ class TestGetArtifact:
         assert artifact.actions == {"viewed": "viewed_at"}
         assert artifact.requires_review is True
         assert artifact.review_resolves_on == ("viewed",)
-        assert artifact.inline_title == "Report"
+        assert artifact.inline_title == "HTML Canvas"
         assert session.executed[0].params == {"v": "report"}
         assert "(name = :v OR id::text = :v)" in session.executed[0].statement
 

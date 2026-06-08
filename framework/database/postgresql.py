@@ -3562,6 +3562,9 @@ class PostgreSQLDatabase(DatabaseInterface):
     async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
         return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id)
 
+    async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
+        return await self._assign_resource_if_absent("agent_skills", "skill_id", agent_id, skill_id)
+
     async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
         return await self._unassign_resource("agent_skills", "skill_id", agent_id, skill_id)
 
@@ -3570,6 +3573,9 @@ class PostgreSQLDatabase(DatabaseInterface):
 
     async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         return await self._assign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
+
+    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
+        return await self._assign_resource_if_absent("agent_artifacts", "artifact_id", agent_id, artifact_id)
 
     async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         return await self._unassign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
@@ -3599,6 +3605,29 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to assign {resource_col}={resource_id!r} to agent {agent_id}: {e}")
+            raise
+
+    async def _assign_resource_if_absent(
+        self,
+        table: str,
+        resource_col: str,
+        agent_id: str,
+        resource_id: str,
+    ) -> bool:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active) "
+                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true) "
+                        f"ON CONFLICT (agent_id, {resource_col}) DO NOTHING"
+                    ),
+                    {"agent_id": agent_id, "resource_id": resource_id},
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to assign missing {resource_col}={resource_id!r} to agent {agent_id}: {e}")
             raise
 
     async def _unassign_resource(self, table: str, resource_col: str, agent_id: str, resource_id: str) -> bool:
@@ -3714,9 +3743,10 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        "INSERT INTO skills (id, name, description, body, tags, created_by_user_id, is_active) "
+                        "INSERT INTO skills "
+                        "(id, name, description, body, tags, created_by_user_id, enabled, is_active) "
                         "VALUES (CAST(:id AS uuid), :name, :description, :body, CAST(:tags AS jsonb), "
-                        ":created_by, true) "
+                        ":created_by, true, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
                         "name = EXCLUDED.name, "
                         "description = EXCLUDED.description, "
@@ -3750,31 +3780,38 @@ class PostgreSQLDatabase(DatabaseInterface):
                         )
 
                 await session.commit()
-            return await self.get_db_skill(id=id) or {}
+            return await self.get_db_skill(id=id, include_disabled=True) or {}
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert skill {id!r}: {e}")
             raise
 
-    async def get_db_skill(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+    async def get_db_skill(
+        self,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        include_disabled: bool = False,
+    ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_skill requires id= or name=")
         try:
             async with self.async_session_factory() as session:
+                enabled_filter = "" if include_disabled else " AND enabled = true"
                 if id:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, "
+                            "SELECT id::text, name, description, body, tags, enabled, "
                             "created_by_user_id, created_at, updated_at "
-                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true"
+                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, "
+                            "SELECT id::text, name, description, body, tags, enabled, "
                             "created_by_user_id, created_at, updated_at "
-                            "FROM skills WHERE name = :name AND is_active = true"
+                            "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
                         {"name": name},
                     )
@@ -3784,14 +3821,15 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get skill ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_skills(self) -> list[dict[str, Any]]:
+    async def list_db_skills(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
+                enabled_filter = "" if include_disabled else " AND enabled = true"
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, tags, "
+                        "SELECT id::text, name, description, body, tags, enabled, "
                         "created_by_user_id, created_at, updated_at "
-                        "FROM skills WHERE is_active = true ORDER BY name"
+                        "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
@@ -3841,7 +3879,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             params["tags"] = json.dumps(list(tags))
 
         if not sets and files is None:
-            return await self.get_db_skill(id=skill_id)
+            return await self.get_db_skill(id=skill_id, include_disabled=True)
 
         try:
             async with self.async_session_factory() as session:
@@ -3868,7 +3906,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")
             raise
-        return await self.get_db_skill(id=skill_id)
+        return await self.get_db_skill(id=skill_id, include_disabled=True)
 
     async def delete_db_skill(self, skill_id: str) -> bool:
         try:
@@ -3884,6 +3922,22 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return result.rowcount > 0
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete skill {skill_id!r}: {e}")
+            raise
+
+    async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                    ),
+                    {"id": skill_id, "enabled": available},
+                )
+                await session.commit()
+            return await self.get_db_skill(id=skill_id, include_disabled=True)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set skill {skill_id!r} available={available}: {e}")
             raise
 
     # ==========================================================================
@@ -3917,11 +3971,11 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "INSERT INTO artifacts (id, name, description, body, label, icon, "
                         "default_status, in_progress_status, actions, requires_review, review_resolves_on, "
                         "supports_streaming, "
-                        "display_mode, summarizer_name, created_by_user_id, is_active) "
+                        "display_mode, summarizer_name, created_by_user_id, enabled, is_active) "
                         "VALUES (CAST(:id AS uuid), :name, :description, :body, :label, :icon, "
                         ":default_status, :in_progress_status, CAST(:actions AS jsonb), "
                         ":requires_review, CAST(:review_resolves_on AS jsonb), "
-                        ":supports_streaming, :display_mode, :summarizer_name, :created_by, true) "
+                        ":supports_streaming, :display_mode, :summarizer_name, :created_by, true, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
                         "name = EXCLUDED.name, "
                         "description = EXCLUDED.description, "
@@ -3958,30 +4012,40 @@ class PostgreSQLDatabase(DatabaseInterface):
                     },
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=id) or {}
+            return await self.get_db_artifact(id=id, include_disabled=True) or {}
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert artifact {id!r}: {e}")
             raise
 
-    async def get_db_artifact(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+    async def get_db_artifact(
+        self,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        include_disabled: bool = False,
+    ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
             async with self.async_session_factory() as session:
+                enabled_filter = "" if include_disabled else " AND enabled = true"
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, "
+                    "supports_streaming, display_mode, summarizer_name, enabled, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 if id:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM artifacts WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        text(
+                            f"SELECT {cols} FROM artifacts "
+                            "WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
+                        ),
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true"),
+                        text(f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true" + enabled_filter),
                         {"name": name},
                     )
                 row = result.fetchone()
@@ -3990,17 +4054,18 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_artifacts(self) -> list[dict[str, Any]]:
+    async def list_db_artifacts(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
+                enabled_filter = "" if include_disabled else " AND enabled = true"
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, "
+                    "supports_streaming, display_mode, summarizer_name, enabled, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 result = await session.execute(
-                    text(f"SELECT {cols} FROM artifacts WHERE is_active = true ORDER BY name")
+                    text(f"SELECT {cols} FROM artifacts WHERE is_active = true" + enabled_filter + " ORDER BY name")
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -4099,7 +4164,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             sets.append("summarizer_name = :summarizer_name")
             params["summarizer_name"] = summarizer_name
         if not sets:
-            return await self.get_db_artifact(id=artifact_id)
+            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
         sets.append("updated_at = CURRENT_TIMESTAMP")
 
         try:
@@ -4109,7 +4174,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     params,
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=artifact_id)
+            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact {artifact_id!r}: {e}")
             raise
@@ -4128,6 +4193,22 @@ class PostgreSQLDatabase(DatabaseInterface):
                 return result.rowcount > 0
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
+            raise
+
+    async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "UPDATE artifacts SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                    ),
+                    {"id": artifact_id, "enabled": available},
+                )
+                await session.commit()
+            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set artifact {artifact_id!r} available={available}: {e}")
             raise
 
     # ==========================================================================

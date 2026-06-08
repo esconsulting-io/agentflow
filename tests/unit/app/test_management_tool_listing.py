@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.endpoints import management
 from app.endpoints.shared import ToolDryRunRequest
@@ -20,6 +21,34 @@ from framework.services.tool_service import (
 from framework.tools import tool as tool_module
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    async def fake_create_tool(**_kwargs):
+        raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(ToolService, "create_tool", fake_create_tool)
+
+    with pytest.raises(IntegrityError):
+        await management.register_tool(
+            management.ToolRegistrationRequest(
+                name="custom_tool",
+                description="Custom tool",
+                function_code="def custom_tool() -> dict:\n    return {'ok': True}\n",
+                secure_execution=True,
+            ),
+            id="MainAgent",
+            current_user=SimpleNamespace(
+                auth0_user_id="auth0|user",
+                principal_type="user",
+                token_scopes=[],
+            ),
+        )
 
 
 def test_agent_tool_assignment_query_uses_tool_extra_metadata_column() -> None:
@@ -650,7 +679,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
 
     result = await management.update_global_tool_enabled(
-        management.ToolEnabledUpdate(enabled=False),
+        management.ToolAvailabilityUpdate(enabled=False),
         tool_identifier="system-tool-id",
         current_user=_user_principal(),
     )
@@ -716,7 +745,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
 
     result = await management.update_global_tool_enabled(
-        management.ToolEnabledUpdate(enabled=False),
+        management.ToolAvailabilityUpdate(enabled=False),
         tool_identifier="system-tool-id",
         current_user=_user_principal(),
     )
@@ -736,7 +765,7 @@ async def test_update_global_tool_enabled_rejects_admin_machine_without_tool_wri
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_global_tool_enabled(
-            management.ToolEnabledUpdate(enabled=False),
+            management.ToolAvailabilityUpdate(enabled=False),
             tool_identifier="system-tool-id",
             current_user=_machine_principal(token_scopes=["agentflow:admin"]),
         )
@@ -863,7 +892,7 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
     monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
 
     result = await management.update_tool_enabled(
-        management.ToolEnabledUpdate(enabled=True),
+        management.ToolAvailabilityUpdate(enabled=True),
         id="agent-main",
         tool_identifier="planning-tool-id",
         current_user=_user_principal(),
@@ -926,7 +955,7 @@ async def test_update_tool_enabled_rejects_agent_enable_when_tool_is_globally_di
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_tool_enabled(
-            management.ToolEnabledUpdate(enabled=True),
+            management.ToolAvailabilityUpdate(enabled=True),
             id="agent-main",
             tool_identifier="search-web-tool-id",
             current_user=_user_principal(),
@@ -990,7 +1019,7 @@ async def test_update_tool_enabled_rejects_stale_agent_enable_when_persisted_too
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_tool_enabled(
-            management.ToolEnabledUpdate(enabled=True),
+            management.ToolAvailabilityUpdate(enabled=True),
             id="agent-main",
             tool_identifier="persisted-search-web",
             current_user=_user_principal(),
@@ -1040,7 +1069,7 @@ async def test_update_tool_enabled_rejects_unassigned_registry_tool(monkeypatch:
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_tool_enabled(
-            management.ToolEnabledUpdate(enabled=True),
+            management.ToolAvailabilityUpdate(enabled=True),
             id="agent-unrelated",
             tool_identifier="search-web-tool-id",
             current_user=_user_principal(),
@@ -1076,7 +1105,7 @@ async def test_update_tool_enabled_rejects_sub_agent_entries(monkeypatch: pytest
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_tool_enabled(
-            management.ToolEnabledUpdate(enabled=False),
+            management.ToolAvailabilityUpdate(enabled=False),
             id="agent-main",
             tool_identifier="research-agent-id",
             current_user=_user_principal(),

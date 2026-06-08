@@ -1,7 +1,8 @@
 """Permission helpers for tool management endpoints."""
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException
 
+from app.endpoints.control_plane_permissions import require_resource_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User
 
 _TOOL_ADMIN_SCOPES = {"tools:admin", "tools:*"}
@@ -16,14 +17,10 @@ def require_tool_scope_for_machine(current_user: Auth0User, scope: str) -> None:
     call sites should run the tenant-admin guard first and then use this helper
     to keep M2M tool writes scoped.
     """
-    if current_user.principal_type != "machine":
-        return
-
-    scopes = set(current_user.token_scopes)
-    if scope in scopes or scopes.intersection(_TOOL_ADMIN_SCOPES):
-        return
-
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail=f"Missing required tool scope: {scope}",
-    )
+    try:
+        require_resource_scope_for_machine(current_user, scope, admin_scopes=_TOOL_ADMIN_SCOPES)
+    except HTTPException as exc:
+        if exc.detail != f"Missing required resource scope: {scope}":
+            raise
+        exc.detail = f"Missing required tool scope: {scope}"
+        raise

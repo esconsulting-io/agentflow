@@ -569,6 +569,16 @@ class ToolInfo(BaseModel):
     updated_at: str | None = None
 
 
+class ResourceAvailabilityUpdate(BaseModel):
+    """Shared body for setting catalog or relationship availability.
+
+    The endpoint path owns the scope: tenant catalog rows for global resource
+    routes, agent-resource relationships for per-agent routes.
+    """
+
+    enabled: StrictBool
+
+
 def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
     """Resolve an agent's DB id, falling back to the URL path id when missing.
 

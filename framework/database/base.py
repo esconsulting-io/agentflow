@@ -1457,6 +1457,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def assign_skill_if_absent(self, agent_id: str, skill_id: str) -> bool:
+        """Assign a skill only when no active or inactive row exists."""
+        pass
+
+    @abstractmethod
     async def unassign_skill(self, agent_id: str, skill_id: str) -> bool:
         """Remove a skill assignment from an agent."""
         pass
@@ -1469,6 +1474,11 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         """Assign an artifact type to an agent."""
+        pass
+
+    @abstractmethod
+    async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
+        """Assign an artifact type only when no active or inactive row exists."""
         pass
 
     @abstractmethod
@@ -1508,12 +1518,18 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_db_skill(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+    async def get_db_skill(
+        self,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        include_disabled: bool = False,
+    ) -> dict[str, Any] | None:
         """Get a skill catalog row by ID or name."""
         pass
 
     @abstractmethod
-    async def list_db_skills(self) -> list[dict[str, Any]]:
+    async def list_db_skills(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
         """List active skill catalog rows."""
         pass
 
@@ -1549,6 +1565,11 @@ class DatabaseInterface(ABC):
         """Soft-delete a skill catalog row."""
         pass
 
+    @abstractmethod
+    async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
+        """Set catalog availability for an active skill row."""
+        pass
+
     # Artifact type catalog operations
     @abstractmethod
     async def upsert_db_artifact(
@@ -1574,12 +1595,18 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_db_artifact(self, *, id: str | None = None, name: str | None = None) -> dict[str, Any] | None:
+    async def get_db_artifact(
+        self,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        include_disabled: bool = False,
+    ) -> dict[str, Any] | None:
         """Get an artifact type catalog row by ID or name."""
         pass
 
     @abstractmethod
-    async def list_db_artifacts(self) -> list[dict[str, Any]]:
+    async def list_db_artifacts(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
         """List active artifact type catalog rows."""
         pass
 
@@ -1629,6 +1656,11 @@ class DatabaseInterface(ABC):
     @abstractmethod
     async def delete_db_artifact(self, artifact_id: str) -> bool:
         """Soft-delete an artifact type catalog row."""
+        pass
+
+    @abstractmethod
+    async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
+        """Set catalog availability for an active artifact type row."""
         pass
 
     # User settings operations

@@ -29,6 +29,7 @@ from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,
     MessageResponse,
+    ResourceAvailabilityUpdate,
     ToolDryRunRequest,
     ToolGenerationRequest,
     ToolInfo,
@@ -46,6 +47,7 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import local_development_features_enabled
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.models.agent_models import AgentInfo
@@ -95,8 +97,8 @@ class ToolApprovalUpdate(BaseModel):
     timeout_seconds: int = Field(300, ge=30, le=3600)
 
 
-class ToolEnabledUpdate(BaseModel):
-    enabled: StrictBool
+class ToolAvailabilityUpdate(ResourceAvailabilityUpdate):
+    pass
 
 
 async def _invalidate_agent_cache_after_committed_mutation(agent_id: str, operation: str) -> None:
@@ -645,7 +647,7 @@ async def list_global_tools(
 
 @router.patch("/tools/catalog/{tool_identifier}/enabled", response_model=ToolInfo)
 async def update_global_tool_enabled(
-    update: ToolEnabledUpdate,
+    update: ToolAvailabilityUpdate,
     tool_identifier: str = Path(..., description="The tool ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
@@ -881,7 +883,7 @@ async def update_tool_approval(
 
 @router.patch("/{id}/tools/{tool_identifier}/enabled", response_model=ToolInfo)
 async def update_tool_enabled(
-    update: ToolEnabledUpdate,
+    update: ToolAvailabilityUpdate,
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
     current_user: Auth0User = Depends(get_current_user),
@@ -1016,6 +1018,8 @@ async def register_tool(
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            raise
         raise HTTPException(
             status_code=409,
             detail=f"A tool named '{request.name}' already exists in this tenant",

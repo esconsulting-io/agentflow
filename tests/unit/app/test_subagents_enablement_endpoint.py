@@ -195,7 +195,7 @@ async def test_update_sub_agent_enabled_toggles_relationship(
     monkeypatch.setattr(subagents, "get_agent_display_name_override", fake_display_name_override)
 
     result = await subagents.update_sub_agent_enabled(
-        subagents.SubAgentEnabledUpdate(enabled=enabled),
+        subagents.SubAgentAvailabilityUpdate(enabled=enabled),
         id="parent",
         subagent_id="child",
         current_user=SimpleNamespace(),
@@ -228,7 +228,7 @@ async def test_update_sub_agent_enabled_returns_404_for_missing_relationship(
 
     with pytest.raises(HTTPException) as exc_info:
         await subagents.update_sub_agent_enabled(
-            subagents.SubAgentEnabledUpdate(enabled=False),
+            subagents.SubAgentAvailabilityUpdate(enabled=False),
             id="parent",
             subagent_id="child",
             current_user=SimpleNamespace(),
@@ -260,7 +260,7 @@ async def test_update_sub_agent_enabled_returns_409_for_cycle_conflict(
 
     with pytest.raises(HTTPException) as exc_info:
         await subagents.update_sub_agent_enabled(
-            subagents.SubAgentEnabledUpdate(enabled=True),
+            subagents.SubAgentAvailabilityUpdate(enabled=True),
             id="parent",
             subagent_id="child",
             current_user=SimpleNamespace(),

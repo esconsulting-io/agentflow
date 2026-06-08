@@ -19,10 +19,11 @@ from typing import Any
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -430,9 +431,10 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             )
             name_to_agent_id = {r.name: r.id for r in rows}
 
-    await asyncio.gather(
-        *(
-            db.upsert_db_skill(
+    synced_skill_defaults = []
+    for default in skill_defaults:
+        try:
+            await db.upsert_db_skill(
                 id=default.id,
                 name=default.name,
                 description=default.description,
@@ -440,12 +442,19 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 tags=default.tags,
                 files=rendered_overrides.get(default.id, (default.body, default.files))[1],
             )
-            for default in skill_defaults
-        )
-    )
-    await asyncio.gather(
-        *(
-            db.upsert_db_artifact(
+        except IntegrityError as exc:
+            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+                raise
+            logger.warning(
+                f"Skipping system skill default '{default.name}' because a tenant row already uses that name"
+            )
+            continue
+        synced_skill_defaults.append(default)
+
+    synced_artifact_defaults = []
+    for default in artifact_defaults:
+        try:
+            await db.upsert_db_artifact(
                 id=default.id,
                 name=default.name,
                 description=default.description,
@@ -461,25 +470,30 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 display_mode=default.display_mode,
                 summarizer_name=default.summarizer_name,
             )
-            for default in artifact_defaults
-        )
-    )
+        except IntegrityError as exc:
+            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+                raise
+            logger.warning(
+                f"Skipping system artifact default '{default.name}' because a tenant row already uses that name"
+            )
+            continue
+        synced_artifact_defaults.append(default)
 
     grants: list = []
-    for default in skill_defaults:
+    for default in synced_skill_defaults:
         for agent_name in default.default_agents:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
-                grants.append(db.assign_skill(agent_id, default.id))
-    for default in artifact_defaults:
+                grants.append(db.assign_skill_if_absent(agent_id, default.id))
+    for default in synced_artifact_defaults:
         for agent_name in default.default_agents:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
-                grants.append(db.assign_artifact(agent_id, default.id))
+                grants.append(db.assign_artifact_if_absent(agent_id, default.id))
     if grants:
         await asyncio.gather(*grants)
 
-    return len(skill_defaults), len(artifact_defaults)
+    return len(synced_skill_defaults), len(synced_artifact_defaults)
 
 
 async def bootstrap_tenant(db: Any) -> BootstrapResult:

@@ -12,10 +12,16 @@ from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import config_to_dict, get_agent_by_id, get_agent_registry, require_sub_agent
+from app.endpoints.shared import (
+    ResourceAvailabilityUpdate,
+    config_to_dict,
+    get_agent_by_id,
+    get_agent_registry,
+    require_sub_agent,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
@@ -419,13 +425,13 @@ async def get_sub_agent(
     return await _build_sub_agent_response(agent, kb_ids)
 
 
-class SubAgentEnabledUpdate(BaseModel):
-    enabled: StrictBool
+class SubAgentAvailabilityUpdate(ResourceAvailabilityUpdate):
+    pass
 
 
 @router.patch("/{subagent_id}/enabled", response_model=SubAgentResponse)
 async def update_sub_agent_enabled(
-    request: SubAgentEnabledUpdate,
+    request: SubAgentAvailabilityUpdate,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     current_user: Auth0User = Depends(get_current_principal),

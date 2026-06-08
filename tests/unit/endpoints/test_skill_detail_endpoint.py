@@ -54,7 +54,8 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
             {"path": "style-presets.md", "size": 256},
         ]
 
-    async def _get_skill(_db, _id_or_name: str) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+        assert include_disabled is False
         return skill
 
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
@@ -69,6 +70,15 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
         "description": "A multi-file skill",
         "body": "# SKILL body\n\nplaybook content",
         "tags": [],
+        "available": True,
+        "available_in_catalog": True,
+        "registered_to_agent": None,
+        "origin": "system",
+        "editable": False,
+        "managed": False,
+        "created_by_user_id": None,
+        "created_at": None,
+        "updated_at": None,
         "agents": ["AccountAgent", "ResearchAgent"],
         "files": [
             {"path": "charts/donut.svg", "size": 412},
@@ -87,7 +97,8 @@ async def test_skill_detail_returns_empty_files_list_for_single_file_skill(
     async def _list_file_entries(_self, _db) -> list[dict]:
         return []
 
-    async def _get_skill(_db, _id_or_name: str) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+        assert include_disabled is False
         return skill
 
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
@@ -120,7 +131,8 @@ async def test_skill_detail_preserves_deeply_nested_paths(monkeypatch: pytest.Mo
             {"path": "magazine-base.css", "size": 1024},
         ]
 
-    async def _get_skill(_db, _id_or_name: str) -> Skill:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+        assert include_disabled is False
         return skill
 
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
@@ -142,7 +154,8 @@ async def test_skill_detail_preserves_deeply_nested_paths(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_skill_detail_returns_404_when_skill_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _get_skill(_db, _id_or_name: str) -> None:
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> None:
+        assert include_disabled is False
         return None
 
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
