@@ -4,6 +4,7 @@ Tenant Provisioning Service for AgentFlow.
 Architecture:
 - Each tenant gets their own PostgreSQL database
 - Database name = tenant name (matching core API pattern)
+- Each tenant gets their own S3 bucket for attachments, KB files, and toolkits
 - Alembic migrations are run on the new database
 - Default data (system agents) is seeded
 
@@ -226,18 +227,30 @@ class TenantProvisioner:
             logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
 
+    async def provision_s3_bucket(self, tenant: str) -> tuple[str, bool]:
+        """Provision the tenant-scoped S3 bucket used by AgentFlow file storage."""
+        tenant = validate_tenant_name(tenant)
+
+        from framework.services.s3_service import get_s3_service
+
+        s3_service = get_s3_service(tenant)
+        bucket_created = await s3_service.ensure_bucket_provisioned()
+        return s3_service.bucket_name, bucket_created
+
     async def provision_tenant(
         self,
         tenant: str,
         run_migrations: bool = True,
         seed_data: bool = True,
+        provision_s3_bucket: bool = True,
     ) -> dict:
         """
         Full tenant provisioning workflow.
 
-        1. Create PostgreSQL database
-        2. Run Alembic migrations
-        3. Seed default data via ``bootstrap_tenant`` (idempotent system-data sync)
+        1. Provision tenant S3 bucket
+        2. Create PostgreSQL database
+        3. Run Alembic migrations
+        4. Seed default data via ``bootstrap_tenant`` (idempotent system-data sync)
 
         A ``bootstrap_tenant`` failure is propagated: the raised exception
         leaves the tenant DB on disk but marks the provisioning call as failed
@@ -248,6 +261,7 @@ class TenantProvisioner:
             tenant: The tenant name (becomes the database name)
             run_migrations: Whether to run Alembic migrations
             seed_data: Whether to seed default data
+            provision_s3_bucket: Whether to create/configure the tenant S3 bucket
 
         Returns:
             Dictionary with provisioning status
@@ -258,20 +272,27 @@ class TenantProvisioner:
             "database_created": False,
             "migrations_run": False,
             "data_seeded": False,
+            "s3_bucket": None,
+            "s3_bucket_created": False,
             "errors": [],
         }
 
-        # Step 1: Create database — raises on failure (nothing to roll back).
+        # Step 1: Provision S3 first so naming or IAM failures do not leave a
+        # newly-created database for a tenant that still cannot upload files.
+        if provision_s3_bucket:
+            result["s3_bucket"], result["s3_bucket_created"] = await self.provision_s3_bucket(tenant)
+
+        # Step 2: Create database — raises on failure (nothing to roll back).
         result["database_created"] = await self.create_database(tenant)
 
-        # Step 2: Run migrations — raises on failure so callers see a
+        # Step 3: Run migrations — raises on failure so callers see a
         # half-provisioned tenant explicitly rather than via a quiet ``errors``
         # list that silently propagates into lazy-bootstrap on first request.
         if run_migrations:
             await self.run_migrations(tenant)
             result["migrations_run"] = True
 
-        # Step 3: Bootstrap system data. Must be explicit (not lazy) so a crash
+        # Step 4: Bootstrap system data. Must be explicit (not lazy) so a crash
         # between "create DB" and "first request" cannot leave a tenant that
         # lazy-bootstrap later treats as fresh.
         if seed_data and result["migrations_run"]:
@@ -350,6 +371,7 @@ async def provision_tenant_handler(event: dict) -> dict:
         tenant=tenant,
         run_migrations=event.get("run_migrations", True),
         seed_data=event.get("seed_data", True),
+        provision_s3_bucket=event.get("provision_s3_bucket", True),
     )
 
 
@@ -361,6 +383,7 @@ if __name__ == "__main__":
     parser.add_argument("tenant", help="Tenant name (becomes database name)")
     parser.add_argument("--no-migrations", action="store_true", help="Skip running migrations")
     parser.add_argument("--no-seed", action="store_true", help="Skip seeding default data")
+    parser.add_argument("--no-s3", action="store_true", help="Skip provisioning the tenant S3 bucket")
     parser.add_argument("--drop", action="store_true", help="Drop the tenant database instead")
     parser.add_argument("--force", action="store_true", help="Force drop (terminate connections)")
 
@@ -377,6 +400,7 @@ if __name__ == "__main__":
                 tenant=args.tenant,
                 run_migrations=not args.no_migrations,
                 seed_data=not args.no_seed,
+                provision_s3_bucket=not args.no_s3,
             )
             print(f"Result: {result}")
 

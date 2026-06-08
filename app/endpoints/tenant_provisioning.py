@@ -22,6 +22,7 @@ class TenantProvisionRequest(BaseModel):
 
     run_migrations: bool = True
     seed_data: bool = True
+    provision_s3_bucket: bool = True
 
 
 class TenantProvisionResponse(BaseModel):
@@ -29,6 +30,8 @@ class TenantProvisionResponse(BaseModel):
     database_created: bool
     migrations_run: bool
     data_seeded: bool
+    s3_bucket: str | None = None
+    s3_bucket_created: bool = False
     errors: list[str] = []
 
 
@@ -61,6 +64,7 @@ async def provision_tenant(
             tenant=tenant,
             run_migrations=request.run_migrations,
             seed_data=request.seed_data,
+            provision_s3_bucket=request.provision_s3_bucket,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None

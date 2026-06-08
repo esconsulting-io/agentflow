@@ -24,6 +24,24 @@ logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 
 
+def get_tenant_s3_bucket_name(
+    tenant: str,
+    *,
+    environment: str | None = None,
+    bucket_prefix: str | None = None,
+) -> str:
+    """Return the tenant-scoped S3 bucket name used by AgentFlow storage paths."""
+    tenant = validate_tenant_name(tenant)
+    if any(char not in _S3_BUCKET_SAFE_TENANT_CHARS for char in tenant):
+        raise ValueError(
+            "Tenant name is valid for database routing but cannot be used in tenant-scoped S3 bucket names"
+        )
+
+    effective_environment = environment if environment is not None else os.getenv("ENVIRONMENT", "dev")
+    effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX", "syncly")
+    return f"{effective_bucket_prefix}-{effective_environment}-{tenant}-pipeline"
+
+
 class S3Service:
     """S3 service for tenant-scoped file operations."""
 
@@ -37,18 +55,12 @@ class S3Service:
         This prevents startup failures when buckets don't exist yet.
         """
         tenant = validate_tenant_name(tenant)
-        if any(char not in _S3_BUCKET_SAFE_TENANT_CHARS for char in tenant):
-            raise ValueError(
-                "Tenant name is valid for database routing but cannot be used in tenant-scoped S3 bucket names"
-            )
         self.tenant = tenant
         self.aws_access_key_id = os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
 
-        environment = os.getenv("ENVIRONMENT", "dev")
-        bucket_prefix = os.getenv("BUCKET_PREFIX", "syncly")
-        self.bucket_name = f"{bucket_prefix}-{environment}-{tenant}-pipeline"
+        self.bucket_name = get_tenant_s3_bucket_name(tenant)
 
         # Lazy validation flag
         self._bucket_validated = False
@@ -103,6 +115,72 @@ class S3Service:
             self._bucket_exists = False
         finally:
             self._bucket_validated = True
+
+    async def ensure_bucket_provisioned(self) -> bool:
+        """Create and harden the tenant bucket if it does not already exist.
+
+        Returns True when this call created the bucket, and False when the
+        bucket already existed.
+        """
+
+        def provision_sync() -> bool:
+            client = self._get_s3_client()
+            created = False
+
+            try:
+                client.head_bucket(Bucket=self.bucket_name)
+            except ClientError as e:
+                error_code = e.response["Error"]["Code"]
+                if error_code in ("404", "NoSuchBucket", "NotFound"):
+                    create_kwargs: dict[str, Any] = {"Bucket": self.bucket_name}
+                    if self.aws_region != "us-east-1":
+                        create_kwargs["CreateBucketConfiguration"] = {
+                            "LocationConstraint": self.aws_region,
+                        }
+                    try:
+                        client.create_bucket(**create_kwargs)
+                        created = True
+                    except ClientError as create_error:
+                        create_error_code = create_error.response["Error"]["Code"]
+                        if create_error_code == "BucketAlreadyOwnedByYou":
+                            created = False
+                        else:
+                            raise
+                elif error_code in ("403", "AccessDenied"):
+                    raise PermissionError(
+                        f"Access denied to S3 bucket '{self.bucket_name}'. Check AWS credentials and bucket ownership."
+                    ) from e
+                else:
+                    raise
+
+            client.put_public_access_block(
+                Bucket=self.bucket_name,
+                PublicAccessBlockConfiguration={
+                    "BlockPublicAcls": True,
+                    "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True,
+                },
+            )
+            client.put_bucket_encryption(
+                Bucket=self.bucket_name,
+                ServerSideEncryptionConfiguration={
+                    "Rules": [
+                        {
+                            "ApplyServerSideEncryptionByDefault": {
+                                "SSEAlgorithm": "AES256",
+                            },
+                        }
+                    ],
+                },
+            )
+            return created
+
+        created = await run_with_timeout(provision_sync, timeout_type="general", wrap_errors=False)
+        self._bucket_validated = True
+        self._bucket_exists = True
+        logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
+        return created
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
@@ -412,6 +490,7 @@ def get_s3_service(tenant: str) -> S3Service:
     Returns:
         S3Service instance for the specified tenant
     """
+    tenant = validate_tenant_name(tenant)
     if tenant not in _tenant_s3_services:
         _tenant_s3_services[tenant] = S3Service(tenant)
     return _tenant_s3_services[tenant]

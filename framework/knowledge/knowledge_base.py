@@ -1617,9 +1617,9 @@ class KnowledgeBase:
         # Dynamic bucket name using tenant
         if not self._tenant:
             raise ValueError("KnowledgeBase requires tenant for S3 bucket")
-        environment = os.getenv("ENVIRONMENT", "dev")
-        bucket_prefix = os.getenv("BUCKET_PREFIX", "syncly")
-        s3_bucket = f"{bucket_prefix}-{environment}-{self._tenant}-pipeline"
+        from framework.services.s3_service import get_tenant_s3_bucket_name
+
+        s3_bucket = get_tenant_s3_bucket_name(self._tenant)
         s3_prefix = f"knowledge_bases/{self._id}/"
 
         async with db.async_session_factory() as session:

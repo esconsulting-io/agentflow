@@ -23,12 +23,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote_plus
 
+from botocore.exceptions import ClientError
 import pytest
 from sqlalchemy.engine.url import make_url
 
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.services.s3_service import S3Service, get_tenant_s3_bucket_name
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +54,7 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     bootstrap_mock = AsyncMock(return_value=BootstrapResult(agents_upserted=3))
 
     with (
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", True))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -64,6 +67,8 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     assert result["database_created"] is True
     assert result["migrations_run"] is True
     assert result["data_seeded"] is True
+    assert result["s3_bucket"] == "syncly-dev-acme-pipeline"
+    assert result["s3_bucket_created"] is True
     assert result["errors"] == []
     assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
 
@@ -74,18 +79,21 @@ async def test_provision_tenant_canonicalizes_tenant_before_each_step():
     create_database = AsyncMock(return_value=True)
     run_migrations = AsyncMock(return_value=None)
     seed_default_data = AsyncMock(return_value=None)
+    provision_s3_bucket = AsyncMock(return_value=("syncly-dev-acme-corp-pipeline", True))
 
     with (
+        patch.object(provisioner, "provision_s3_bucket", provision_s3_bucket),
         patch.object(provisioner, "create_database", create_database),
         patch.object(provisioner, "run_migrations", run_migrations),
         patch.object(provisioner, "seed_default_data", seed_default_data),
     ):
-        result = await provisioner.provision_tenant("Acme_Corp")
+        result = await provisioner.provision_tenant("Acme-Corp")
 
-    assert result["tenant"] == "acme_corp"
-    create_database.assert_awaited_once_with("acme_corp")
-    run_migrations.assert_awaited_once_with("acme_corp")
-    seed_default_data.assert_awaited_once_with("acme_corp")
+    assert result["tenant"] == "acme-corp"
+    provision_s3_bucket.assert_awaited_once_with("acme-corp")
+    create_database.assert_awaited_once_with("acme-corp")
+    run_migrations.assert_awaited_once_with("acme-corp")
+    seed_default_data.assert_awaited_once_with("acme-corp")
 
 
 @pytest.mark.asyncio
@@ -101,6 +109,7 @@ async def test_provision_tenant_propagates_bootstrap_failure():
     boom = RuntimeError("bootstrap blew up")
 
     with (
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -313,6 +322,7 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
     assert get_current_tenant() == "incumbent"
 
     with (
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -322,3 +332,158 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
         await provisioner.provision_tenant("acme")
 
     assert get_current_tenant() == "incumbent", "contextvar must be restored to the incumbent tenant"
+
+
+@pytest.mark.asyncio
+async def test_provision_tenant_provisions_s3_before_database():
+    provisioner = TenantProvisioner()
+    calls: list[str] = []
+
+    async def _provision_s3_bucket(_tenant: str) -> tuple[str, bool]:
+        calls.append("s3")
+        return "syncly-dev-acme-pipeline", True
+
+    async def _create_database(_tenant: str) -> bool:
+        calls.append("database")
+        return True
+
+    with (
+        patch.object(provisioner, "provision_s3_bucket", _provision_s3_bucket),
+        patch.object(provisioner, "create_database", _create_database),
+        patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
+        patch.object(provisioner, "seed_default_data", AsyncMock(return_value=None)),
+    ):
+        result = await provisioner.provision_tenant("acme")
+
+    assert calls == ["s3", "database"]
+    assert result["s3_bucket"] == "syncly-dev-acme-pipeline"
+    assert result["s3_bucket_created"] is True
+
+
+@pytest.mark.asyncio
+async def test_provision_tenant_can_skip_s3_bucket_provisioning():
+    provisioner = TenantProvisioner()
+    provision_s3_bucket = AsyncMock()
+
+    with (
+        patch.object(provisioner, "provision_s3_bucket", provision_s3_bucket),
+        patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
+        patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
+        patch.object(provisioner, "seed_default_data", AsyncMock(return_value=None)),
+    ):
+        result = await provisioner.provision_tenant("acme", provision_s3_bucket=False)
+
+    provision_s3_bucket.assert_not_awaited()
+    assert result["s3_bucket"] is None
+    assert result["s3_bucket_created"] is False
+
+
+class _FakeS3Client:
+    def __init__(self, *, head_error_code: str | None = None):
+        self.head_error_code = head_error_code
+        self.calls: list[tuple[str, dict]] = []
+
+    def head_bucket(self, **kwargs):
+        self.calls.append(("head_bucket", kwargs))
+        if self.head_error_code is None:
+            return {}
+        raise ClientError({"Error": {"Code": self.head_error_code, "Message": "fake"}}, "HeadBucket")
+
+    def create_bucket(self, **kwargs):
+        self.calls.append(("create_bucket", kwargs))
+        return {}
+
+    def put_public_access_block(self, **kwargs):
+        self.calls.append(("put_public_access_block", kwargs))
+        return {}
+
+    def put_bucket_encryption(self, **kwargs):
+        self.calls.append(("put_bucket_encryption", kwargs))
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_provisioning_creates_and_hardens_bucket(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    client = _FakeS3Client(head_error_code="404")
+    service = S3Service("acme")
+    service.s3_client = client
+
+    assert await service.ensure_bucket_provisioned() is True
+
+    assert service.bucket_name == "agentflow-dev-acme-pipeline"
+    assert client.calls == [
+        ("head_bucket", {"Bucket": "agentflow-dev-acme-pipeline"}),
+        (
+            "create_bucket",
+            {
+                "Bucket": "agentflow-dev-acme-pipeline",
+                "CreateBucketConfiguration": {"LocationConstraint": "us-west-2"},
+            },
+        ),
+        (
+            "put_public_access_block",
+            {
+                "Bucket": "agentflow-dev-acme-pipeline",
+                "PublicAccessBlockConfiguration": {
+                    "BlockPublicAcls": True,
+                    "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True,
+                },
+            },
+        ),
+        (
+            "put_bucket_encryption",
+            {
+                "Bucket": "agentflow-dev-acme-pipeline",
+                "ServerSideEncryptionConfiguration": {
+                    "Rules": [
+                        {
+                            "ApplyServerSideEncryptionByDefault": {
+                                "SSEAlgorithm": "AES256",
+                            },
+                        }
+                    ],
+                },
+            },
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_provisioning_reuses_existing_bucket(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "prod")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    client = _FakeS3Client()
+    service = S3Service("acme")
+    service.s3_client = client
+
+    assert await service.ensure_bucket_provisioned() is False
+    assert [name for name, _kwargs in client.calls] == [
+        "head_bucket",
+        "put_public_access_block",
+        "put_bucket_encryption",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_s3_bucket_provisioning_omits_location_constraint_for_us_east_1(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    client = _FakeS3Client(head_error_code="404")
+    service = S3Service("acme")
+    service.s3_client = client
+
+    assert await service.ensure_bucket_provisioned() is True
+
+    create_bucket_call = next(kwargs for name, kwargs in client.calls if name == "create_bucket")
+    assert create_bucket_call == {"Bucket": "agentflow-dev-acme-pipeline"}
+
+
+def test_tenant_s3_bucket_name_rejects_database_valid_underscore_tenants():
+    with pytest.raises(ValueError, match="cannot be used in tenant-scoped S3 bucket names"):
+        get_tenant_s3_bucket_name("acme_corp")
