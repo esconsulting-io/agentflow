@@ -75,6 +75,59 @@ async def test_get_attachment_metadata_restores_outer_tenant_context(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_get_attachment_metadata_rejects_padded_file_id_before_database(monkeypatch):
+    async def _fake_get_database():
+        raise AssertionError("database lookup should not run for padded file_id")
+
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+
+    with pytest.raises(ValueError, match="file_id cannot contain surrounding whitespace"):
+        await ingestion_module.get_attachment_metadata(" file-1 ", tenant="tenant-a")
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_metadata_includes_content_type(monkeypatch):
+    class _Attachment:
+        id = "file-1"
+        filename = "briefing.mp3"
+        file_type = ".mp3"
+        file_size = 4096
+        content_type = "audio/mpeg"
+        conversation_id = "conv-1"
+        metadata = {}
+        uploaded_at = None
+        file_path = "attachments/file-1_briefing.mp3"
+
+    class _FakeDb:
+        async def get_attachment(self, _file_id: str):
+            return _Attachment()
+
+    async def _fake_get_database():
+        return _FakeDb()
+
+    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+
+    result = await ingestion_module.get_attachment_metadata("file-1", tenant="tenant-a")
+
+    assert result is not None
+    assert result["file_type"] == ".mp3"
+    assert result["content_type"] == "audio/mpeg"
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_rejects_padded_file_id_before_metadata(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+        raise AssertionError("metadata lookup should not run for padded file_id")
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+
+    with pytest.raises(ValueError, match="file_id cannot contain surrounding whitespace"):
+        await ingestion_module.get_attachment_content(" file-1 ")
+
+
+@pytest.mark.asyncio
 async def test_get_attachment_content_requires_s3_key(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -131,11 +184,37 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_fetch_attachment_bytes_rejects_padded_file_id_before_metadata(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+        raise AssertionError("metadata lookup should not run for padded file_id")
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+
+    with pytest.raises(ValueError, match="file_id cannot contain surrounding whitespace"):
+        await ingestion_module.fetch_attachment_bytes(" file-1 ")
+
+
+@pytest.mark.asyncio
 async def test_delete_attachment_requires_tenant_context(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: None)
 
     with pytest.raises(ValueError, match="tenant is required to delete attachment"):
         await ingestion_module.delete_attachment("file-1")
+
+
+@pytest.mark.asyncio
+async def test_delete_attachment_rejects_padded_file_id_before_metadata(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_metadata(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+        raise AssertionError("metadata lookup should not run for padded file_id")
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+
+    with pytest.raises(ValueError, match="file_id cannot contain surrounding whitespace"):
+        await ingestion_module.delete_attachment(" file-1 ")
 
 
 @pytest.mark.asyncio

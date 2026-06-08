@@ -7,7 +7,7 @@ from copy import deepcopy
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import RequireArtifact
@@ -30,19 +30,11 @@ _ACTION_SOURCE = "podcast_audio"
 class RegeneratePodcastEpisodeAudioRequest(BaseModel):
     """Request body for re-synthesizing a podcast episode's audio."""
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
     voice_a_id: str | None = Field(default=None, max_length=64)
     voice_b_id: str | None = Field(default=None, max_length=64)
     language: str | None = Field(default=None, max_length=24)
-
-    @field_validator("voice_a_id", "voice_b_id", "language", mode="before")
-    @classmethod
-    def _strip_optional(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
-        return value
 
 
 class RegeneratePodcastEpisodeAudioResponse(BaseModel):
@@ -68,8 +60,13 @@ def _require_podcast_episode_artifact(artifact: ArtifactData, artifact_id: str) 
         )
 
 
-def _clean_language(value: str | None) -> str:
-    return value.strip() if isinstance(value, str) and value.strip() else podcast_tool._DEFAULT_LANGUAGE
+def _resolve_language(value: str | None) -> str:
+    if value is None:
+        return podcast_tool._DEFAULT_LANGUAGE
+    try:
+        return podcast_tool._language_code(value)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=_tool_error_message(exc)) from exc
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -79,7 +76,13 @@ def _tool_error_message(exc: ToolError) -> str:
 
 def _tool_error_status(exc: ToolError) -> int:
     message = _tool_error_message(exc).lower()
-    if "unsupported" in message or "too many" in message or "too long" in message or "requires" in message:
+    if (
+        "unsupported" in message
+        or "too many" in message
+        or "too long" in message
+        or "requires" in message
+        or "must be" in message
+    ):
         return 400
     if "xai" in message:
         return 502
@@ -105,13 +108,11 @@ def _content_with_updated_voices(
     for raw_segment in script:
         if not isinstance(raw_segment, dict):
             raise HTTPException(status_code=400, detail="Podcast transcript contains an invalid segment.")
-        speaker = str(raw_segment.get("speaker") or "").strip().upper()
-        text = str(raw_segment.get("text") or "").strip()
-        if speaker not in voice_by_speaker or not text:
+        speaker = raw_segment.get("speaker")
+        text = raw_segment.get("text")
+        if speaker not in voice_by_speaker or not isinstance(text, str) or not text.strip():
             raise HTTPException(status_code=400, detail="Podcast transcript contains an invalid segment.")
         segment = dict(raw_segment)
-        segment["speaker"] = speaker
-        segment["text"] = text
         segment["voice_id"] = voice_by_speaker[speaker]
         updated_script.append(segment)
 
@@ -163,7 +164,7 @@ async def regenerate_podcast_episode_audio(
         )
     except ToolError as exc:
         raise HTTPException(status_code=_tool_error_status(exc), detail=_tool_error_message(exc)) from exc
-    language = _clean_language(body.language)
+    language = _resolve_language(body.language)
     content = _content_with_updated_voices(
         artifact.content,
         voice_a_id=voice_a_id,

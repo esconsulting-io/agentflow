@@ -181,7 +181,7 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     response = await api_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
         files={"file": ("notes.txt", b"hello world", "text/plain")},
-        data={"conversation_id": "  convo-1  "},
+        data={"conversation_id": "convo-1"},
     )
 
     assert response.status_code == 200
@@ -196,6 +196,18 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["conversation_id"] == "convo-1"
     assert call["tenant"] == "test-tenant"
     assert call["uploaded_by_user_id"] == "auth0|attachments-test-user"
+
+
+async def test_upload_attachment_rejects_padded_conversation_id(api_client: AsyncClient, attachments_harness):
+    response = await api_client.post(
+        f"/api/v1/agents/{AGENT_ID}/attachments",
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+        data={"conversation_id": "  convo-1  "},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "conversation_id cannot include leading or trailing whitespace"
+    assert attachments_harness["ingest_calls"] == []
 
 
 async def test_upload_attachment_stores_resolved_agent_id(api_client: AsyncClient, attachments_harness):

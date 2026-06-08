@@ -5,12 +5,12 @@ Artifact Endpoints for managing interactive UI component artifacts.
 import asyncio
 from datetime import datetime, timezone
 import json
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
@@ -34,7 +34,9 @@ from framework.artifacts.specs import (
 )
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
 from framework.services.artifact_service import (
@@ -183,6 +185,11 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
     return summary_text
 
 
+def _tool_error_message(exc: ToolError) -> str:
+    raw = getattr(exc, "message", None) or str(exc)
+    return redact_text(raw, max_chars=500)
+
+
 def _queue_artifact_action_follow_up(
     *,
     conversation_id: str,
@@ -259,13 +266,13 @@ class CreateTaskFromArtifactResponse(BaseModel):
 class ScheduleMeetingFromArtifactRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact.
 
-    Field names mirror the ``create_meeting`` tool signature so the endpoint
-    is a thin pass-through. Pydantic's ``populate_by_name`` lets the SPA
-    submit camelCase identifiers (``startDateTime``) directly.
+    Field names mirror the ``create_meeting`` tool signature where the SPA has
+    already adopted it (``startDateTime`` / ``attendeeEmails``). ``attendees``
+    remains accepted as the older artifact-content field name, but the endpoint
+    does not split, trim, or drop values before calling the tool validator.
 
-    ``extra="forbid"`` rejects unknown keys with a 422 so misnamed attendee
-    fields (e.g. ``attendeeEmails``) surface immediately instead of being
-    silently dropped and scheduling a meeting with no invitees.
+    ``extra="forbid"`` rejects unknown keys with a 422 so misnamed fields
+    surface immediately instead of being silently dropped.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
@@ -276,6 +283,7 @@ class ScheduleMeetingFromArtifactRequest(BaseModel):
     timezone: str | None = None
     description: str | None = None
     attendees: list[str] | None = None
+    attendee_emails: list[str] | None = Field(default=None, alias="attendeeEmails")
     # Authoritative attachment file_ids live on ``artifact.content.attachments``
     # (materialized by the streaming middleware from ``art_id`` references).
     # This field is declared so the SPA payload — which echoes the artifact
@@ -283,16 +291,14 @@ class ScheduleMeetingFromArtifactRequest(BaseModel):
     # Pydantic. The endpoint reads from ``artifact.content`` regardless.
     attachments: list[dict[str, Any]] | None = None
 
-    @field_validator("attendees", mode="before")
-    @classmethod
-    def _coerce_attendees(cls, value: Any) -> list[str] | None:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            return [piece.strip() for piece in value.split(",") if piece.strip()]
-        if isinstance(value, list):
-            return [str(item).strip() for item in value if str(item).strip()]
-        raise ValueError("attendees must be a list of strings or a comma-separated string")
+    @model_validator(mode="after")
+    def _reject_ambiguous_attendee_fields(self) -> Self:
+        if self.attendees is not None and self.attendee_emails is not None:
+            raise ValueError("Use either attendeeEmails or attendees, not both")
+        return self
+
+    def attendee_email_values(self) -> list[str] | None:
+        return self.attendee_emails if self.attendee_emails is not None else self.attendees
 
 
 class ScheduleMeetingFromArtifactResponse(BaseModel):
@@ -366,24 +372,67 @@ def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     )
 
 
-def _normalize_task_record_type(record_type: str | None) -> str | None:
+_TASK_RECORD_TYPES = frozenset({"Account", "Opportunity", "Contact", "Lead"})
+
+
+def _require_unpadded_task_value(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{field_name} must be a string")
+    if not value:
+        raise HTTPException(status_code=400, detail=f"{field_name} is required")
+    stripped = value.strip()
+    if value != stripped:
+        if not stripped:
+            raise HTTPException(status_code=400, detail=f"{field_name} is required")
+        raise HTTPException(status_code=400, detail=f"{field_name} cannot contain surrounding whitespace")
+    return value
+
+
+def _optional_unpadded_task_value(value: str | None, *, field_name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    return _require_unpadded_task_value(value, field_name=field_name)
+
+
+def _validate_task_record_type(record_type: str | None) -> str | None:
     if record_type is None:
         return None
-    normalized = record_type.strip()
-    if not normalized:
-        return None
+    record_type = _require_unpadded_task_value(record_type, field_name="Task record type")
+    if record_type not in _TASK_RECORD_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Task record type must be one of Account, Opportunity, Contact, or Lead",
+        )
+    return record_type
 
-    mapped = {
-        "account": "Account",
-        "accounts": "Account",
-        "opportunity": "Opportunity",
-        "opportunities": "Opportunity",
-        "contact": "Contact",
-        "contacts": "Contact",
-        "lead": "Lead",
-        "leads": "Lead",
+
+def _create_task_input_payload(body: CreateTaskFromArtifactRequest, *, name: str) -> dict[str, Any]:
+    input_payload: dict[str, Any] = {
+        "name": name,
+        "source": "syncly",
+        "order": 0,
     }
-    return mapped.get(normalized.lower(), normalized)
+    if body.description and body.description.strip():
+        input_payload["description"] = body.description.strip()
+    due_at = _optional_unpadded_task_value(body.due_at, field_name="Task dueAt")
+    if due_at is not None:
+        input_payload["dueAt"] = due_at
+    if body.priority:
+        input_payload["priority"] = body.priority
+    if body.assignees:
+        assignees_payload = [
+            _require_unpadded_task_value(assignee.user_id, field_name="Assignee userId") for assignee in body.assignees
+        ]
+        if assignees_payload:
+            input_payload["assignees"] = assignees_payload
+    if body.record:
+        record_id = _require_unpadded_task_value(body.record.id, field_name="Task record id")
+        record_type = _validate_task_record_type(body.record.type)
+        if record_type is None:
+            raise HTTPException(status_code=400, detail="Task record type is required")
+        input_payload["recordType"] = record_type
+        input_payload["recordUuid"] = record_id
+    return input_payload
 
 
 @router.get("/types", dependencies=[Depends(get_current_user)])
@@ -720,6 +769,7 @@ async def create_task_from_artifact(
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Task name is required")
+    input_payload = _create_task_input_payload(body, name=name)
 
     creation_lock = await get_artifact_lock(
         artifact_id,
@@ -800,35 +850,6 @@ async def create_task_from_artifact(
                     current_user=current_user,
                     credentials=credentials,
                 )
-
-                input_payload: dict[str, Any] = {
-                    "name": name,
-                    "source": "syncly",
-                    "order": 0,
-                }
-                if body.description and body.description.strip():
-                    input_payload["description"] = body.description.strip()
-                if body.due_at and body.due_at.strip():
-                    input_payload["dueAt"] = body.due_at.strip()
-                if body.priority:
-                    input_payload["priority"] = body.priority
-                if body.assignees:
-                    assignees_payload: list[str] = []
-                    for assignee in body.assignees:
-                        assignee_user_id = assignee.user_id.strip()
-                        if not assignee_user_id:
-                            raise HTTPException(status_code=400, detail="Assignee userId is required")
-                        assignees_payload.append(assignee_user_id)
-                    if assignees_payload:
-                        input_payload["assignees"] = assignees_payload
-                if body.record:
-                    record_id = body.record.id.strip()
-                    if not record_id:
-                        raise HTTPException(status_code=400, detail="Task record id is required")
-                    input_payload["recordUuid"] = record_id
-                    record_type = _normalize_task_record_type(body.record.type)
-                    if record_type is not None:
-                        input_payload["recordType"] = record_type
 
                 result = await execute_graphql(
                     "NewTask",
@@ -1032,7 +1053,7 @@ async def schedule_meeting_from_artifact(
                     endDateTime=body.end_date_time,
                     timezone=body.timezone,
                     description=body.description,
-                    attendeeEmails=body.attendees,
+                    attendeeEmails=body.attendee_email_values(),
                     attachments=attachments,
                 )
 
@@ -1085,6 +1106,13 @@ async def schedule_meeting_from_artifact(
                 if scheduled_meeting_uuid is None:
                     await _clear_scheduling_flag()
                 raise
+            except ToolError as exc:
+                if scheduled_meeting_uuid is None:
+                    await _clear_scheduling_flag()
+                return ScheduleMeetingFromArtifactResponse(
+                    success=False,
+                    error=_tool_error_message(exc),
+                )
             except Exception:
                 if scheduled_meeting_uuid is None:
                     await _clear_scheduling_flag()

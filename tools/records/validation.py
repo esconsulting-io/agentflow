@@ -14,3 +14,12 @@ def require_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> 
     if not trimmed:
         raise ToolError(f"{field_name} is required", tool_name=tool_name)
     return trimmed
+
+
+def require_unpadded_string(value: Any, *, field_name: str, tool_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{field_name} is required", tool_name=tool_name)
+    stripped = value.strip()
+    if value != stripped:
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    return value

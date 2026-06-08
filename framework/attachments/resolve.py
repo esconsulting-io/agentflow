@@ -19,13 +19,22 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.s3_service import get_s3_service
 
 
+def _metadata_conversation_id(metadata: dict) -> str | None:
+    value = metadata.get("conversation_id")
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        return None
+    return value if value == value.strip() else None
+
+
 async def _require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
     """Authorize attachment use from request-scoped tool context."""
     if get_is_tenant_admin():
         return
 
     user_id = get_user_id()
-    conversation_id = str(metadata.get("conversation_id") or "").strip()
+    conversation_id = _metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
             raise ToolError(f"Attachment {file_id} not found", tool_name=tool_name)
@@ -62,9 +71,18 @@ async def resolve_file_attachments(
     if not tenant_id:
         raise ToolError("Tenant context is required to resolve file attachments", tool_name=tool_name)
 
-    valid_ids = [fid for raw in file_ids if (fid := str(raw or "").strip())]
-    if not valid_ids:
-        return []
+    valid_ids: list[str] = []
+    for raw_file_id in file_ids:
+        if not isinstance(raw_file_id, str):
+            raise ToolError("file_ids entries must be strings", tool_name=tool_name)
+        if not raw_file_id:
+            raise ToolError("file_ids cannot contain empty values", tool_name=tool_name)
+        stripped = raw_file_id.strip()
+        if raw_file_id != stripped:
+            if not stripped:
+                raise ToolError("file_ids cannot contain empty values", tool_name=tool_name)
+            raise ToolError("file_ids entries must be canonical, unpadded strings", tool_name=tool_name)
+        valid_ids.append(raw_file_id)
 
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 

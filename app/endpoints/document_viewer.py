@@ -39,15 +39,24 @@ class DocumentViewerResponse(BaseModel):
 
 
 def _required_query_value(value: str | None, name: str) -> str:
-    normalized = _optional_query_value(value)
-    if normalized is None:
+    validated = _validate_query_value(value, name)
+    if validated is None:
         raise HTTPException(status_code=400, detail=f"{name} is required")
-    return normalized
+    return validated
 
 
-def _optional_query_value(value: str | None) -> str | None:
-    normalized = value.strip() if isinstance(value, str) else ""
-    return normalized or None
+def _optional_query_value(value: str | None, name: str) -> str | None:
+    return _validate_query_value(value, name)
+
+
+def _validate_query_value(value: str | None, name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail=f"{name} must be a string")
+    if value != value.strip():
+        raise HTTPException(status_code=400, detail=f"{name} cannot include leading or trailing whitespace")
+    return value
 
 
 def _serialize_last_modified(value: Any | None) -> str | None:
@@ -106,8 +115,8 @@ async def get_knowledge_base_document_view(
     from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 
     normalized_kb_id = _required_query_value(kb_id, "kb_id")
-    normalized_document_id = _optional_query_value(document_id)
-    normalized_file_path = _optional_query_value(file_path)
+    normalized_document_id = _optional_query_value(document_id, "document_id")
+    normalized_file_path = _optional_query_value(file_path, "file_path")
     if normalized_document_id is None and normalized_file_path is None:
         raise HTTPException(status_code=400, detail="document_id or file_path is required")
 
@@ -164,7 +173,7 @@ async def get_attachment_document_view(
 ) -> dict[str, Any]:
     """Fetch an uploaded attachment through the canonical viewer shape."""
     normalized_file_id = _required_query_value(file_id, "file_id")
-    normalized_agent_id = _optional_query_value(agent_id)
+    normalized_agent_id = _optional_query_value(agent_id, "agent_id")
 
     agent_scope_id = None
     if normalized_agent_id:

@@ -24,10 +24,18 @@ from tools.records.queries import (
 logger = get_logger()
 
 
+def _canonical_record_id(data: dict[str, Any], *field_names: str, fallback: str = "") -> str:
+    for field_name in field_names:
+        value = data.get(field_name)
+        if isinstance(value, str) and value and value == value.strip():
+            return value
+    return fallback
+
+
 def _format_account_context(data: dict[str, Any]) -> str:
     """Format account data into a prompt-friendly string."""
     name = data.get("name") or data.get("accountName") or "Unknown"
-    record_id = data.get("accountId", "")
+    record_id = _canonical_record_id(data, "accountId")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<account_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
@@ -72,7 +80,7 @@ def _format_account_context(data: dict[str, Any]) -> str:
 
 def _format_contact_context(data: dict[str, Any]) -> str:
     name = f"{data.get('firstName', '')} {data.get('lastName', '')}".strip() or "Unknown"
-    record_id = data.get("id", "")
+    record_id = _canonical_record_id(data, "id", "contactId")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<contact_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
@@ -101,7 +109,7 @@ def _format_contact_context(data: dict[str, Any]) -> str:
 
 def _format_opportunity_context(data: dict[str, Any]) -> str:
     name = data.get("name", "Unknown")
-    record_id = data.get("id", "")
+    record_id = _canonical_record_id(data, "id", "opportunityId")
     source = data.get("sourceRecord") or {}
 
     lines = [f'<opportunity_context id="{xml_attr(record_id)}" name="{xml_attr(name)}">']
@@ -134,15 +142,30 @@ def _format_opportunity_context(data: dict[str, Any]) -> str:
 
 
 _QUERY_MAP = {
-    "account": ("GetSynclyAccount", _SYNCLY_ACCOUNT_QUERY, "accountId", "synclyAccount", _format_account_context),
+    "account": (
+        "GetSynclyAccount",
+        _SYNCLY_ACCOUNT_QUERY,
+        "accountId",
+        "synclyAccount",
+        _format_account_context,
+        ("accountId",),
+    ),
     "opportunity": (
         "GetSynclyOpportunity",
         _SYNCLY_OPPORTUNITY_QUERY,
         "opportunityId",
         "synclyOpportunity",
         _format_opportunity_context,
+        ("id", "opportunityId"),
     ),
-    "contact": ("GetSynclyContact", _SYNCLY_CONTACT_QUERY, "contactId", "synclyContact", _format_contact_context),
+    "contact": (
+        "GetSynclyContact",
+        _SYNCLY_CONTACT_QUERY,
+        "contactId",
+        "synclyContact",
+        _format_contact_context,
+        ("id", "contactId"),
+    ),
 }
 
 CRM_CONTEXT_RESOLVER_MAX_CONCURRENCY = 10
@@ -159,7 +182,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
         logger.warning(f"Unknown CRM entity type for context resolution: {record_type}")
         return None
 
-    op_name, query, var_name, result_key, formatter = entry
+    op_name, query, var_name, result_key, formatter, id_fields = entry
 
     try:
         data = await execute_graphql(op_name, query, variables={var_name: record_id}, tool_name="crm_entity_resolver")
@@ -168,6 +191,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
             return None
 
         content = formatter(record)
+        resolved_id = _canonical_record_id(record, *id_fields, fallback=record_id)
         record_name = str(ref.get("label") or "")
         if not record_name:
             if record_type == "account":
@@ -179,7 +203,7 @@ async def _resolve_single(ref: dict[str, Any]) -> dict[str, Any] | None:
         return {
             "system": "crm",
             "type": record_type,
-            "id": record_id,
+            "id": resolved_id,
             "name": record_name,
             "content": content,
         }

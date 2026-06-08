@@ -33,7 +33,6 @@ query ResolveMentionEmail($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
       emailId
-      hashedEmailId
       messageId
       subject
       direction
@@ -60,7 +59,6 @@ query ResolveMentionEmailThread($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
       emailId
-      hashedEmailId
       messageId
       subject
       direction
@@ -130,7 +128,7 @@ async def _fetch_body_excerpt(email: dict[str, Any]) -> str:
 
 
 def _email_id(email: dict[str, Any], fallback: str) -> str:
-    return _clean(email.get("hashedEmailId") or email.get("emailId") or fallback)
+    return _clean(email.get("emailId") or fallback)
 
 
 def _format_account_line(email: dict[str, Any]) -> str | None:

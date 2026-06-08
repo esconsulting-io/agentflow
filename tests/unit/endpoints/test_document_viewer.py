@@ -123,6 +123,57 @@ async def test_kb_document_viewer_requires_document_locator(monkeypatch: pytest.
     assert exc_info.value.detail == "document_id or file_path is required"
 
 
+async def test_kb_document_viewer_rejects_padded_kb_id_before_authorization(monkeypatch: pytest.MonkeyPatch):
+    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+        raise AssertionError("KB authorization should not run for padded kb_id")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id=" kb-1 ",
+            document_id="doc-1",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "kb_id cannot include leading or trailing whitespace"
+
+
+async def test_kb_document_viewer_rejects_padded_document_id_before_authorization(monkeypatch: pytest.MonkeyPatch):
+    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+        raise AssertionError("KB authorization should not run for padded document_id")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-1",
+            document_id=" doc-1 ",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "document_id cannot include leading or trailing whitespace"
+
+
+async def test_kb_document_viewer_rejects_padded_file_path_before_authorization(monkeypatch: pytest.MonkeyPatch):
+    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+        raise AssertionError("KB authorization should not run for padded file_path")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-1",
+            file_path=" nested/source.txt ",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "file_path cannot include leading or trailing whitespace"
+
+
 async def test_kb_document_viewer_raises_when_document_id_is_unknown(monkeypatch: pytest.MonkeyPatch):
     async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
         return SimpleNamespace(id="kb-1")
@@ -177,6 +228,45 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
         "encoding": "utf-8",
         "summary": "attachment summary",
     }
+
+
+async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata(monkeypatch: pytest.MonkeyPatch):
+    async def _authorized_metadata(_file_id: str, _current_user: Auth0User) -> dict[str, Any]:
+        raise AssertionError("attachment metadata lookup should not run for padded file_id")
+
+    monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_attachment_document_view(current_user=_auth_user(), file_id=" file-1 ")
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "file_id cannot include leading or trailing whitespace"
+
+
+async def test_attachment_document_viewer_rejects_padded_agent_id_before_lookup(monkeypatch: pytest.MonkeyPatch):
+    metadata = {
+        "original_name": "brief.pdf",
+        "file_type": ".pdf",
+        "file_size": 21,
+        "uploaded_at": "2026-05-03T12:30:00Z",
+        "agent_id": "agent-1",
+    }
+
+    async def _get_agent_by_id(_agent_id: str):
+        raise AssertionError("agent lookup should not run for padded agent_id")
+
+    _patch_attachment_metadata(monkeypatch, metadata)
+    monkeypatch.setattr(document_viewer, "get_agent_by_id", _get_agent_by_id)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_attachment_document_view(
+            current_user=_auth_user(),
+            file_id="file-1",
+            agent_id=" agent-1 ",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "agent_id cannot include leading or trailing whitespace"
 
 
 async def test_attachment_document_viewer_preserves_null_summary(monkeypatch: pytest.MonkeyPatch):

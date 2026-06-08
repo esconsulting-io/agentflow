@@ -714,6 +714,15 @@ class TestContextInputBounds:
                 selected_tools=[" tool-1 "],
             )
 
+    def test_id_lists_reject_duplicate_values(self):
+        with pytest.raises(ValidationError, match="duplicate value 'file-1'"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                attachment_ids=["file-1", "file-1"],
+            )
+
     def test_client_ids_reject_values_that_would_need_repair(self):
         with pytest.raises(ValidationError, match="message_id"):
             BaseAgentRequest(message="Test", conversation_id="conv-123", message_id=" msg-456 ")

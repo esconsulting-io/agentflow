@@ -37,7 +37,10 @@ from tools.records.queries import (
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
 )
-from tools.records.validation import require_non_empty_string as _require_non_empty_string
+from tools.records.validation import (
+    require_non_empty_string as _require_non_empty_string,
+    require_unpadded_string as _require_unpadded_string,
+)
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
@@ -483,8 +486,8 @@ def _require_offset(offset: int, *, tool_name: str) -> int:
 _RECORD_OBJECT_TYPE_VALUES: frozenset[str] = frozenset(get_args(RecordObjectType))
 
 
-def _normalize_object_type(value: str, *, tool_name: str) -> RecordObjectType:
-    raw_value = _require_non_empty_string(value, field_name="object_type", tool_name=tool_name)
+def _validate_object_type(value: str, *, tool_name: str) -> RecordObjectType:
+    raw_value = _require_unpadded_string(value, field_name="object_type", tool_name=tool_name)
     if raw_value not in _RECORD_OBJECT_TYPE_VALUES:
         raise ToolError(
             "object_type must be one of: accounts, contacts, opportunities",
@@ -493,7 +496,7 @@ def _normalize_object_type(value: str, *, tool_name: str) -> RecordObjectType:
     return cast(RecordObjectType, raw_value)
 
 
-def _normalize_object_types(
+def _validate_object_types(
     objects: list[RecordObjectType],
     *,
     tool_name: str,
@@ -506,7 +509,7 @@ def _normalize_object_types(
 
     normalized: list[RecordObjectType] = []
     for raw_value in objects:
-        normalized_value = _normalize_object_type(raw_value, tool_name=tool_name)
+        normalized_value = _validate_object_type(raw_value, tool_name=tool_name)
         if normalized_value not in normalized:
             normalized.append(normalized_value)
     return normalized
@@ -548,7 +551,7 @@ def _balanced_merge_search_records(results: list[dict[str, Any]], *, limit: int)
     return merged
 
 
-def _normalize_rep_ids(
+def _validate_rep_ids(
     rep_ids: list[str] | None,
     *,
     tool_name: str,
@@ -560,31 +563,31 @@ def _normalize_rep_ids(
 
     normalized: list[str] = []
     for rep_id in rep_ids:
-        normalized.append(_require_non_empty_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
+        normalized.append(_require_unpadded_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
     return normalized
 
 
 def _validate_email(value: str, *, field_name: str, tool_name: str) -> str:
-    email = _require_non_empty_string(value, field_name=field_name, tool_name=tool_name)
+    email = _require_unpadded_string(value, field_name=field_name, tool_name=tool_name)
     local, separator, domain = email.partition("@")
     if not local or separator != "@" or "." not in domain or domain.startswith(".") or domain.endswith("."):
         raise ToolError(f"{field_name} must be a valid email address", tool_name=tool_name)
     return email
 
 
-def _normalize_optional_field_kind(
+def _validate_optional_field_kind(
     field_kind: str | None,
     *,
     tool_name: str,
 ) -> FieldKind | None:
     if field_kind is not None:
-        normalized = _require_non_empty_string(field_kind, field_name="field_kind", tool_name=tool_name).lower()
-        if normalized not in {"builtin", "custom", "metric"}:
+        raw_value = _require_unpadded_string(field_kind, field_name="field_kind", tool_name=tool_name)
+        if raw_value not in {"builtin", "custom", "metric"}:
             raise ToolError(
                 "field_kind must be one of: builtin, custom, metric",
                 tool_name=tool_name,
             )
-        return normalized
+        return cast(FieldKind, raw_value)
     return None
 
 
@@ -763,7 +766,7 @@ FIELD_FILTER_KEYS = frozenset({"field", "field_kind", "operator", "value", "valu
 
 
 def _validate_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
-    operator = _require_non_empty_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
+    operator = _require_unpadded_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
     if operator not in FIELD_FILTER_OPERATORS:
         raise ToolError(f"Unsupported filter operator: {operator}", tool_name=tool_name)
     return operator
@@ -988,7 +991,7 @@ def _resolve_sorting_config(
     if sort_field is None:
         return None
 
-    order = _normalize_sort_order(sort_order, tool_name=tool_name)
+    order = _validate_sort_order(sort_order, tool_name=tool_name)
     resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         sort_field,
         sort_field_kind,
@@ -1015,16 +1018,16 @@ def _resolve_sorting_config(
     return {"field": resolved_field_name, "order": order}
 
 
-def _normalize_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrder:
+def _validate_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrder:
     if sort_order is None:
         return "asc"
-    normalized = _require_non_empty_string(sort_order, field_name="sort_order", tool_name=tool_name).lower()
-    if normalized not in {"asc", "desc"}:
+    raw_value = _require_unpadded_string(sort_order, field_name="sort_order", tool_name=tool_name)
+    if raw_value not in {"asc", "desc"}:
         raise ToolError(
             "sort_order must be 'asc' or 'desc'",
             tool_name=tool_name,
         )
-    return normalized
+    return cast(SortOrder, raw_value)
 
 
 def _augment_search_object_definition(
@@ -1083,7 +1086,7 @@ async def _build_search_input(
         normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
         search_input["query"] = normalized_query
 
-    normalized_rep_ids = _normalize_rep_ids(rep_ids, tool_name=tool_name)
+    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
     if normalized_rep_ids is not None:
         search_input["repIds"] = normalized_rep_ids
 
@@ -1368,7 +1371,7 @@ def _find_field_mapping(
     field_id: str,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_id = _require_non_empty_string(field_id, field_name="field_id", tool_name=tool_name)
+    normalized_id = _require_unpadded_string(field_id, field_name="field_id", tool_name=tool_name)
     for mapping in field_mappings:
         if isinstance(mapping, dict) and str(mapping.get("id")) == normalized_id:
             return mapping
@@ -1406,7 +1409,7 @@ def _resolve_search_field(
     tool_name: str,
 ) -> tuple[str, FieldKind, dict[str, Any] | None]:
     normalized_field_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
-    explicit_kind = _normalize_optional_field_kind(field_kind, tool_name=tool_name)
+    explicit_kind = _validate_optional_field_kind(field_kind, tool_name=tool_name)
 
     mapping = find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
     builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
@@ -1517,6 +1520,8 @@ def _compact_detail_record(
     out: dict[str, Any] = {"object_type": object_type}
     for out_key, src_key in _DETAIL_FIELDS[object_type]:
         val = detail.get(src_key)
+        if val is None and out_key == "id":
+            val = detail.get(DETAIL_ID_VARIABLE_BY_OBJECT[object_type])
         if val is not None:
             out[out_key] = val
     for out_key, src_key in _COMMON_DETAIL_TAIL:
@@ -1532,7 +1537,7 @@ async def _get_record_detail(
     *,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_id = _require_non_empty_string(record_id, field_name="record_id", tool_name=tool_name)
+    normalized_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
     variable_name = DETAIL_ID_VARIABLE_BY_OBJECT[object_type]
     response = await execute_graphql(
         DETAIL_OPERATION_BY_OBJECT[object_type],
@@ -1822,8 +1827,8 @@ async def _search_records_impl(
 ) -> dict[str, Any]:
     normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
     normalized_limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
-    object_types = _normalize_object_types(objects, tool_name=tool_name)
-    normalized_rep_ids = _normalize_rep_ids(rep_ids, tool_name=tool_name)
+    object_types = _validate_object_types(objects, tool_name=tool_name)
+    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
 
     results = await asyncio.gather(
         *[
@@ -2446,7 +2451,7 @@ async def _list_records_stream(
     offset: int,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
     yield ToolProgress(phase="normalizing", status="Preparing records query")
-    normalized_object_type = _normalize_object_type(object_type, tool_name="list_records")
+    normalized_object_type = _validate_object_type(object_type, tool_name="list_records")
     yield ToolProgress(phase="loading", status=f"Loading {normalized_object_type} records")
     result = await _list_records_impl(
         normalized_object_type,
@@ -2489,7 +2494,7 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
         object_type: Record type whose field catalog should be loaded.
             Use plural form: "accounts", "contacts", or "opportunities".
     """
-    normalized_object_type = _normalize_object_type(object_type, tool_name="get_record_fields")
+    normalized_object_type = _validate_object_type(object_type, tool_name="get_record_fields")
     field_mappings, object_definition = await load_record_metadata(
         normalized_object_type,
         tool_name="get_record_fields",
@@ -2548,7 +2553,7 @@ async def get_record(
             "contacts", or "opportunities".
         record_id: Warehouse record ID from search_records or list_records.
     """
-    normalized_object_type = _normalize_object_type(object_type, tool_name="get_record")
+    normalized_object_type = _validate_object_type(object_type, tool_name="get_record")
     return {
         "object_type": normalized_object_type,
         "record": await _get_record_detail(
@@ -2588,7 +2593,7 @@ async def list_views(
     """
     normalized_object_type: RecordObjectType | None = None
     if object_type is not None:
-        normalized_object_type = _normalize_object_type(object_type, tool_name="list_views")
+        normalized_object_type = _validate_object_type(object_type, tool_name="list_views")
 
     response = await execute_graphql(
         "ListViews",
@@ -2649,7 +2654,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     Args:
         view_uuid: Saved view UUID from list_views.
     """
-    normalized_view_uuid = _require_non_empty_string(view_uuid, field_name="view_uuid", tool_name="get_view")
+    normalized_view_uuid = _require_unpadded_string(view_uuid, field_name="view_uuid", tool_name="get_view")
     response = await execute_graphql(
         "GetView",
         GET_VIEW_QUERY,
@@ -2744,8 +2749,8 @@ async def record_metric_drilldown(
         thread_id: Narrow results to a specific email thread.
         meeting_uuid: Narrow results to a specific meeting.
     """
-    normalized_object_type = _normalize_object_type(object_type, tool_name="record_metric_drilldown")
-    normalized_record_id = _require_non_empty_string(
+    normalized_object_type = _validate_object_type(object_type, tool_name="record_metric_drilldown")
+    normalized_record_id = _require_unpadded_string(
         record_id, field_name="record_id", tool_name="record_metric_drilldown"
     )
     normalized_limit = _require_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
@@ -2777,11 +2782,11 @@ async def record_metric_drilldown(
     if mapping.get("aggregateChildren") is True:
         drilldown_input["aggregateChildren"] = True
     if thread_id is not None:
-        drilldown_input["threadId"] = _require_non_empty_string(
+        drilldown_input["threadId"] = _require_unpadded_string(
             thread_id, field_name="thread_id", tool_name="record_metric_drilldown"
         )
     if meeting_uuid is not None:
-        drilldown_input["meetingUuid"] = _require_non_empty_string(
+        drilldown_input["meetingUuid"] = _require_unpadded_string(
             meeting_uuid,
             field_name="meeting_uuid",
             tool_name="record_metric_drilldown",
@@ -2851,8 +2856,8 @@ async def update_record_field(
         value: New field value. Pass None to explicitly clear the field.
         field_id: Field to update by ID. Use `field_id` from get_record_fields.
     """
-    normalized_object_type = _normalize_object_type(object_type, tool_name="update_record_field")
-    normalized_record_id = _require_non_empty_string(record_id, field_name="record_id", tool_name="update_record_field")
+    normalized_object_type = _validate_object_type(object_type, tool_name="update_record_field")
+    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name="update_record_field")
 
     field_mappings, _ = await load_record_metadata(
         normalized_object_type,
@@ -2927,10 +2932,10 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
         account_id: Account ID from search_records, list_records, or get_record.
         owner_user_id: Syncly userId. Use resolve_users first when starting from a name or email.
     """
-    normalized_account_id = _require_non_empty_string(
+    normalized_account_id = _require_unpadded_string(
         account_id, field_name="account_id", tool_name="update_account_owner"
     )
-    normalized_owner_user_id = _require_non_empty_string(
+    normalized_owner_user_id = _require_unpadded_string(
         owner_user_id,
         field_name="owner_user_id",
         tool_name="update_account_owner",
@@ -2987,12 +2992,12 @@ async def update_contact_account(
         contact_id: Contact ID from search_records, list_records, or get_record.
         account_id: Account ID to link. Omit only when intentionally clearing the contact's account.
     """
-    normalized_contact_id = _require_non_empty_string(
+    normalized_contact_id = _require_unpadded_string(
         contact_id, field_name="contact_id", tool_name="update_contact_account"
     )
     normalized_account_id: str | None = None
     if account_id is not None:
-        normalized_account_id = _require_non_empty_string(
+        normalized_account_id = _require_unpadded_string(
             account_id,
             field_name="account_id",
             tool_name="update_contact_account",
@@ -3063,11 +3068,11 @@ async def create_contact(
         "email": _validate_email(email, field_name="email", tool_name="create_contact"),
     }
     if record_id is not None:
-        input_payload["recordId"] = _require_non_empty_string(
+        input_payload["recordId"] = _require_unpadded_string(
             record_id, field_name="record_id", tool_name="create_contact"
         )
     if meeting_uuid is not None:
-        input_payload["meetingUuid"] = _require_non_empty_string(
+        input_payload["meetingUuid"] = _require_unpadded_string(
             meeting_uuid, field_name="meeting_uuid", tool_name="create_contact"
         )
 
@@ -3135,7 +3140,7 @@ async def describe_picklist(
     normalized_field_name = _require_non_empty_string(
         field_name, field_name="field_name", tool_name="describe_picklist"
     )
-    normalized_object_type = _normalize_object_type(object_type, tool_name="describe_picklist")
+    normalized_object_type = _validate_object_type(object_type, tool_name="describe_picklist")
     response = await execute_graphql(
         "FieldByName",
         FIELD_BY_NAME_QUERY,

@@ -306,7 +306,8 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
                 return_value={
                     "file_id": "file-podcast",
                     "original_name": "Renewal-Briefing.mp3",
-                    "file_type": "audio/mpeg",
+                    "file_type": ".mp3",
+                    "content_type": "audio/mpeg",
                     "file_size": 4096,
                     "conversation_id": "conv-test",
                 }
@@ -350,6 +351,82 @@ async def test_podcast_episode_mp3_rejects_stale_attachment(monkeypatch: pytest.
             new=AsyncMock(return_value={"file_id": "file-podcast", "conversation_id": "conv-other"}),
         ),
         pytest.raises(ToolError, match="MP3 attachment is unavailable"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_podcast_episode_test",
+            format="mp3",
+            conversation_id="conv-test",
+        )
+
+
+async def test_podcast_episode_mp3_rejects_non_mp3_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "podcast_episode",
+        {
+            "title": "Renewal Briefing",
+            "audio_file_id": "file-podcast",
+            "audio_filename": "Renewal-Briefing.mp3",
+            "audio_content_type": "audio/mpeg",
+            "size_bytes": 4096,
+        },
+    )
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(
+            save_as_file_module,
+            "get_attachment_metadata",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "original_name": "Renewal-Briefing.pdf",
+                    "file_type": ".pdf",
+                    "content_type": "application/pdf",
+                    "file_size": 4096,
+                    "conversation_id": "conv-test",
+                }
+            ),
+        ),
+        pytest.raises(ToolError, match="unexpected content type"),
+    ):
+        await save_as_file_module.save_as_file(
+            ref="art_podcast_episode_test",
+            format="mp3",
+            conversation_id="conv-test",
+        )
+
+
+async def test_podcast_episode_mp3_rejects_mismatched_content_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_tool_context(monkeypatch)
+    artifact = _make_artifact(
+        "podcast_episode",
+        {
+            "title": "Renewal Briefing",
+            "audio_file_id": "file-podcast",
+            "audio_filename": "Renewal-Briefing.mp3",
+            "audio_content_type": "audio/mpeg",
+            "size_bytes": 4096,
+        },
+    )
+
+    with (
+        patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
+        patch.object(
+            save_as_file_module,
+            "get_attachment_metadata",
+            new=AsyncMock(
+                return_value={
+                    "file_id": "file-podcast",
+                    "original_name": "Renewal-Briefing.mp3",
+                    "file_type": ".mp3",
+                    "content_type": "application/pdf",
+                    "file_size": 4096,
+                    "conversation_id": "conv-test",
+                }
+            ),
+        ),
+        pytest.raises(ToolError, match="unexpected content type"),
     ):
         await save_as_file_module.save_as_file(
             ref="art_podcast_episode_test",

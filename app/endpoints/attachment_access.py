@@ -22,25 +22,40 @@ def _metadata_value(metadata: dict[str, Any], key: str) -> Any | None:
     return nested.get(key) if isinstance(nested, dict) else None
 
 
-def _conversation_id_candidates(metadata: dict[str, Any]) -> set[str]:
-    candidates: set[str] = set()
-    nested = metadata.get("metadata")
-    if isinstance(nested, dict):
-        nested_conversation_id = nested.get("conversation_id")
-        if nested_conversation_id:
-            candidates.add(str(nested_conversation_id).strip())
-
+def _metadata_matches_conversation(metadata: dict[str, Any], conversation_id: str) -> bool:
     row_conversation_id = metadata.get("conversation_id")
     if row_conversation_id:
-        candidates.add(str(row_conversation_id).strip())
+        return isinstance(row_conversation_id, str) and row_conversation_id == conversation_id
 
-    candidates.discard("")
-    return candidates
+    nested = metadata.get("metadata")
+    nested_conversation_id = nested.get("conversation_id") if isinstance(nested, dict) else None
+    return bool(isinstance(nested_conversation_id, str) and nested_conversation_id == conversation_id)
 
 
 def attachment_uploader_id(metadata: dict[str, Any]) -> str | None:
     value = _metadata_value(metadata, "uploaded_by_user_id")
     return str(value) if value else None
+
+
+def _require_unpadded_id(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{field_name} is required")
+    stripped = value.strip()
+    if value != stripped:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{field_name} cannot contain surrounding whitespace",
+        )
+    return value
+
+
+def _metadata_conversation_id(metadata: dict[str, Any]) -> str | None:
+    value = metadata.get("conversation_id")
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        return None
+    return value if value == value.strip() else None
 
 
 async def require_attachment_access(metadata: dict[str, Any], current_user: Auth0User) -> None:
@@ -55,8 +70,7 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         return
 
-    conversation_id = metadata.get("conversation_id")
-    normalized_conversation_id = str(conversation_id).strip() if conversation_id else ""
+    normalized_conversation_id = _metadata_conversation_id(metadata)
     if normalized_conversation_id:
         await require_conversation_access(normalized_conversation_id, current_user.auth0_user_id)
         return
@@ -69,6 +83,7 @@ async def require_attachment_access(metadata: dict[str, Any], current_user: Auth
 
 async def get_authorized_attachment_metadata(file_id: str, current_user: Auth0User) -> dict[str, Any]:
     """Fetch attachment metadata and verify the caller can see it before content reads."""
+    file_id = _require_unpadded_id(file_id, field_name="file_id")
     metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
     if not metadata:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Attachment not found: {file_id}")
@@ -97,6 +112,9 @@ async def require_attachment_access_via_artifact(
     ``file_id`` not associated with artifact, or conversation access denied.
     Returns the attachment metadata dict on success.
     """
+    file_id = _require_unpadded_id(file_id, field_name="file_id")
+    artifact_id = _require_unpadded_id(artifact_id, field_name="artifact_id")
+
     if await is_tenant_admin_principal(current_user, detail="Tenant admin required."):
         metadata = await get_attachment_metadata(file_id, tenant=current_user.tenant_name)
         if not metadata:
@@ -110,8 +128,10 @@ async def require_attachment_access_via_artifact(
     if artifact is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    conversation_id = str(artifact.conversation_id or "").strip()
-    if not conversation_id:
+    conversation_id = artifact.conversation_id
+    if not isinstance(conversation_id, str) or not conversation_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if conversation_id != conversation_id.strip():
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     referenced_ids = collect_file_ids_from_artifact_content(artifact.content or {})
@@ -125,7 +145,7 @@ async def require_attachment_access_via_artifact(
             detail=f"Attachment not found: {file_id}",
         )
 
-    if conversation_id not in _conversation_id_candidates(metadata):
+    if not _metadata_matches_conversation(metadata, conversation_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
     try:

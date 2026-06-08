@@ -56,11 +56,24 @@ async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatc
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
 
-    result = await attachments_module.gather_attachment_contents([" file-1 "])
+    result = await attachments_module.gather_attachment_contents(["file-1"])
 
     assert seen == [("file-1", "tenant-a")]
     assert len(result) == 1
     assert result[0]["metadata"]["file_id"] == "file-1"
+
+
+@pytest.mark.asyncio
+async def test_gather_attachment_contents_rejects_padded_attachment_id_before_fetch(monkeypatch):
+    monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _fake_get_attachment_content(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+        raise AssertionError("content fetch should not run for padded attachment IDs")
+
+    monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
+
+    with pytest.raises(ValueError, match="Attachment IDs must be canonical"):
+        await attachments_module.gather_attachment_contents([" file-1 "])
 
 
 @pytest.mark.asyncio

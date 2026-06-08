@@ -815,6 +815,26 @@ async def test_list_records_uses_builtin_keyword_paths_for_exact_text_filters():
 
 
 @pytest.mark.asyncio
+async def test_list_records_rejects_case_repaired_filter_and_sort_enums_before_search():
+    metadata_response = {"getFieldMappings": [], "getSynclyObjectDefinition": []}
+
+    field_kind_execute = AsyncMock(return_value=metadata_response)
+    with patch_graphql(field_kind_execute), pytest.raises(ToolError, match="field_kind must be one of"):
+        await list_records(
+            object_type="accounts",
+            field_filters=[{"field": "industry", "field_kind": "Builtin", "operator": "eq", "value": "Healthcare"}],
+        )
+
+    field_kind_execute.assert_awaited_once()
+
+    sort_order_execute = AsyncMock(return_value=metadata_response)
+    with patch_graphql(sort_order_execute), pytest.raises(ToolError, match="sort_order must be 'asc' or 'desc'"):
+        await list_records(object_type="accounts", sort_field="industry", sort_order="DESC")
+
+    sort_order_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_record_metric_drilldown_resolves_field_id_before_querying():
     mock_execute = AsyncMock(
         side_effect=[
@@ -1174,6 +1194,61 @@ async def test_create_contact_rejects_malformed_email_before_graphql():
 
 
 @pytest.mark.asyncio
+async def test_record_write_tools_reject_padded_structured_ids_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded IDs"))
+
+    with patch_graphql(mock_execute):
+        with pytest.raises(ToolError, match="record_id cannot contain surrounding whitespace"):
+            await update_record_field(
+                object_type="accounts",
+                record_id=" acct-1 ",
+                field_id="field-1",
+                value="Enterprise",
+            )
+
+        with pytest.raises(ToolError, match="account_id cannot contain surrounding whitespace"):
+            await update_account_owner(account_id=" acct-1 ", owner_user_id="user-1")
+
+        with pytest.raises(ToolError, match="owner_user_id cannot contain surrounding whitespace"):
+            await update_account_owner(account_id="acct-1", owner_user_id=" user-1 ")
+
+        with pytest.raises(ToolError, match="contact_id cannot contain surrounding whitespace"):
+            await update_contact_account(contact_id=" contact-1 ", account_id="acct-1")
+
+        with pytest.raises(ToolError, match="account_id cannot contain surrounding whitespace"):
+            await update_contact_account(contact_id="contact-1", account_id=" acct-1 ")
+
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_contact_rejects_padded_email_and_link_ids_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded contact inputs"))
+
+    with patch_graphql(mock_execute):
+        with pytest.raises(ToolError, match="email cannot contain surrounding whitespace"):
+            await create_contact(first_name="Ada", last_name="Lovelace", email=" ada@example.com ")
+
+        with pytest.raises(ToolError, match="record_id cannot contain surrounding whitespace"):
+            await create_contact(
+                first_name="Ada",
+                last_name="Lovelace",
+                email="ada@example.com",
+                record_id=" acct-1 ",
+            )
+
+        with pytest.raises(ToolError, match="meeting_uuid cannot contain surrounding whitespace"):
+            await create_contact(
+                first_name="Ada",
+                last_name="Lovelace",
+                email="ada@example.com",
+                meeting_uuid=" meeting-1 ",
+            )
+
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_options():
     mock_execute = AsyncMock(
         return_value={
@@ -1271,6 +1346,49 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
     detail_query = mock_execute.await_args.args[1]
     assert "customSynclyFields" not in detail_query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("object_type", "record_id", "payload_key", "detail"),
+    [
+        (
+            "contacts",
+            "contact-1",
+            "synclyContact",
+            {"contactId": "contact-1", "firstName": "Ada", "lastName": "Lovelace"},
+        ),
+        (
+            "opportunities",
+            "opp-1",
+            "synclyOpportunity",
+            {"opportunityId": "opp-1", "name": "Acme Renewal"},
+        ),
+    ],
+)
+async def test_get_record_uses_named_detail_id_when_id_field_is_absent(
+    object_type: str,
+    record_id: str,
+    payload_key: str,
+    detail: dict[str, str],
+):
+    mock_execute = AsyncMock(return_value={payload_key: detail})
+
+    with patch_graphql(mock_execute):
+        result = await get_record(object_type=object_type, record_id=record_id)
+
+    assert result["object_type"] == object_type
+    assert result["record"]["id"] == record_id
+
+
+@pytest.mark.asyncio
+async def test_get_record_rejects_padded_record_id_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded record_id"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="record_id cannot contain surrounding whitespace"):
+        await get_record(object_type="accounts", record_id=" acct-1 ")
+
+    mock_execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio

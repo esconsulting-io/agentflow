@@ -13,14 +13,17 @@ def test_resolver_xml_attr_normalizes_newlines_and_escapes_values():
 
 @pytest.mark.asyncio
 async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+    async def fake_execute_graphql(op_name, query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
         assert op_name == "ResolveMentionEmail"
+        assert "hashedEmailId" not in query
+        assert variables["input"]["filters"]["ids"]["values"] == ["hashed-email-1"]
         return {
             "searchSynclyEmails": {
                 "data": [
                     {
-                        "hashedEmailId": "email-1",
+                        "emailId": "email-1",
+                        "hashedEmailId": "hashed-email-1",
                         "subject": "Discovery follow-up",
                         "direction": "INBOUND",
                         "messageTimestamp": "2026-05-01T15:00:00Z",
@@ -38,7 +41,7 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
     monkeypatch.setattr(emails, "execute_graphql", fake_execute_graphql)
 
     result = await emails.resolve_email_entities(
-        [{"ref_system": "emails", "ref_type": "email", "ref_id": "email-1", "label": "Discovery follow-up"}]
+        [{"ref_system": "emails", "ref_type": "email", "ref_id": "hashed-email-1", "label": "Discovery follow-up"}]
     )
 
     assert result == [
@@ -51,22 +54,25 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
         }
     ]
     assert "<email_context" in result[0]["content"]
+    assert '<email_context id="email-1"' in result[0]["content"]
     assert "Lisa Patel <lisa@example.com>" in result[0]["content"]
     assert "Hello Lisa, thanks for the discovery call." in result[0]["content"]
 
 
 @pytest.mark.asyncio
 async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+    async def fake_execute_graphql(op_name, query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
         assert op_name == "ResolveMentionEmailThread"
+        assert "hashedEmailId" not in query
         assert variables["input"]["filters"]["threadId"]["values"] == ["thread-1"]
         assert variables["input"]["sorting"] == {"field": "messageTimestamp", "order": "asc"}
         return {
             "searchSynclyEmails": {
                 "data": [
                     {
-                        "hashedEmailId": "email-1",
+                        "emailId": "email-1",
+                        "hashedEmailId": "hashed-email-1",
                         "subject": "Discovery follow-up",
                         "direction": "OUTBOUND",
                         "messageTimestamp": "2026-05-01T15:00:00Z",
@@ -95,16 +101,18 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_email_thread_entity_resolver_falls_back_when_body_fetch_fails(monkeypatch):
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+    async def fake_execute_graphql(op_name, query, variables=None, tool_name=None):
         assert tool_name == "email_entity_resolver"
         assert op_name == "ResolveMentionEmailThread"
+        assert "hashedEmailId" not in query
         assert variables["input"]["filters"]["threadId"]["values"] == ["thread-1"]
         assert variables["input"]["sorting"] == {"field": "messageTimestamp", "order": "asc"}
         return {
             "searchSynclyEmails": {
                 "data": [
                     {
-                        "hashedEmailId": "email-1",
+                        "emailId": "email-1",
+                        "hashedEmailId": "hashed-email-1",
                         "subject": "Discovery follow-up",
                         "direction": "OUTBOUND",
                         "messageTimestamp": "2026-05-01T15:00:00Z",

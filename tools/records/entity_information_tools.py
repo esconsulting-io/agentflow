@@ -25,7 +25,7 @@ from tools.records.queries import (
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
 )
-from tools.records.validation import require_non_empty_string as _require_non_empty_string
+from tools.records.validation import require_unpadded_string as _require_unpadded_string
 
 logger = get_logger()
 
@@ -171,10 +171,11 @@ async def _fetch_engagement(
     meeting_input: dict[str, Any] = {
         "sorting": {"field": "startDateTime", "order": "desc"},
         "limit": 25 if contact_email else 5,
+        "filters": _date_range_filter("startDateTime"),
     }
     if account_id:
         meeting_input["accountId"] = account_id
-        meeting_input["filters"] = _date_range_filter("startDateTime")
+    fetch_meetings = bool(account_id or contact_email)
 
     email_responses, meeting_resp = await asyncio.gather(
         asyncio.gather(
@@ -194,7 +195,7 @@ async def _fetch_engagement(
             {"input": meeting_input},
             tool_name=tool_name,
         )
-        if account_id
+        if fetch_meetings
         else _noop_dict(),
     )
 
@@ -266,7 +267,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
         contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
     """
     tool_name = "get_contact_information"
-    normalized = _require_non_empty_string(contact_id, field_name="contact_id", tool_name=tool_name)
+    normalized = _require_unpadded_string(contact_id, field_name="contact_id", tool_name=tool_name)
 
     contact_resp = await execute_graphql(
         "GetSynclyContact",
@@ -349,7 +350,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
         account_id: Account ID from the warehouse. Use search_records to resolve a name or domain first.
     """
     tool_name = "get_account_information"
-    normalized = _require_non_empty_string(account_id, field_name="account_id", tool_name=tool_name)
+    normalized = _require_unpadded_string(account_id, field_name="account_id", tool_name=tool_name)
 
     account_resp, contacts_resp, opps_resp, engagement = await asyncio.gather(
         execute_graphql(
@@ -459,7 +460,7 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
         opportunity_id: Opportunity UUID from the warehouse. Use search_records to resolve a name first.
     """
     tool_name = "get_opportunity_information"
-    normalized = _require_non_empty_string(opportunity_id, field_name="opportunity_id", tool_name=tool_name)
+    normalized = _require_unpadded_string(opportunity_id, field_name="opportunity_id", tool_name=tool_name)
 
     opp_resp = await execute_graphql(
         "GetSynclyOpportunity",

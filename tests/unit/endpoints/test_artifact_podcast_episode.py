@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import _artifact_podcast_episode as podcast_actions
@@ -176,3 +177,82 @@ async def test_regenerate_podcast_episode_audio_rejects_unsupported_voice(monkey
 
     assert exc_info.value.status_code == 400
     assert "Unsupported xAI voice id" in str(exc_info.value.detail)
+
+
+def test_regenerate_podcast_episode_audio_rejects_unknown_request_fields():
+    with pytest.raises(ValidationError) as exc_info:
+        podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve", voiceCId="rex")
+
+    assert "voiceCId" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_voice(monkeypatch: pytest.MonkeyPatch):
+    artifact = _artifact()
+    synthesize_segments = AsyncMock()
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions.regenerate_podcast_episode_audio(
+            artifact_id=artifact.id,
+            body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId=" eve "),
+            current_user=_test_user(),
+            require_artifact=await _require_artifact(artifact),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "Unsupported xAI voice id" in str(exc_info.value.detail)
+    synthesize_segments.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_rejects_whitespace_padded_language(monkeypatch: pytest.MonkeyPatch):
+    artifact = _artifact()
+    synthesize_segments = AsyncMock()
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions.regenerate_podcast_episode_audio(
+            artifact_id=artifact.id,
+            body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(language=" en "),
+            current_user=_test_user(),
+            require_artifact=await _require_artifact(artifact),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "language must be a valid BCP-47 language code" in str(exc_info.value.detail)
+    synthesize_segments.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_podcast_episode_audio_rejects_non_exact_transcript_speaker(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    artifact = _artifact(
+        content={
+            "title": "Renewal Briefing",
+            "script": [
+                {"speaker": " a ", "speaker_name": "Maya", "text": "Here is the setup.", "voice_id": "ara"},
+                {"speaker": "B", "speaker_name": "Noah", "text": "Here is the move.", "voice_id": "rex"},
+            ],
+            "voice_a_id": "ara",
+            "voice_b_id": "rex",
+        }
+    )
+    synthesize_segments = AsyncMock()
+    monkeypatch.setattr(podcast_actions, "require_conversation_access", AsyncMock())
+    monkeypatch.setattr(podcast_actions.podcast_tool, "_synthesize_segments", synthesize_segments)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions.regenerate_podcast_episode_audio(
+            artifact_id=artifact.id,
+            body=podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve"),
+            current_user=_test_user(),
+            require_artifact=await _require_artifact(artifact),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "invalid segment" in str(exc_info.value.detail)
+    synthesize_segments.assert_not_awaited()

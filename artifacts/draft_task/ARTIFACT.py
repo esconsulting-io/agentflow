@@ -47,9 +47,9 @@ class DraftTaskContent(BaseModel):
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Task Draft:**
-    `<draft_task>{"name":"...","description":"...","dueAt":"ISO","priority":"medium","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"account"}}</draft_task>`
+    `<draft_task>{"name":"...","description":"...","dueAt":"ISO","priority":"medium","assignees":[{"userId":"...","email":"..."}],"record":{"id":"...","name":"...","type":"Account"}}</draft_task>`
     Required: name. Optional: description, dueAt, priority, assignees, record.
-    If `record` is included, `record.id` is required.
+    If `record` is included, `record.id` and canonical `record.type` are required.
     The user can review, edit, and save the task.
     Use this only for a normal task the user or team should track.
     Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `<draft_scheduled_task>` instead.

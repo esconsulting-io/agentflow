@@ -152,6 +152,7 @@ def _validate_optional_id_list(
     if len(v) > max_items:
         raise ValueError(f"'{field_name}' cannot contain more than {max_items} entries")
     validated: list[str] = []
+    seen: set[str] = set()
     for raw in v:
         if not isinstance(raw, str):
             raise ValueError(f"'{field_name}' entries must be strings")
@@ -161,6 +162,9 @@ def _validate_optional_id_list(
             raise ValueError(f"'{field_name}' entries cannot include leading or trailing whitespace")
         if len(raw) > CONTEXT_REF_FIELD_MAX_CHARS:
             raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
+        if raw in seen:
+            raise ValueError(f"'{field_name}' contains duplicate value {raw!r}")
+        seen.add(raw)
         validated.append(raw)
     return validated
 

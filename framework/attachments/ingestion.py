@@ -43,6 +43,19 @@ async def _optional_tenant_context(tenant: str | None):
         yield
 
 
+def _require_attachment_file_id(file_id: str) -> str:
+    if not isinstance(file_id, str):
+        raise ValueError("file_id must be a string")
+    if not file_id:
+        raise ValueError("file_id is required")
+    stripped = file_id.strip()
+    if file_id != stripped:
+        if not stripped:
+            raise ValueError("file_id is required")
+        raise ValueError("file_id cannot contain surrounding whitespace")
+    return file_id
+
+
 async def _upload_to_attachment_s3(
     s3_service: Any,
     local_file_path: str,
@@ -505,6 +518,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
     """Get metadata for a specific attachment from database."""
     from framework.database.connection import get_database
 
+    file_id = _require_attachment_file_id(file_id)
     async with _optional_tenant_context(tenant):
         db = await get_database()
         attachment = await db.get_attachment(file_id)
@@ -518,6 +532,7 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
             "original_name": attachment.filename,
             "file_type": attachment.file_type,
             "file_size": attachment.file_size,
+            "content_type": attachment.content_type,
             "conversation_id": attachment.conversation_id,
             "metadata": attachment.metadata or {},
             "uploaded_at": attachment.uploaded_at.isoformat() if attachment.uploaded_at else None,
@@ -542,9 +557,7 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
     Returns:
         Dict with keys: 'metadata' and 'content', or None if not found
     """
-    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
-    if not normalized_file_id:
-        raise ValueError("file_id is required")
+    normalized_file_id = _require_attachment_file_id(file_id)
 
     resolved_tenant = tenant if tenant is not None else get_tenant_id()
     normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
@@ -604,9 +617,7 @@ async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> byt
         ValueError: missing file_id, missing tenant, or attachment has no S3 key.
         FileNotFoundError: attachment metadata not found.
     """
-    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
-    if not normalized_file_id:
-        raise ValueError("file_id is required")
+    normalized_file_id = _require_attachment_file_id(file_id)
 
     resolved_tenant = tenant if tenant is not None else get_tenant_id()
     normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
@@ -703,9 +714,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     """
     from framework.database.connection import get_database
 
-    normalized_file_id = str(file_id).strip() if isinstance(file_id, str) else ""
-    if not normalized_file_id:
-        raise ValueError("file_id is required")
+    normalized_file_id = _require_attachment_file_id(file_id)
 
     resolved_tenant = tenant if tenant is not None else get_tenant_id()
     normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""

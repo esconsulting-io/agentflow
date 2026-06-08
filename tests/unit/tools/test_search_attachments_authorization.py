@@ -99,6 +99,40 @@ async def test_search_attachments_filters_conversation_and_unlinked_results(monk
     assert access_calls == ["conv-ok", "conv-denied"]
 
 
+async def test_search_attachments_does_not_trim_padded_conversation_ids(monkeypatch):
+    rows = [
+        _attachment_row(
+            file_id="file_padded_conv",
+            original_name="padded-conversation.pdf",
+            conversation_id=" conv-ok ",
+            uploaded_by_user_id="auth0|other",
+        )
+    ]
+
+    async def _search_attachment_files(**_kwargs):
+        return rows
+
+    async def _require_conversation_access(_conversation_id: str, _user_id: str):
+        raise AssertionError("padded conversation_id should not be repaired for authorization")
+
+    monkeypatch.setattr(file_operations, "search_attachment_files", _search_attachment_files)
+    monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
+    clear_context()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|owner",
+        is_tenant_admin=False,
+    )
+
+    try:
+        output = await file_operations.search_attachments(limit=10)
+    finally:
+        clear_context()
+
+    assert "padded-conversation.pdf" not in output
+
+
 async def test_search_attachments_tenant_admin_can_see_all_results_without_row_access_checks(monkeypatch):
     rows = [
         _attachment_row(
@@ -143,24 +177,25 @@ async def test_search_attachments_tenant_admin_can_see_all_results_without_row_a
 async def test_read_file_direct_uuid_requires_attachment_access(monkeypatch):
     file_id = "11111111-1111-4111-8111-111111111111"
 
-    async def _get_attachment_content(_file_id: str):
+    async def _get_attachment_metadata(_file_id: str, tenant: str | None = None):
         return {
-            "metadata": {
-                "original_name": "private.pdf",
-                "file_type": ".pdf",
-                "file_size": 128,
-                "uploaded_at": "2026-05-03T12:00:00+00:00",
-                "conversation_id": "conv-private",
-                "uploaded_by_user_id": "auth0|other",
-            },
-            "content": {"summary": "private", "text": "secret text"},
+            "original_name": "private.pdf",
+            "file_type": ".pdf",
+            "file_size": 128,
+            "uploaded_at": "2026-05-03T12:00:00+00:00",
+            "conversation_id": "conv-private",
+            "uploaded_by_user_id": "auth0|other",
         }
+
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None):
+        raise AssertionError("content fetch should not run before attachment access is authorized")
 
     async def _require_conversation_access(conversation_id: str, user_id: str):
         assert conversation_id == "conv-private"
         assert user_id == "auth0|owner"
         raise HTTPException(status_code=404, detail="not found")
 
+    monkeypatch.setattr(file_operations, "get_attachment_metadata", _get_attachment_metadata)
     monkeypatch.setattr(file_operations, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     clear_context()
@@ -176,6 +211,62 @@ async def test_read_file_direct_uuid_requires_attachment_access(monkeypatch):
             await file_operations.read_file(file_id)
     finally:
         clear_context()
+
+
+async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypatch):
+    file_id = "22222222-2222-4222-8222-222222222222"
+    calls: list[tuple[str, str, str | None]] = []
+
+    async def _get_attachment_metadata(_file_id: str, tenant: str | None = None):
+        calls.append(("metadata", _file_id, tenant))
+        return {
+            "original_name": "allowed.pdf",
+            "file_type": ".pdf",
+            "file_size": 128,
+            "uploaded_at": "2026-05-03T12:00:00+00:00",
+            "conversation_id": "conv-allowed",
+            "uploaded_by_user_id": "auth0|other",
+        }
+
+    async def _require_conversation_access(conversation_id: str, user_id: str):
+        calls.append(("access", conversation_id, user_id))
+
+    async def _get_attachment_content(_file_id: str, tenant: str | None = None):
+        calls.append(("content", _file_id, tenant))
+        return {
+            "metadata": {
+                "original_name": "allowed.pdf",
+                "file_type": ".pdf",
+                "file_size": 128,
+                "uploaded_at": "2026-05-03T12:00:00+00:00",
+                "conversation_id": "conv-allowed",
+                "uploaded_by_user_id": "auth0|other",
+            },
+            "content": {"summary": "allowed", "text": "visible text"},
+        }
+
+    monkeypatch.setattr(file_operations, "get_attachment_metadata", _get_attachment_metadata)
+    monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
+    monkeypatch.setattr(file_operations, "get_attachment_content", _get_attachment_content)
+    clear_context()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|owner",
+        is_tenant_admin=False,
+    )
+
+    try:
+        output = await file_operations.read_file(file_id)
+    finally:
+        clear_context()
+
+    assert calls == [
+        ("metadata", file_id, "tenant-a"),
+        ("access", "conv-allowed", "auth0|owner"),
+        ("content", file_id, "tenant-a"),
+    ]
+    assert "visible text" in output
 
 
 async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):

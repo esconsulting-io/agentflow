@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -145,6 +146,44 @@ async def test_tenant_admin_with_missing_attachment_returns_404(
         )
 
     assert exc_info.value.status_code == 404
+
+
+async def test_padded_file_id_rejected_before_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_lookup = AsyncMock(side_effect=AssertionError("artifact lookup should not run"))
+    metadata_lookup = AsyncMock(side_effect=AssertionError("metadata lookup should not run"))
+    monkeypatch.setattr(attachment_access.ArtifactService, "get_artifact", artifact_lookup)
+    monkeypatch.setattr(attachment_access, "get_attachment_metadata", metadata_lookup)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access_via_artifact(
+            file_id=" file_audio ",
+            artifact_id="art_1",
+            current_user=_user(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "file_id cannot contain surrounding whitespace"
+    artifact_lookup.assert_not_awaited()
+    metadata_lookup.assert_not_awaited()
+
+
+async def test_padded_artifact_id_rejected_before_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_lookup = AsyncMock(side_effect=AssertionError("artifact lookup should not run"))
+    metadata_lookup = AsyncMock(side_effect=AssertionError("metadata lookup should not run"))
+    monkeypatch.setattr(attachment_access.ArtifactService, "get_artifact", artifact_lookup)
+    monkeypatch.setattr(attachment_access, "get_attachment_metadata", metadata_lookup)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access_via_artifact(
+            file_id="file_audio",
+            artifact_id=" art_1 ",
+            current_user=_user(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "artifact_id cannot contain surrounding whitespace"
+    artifact_lookup.assert_not_awaited()
+    metadata_lookup.assert_not_awaited()
 
 
 async def test_artifact_missing_returns_403(
@@ -298,6 +337,55 @@ async def test_attachment_from_different_conversation_returns_403(
         "original_name": "ep1.mp3",
         "conversation_id": "conv_other",
         "metadata": {"conversation_id": "conv_other"},
+        "s3_key": "k",
+    }
+
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access_via_artifact(
+            file_id="file_audio",
+            artifact_id="art_1",
+            current_user=_user(),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert mock_require_conversation_access == []
+
+
+async def test_padded_attachment_conversation_metadata_does_not_match_artifact(
+    mock_artifact_service: dict,
+    mock_get_metadata: dict,
+    mock_require_conversation_access: list,
+) -> None:
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_get_metadata["metadata"] = {
+        "file_id": "file_audio",
+        "original_name": "ep1.mp3",
+        "conversation_id": " conv_1 ",
+        "s3_key": "k",
+    }
+
+    with pytest.raises(HTTPException) as exc_info:
+        await attachment_access.require_attachment_access_via_artifact(
+            file_id="file_audio",
+            artifact_id="art_1",
+            current_user=_user(),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert mock_require_conversation_access == []
+
+
+async def test_attachment_row_conversation_overrides_stale_nested_metadata(
+    mock_artifact_service: dict,
+    mock_get_metadata: dict,
+    mock_require_conversation_access: list,
+) -> None:
+    mock_artifact_service["artifact"] = _artifact(content={"audio_file_id": "file_audio"})
+    mock_get_metadata["metadata"] = {
+        "file_id": "file_audio",
+        "original_name": "ep1.mp3",
+        "conversation_id": "conv_other",
+        "metadata": {"conversation_id": "conv_1"},
         "s3_key": "k",
     }
 

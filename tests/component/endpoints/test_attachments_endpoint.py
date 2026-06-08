@@ -52,12 +52,80 @@ async def test_universal_upload_requires_conversation_access_with_current_user_i
     ):
         response = await attachments.upload_universal_attachment(
             current_user=_user(),
-            conversation_id=" conv-1 ",
+            conversation_id="conv-1",
             file=_file(),
         )
 
     require_access.assert_awaited_once_with("conv-1", "auth0|u1")
     assert response.file_id == "file-1"
+
+
+@pytest.mark.asyncio
+async def test_universal_upload_rejects_padded_conversation_id_before_access_check():
+    require_access = AsyncMock(return_value=None)
+    ingest_file = AsyncMock(return_value=_ingest_result())
+
+    with (
+        patch.object(attachments, "require_conversation_access", new=require_access),
+        patch.object(attachments, "ingest_file", new=ingest_file),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await attachments.upload_universal_attachment(
+            current_user=_user(),
+            conversation_id=" conv-1 ",
+            file=_file(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "conversation_id cannot include leading or trailing whitespace"
+    require_access.assert_not_awaited()
+    ingest_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_universal_upload_rejects_padded_source():
+    require_access = AsyncMock(return_value=None)
+    ingest_file = AsyncMock(return_value=_ingest_result())
+
+    with (
+        patch.object(attachments, "require_conversation_access", new=require_access),
+        patch.object(attachments, "ingest_file", new=ingest_file),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await attachments.upload_universal_attachment(
+            current_user=_user(),
+            conversation_id="conv-1",
+            source=" chart_png ",
+            file=_file(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "source cannot include leading or trailing whitespace"
+    require_access.assert_not_awaited()
+    ingest_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_universal_upload_rejects_non_string_source():
+    require_access = AsyncMock(return_value=None)
+    ingest_file = AsyncMock(return_value=_ingest_result())
+
+    with (
+        patch.object(attachments, "require_conversation_access", new=require_access),
+        patch.object(attachments, "ingest_file", new=ingest_file),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await attachments.upload_universal_attachment(
+            current_user=_user(),
+            conversation_id="conv-1",
+            source=123,
+            file=_file(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "source must be a string"
+    require_access.assert_not_awaited()
+    ingest_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -131,3 +199,22 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
     disposition = response.headers["content-disposition"]
     assert disposition.startswith("inline;"), disposition
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_download_with_artifact_id_preserves_query_value_for_authorization():
+    user = _user()
+    authorize = AsyncMock(side_effect=HTTPException(status_code=400, detail="artifact_id cannot contain whitespace"))
+
+    with (
+        patch.object(attachments, "require_attachment_access_via_artifact", new=authorize),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await attachments.download_universal_attachment(
+            file_id="file-audio",
+            artifact_id=" art_1 ",
+            current_user=user,
+        )
+
+    assert exc_info.value.status_code == 400
+    authorize.assert_awaited_once_with(file_id="file-audio", artifact_id=" art_1 ", current_user=user)

@@ -42,6 +42,7 @@ _PDF_CONTENT_TYPE = "application/pdf"
 _XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HTML_CONTENT_TYPE = "text/html"
 _CSV_CONTENT_TYPE = "text/csv"
+_MP3_FILE_TYPE = ".mp3"
 _MP3_CONTENT_TYPE = "audio/mpeg"
 _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _SPREADSHEET_FORMULA_LEADING_CHARS = ("\t", "\r", "\n")
@@ -304,6 +305,12 @@ async def _build_existing_artifact_file(
             "Podcast episode MP3 attachment is unavailable. Regenerate the podcast audio.",
             tool_name=_TOOL_NAME,
         )
+    content_type = attachment.get("content_type") or content.get("audio_content_type") or _MP3_CONTENT_TYPE
+    if attachment.get("file_type") != _MP3_FILE_TYPE or content_type != _MP3_CONTENT_TYPE:
+        raise ToolError(
+            "Podcast episode MP3 attachment has an unexpected content type. Regenerate the podcast audio.",
+            tool_name=_TOOL_NAME,
+        )
     title = _clean_title(content.get("title"), _fallback_title("podcast_episode"))
     name = str(content.get("audio_filename") or f"{_slugify(title)}.mp3")
     size = content.get("size_bytes")
@@ -311,7 +318,7 @@ async def _build_existing_artifact_file(
         "file_id": file_id,
         "name": str(attachment.get("original_name") or name),
         "size": int(attachment.get("file_size") or size or 0),
-        "content_type": str(attachment.get("file_type") or content.get("audio_content_type") or _MP3_CONTENT_TYPE),
+        "content_type": content_type,
     }
 
 

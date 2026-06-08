@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, get_args
 from fastapi import HTTPException
 from pydantic import Field
 
-from framework.attachments import get_attachment_content, search_attachment_files
+from framework.attachments import get_attachment_content, get_attachment_metadata, search_attachment_files
 from framework.context.tool_context import (
     get_agent_id,
     get_is_tenant_admin,
@@ -155,6 +155,15 @@ def _workspace_root() -> Path:
     return root
 
 
+def _metadata_conversation_id(metadata: dict) -> str | None:
+    value = metadata.get("conversation_id")
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        return None
+    return value if value == value.strip() else None
+
+
 async def _filter_authorized_attachment_results(results: list[dict]) -> list[dict]:
     """Apply request-scoped attachment visibility for tool results."""
     if get_is_tenant_admin():
@@ -167,7 +176,7 @@ async def _filter_authorized_attachment_results(results: list[dict]) -> list[dic
     visible: list[dict] = []
     conversation_visibility: dict[str, bool] = {}
     for file_info in results:
-        conversation_id = str(file_info.get("conversation_id") or "").strip()
+        conversation_id = _metadata_conversation_id(file_info)
         if conversation_id:
             allowed = conversation_visibility.get(conversation_id)
             if allowed is None:
@@ -195,7 +204,7 @@ async def _require_attachment_read_access(metadata: dict, *, file_id: str, tool_
         return
 
     user_id = get_user_id()
-    conversation_id = str(metadata.get("conversation_id") or "").strip()
+    conversation_id = _metadata_conversation_id(metadata)
     if conversation_id:
         if not user_id:
             raise ToolError(tool_name=tool_name, message=f"Attachment not found for UUID '{file_id}'")
@@ -462,12 +471,13 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
                         message=f"Tenant context is required to read attachment UUID '{path}'",
                     )
 
-                file_content = await get_attachment_content(path)
+                metadata = await get_attachment_metadata(path, tenant=tenant_id)
+                if not metadata:
+                    raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
+                await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
+                file_content = await get_attachment_content(path, tenant=tenant_id)
                 if not file_content:
                     raise ToolError(tool_name="read_file", message=f"Attachment not found for UUID '{path}'")
-
-                metadata = file_content["metadata"]
-                await _require_attachment_read_access(metadata, file_id=path, tool_name="read_file")
                 content = file_content["content"]
                 content_text = str(content.get("text") or "")
                 truncated = len(content_text) > MAX_FILE_READ_CHARS

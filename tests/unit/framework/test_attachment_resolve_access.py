@@ -36,6 +36,48 @@ async def test_resolve_file_attachments_requires_context_access_before_download(
     assert resolved[0]["contentBase64"] == "aGVsbG8="
 
 
+async def test_resolve_file_attachments_rejects_non_string_ids_before_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _metadata(_file_id: str) -> dict[str, Any]:
+        raise AssertionError("metadata lookup should not run for invalid file IDs")
+
+    monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
+
+    with pytest.raises(ToolError, match="file_ids entries must be strings"):
+        await resolve_module.resolve_file_attachments([123], tool_name="tool")  # type: ignore[list-item]
+
+
+async def test_resolve_file_attachments_rejects_padded_ids_before_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _metadata(_file_id: str) -> dict[str, Any]:
+        raise AssertionError("metadata lookup should not run for padded file IDs")
+
+    monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
+
+    with pytest.raises(ToolError, match="file_ids entries must be canonical"):
+        await resolve_module.resolve_file_attachments([" file-1 "], tool_name="tool")
+
+
+async def test_resolve_file_attachments_rejects_blank_ids_before_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
+
+    async def _metadata(_file_id: str) -> dict[str, Any]:
+        raise AssertionError("metadata lookup should not run for blank file IDs")
+
+    monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
+
+    with pytest.raises(ToolError, match="file_ids cannot contain empty values"):
+        await resolve_module.resolve_file_attachments(["   "], tool_name="tool")
+
+
 async def test_resolve_file_attachments_does_not_download_unauthorized_attachment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -54,6 +96,40 @@ async def test_resolve_file_attachments_does_not_download_unauthorized_attachmen
         raise AssertionError("S3 should not be touched for unauthorized attachments")
 
     monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
+    monkeypatch.setattr(resolve_module, "get_s3_service", _get_s3_service)
+
+    with pytest.raises(ToolError, match="Attachment file-1 not found"):
+        await resolve_module.resolve_file_attachments(["file-1"], tool_name="tool")
+    assert s3_requested is False
+
+
+async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversation_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s3_requested = False
+
+    monkeypatch.setattr(resolve_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(resolve_module, "get_user_id", lambda: "auth0|owner")
+    monkeypatch.setattr(resolve_module, "get_is_tenant_admin", lambda: False)
+
+    async def _metadata(file_id: str) -> dict[str, Any]:
+        return {
+            "s3_key": "attachments/file.txt",
+            "original_name": "file.txt",
+            "conversation_id": " conv-ok ",
+            "uploaded_by_user_id": "auth0|other",
+        }
+
+    async def _require_conversation_access(_conversation_id: str, _user_id: str) -> None:
+        raise AssertionError("padded conversation_id should not be repaired for authorization")
+
+    def _get_s3_service(_tenant: str) -> Any:
+        nonlocal s3_requested
+        s3_requested = True
+        raise AssertionError("S3 should not be touched for unauthorized attachments")
+
+    monkeypatch.setattr(resolve_module, "get_attachment_metadata", _metadata)
+    monkeypatch.setattr(resolve_module, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(resolve_module, "get_s3_service", _get_s3_service)
 
     with pytest.raises(ToolError, match="Attachment file-1 not found"):

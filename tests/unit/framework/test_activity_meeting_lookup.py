@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import activity
@@ -91,6 +92,14 @@ async def test_query_activity_timeline_rejects_both_scopes():
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Provide exactly one of account_id or contact_id"
+
+
+def test_activity_query_request_rejects_padded_scope_ids() -> None:
+    with pytest.raises(ValidationError, match="account_id cannot include leading or trailing whitespace"):
+        activity.ActivityQueryRequest(account_id=" acc_1 ", types=["email"])
+
+    with pytest.raises(ValidationError, match="contact_id cannot include leading or trailing whitespace"):
+        activity.ActivityQueryRequest(contact_id=" con_1 ", types=["email"])
 
 
 @pytest.mark.asyncio

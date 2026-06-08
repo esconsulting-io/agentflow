@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock
+
 import pytest
 
 from tools.records import entity_information_tools as entity_tools
@@ -110,6 +112,86 @@ async def test_contact_engagement_uses_structured_participant_filters_and_scopes
     assert result["email_total_last_30d"] == 3
     assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-contact"]
     assert result["meeting_total_last_30d"] == 1
+
+
+@pytest.mark.asyncio
+async def test_contact_engagement_fetches_meetings_without_account_id(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_execute_graphql(operation, _query, variables, *, tool_name):
+        calls.append((operation, variables))
+        assert tool_name == "test_tool"
+
+        if operation == "SearchSynclyEmails":
+            return {"searchSynclyEmails": {"data": [], "pagination": {"total": 0}}}
+
+        if operation == "SearchSynclyMeetings":
+            meeting_input = variables["input"]
+            assert "accountId" not in meeting_input
+            assert meeting_input["limit"] == 25
+            assert meeting_input["filters"][0]["range"]["startDateTime"]["gte"]
+            return {
+                "searchSynclyMeetings": {
+                    "data": [
+                        {"uuid": "meeting-contact", "name": "Contact meeting"},
+                        {"uuid": "meeting-other", "name": "Other meeting"},
+                    ],
+                    "pagination": {"total": 2},
+                }
+            }
+
+        if operation == "MeetingsByUuids":
+            assert variables == {"uuids": ["meeting-contact", "meeting-other"]}
+            return {
+                "meetingsByUuids": [
+                    {
+                        "uuid": "meeting-contact",
+                        "attendees": [{"email": "ada@example.com", "name": "Ada"}],
+                    },
+                    {
+                        "uuid": "meeting-other",
+                        "attendees": [{"email": "someone@example.com", "name": "Someone"}],
+                    },
+                ]
+            }
+
+        raise AssertionError(f"unexpected operation: {operation}")
+
+    monkeypatch.setattr(entity_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await entity_tools._fetch_engagement(
+        account_id=None,
+        contact_email="ada@example.com",
+        tool_name="test_tool",
+    )
+
+    assert [operation for operation, _variables in calls].count("SearchSynclyMeetings") == 1
+    assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-contact"]
+    assert result["meeting_total_last_30d"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_func", "padded_id", "field_name"),
+    [
+        (entity_tools.get_contact_information, " contact-1 ", "contact_id"),
+        (entity_tools.get_account_information, " acct-1 ", "account_id"),
+        (entity_tools.get_opportunity_information, " opp-1 ", "opportunity_id"),
+    ],
+)
+async def test_entity_information_tools_reject_padded_ids_before_graphql(
+    monkeypatch,
+    tool_func,
+    padded_id: str,
+    field_name: str,
+):
+    execute_graphql = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded entity IDs"))
+    monkeypatch.setattr(entity_tools, "execute_graphql", execute_graphql)
+
+    with pytest.raises(entity_tools.ToolError, match=f"{field_name} cannot contain surrounding whitespace"):
+        await tool_func(padded_id)
+
+    execute_graphql.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -29,10 +29,14 @@ async def gather_attachment_contents(
     for raw_file_id in attachment_ids:
         if not isinstance(raw_file_id, str):
             raise ValueError("Attachment IDs must be strings")
-        file_id = raw_file_id.strip()
-        if not file_id:
+        if not raw_file_id:
             raise ValueError("Attachment IDs cannot be empty")
-        validated_ids.append(file_id)
+        stripped = raw_file_id.strip()
+        if raw_file_id != stripped:
+            if not stripped:
+                raise ValueError("Attachment IDs cannot be empty")
+            raise ValueError("Attachment IDs must be canonical, unpadded strings")
+        validated_ids.append(raw_file_id)
 
     # Fetch all attachments concurrently with bounded concurrency
     sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)

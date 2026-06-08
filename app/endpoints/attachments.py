@@ -10,6 +10,7 @@ from typing import Literal, overload
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
+from fastapi.params import Form as FormParam
 from pydantic import BaseModel
 
 from app.endpoints.attachment_access import (
@@ -60,29 +61,46 @@ class AttachmentListResponse(BaseModel):
 
 
 @overload
-def _normalize_conversation_id(value: str | None, *, required: Literal[True]) -> str: ...
+def _validate_conversation_id(value: str | None, *, required: Literal[True]) -> str: ...
 
 
 @overload
-def _normalize_conversation_id(value: str | None, *, required: Literal[False]) -> str | None: ...
+def _validate_conversation_id(value: str | None, *, required: Literal[False]) -> str | None: ...
 
 
-def _normalize_conversation_id(value: str | None, *, required: bool) -> str | None:
-    """Strip + non-empty validation for ``conversation_id`` Form/Query params.
-
-    FastAPI's ``Form``/``Query`` constraints don't honor ``strip_whitespace``,
-    so the normalization happens here at the endpoint body.
-    """
+def _validate_conversation_id(value: str | None, *, required: bool) -> str | None:
+    """Exact validation for ``conversation_id`` Form/Query params."""
     if value is None:
         if required:
             raise HTTPException(status_code=400, detail="conversation_id is required")
         return None
-    normalized = value.strip()
-    if normalized:
-        return normalized
-    if required:
-        raise HTTPException(status_code=400, detail="conversation_id cannot be empty")
-    return None
+    if not isinstance(value, str):
+        raise HTTPException(status_code=400, detail="conversation_id must be a string")
+    if value == "":
+        if required:
+            raise HTTPException(status_code=400, detail="conversation_id cannot be empty")
+        return None
+    stripped = value.strip()
+    if value != stripped:
+        if not stripped:
+            raise HTTPException(status_code=400, detail="conversation_id cannot be empty")
+        raise HTTPException(status_code=400, detail="conversation_id cannot include leading or trailing whitespace")
+    return value
+
+
+def _validate_upload_source(source: object) -> str | None:
+    if source is None or source == "" or isinstance(source, FormParam):
+        return None
+    if not isinstance(source, str):
+        raise HTTPException(status_code=400, detail="source must be a string")
+    if source != source.strip():
+        raise HTTPException(status_code=400, detail="source cannot include leading or trailing whitespace")
+    if source not in _ALLOWED_UPLOAD_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported source: {source}. Allowed: {sorted(_ALLOWED_UPLOAD_SOURCES)}",
+        )
+    return source
 
 
 def _safe_attachment_filename(value: str | None) -> str:
@@ -144,7 +162,7 @@ async def upload_attachment(
     Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
 
-    conversation_id = _normalize_conversation_id(conversation_id, required=True)
+    conversation_id = _validate_conversation_id(conversation_id, required=True)
     await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
     agent = await get_agent_by_id(id)
@@ -241,7 +259,7 @@ async def list_attachments(
     """
 
     agent_metadata_id = await _get_agent_metadata_id(id)
-    conversation_id = _normalize_conversation_id(conversation_id, required=False)
+    conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
@@ -438,23 +456,14 @@ async def upload_universal_attachment(
     The file will be parsed and prepared for inclusion in chat context.
     Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
     """
-    conversation_id = _normalize_conversation_id(conversation_id, required=False)
+    conversation_id = _validate_conversation_id(conversation_id, required=False)
 
     # ``source`` arrives as ``None`` from real HTTP requests when the form field
     # is omitted, but as a ``Form()`` ``FieldInfo`` sentinel when this function
     # is called directly (unit tests bypass the FastAPI dependency machinery).
-    # Treat any non-string as "not provided" so direct callers don't have to
-    # thread a placeholder through.
-    normalized_source: str | None = None
-    if isinstance(source, str):
-        normalized_source = source.strip()
-        if not normalized_source:
-            normalized_source = None
-        elif normalized_source not in _ALLOWED_UPLOAD_SOURCES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported source: {normalized_source}. Allowed: {sorted(_ALLOWED_UPLOAD_SOURCES)}",
-            )
+    # Treat only that sentinel as "not provided" so direct callers don't have to
+    # thread a placeholder through while malformed values still fail closed.
+    normalized_source = _validate_upload_source(source)
 
     if conversation_id:
         try:
@@ -558,7 +567,7 @@ async def list_universal_attachments(
     """
     List all attachments universally, optionally filtered by conversation, type, or name.
     """
-    conversation_id = _normalize_conversation_id(conversation_id, required=False)
+    conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
         await require_conversation_access(conversation_id, current_user.auth0_user_id)
 
@@ -669,7 +678,7 @@ async def download_universal_attachment(
 ):
     """Download the original attachment file."""
 
-    artifact_id_value = artifact_id.strip() if isinstance(artifact_id, str) else None
+    artifact_id_value = artifact_id if isinstance(artifact_id, str) else None
     if artifact_id_value:
         metadata = await require_attachment_access_via_artifact(
             file_id=file_id,

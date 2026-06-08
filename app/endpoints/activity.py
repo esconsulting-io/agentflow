@@ -11,7 +11,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.services.activity_timeline_service import (
@@ -41,6 +41,17 @@ class ActivityQueryRequest(BaseModel):
     offset: int = Field(default=0, ge=0)
     types: list[str] | None = None
 
+    @field_validator("account_id", "contact_id")
+    @classmethod
+    def validate_optional_ids(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{info.field_name} cannot be empty")
+        if value != value.strip():
+            raise ValueError(f"{info.field_name} cannot include leading or trailing whitespace")
+        return value
+
 
 @router.post("/timeline", response_model=list[ActivityTimelineItem])
 async def query_activity_timeline(
@@ -49,8 +60,8 @@ async def query_activity_timeline(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> list[ActivityTimelineItem]:
     """Fetch interleaved email + meeting activity timeline items."""
-    account_id = (request.account_id or "").strip()
-    contact_id = (request.contact_id or "").strip()
+    account_id = request.account_id or ""
+    contact_id = request.contact_id or ""
 
     if bool(account_id) == bool(contact_id):
         raise HTTPException(

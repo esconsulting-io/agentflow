@@ -13,14 +13,14 @@ live in the sibling ``email_ai_drafting`` module under the same ``/emails`` pref
 import asyncio
 import base64
 import mimetypes
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
-from app.endpoints.shared import NonBlankStr, extract_graphql_result
+from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.logging.enhanced_logger import get_logger
@@ -92,10 +92,43 @@ class RelatedEmailRecipient(BaseModel):
     email: str | None = None
 
 
-def normalize_emails(values: list[str] | None) -> list[str]:
+def _require_unpadded_string(value: Any, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string")
+    if not value:
+        raise ValueError(f"{field_name} cannot be empty")
+    stripped = value.strip()
+    if value != stripped:
+        raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
+    return value
+
+
+def _validate_optional_string_list(
+    values: list[str] | None,
+    field_name: str,
+    *,
+    case_insensitive_duplicates: bool = False,
+) -> list[str] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise ValueError(f"{field_name} must be a list")
     if not values:
         return []
-    return [value.strip().lower() for value in values if isinstance(value, str) and value.strip()]
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, value in enumerate(values):
+        item = _require_unpadded_string(value, f"{field_name}[{index}]")
+        dedupe_key = item.lower() if case_insensitive_duplicates else item
+        if dedupe_key in seen:
+            raise ValueError(f"{field_name} contains duplicate value {item!r}")
+        seen.add(dedupe_key)
+        validated.append(item)
+    return validated
+
+
+def _lowercase_email_filters(values: list[str] | None) -> list[str]:
+    return [value.lower() for value in values or []]
 
 
 class EmailAttachmentRef(BaseModel):
@@ -106,6 +139,18 @@ class EmailAttachmentRef(BaseModel):
     file_id: str = Field(..., min_length=1, description="Attachment file_id from /attachments upload")
     name: str | None = Field(default=None, description="Override display name; defaults to attachment original_name")
 
+    @field_validator("file_id")
+    @classmethod
+    def validate_file_id(cls, value: str) -> str:
+        return _require_unpadded_string(value, "attachments[].file_id")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _require_unpadded_string(value, "attachments[].name")
+
 
 class _EmailMutationRequestBase(BaseModel):
     """Shared shape for ``CreateDraftRequest`` and ``SendEmailRequest``.
@@ -114,7 +159,7 @@ class _EmailMutationRequestBase(BaseModel):
     whether the result is persisted as a draft or sent immediately.
     """
 
-    to: NonBlankStr = Field(..., description="Recipient email address")
+    to: str = Field(..., min_length=1, description="Recipient email address")
     subject: str = Field(..., description="Email subject line")
     body: str = Field(..., description="Email body content (can be HTML)")
     cc: str | None = Field(None, description="CC recipients (comma-separated)")
@@ -128,9 +173,30 @@ class _EmailMutationRequestBase(BaseModel):
     threadId: str | None = Field(None, description="Provider thread ID for threading")
     forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
 
+    @field_validator("to")
+    @classmethod
+    def validate_to(cls, value: str) -> str:
+        return _require_unpadded_string(value, "to")
+
+    @field_validator("inReplyTo", "references", "threadId", "forwardedMessageId")
+    @classmethod
+    def validate_structured_optional_fields(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        return _require_unpadded_string(value, info.field_name)
+
+    @field_validator("cc", "bcc")
+    @classmethod
+    def validate_optional_recipient_strings(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        if value == "":
+            return None
+        return _require_unpadded_string(value, info.field_name)
+
     @model_validator(mode="after")
     def _validate_subject_body(self):
-        is_forward = bool(self.forwardedMessageId and self.forwardedMessageId.strip())
+        is_forward = self.forwardedMessageId is not None
         if not is_forward:
             if not self.subject or not self.subject.strip():
                 raise ValueError("Email subject is required")
@@ -191,7 +257,7 @@ async def _resolve_attachments_for_graphql(
             if not isinstance(content_bytes, (bytes, bytearray)):
                 raise HTTPException(status_code=500, detail=f"Attachment {ref.file_id} content could not be loaded")
 
-            declared = ref.name.strip() if ref.name else ""
+            declared = ref.name or ""
             name = declared or str(metadata.get("original_name") or ref.file_id)
             content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
             content_base64 = base64.b64encode(content_bytes).decode("utf-8")
@@ -213,25 +279,25 @@ async def _build_email_mutation_variables(
     current_user: Auth0User,
 ) -> dict[str, dict[str, Any]]:
     payload: dict[str, Any] = {
-        "to": request.to.strip(),
-        "subject": request.subject.strip() if request.subject else "",
-        "body": request.body.strip() if request.body else "",
+        "to": request.to,
+        "subject": request.subject if request.subject else "",
+        "body": request.body if request.body else "",
     }
-    if request.cc and request.cc.strip():
-        payload["cc"] = request.cc.strip()
-    if request.bcc and request.bcc.strip():
-        payload["bcc"] = request.bcc.strip()
+    if request.cc is not None:
+        payload["cc"] = request.cc
+    if request.bcc is not None:
+        payload["bcc"] = request.bcc
     resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, current_user)
     if resolved_attachments:
         payload["attachments"] = resolved_attachments
-    if request.inReplyTo and request.inReplyTo.strip():
-        payload["inReplyTo"] = request.inReplyTo.strip()
-    if request.references and request.references.strip():
-        payload["references"] = request.references.strip()
-    if request.threadId and request.threadId.strip():
-        payload["threadId"] = request.threadId.strip()
-    if request.forwardedMessageId and request.forwardedMessageId.strip():
-        payload["forwardedMessageId"] = request.forwardedMessageId.strip()
+    if request.inReplyTo is not None:
+        payload["inReplyTo"] = request.inReplyTo
+    if request.references is not None:
+        payload["references"] = request.references
+    if request.threadId is not None:
+        payload["threadId"] = request.threadId
+    if request.forwardedMessageId is not None:
+        payload["forwardedMessageId"] = request.forwardedMessageId
     return {"input": payload}
 
 
@@ -273,8 +339,17 @@ class EmailQueryRequest(BaseModel):
     recipient_emails: list[str] | None = None
     days: int = Field(default=60, ge=1, le=365)
     limit: int = Field(default=20, ge=1, le=100)
-    direction: str | None = None
+    direction: Literal["INBOUND", "OUTBOUND"] | None = None
     offset: int = Field(default=0, ge=0)
+
+    @field_validator("account_ids", "sender_emails", "recipient_emails")
+    @classmethod
+    def validate_filter_lists(cls, value: list[str] | None, info) -> list[str] | None:
+        return _validate_optional_string_list(
+            value,
+            info.field_name,
+            case_insensitive_duplicates=info.field_name in {"sender_emails", "recipient_emails"},
+        )
 
 
 def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
@@ -372,13 +447,9 @@ async def query_emails(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch emails using flexible filters backed by GraphQL searchSynclyEmails."""
-    account_ids = list(
-        dict.fromkeys(
-            value.strip() for value in (request.account_ids or []) if isinstance(value, str) and value.strip()
-        )
-    )
-    recipient_emails = list(dict.fromkeys(normalize_emails(request.recipient_emails)))
-    sender_emails = list(dict.fromkeys(normalize_emails(request.sender_emails)))
+    account_ids = request.account_ids or []
+    recipient_emails = _lowercase_email_filters(request.recipient_emails)
+    sender_emails = _lowercase_email_filters(request.sender_emails)
 
     if not account_ids and not recipient_emails and not sender_emails:
         raise HTTPException(
@@ -395,8 +466,8 @@ async def query_emails(
         "limit": request.limit,
         "offset": request.offset,
     }
-    if request.direction and request.direction.strip():
-        base_input["direction"] = request.direction.strip().upper()
+    if request.direction:
+        base_input["direction"] = request.direction
     if account_ids:
         base_input["accountIds"] = account_ids
 
