@@ -92,8 +92,7 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
     event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="tasks_table")
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="draft_agent_automation",
-        actions={"automation_created": None, "deleted": None},
+        name="automation",
     )
 
     async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
@@ -114,33 +113,25 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         "triggers_follow_up": False,
     }
 
-    assert by_name["draft_agent_automation"]["actions"] == {"automation_created": None, "deleted": None}
-    assert set(by_name["draft_agent_automation"]["state_actions"]) == {"automation_created", "deleted"}
-    assert by_name["draft_agent_automation"]["backend_actions"] == ["create", "pause", "resume", "delete"]
-    assert set(by_name["draft_agent_automation"]["action_names"]) == {
-        "automation_created",
-        "deleted",
-        "create",
-        "pause",
-        "resume",
-        "delete",
-    }
-    assert by_name["draft_agent_automation"]["action_metadata"]["create"] == {
+    assert by_name["automation"]["actions"] == {}
+    assert by_name["automation"]["state_actions"] == {}
+    assert by_name["automation"]["backend_actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
+    assert by_name["automation"]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
+    assert by_name["automation"]["action_metadata"]["update"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/agent-automation",
+        "path": "/artifacts/{artifact_id}/automation",
     }
-    assert by_name["draft_agent_automation"]["action_metadata"]["pause"]["payload"] == {"active": False}
-    assert by_name["draft_agent_automation"]["action_metadata"]["resume"]["payload"] == {"active": True}
+    assert by_name["automation"]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
+    assert by_name["automation"]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 @pytest.mark.asyncio
 async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     backend_routed = _spec(
         id="55555555-6666-7777-8888-999999999999",
-        name="draft_agent_automation",
-        actions={"automation_created": None},
+        name="automation",
     )
 
     async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
@@ -152,9 +143,9 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
 
     response = await artifact_types_endpoint.get_artifact_types()
 
-    assert response[0]["actions"] == {"automation_created": None}
-    assert response[0]["state_actions"] == {"automation_created": None}
-    assert "deleted" not in response[0]["action_names"]
+    assert response[0]["actions"] == {}
+    assert response[0]["state_actions"] == {}
+    assert response[0]["action_names"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
 
 
 @pytest.mark.asyncio
@@ -195,9 +186,9 @@ async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) 
 async def test_manifest_endpoint_returns_generated_artifact_manifests(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = [
         {
-            "type": "draft_agent_automation",
-            "display": "Agent Automation Draft",
-            "actions": ["create"],
+            "type": "automation",
+            "display": "Automation",
+            "actions": ["update"],
             "state": {},
             "preview": True,
         }

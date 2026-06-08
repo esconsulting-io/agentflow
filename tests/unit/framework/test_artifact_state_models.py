@@ -1,157 +1,74 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from framework.artifacts import ArtifactStateValidationError, normalize_artifact_state
 from framework.artifacts.defaults import load_artifact_defaults
-from framework.artifacts.state_models import DraftAgentAutomationState, DraftScheduledTaskState
+from framework.artifacts.state_models import AutomationArtifactState
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 load_artifact_defaults()
 
 
-def test_draft_agent_automation_state_accepts_current_contract():
-    state = DraftAgentAutomationState.model_validate(
+def test_automation_artifact_state_accepts_current_contract():
+    state = AutomationArtifactState.model_validate(
         {
-            "automation_id": "journey_123",
-            "trigger_id": "trigger_123",
-            "status": "active",
-            "active": True,
-            "backend_status": "ACTIVE",
+            "last_operation": "pause",
+            "last_operation_at": "2026-06-05T12:00:00+00:00",
+            "launched": False,
+            "paused": True,
+            "deleted": False,
+            "sync_status": "synced",
+            "last_error": None,
         }
     )
 
-    assert state.automation_id == "journey_123"
-    assert state.trigger_id == "trigger_123"
-    assert state.status == "active"
-    assert state.backend_status == "ACTIVE"
+    assert state.last_operation == "pause"
+    assert state.paused is True
+    assert state.sync_status == "synced"
 
 
-def test_draft_agent_automation_state_rejects_loose_values():
+def test_automation_artifact_state_rejects_loose_values():
     for state in (
-        {"automation_id": " journey_123"},
-        {"trigger_id": "trigger_123 "},
-        {"active": "false"},
-        {"automation_created": 1},
-        {"active_version": "3"},
+        {"last_operation": " pause"},
+        {"last_operation_at": "2026-06-05T12:00:00+00:00 "},
+        {"launched": "true"},
+        {"paused": 0},
+        {"sync_status": "done"},
     ):
         with pytest.raises(ValueError):
-            DraftAgentAutomationState.model_validate(state)
+            AutomationArtifactState.model_validate(state)
 
 
-def test_draft_agent_automation_state_accepts_stream_lifecycle_contract():
-    state = DraftAgentAutomationState.model_validate(
-        {
-            "stream_status": "complete",
-            "progress_phase": "compose",
-            "status_label": "Composed",
-            "failure_reason": None,
-        }
-    )
-
-    assert state.stream_status == "complete"
-    assert state.progress_phase == "compose"
-    assert state.status_label == "Composed"
-
-
-def test_draft_agent_automation_state_builds_transition_delta_from_adapter_record():
-    record = SimpleNamespace(
-        automation_id="journey_123",
-        active=False,
-        trigger_id="trigger_123",
-        next_run_at=None,
-        route="/agentic-playbooks/journey_123",
-        backend_status="ACTIVE",
-        active_version=3,
-    )
-
-    state = DraftAgentAutomationState.from_record(record)
-
-    assert state.to_delta() == {
-        "stream_status": None,
-        "progress_phase": None,
-        "status_label": None,
-        "failure_reason": None,
-        "automation_id": "journey_123",
-        "status": "paused",
-        "automation_created": True,
-        "automation_creating": False,
-        "automation_creating_at": None,
-        "automation_create_failed_at": None,
-        "deleted": False,
-        "active": False,
-        "trigger_id": "trigger_123",
-        "next_run_at": None,
-        "route": "/agentic-playbooks/journey_123",
-        "backend_status": "ACTIVE",
-        "active_version": 3,
-        "source_cache_id": None,
-    }
-
-
-def test_normalize_artifact_state_applies_registered_state_schema():
+def test_normalize_artifact_state_applies_registered_automation_state_schema():
     normalized = normalize_artifact_state(
-        "draft_agent_automation",
+        "automation",
         {
-            "automation_id": "journey_123",
-            "trigger_id": "trigger_123",
-            "status": "active",
-            "active": True,
-            "backend_status": "ACTIVE",
+            "last_operation": "launch",
+            "launched": True,
+            "paused": False,
+            "deleted": False,
+            "sync_status": "synced",
         },
     )
 
-    assert normalized["automation_id"] == "journey_123"
-    assert normalized["trigger_id"] == "trigger_123"
-    assert normalized["status"] == "active"
-    assert normalized["active"] is True
-    assert normalized["backend_status"] == "ACTIVE"
+    assert normalized["last_operation"] == "launch"
+    assert normalized["launched"] is True
+    assert normalized["sync_status"] == "synced"
 
 
-def test_draft_scheduled_task_state_accepts_current_contract():
-    state = DraftScheduledTaskState.model_validate(
-        {
-            "scheduled": True,
-            "active": False,
-            "task_uuid": "sched_123",
-            "schedule_kind": "RECURRING",
-            "backend_updated_at": "2026-03-07T12:00:00Z",
-        }
-    )
-
-    assert state.scheduled is True
-    assert state.active is False
-    assert state.task_uuid == "sched_123"
-    assert state.backend_updated_at == "2026-03-07T12:00:00Z"
-
-
-def test_draft_scheduled_task_state_rejects_loose_values():
-    for state in (
-        {"task_uuid": " sched_123"},
-        {"task_uuid": "sched_123 "},
-        {"scheduled": "true"},
-        {"deleted": 0},
-        {"saving": "false"},
-        {"backend_updated_at": 123},
-    ):
-        with pytest.raises(ValueError):
-            DraftScheduledTaskState.model_validate(state)
-
-
-def test_normalize_artifact_state_rejects_unknown_state_fields():
+def test_normalize_artifact_state_rejects_unknown_automation_state_fields():
     with pytest.raises(ArtifactStateValidationError) as exc_info:
-        normalize_artifact_state("draft_agent_automation", {"frontend_panel_width": "wide"})
+        normalize_artifact_state("automation", {"frontend_panel_width": "wide"})
 
-    assert exc_info.value.type_name == "draft_agent_automation"
+    assert exc_info.value.type_name == "automation"
     assert exc_info.value.errors[0]["loc"] == ("frontend_panel_width",)
 
 
-def test_normalize_artifact_state_raises_typed_validation_error():
+def test_normalize_artifact_state_raises_typed_automation_validation_error():
     with pytest.raises(ArtifactStateValidationError) as exc_info:
-        normalize_artifact_state("draft_agent_automation", {"status": ["not-a-status"]})
+        normalize_artifact_state("automation", {"last_operation": " padded"})
 
-    assert exc_info.value.type_name == "draft_agent_automation"
-    assert exc_info.value.errors[0]["loc"] == ("status",)
+    assert exc_info.value.type_name == "automation"
+    assert exc_info.value.errors[0]["loc"] == ("last_operation",)

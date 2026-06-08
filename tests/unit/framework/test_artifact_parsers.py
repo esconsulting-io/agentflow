@@ -53,24 +53,6 @@ def test_parse_xml_field_based_artifact_remains_supported() -> None:
     assert parsed["body"] == "Hello world"
 
 
-def test_parse_scheduled_task_json_artifact() -> None:
-    """JSON-backed scheduled task artifacts should parse through the JSON path."""
-    xml_content = (
-        '<draft_scheduled_task id="art_sched_123">'
-        '{"name":"Follow up","instructions":"Check the renewal record.","scheduleKind":"RECURRING",'
-        '"schedule":"0 9 * * 1-5","timezone":"America/New_York"}'
-        "</draft_scheduled_task>"
-    )
-
-    parsed = parse_artifact_xml("draft_scheduled_task", xml_content)
-
-    assert parsed["name"] == "Follow up"
-    assert parsed["instructions"] == "Check the renewal record."
-    assert parsed["scheduleKind"] == "RECURRING"
-    assert parsed["schedule"] == "0 9 * * 1-5"
-    assert parsed["timezone"] == "America/New_York"
-
-
 def test_parse_calendar_cache_ref_json_preserves_view_attrs() -> None:
     xml_content = (
         '<calendar start_date="2026-05-18" end_date="2026-05-24" view="week" ref="cr_meetings">'

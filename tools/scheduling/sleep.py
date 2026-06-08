@@ -71,8 +71,8 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
     description=(
         "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "
         "Use only for short same-conversation pauses, such as waiting 10 minutes or resuming in an hour. "
-        "Use tasks or scheduled-task drafts for user reminders, deadlines, recurring work, "
-        "or future customer follow-ups. "
+        "Use tasks for user-owned reminders and create_automation for recurring work, event listeners, "
+        "or future customer follow-ups that should run automatically. "
         "You may include a note that will be shown to the agent when the wake-up fires. "
         "After calling sleep, send your final message to the user and do not call additional tools."
     ),

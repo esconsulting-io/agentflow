@@ -157,11 +157,10 @@ def derive_status(spec: Artifact, state: dict[str, Any]) -> str:
     back to ``spec.default_status`` if no action flag is set.
 
     Later-declared actions therefore take priority. This matters when an
-    artifact can transition through multiple states in sequence — e.g. a
-    scheduled task can be both ``scheduled`` and later ``deleted``; declaring
-    ``deleted`` last makes deletion mask the prior scheduling. Authors must
-    order the ``actions`` dict so the most-terminal / highest-priority label
-    comes last.
+    artifact can transition through multiple states in sequence — e.g. a draft
+    can be both ``sent`` and later ``deleted``; declaring ``deleted`` last makes
+    deletion mask the prior state. Authors must order the ``actions`` dict so
+    the most-terminal / highest-priority label comes last.
     """
     for action_name in reversed(list(spec.actions)):
         if state.get(action_name):

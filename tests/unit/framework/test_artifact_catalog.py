@@ -99,34 +99,34 @@ class TestDeriveStatus:
     def test_returns_default_when_no_truthy_actions(self) -> None:
         spec = Artifact(
             id="a1",
-            name="draft_scheduled_task",
+            name="draft_task",
             description="",
-            label="Scheduled Task",
-            icon="schedule",
+            label="Task",
+            icon="checklist",
             body="",
             default_status="Draft",
             in_progress_status="Composing",
-            actions={"scheduled": "scheduled_at", "deleted": "deleted_at"},
+            actions={"created": "created_at", "deleted": "deleted_at"},
         )
 
-        assert derive_status(spec, {"scheduled": False, "deleted": False}) == "Draft"
+        assert derive_status(spec, {"created": False, "deleted": False}) == "Draft"
         assert derive_status(spec, {}) == "Draft"
 
     def test_last_declared_action_wins_when_multiple_flags_truthy(self) -> None:
         spec = Artifact(
             id="a1",
-            name="draft_scheduled_task",
+            name="draft_task",
             description="",
-            label="Scheduled Task",
-            icon="schedule",
+            label="Task",
+            icon="checklist",
             body="",
             default_status="Draft",
             in_progress_status="Composing",
-            actions={"scheduled": "scheduled_at", "deleted": "deleted_at"},
+            actions={"created": "created_at", "deleted": "deleted_at"},
         )
 
         # ``deleted`` is declared last and therefore has higher priority.
-        assert derive_status(spec, {"scheduled": True, "deleted": True}) == "deleted"
+        assert derive_status(spec, {"created": True, "deleted": True}) == "deleted"
 
 
 class TestListArtifacts:

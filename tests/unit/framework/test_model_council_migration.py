@@ -18,7 +18,7 @@ def test_model_council_migration_revision_chain() -> None:
     module = _load_migration_module()
 
     assert module.revision == "0079_retire_jedi_council_artifact"
-    assert module.down_revision == "0079_normalize_scheduled_task_artifact_state"
+    assert module.down_revision == "0078_backfill_invalid_gpt55_mini_models"
 
 
 def test_model_council_migration_updates_runtime_rows_and_catalog() -> None:

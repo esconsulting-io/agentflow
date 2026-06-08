@@ -9,7 +9,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0079_retire_jedi_council_artifact"
-down_revision = "0079_normalize_scheduled_task_artifact_state"
+down_revision = "0078_backfill_invalid_gpt55_mini_models"
 branch_labels = None
 depends_on = None
 

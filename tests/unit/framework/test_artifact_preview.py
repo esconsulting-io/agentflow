@@ -89,22 +89,6 @@ def test_every_registered_artifact_handles_empty_content(artifact_type: str):
     assert isinstance(preview["title"], str) and preview["title"].strip()
 
 
-def test_draft_agent_automation_preview_accepts_snake_case_run_immediately():
-    preview = compute_artifact_preview(
-        "draft_agent_automation",
-        {
-            "name": "Daily summary",
-            "instructions": "Summarize my day.",
-            "schedule": "0 8 * * *",
-            "timezone": "America/New_York",
-            "run_immediately": True,
-        },
-    )
-
-    assert preview is not None
-    assert preview["run_immediately"] is True
-
-
 def test_account_health_preview_includes_agent_context_details():
     content = {
         "account_id": "acct_123",

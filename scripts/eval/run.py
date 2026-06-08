@@ -728,7 +728,7 @@ def _summarize_artifact_content(artifact_type: str, content: dict) -> str:
             parts.append(f"Body: {body}")
         return "[Email Draft]\n" + "\n".join(parts) if parts else "[Email Draft] (empty)"
 
-    if artifact_type in ("draft_task", "draft_scheduled_task"):
+    if artifact_type == "draft_task":
         parts = []
         if content.get("title"):
             parts.append(f"Title: {content['title']}")

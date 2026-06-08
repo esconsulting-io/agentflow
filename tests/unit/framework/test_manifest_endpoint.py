@@ -146,13 +146,13 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 ) -> None:
     spec = Artifact(
         id="55555555-6666-7777-8888-999999999999",
-        name="draft_agent_automation",
+        name="automation",
         description="Automation",
         body="",
         label="Automation",
         icon="agentic-playbook",
-        default_status="Draft",
-        in_progress_status="Composing",
+        default_status="Ready",
+        in_progress_status="Generating",
     )
 
     async def _list_artifacts(*, db, agent_id: str) -> list[Artifact]:
@@ -162,15 +162,15 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 
     result = await artifacts(db=object(), agent_id="agent-1")
 
-    assert result[0]["actions"] == ["create", "pause", "resume", "delete"]
-    assert result[0]["action_metadata"]["create"] == {
+    assert result[0]["actions"] == ["update", "launch", "pause", "resume", "delete", "run_now"]
+    assert result[0]["action_metadata"]["update"] == {
         "route": "backend",
         "triggers_follow_up": False,
         "method": "POST",
-        "path": "/artifacts/{artifact_id}/agent-automation",
+        "path": "/artifacts/{artifact_id}/automation",
     }
-    assert result[0]["action_metadata"]["pause"]["payload"] == {"active": False}
-    assert result[0]["action_metadata"]["resume"]["payload"] == {"active": True}
+    assert result[0]["action_metadata"]["pause"]["path"] == "/artifacts/{artifact_id}/automation/pause"
+    assert result[0]["action_metadata"]["run_now"]["path"] == "/artifacts/{artifact_id}/automation/run-now"
 
 
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:

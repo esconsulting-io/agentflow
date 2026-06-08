@@ -22,7 +22,7 @@ from framework.services.artifact_service import (
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _artifact(state: dict[str, Any], artifact_type: str = "draft_agent_automation") -> ArtifactData:
+def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         id="art_1",
@@ -38,9 +38,9 @@ def _artifact(state: dict[str, Any], artifact_type: str = "draft_agent_automatio
 
 
 class _FakeArtifactDatabase:
-    def __init__(self, artifact_type: str = "draft_agent_automation") -> None:
+    def __init__(self, artifact_type: str = "draft_email") -> None:
         self.artifact = _artifact(
-            {"status": "paused", "active": False, "concurrent": "keep"},
+            {"concurrent": "keep"},
             artifact_type=artifact_type,
         )
         self.get_calls = 0
@@ -296,13 +296,13 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
 @pytest.mark.parametrize(
     ("artifact_type", "state_delta", "forbidden_keys"),
     [
-        ("draft_agent_automation", {"automation_id": "journey_1"}, ["automation_id"]),
-        ("draft_agent_automation", {"trigger_id": "trigger_1"}, ["trigger_id"]),
-        ("draft_agent_automation", {"automation_created": True}, ["automation_created"]),
-        ("draft_agent_automation", {"active": False}, ["active"]),
-        ("draft_scheduled_task", {"task_uuid": "task_1"}, ["task_uuid"]),
-        ("draft_scheduled_task", {"scheduled": True}, ["scheduled"]),
-        ("draft_scheduled_task", {"active": False}, ["active"]),
+        ("automation", {"last_operation": "pause"}, ["last_operation"]),
+        ("automation", {"last_operation_at": "2026-06-05T12:00:00+00:00"}, ["last_operation_at"]),
+        ("automation", {"launched": True}, ["launched"]),
+        ("automation", {"paused": False}, ["paused"]),
+        ("automation", {"deleted": False}, ["deleted"]),
+        ("automation", {"sync_status": "synced"}, ["sync_status"]),
+        ("automation", {"last_error": "Failed"}, ["last_error"]),
     ],
 )
 async def test_artifact_service_user_state_update_rejects_server_managed_linkage_keys(
@@ -590,8 +590,8 @@ def _db_artifact(
 
 async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(
-        artifact_type="draft_agent_automation",
-        state={"status": "paused", "active": False, "concurrent": "keep"},
+        artifact_type="automation",
+        state={"last_operation": "pause", "paused": True, "concurrent": "keep"},
     )
     session = _FakeSession(db_artifact)
     database = PostgreSQLDatabase(
@@ -606,17 +606,22 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
 
     monkeypatch.setattr(postgresql_module, "normalize_artifact_state", _normalize_artifact_state)
 
-    artifact, previous = await database._update_artifact_state_locked("art_1", {"active": True})
+    artifact, previous = await database._update_artifact_state_locked("art_1", {"paused": False})
 
-    assert previous == {"status": "paused", "active": False, "concurrent": "keep"}
+    assert previous == {"last_operation": "pause", "paused": True, "concurrent": "keep"}
     assert normalize_calls == [
         (
-            "draft_agent_automation",
-            {"status": "paused", "active": True, "concurrent": "keep"},
+            "automation",
+            {"last_operation": "pause", "paused": False, "concurrent": "keep"},
         )
     ]
     assert session.committed is True
-    assert db_artifact.state == {"status": "paused", "active": True, "concurrent": "keep", "normalized": True}
+    assert db_artifact.state == {
+        "last_operation": "pause",
+        "paused": False,
+        "concurrent": "keep",
+        "normalized": True,
+    }
     assert artifact is not None
     assert artifact.state == db_artifact.state
 
@@ -647,8 +652,8 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db_artifact = _db_artifact(
-        artifact_type="draft_agent_automation",
-        state={"status": "paused", "active": False, "concurrent": "keep"},
+        artifact_type="automation",
+        state={"last_operation": "pause", "paused": True, "concurrent": "keep"},
     )
     session = _FakeSession(db_artifact)
     database = PostgreSQLDatabase(
@@ -665,20 +670,25 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
 
     artifact, previous, updated = await database.update_artifact_state_if_matches(
         "art_1",
-        {"active": True},
-        {"status": "paused"},
+        {"paused": False},
+        {"last_operation": "pause"},
     )
 
-    assert previous == {"status": "paused", "active": False, "concurrent": "keep"}
+    assert previous == {"last_operation": "pause", "paused": True, "concurrent": "keep"}
     assert updated is True
     assert normalize_calls == [
         (
-            "draft_agent_automation",
-            {"status": "paused", "active": True, "concurrent": "keep"},
+            "automation",
+            {"last_operation": "pause", "paused": False, "concurrent": "keep"},
         )
     ]
     assert session.committed is True
-    assert db_artifact.state == {"status": "paused", "active": True, "concurrent": "keep", "normalized": True}
+    assert db_artifact.state == {
+        "last_operation": "pause",
+        "paused": False,
+        "concurrent": "keep",
+        "normalized": True,
+    }
     assert artifact is not None
     assert artifact.state == db_artifact.state
 

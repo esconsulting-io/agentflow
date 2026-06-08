@@ -11,16 +11,11 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_task": {"name": "Follow up"},
-    "draft_scheduled_task": {
-        "name": "Weekly review",
-        "scheduleKind": "RECURRING",
-        "schedule": "0 9 * * 1",
-    },
-    "draft_agent_automation": {
-        "name": "Daily summary",
-        "instructions": "Summarize my day.",
-        "schedule": "0 8 * * 1-5",
-        "timezone": "America/New_York",
+    "automation": {
+        "journeyUuid": "journey-123",
+        "name": "Hourly check-in",
+        "status": "ACTIVE",
+        "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
     },
     "draft_plan": {"title": "My plan", "steps": [{"content": "step 1"}]},
     "report": {"title": "Report title", "content": "# heading"},

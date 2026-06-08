@@ -15,33 +15,13 @@ BackendActionMode = Literal["append", "replace"]
 BackendRouteMetadata = dict[str, dict[str, Any]]
 
 _BACKEND_ACTION_ROUTE_METADATA: dict[str, BackendRouteMetadata] = {
-    "draft_scheduled_task": {
-        "upsert": {"method": "POST", "path": "/artifacts/{artifact_id}/scheduled-task"},
-        "pause": {
-            "method": "POST",
-            "path": "/artifacts/{artifact_id}/scheduled-task/active",
-            "payload": {"active": False},
-        },
-        "resume": {
-            "method": "POST",
-            "path": "/artifacts/{artifact_id}/scheduled-task/active",
-            "payload": {"active": True},
-        },
-        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/scheduled-task"},
-    },
-    "draft_agent_automation": {
-        "create": {"method": "POST", "path": "/artifacts/{artifact_id}/agent-automation"},
-        "pause": {
-            "method": "POST",
-            "path": "/artifacts/{artifact_id}/agent-automation/active",
-            "payload": {"active": False},
-        },
-        "resume": {
-            "method": "POST",
-            "path": "/artifacts/{artifact_id}/agent-automation/active",
-            "payload": {"active": True},
-        },
-        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/agent-automation"},
+    "automation": {
+        "update": {"method": "POST", "path": "/artifacts/{artifact_id}/automation"},
+        "launch": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/launch"},
+        "pause": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/pause"},
+        "resume": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/resume"},
+        "run_now": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/run-now"},
+        "delete": {"method": "DELETE", "path": "/artifacts/{artifact_id}/automation"},
     },
     "podcast_episode": {
         "regenerate": {"method": "POST", "path": "/artifacts/{artifact_id}/podcast-episode/regenerate"},

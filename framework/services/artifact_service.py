@@ -34,51 +34,37 @@ APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
-    "draft_agent_automation": frozenset(
+    "automation": frozenset(
         {
-            "stream_status",
-            "progress_phase",
-            "status_label",
-            "failure_reason",
-            "automation_id",
-            "status",
-            "automation_created",
-            "automation_creating",
-            "automation_creating_at",
-            "automation_create_failed_at",
+            "last_operation",
+            "last_operation_at",
+            "launched",
+            "paused",
             "deleted",
-            "active",
-            "trigger_id",
-            "next_run_at",
-            "route",
-            "backend_status",
-            "active_version",
-            "source_cache_id",
-        }
-    ),
-    "draft_scheduled_task": frozenset(
-        {
-            "stream_status",
-            "progress_phase",
-            "status_label",
-            "failure_reason",
-            "scheduled",
-            "deleted",
-            "active",
-            "task_uuid",
-            "last_run_at",
-            "next_run_at",
+            "sync_status",
             "last_error",
-            "schedule_kind",
-            "backend_updated_at",
-            "saving",
-            "saving_at",
-            "save_failed_at",
-            "source_cache_id",
         }
     ),
 }
 _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "automation": frozenset(
+        {
+            "journeyUuid",
+            "name",
+            "status",
+            "metadata",
+            "workflowType",
+            "objectType",
+            "triggers",
+            "graphSummary",
+            "route",
+            "nextRun",
+            "lastRun",
+            "lastError",
+            "activeVersion",
+            "deleted",
+        }
+    ),
     "podcast_episode": frozenset(
         {
             "audio_content_type",

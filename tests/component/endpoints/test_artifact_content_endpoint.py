@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from unittest.mock import ANY, AsyncMock, patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, ConfigDict, Field
 import pytest
 
-from app.endpoints import _artifact_agent_automation, _artifact_scheduled_task, artifacts
+from app.endpoints import _artifact_automation, artifacts
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
@@ -214,25 +213,25 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
             "update_artifact_state_for_user",
             new=AsyncMock(
                 side_effect=artifacts.ArtifactStatePermissionError(
-                    "draft_agent_automation",
-                    ["automation_id"],
+                    "automation",
+                    ["last_operation"],
                 )
             ),
         ) as update_mock,
     ):
         response = client.patch(
             "/artifacts/art_state_sent/state",
-            json={"state": {"automation_id": "journey_123"}},
+            json={"state": {"last_operation": "pause"}},
         )
 
     assert response.status_code == 400
     assert response.json()["detail"] == {
-        "message": "State keys are server-managed for artifact type 'draft_agent_automation': automation_id.",
-        "forbidden_keys": ["automation_id"],
+        "message": "State keys are server-managed for artifact type 'automation': last_operation.",
+        "forbidden_keys": ["last_operation"],
     }
     update_mock.assert_awaited_once_with(
         artifact_id="art_state_sent",
-        state={"automation_id": "journey_123"},
+        state={"last_operation": "pause"},
         user_id="auth0|user_123",
     )
 
@@ -579,1854 +578,432 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
     assert created_call[1]["creating"] is False
 
 
-def test_upsert_scheduled_task_from_artifact_persists_scheduled_state():
+def test_update_automation_from_artifact_refreshes_backend_owned_snapshot():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_new",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={},
+    artifact = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content={"journeyUuid": "journey-123", "name": "Hourly check-in"},
+        state={"last_operation": "create"},
     )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as access_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as mark_save_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_with_context_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "upsertAgentScheduledTask": {
-                        "uuid": "sched_abc123",
-                        "name": "Follow up",
-                        "instructions": "Check pipeline health.",
-                        "scheduleKind": "RECURRING",
-                        "schedule": "0 9 * * 1-5",
-                        "timezone": "America/New_York",
-                        "active": True,
-                        "lastRunAt": None,
-                        "nextRunAt": "2026-03-09T13:00:00Z",
-                        "lastError": None,
-                        "updatedAt": "2026-03-07T12:00:00Z",
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_sched_new/scheduled-task",
-            json={
-                "name": "Follow up",
-                "instructions": "Check pipeline health.",
-                "scheduleKind": "RECURRING",
-                "schedule": "0 9 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["scheduled_task_uuid"] == "sched_abc123"
-    execute_graphql_mock.assert_awaited_once()
-    graphql_input = execute_graphql_mock.await_args.args[2]["input"]
-    assert graphql_input == {
-        "conversationId": "conv_123",
-        "name": "Follow up",
-        "instructions": "Check pipeline health.",
-        "scheduleKind": "RECURRING",
-        "schedule": "0 9 * * 1-5",
-        "timezone": "America/New_York",
-    }
-    mark_save_mock.assert_awaited_once()
-    assert mark_save_mock.await_args.args[0] == "art_sched_new"
-    assert mark_save_mock.await_args.args[1]["saving"] is True
-    assert mark_save_mock.await_args.args[2] == {"task_uuid": None, "saving": False, "saving_at": None}
-    update_state_with_context_mock.assert_awaited_once()
-    assert update_state_with_context_mock.await_args.args[0] == "art_sched_new"
-    assert update_state_with_context_mock.await_args.args[1] == {
-        "scheduled": True,
-        "deleted": False,
-        "saving": False,
-        "saving_at": None,
-        "save_failed_at": None,
-        "task_uuid": "sched_abc123",
-        "active": True,
-        "last_run_at": None,
-        "next_run_at": "2026-03-09T13:00:00Z",
-        "last_error": None,
-        "schedule_kind": "RECURRING",
-        "backend_updated_at": "2026-03-07T12:00:00Z",
-    }
-    assert update_state_with_context_mock.await_args.args[2] == {"task_uuid": None, "saving": True, "saving_at": ANY}
-
-
-def test_upsert_existing_scheduled_task_rejects_mismatched_backend_uuid_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_existing_mismatch",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_existing_123"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as state_if_matches_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_with_context_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "upsertAgentScheduledTask": {
-                        "uuid": "sched_other",
-                        "active": True,
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_sched_existing_mismatch/scheduled-task",
-            json={
-                "name": "Follow up",
-                "instructions": "Check pipeline health.",
-                "scheduleKind": "RECURRING",
-                "schedule": "0 9 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Scheduled task save failed: invalid backend response"
-    assert execute_graphql_mock.await_args.args[2]["input"]["uuid"] == "sched_existing_123"
-    update_state_with_context_mock.assert_not_awaited()
-    assert state_if_matches_mock.await_count == 2
-    assert state_if_matches_mock.await_args_list[0].args[1]["saving"] is True
-    assert state_if_matches_mock.await_args_list[0].args[2] == {
-        "task_uuid": "sched_existing_123",
-        "saving": False,
-        "saving_at": None,
-    }
-    assert state_if_matches_mock.await_args_list[1].args[1]["saving"] is False
-    assert state_if_matches_mock.await_args_list[1].args[2] == {
-        "task_uuid": "sched_existing_123",
-        "saving": True,
-        "saving_at": ANY,
-    }
-
-
-def test_upsert_scheduled_task_surfaces_backend_tool_error_and_clears_save_state():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_tool_error",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as state_if_matches_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_with_context_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(side_effect=ToolError("Invalid cron", tool_name="graphql_client")),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_sched_tool_error/scheduled-task",
-            json={
-                "name": "Follow up",
-                "instructions": "Check pipeline health.",
-                "scheduleKind": "RECURRING",
-                "schedule": "bad cron",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Invalid cron"
-    assert state_if_matches_mock.await_count == 2
-    assert state_if_matches_mock.await_args_list[0].args[1]["saving"] is True
-    assert state_if_matches_mock.await_args_list[0].args[2] == {
-        "task_uuid": None,
-        "saving": False,
-        "saving_at": None,
-    }
-    assert state_if_matches_mock.await_args_list[1].args[1]["saving"] is False
-    assert state_if_matches_mock.await_args_list[1].args[2] == {
-        "task_uuid": None,
-        "saving": True,
-        "saving_at": ANY,
-    }
-    update_state_with_context_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_from_artifact_updates_active_state():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_toggle",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_toggle_123", "active": True, "backend_updated_at": "2026-03-07T12:00:00Z"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as access_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentScheduledTaskActive": {
-                        "uuid": "sched_toggle_123",
-                        "name": "Follow up",
-                        "instructions": "Check pipeline health.",
-                        "scheduleKind": "RECURRING",
-                        "schedule": "0 9 * * 1-5",
-                        "timezone": "America/New_York",
-                        "active": False,
-                        "lastRunAt": None,
-                        "nextRunAt": "2026-03-09T13:00:00Z",
-                        "lastError": None,
-                        "updatedAt": "2026-03-07T12:05:00Z",
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_sched_toggle/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["active"] is False
-    execute_graphql_mock.assert_awaited_once_with(
-        "ToggleAgentScheduledTaskActive",
-        _artifact_scheduled_task.TOGGLE_AGENT_SCHEDULED_TASK_ACTIVE_MUTATION,
-        {"uuid": "sched_toggle_123", "active": False},
-        tool_name="toggle_scheduled_task_from_artifact",
-    )
-    update_state_mock.assert_awaited_once()
-    assert update_state_mock.await_args.args[1]["active"] is False
-    assert update_state_mock.await_args.args[2] == {
-        "task_uuid": "sched_toggle_123",
-        "saving": False,
-        "active": True,
-        "backend_updated_at": "2026-03-07T12:00:00Z",
-    }
-    system_events = update_state_mock.await_args.kwargs["system_events"]
-    assert len(system_events) == 1
-    assert system_events[0]["part_id"] == "ctx_action_art_sched_toggle_pause"
-    assert 'action="pause"' in system_events[0]["content"]
-
-
-def test_toggle_scheduled_task_rejects_invalid_state_without_backend_call():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_invalid_state",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": " sched_toggle_123 ", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_sched_invalid_state/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Artifact art_sched_invalid_state has invalid scheduled task state"
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_rejects_fresh_save_claim_without_backend_call():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_saving",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={
-            "task_uuid": "sched_toggle_123",
-            "active": True,
-            "saving": True,
-            "saving_at": datetime.now(timezone.utc).isoformat(),
+    automation = {
+        "journeyUuid": "journey-123",
+        "name": "Updated check-in",
+        "status": "ACTIVE",
+        "metadata": {
+            "automation": {
+                "source": {"type": "conversation", "id": "conv_123"},
+                "target": {"type": "conversation", "id": "conv_123"},
+            }
         },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_sched_saving/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == "Scheduled task save is already in progress"
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_clears_stale_save_claim_after_backend_success():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    stale_claim_at = "2026-01-01T00:00:00+00:00"
-    draft = _artifact(
-        artifact_id="art_sched_stale_saving",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={
-            "task_uuid": "sched_toggle_123",
-            "active": True,
-            "saving": True,
-            "saving_at": stale_claim_at,
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentScheduledTaskActive": {
-                        "uuid": "sched_toggle_123",
-                        "name": "Follow up",
-                        "instructions": "Check pipeline health.",
-                        "scheduleKind": "RECURRING",
-                        "schedule": "0 9 * * 1-5",
-                        "timezone": "America/New_York",
-                        "active": False,
-                        "lastRunAt": None,
-                        "nextRunAt": None,
-                        "lastError": None,
-                        "updatedAt": "2026-03-07T12:05:00Z",
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_sched_stale_saving/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is True
-    assert update_state_mock.await_args.args[1]["saving"] is False
-    assert update_state_mock.await_args.args[1]["saving_at"] is None
-    assert update_state_mock.await_args.args[2] == {
-        "task_uuid": "sched_toggle_123",
-        "saving": True,
-        "saving_at": stale_claim_at,
-        "active": True,
-        "backend_updated_at": None,
     }
-
-
-def test_toggle_scheduled_task_rejects_malformed_backend_payload_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_bad_backend",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_toggle_123", "active": True},
+    updated = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content=automation,
+        state={"last_operation": "update", "sync_status": "synced"},
     )
 
     with (
         patch.object(
             artifacts.ArtifactService,
             "get_artifact",
-            new=AsyncMock(return_value=draft),
+            new=AsyncMock(return_value=artifact),
         ),
         patch.object(
-            _artifact_scheduled_task,
+            _artifact_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
         patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
+            _artifact_automation,
+            "update_automation_via_api",
+            new=AsyncMock(return_value={"message": "Automation updated", "automation": automation}),
+        ) as update_api_mock,
         patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentScheduledTaskActive": {
-                        "uuid": "sched_toggle_123",
-                        "active": "false",
-                    }
-                }
-            ),
-        ),
+            _artifact_automation,
+            "update_automation_artifact",
+            new=AsyncMock(return_value=updated),
+        ) as update_artifact_mock,
     ):
         response = client.post(
-            "/artifacts/art_sched_bad_backend/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "success": False,
-        "message": None,
-        "error": "Scheduled task toggle failed: invalid backend response",
-        "scheduled_task_uuid": None,
-        "active": None,
-        "last_run_at": None,
-        "next_run_at": None,
-        "last_error": None,
-    }
-    update_state_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_rejects_mismatched_backend_payload_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_mismatched_backend",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_toggle_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentScheduledTaskActive": {
-                        "uuid": "sched_other",
-                        "active": False,
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_sched_mismatched_backend/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Scheduled task toggle failed: invalid backend response"
-    update_state_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_rejects_invalid_schedule_kind_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_bad_schedule_kind",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_toggle_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentScheduledTaskActive": {
-                        "uuid": "sched_toggle_123",
-                        "active": False,
-                        "scheduleKind": "DAILY",
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_sched_bad_schedule_kind/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Scheduled task toggle failed: invalid backend response"
-    update_state_mock.assert_not_awaited()
-
-
-def test_toggle_scheduled_task_surfaces_backend_tool_error_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_toggle_tool_error",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_toggle_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(side_effect=ToolError("Backend unavailable", tool_name="graphql_client")),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_sched_toggle_tool_error/scheduled-task/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Backend unavailable"
-    update_state_mock.assert_not_awaited()
-
-
-def test_delete_scheduled_task_from_artifact_marks_artifact_deleted():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_delete",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_delete_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as access_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
-        ) as execute_graphql_mock,
-    ):
-        response = client.delete("/artifacts/art_sched_delete/scheduled-task")
-
-    assert response.status_code == 200
-    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
-    payload = response.json()
-    assert payload["success"] is True
-    execute_graphql_mock.assert_awaited_once_with(
-        "DeleteAgentScheduledTask",
-        _artifact_scheduled_task.DELETE_AGENT_SCHEDULED_TASK_MUTATION,
-        {"uuid": "sched_delete_123"},
-        tool_name="delete_scheduled_task_from_artifact",
-    )
-    update_state_mock.assert_awaited_once()
-    assert update_state_mock.await_args.args[0] == "art_sched_delete"
-    assert update_state_mock.await_args.args[1] == {
-        "scheduled": False,
-        "deleted": True,
-        "saving": False,
-        "saving_at": None,
-        "save_failed_at": None,
-        "active": False,
-        "task_uuid": None,
-        "last_run_at": None,
-        "next_run_at": None,
-        "last_error": None,
-        "schedule_kind": None,
-        "backend_updated_at": None,
-    }
-    assert update_state_mock.await_args.args[2] == {
-        "task_uuid": "sched_delete_123",
-        "saving": False,
-    }
-
-
-def test_delete_scheduled_task_surfaces_backend_tool_error_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_sched_delete_tool_error",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={"task_uuid": "sched_delete_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(side_effect=ToolError("Backend unavailable", tool_name="graphql_client")),
-        ),
-    ):
-        response = client.delete("/artifacts/art_sched_delete_tool_error/scheduled-task")
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Backend unavailable"
-    update_state_mock.assert_not_awaited()
-
-
-def test_delete_scheduled_task_clears_stale_save_claim_after_backend_success():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    stale_claim_at = "2026-01-01T00:00:00+00:00"
-    draft = _artifact(
-        artifact_id="art_sched_delete_stale_saving",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Follow up", "instructions": "Check pipeline health."},
-        state={
-            "task_uuid": "sched_delete_123",
-            "active": True,
-            "saving": True,
-            "saving_at": stale_claim_at,
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_scheduled_task,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_scheduled_task,
-            "execute_graphql",
-            new=AsyncMock(return_value={"deleteAgentScheduledTask": True}),
-        ),
-    ):
-        response = client.delete("/artifacts/art_sched_delete_stale_saving/scheduled-task")
-
-    assert response.status_code == 200
-    assert response.json()["success"] is True
-    assert update_state_mock.await_args.args[1]["saving"] is False
-    assert update_state_mock.await_args.args[1]["saving_at"] is None
-    assert update_state_mock.await_args.args[2] == {
-        "task_uuid": "sched_delete_123",
-        "saving": True,
-        "saving_at": stale_claim_at,
-    }
-
-
-def test_create_agent_automation_from_artifact_persists_automation_state_and_preserves_empty_tools():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_new",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as access_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as mark_state_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_with_context_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "createAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation created successfully",
-                        "journeyUuid": "journey_auto_123",
-                        "triggerUuid": "trigger_auto_123",
-                        "active": True,
-                        "nextExecutionAt": "2026-03-09T13:00:00Z",
-                        "route": "/agentic-playbooks/journey_auto_123",
-                        "status": "ACTIVE",
-                        "activeVersion": 1,
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_new/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-                "runImmediately": True,
-                "selectedTools": [],
-                "knowledgeBases": ["kb_sales"],
-            },
-        )
-
-    assert response.status_code == 200
-    assert access_mock.await_count == 2
-    for access_call in access_mock.await_args_list:
-        assert access_call.args == ("conv_123", "auth0|user_123")
-        assert access_call.kwargs == {"required_access_level": "editor"}
-    payload = response.json()
-    assert payload["success"] is True
-    assert payload["journey_uuid"] == "journey_auto_123"
-    execute_graphql_mock.assert_awaited_once()
-    create_call = execute_graphql_mock.await_args
-    assert create_call.args[0] == "CreateAgentAutomationFromArtifact"
-    create_input = create_call.args[2]["input"]
-    assert create_input == {
-        "sourceArtifactId": "art_auto_new",
-        "sourceConversationId": "conv_123",
-        "name": "Daily summary",
-        "instructions": "Summarize my day.",
-        "schedule": "0 8 * * 1-5",
-        "timezone": "America/New_York",
-        "runImmediately": True,
-        "selectedTools": [],
-        "knowledgeBases": ["kb_sales"],
-    }
-    mark_state_mock.assert_awaited_once()
-    assert mark_state_mock.await_args.args[0] == "art_auto_new"
-    assert mark_state_mock.await_args.args[1]["automation_creating"] is True
-    assert mark_state_mock.await_args.args[2] == {
-        "automation_id": None,
-        "automation_creating": False,
-        "automation_creating_at": None,
-    }
-    update_state_with_context_mock.assert_awaited_once()
-    assert update_state_with_context_mock.await_args.args[0] == "art_auto_new"
-    assert update_state_with_context_mock.await_args.args[1] == {
-        "automation_id": "journey_auto_123",
-        "status": "active",
-        "automation_created": True,
-        "automation_creating": False,
-        "automation_creating_at": None,
-        "automation_create_failed_at": None,
-        "deleted": False,
-        "active": True,
-        "trigger_id": "trigger_auto_123",
-        "next_run_at": "2026-03-09T13:00:00Z",
-        "route": "/agentic-playbooks/journey_auto_123",
-        "backend_status": "ACTIVE",
-        "active_version": 1,
-    }
-    assert update_state_with_context_mock.await_args.args[2] == {
-        "automation_id": None,
-        "automation_creating": True,
-        "automation_creating_at": ANY,
-    }
-
-
-def test_create_agent_automation_rejects_wrong_artifact_type():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_wrong_auto",
-        artifact_type="draft_scheduled_task",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_wrong_auto/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 400
-    assert "draft_agent_automation" in response.json()["detail"]
-
-
-def test_create_agent_automation_requires_conversation_access():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_forbidden",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Forbidden")),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_auto_forbidden/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 403
-
-
-def test_create_agent_automation_surfaces_backend_validation_error_without_state_update():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_invalid",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as state_if_matches_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(side_effect=ToolError("Invalid schedule", tool_name="graphql_client")),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_auto_invalid/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is False
-    assert payload["error"] == "Invalid schedule"
-    assert state_if_matches_mock.await_count == 2
-    assert state_if_matches_mock.await_args_list[0].args[1]["automation_creating"] is True
-    assert state_if_matches_mock.await_args_list[1].args[1]["automation_creating"] is False
-    assert state_if_matches_mock.await_args_list[1].args[2] == {
-        "automation_id": None,
-        "automation_creating": True,
-        "automation_creating_at": ANY,
-    }
-
-
-def test_create_agent_automation_surfaces_syncly_api_error_and_clears_creation_state():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_publish_fail",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as state_if_matches_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(side_effect=ToolError("Redis unavailable", tool_name="graphql_client")),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_publish_fail/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-                "runImmediately": True,
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is False
-    assert payload["error"] == "Redis unavailable"
-    assert state_if_matches_mock.await_count == 2
-    assert state_if_matches_mock.await_args_list[0].args[1]["automation_creating"] is True
-    execute_graphql_mock.assert_awaited_once()
-    assert execute_graphql_mock.await_args.args[0] == "CreateAgentAutomationFromArtifact"
-    assert state_if_matches_mock.await_args_list[1].args[1]["automation_creating"] is False
-    assert state_if_matches_mock.await_args_list[1].args[2] == {
-        "automation_id": None,
-        "automation_creating": True,
-        "automation_creating_at": ANY,
-    }
-
-
-def test_create_agent_automation_returns_in_progress_when_creation_flag_is_fresh():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_in_flight",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_creating": True,
-            "automation_creating_at": datetime.now(timezone.utc).isoformat(),
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state",
-            new=AsyncMock(),
-        ) as transient_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_in_flight/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is False
-    assert payload["error"] == "Automation creation is already in progress for this draft"
-    transient_state_mock.assert_not_awaited()
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_create_agent_automation_returns_in_progress_when_atomic_mark_sees_fresh_claim():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_atomic_in_flight",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={},
-    )
-    existing_claim_at = datetime.now(timezone.utc).isoformat()
-    claimed_draft = _artifact(
-        artifact_id="art_auto_atomic_in_flight",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_creating": True,
-            "automation_creating_at": existing_claim_at,
-            "automation_create_failed_at": "2026-03-01T00:00:00+00:00",
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(side_effect=[draft, draft, draft, claimed_draft]),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, {}, False)),
-        ) as mark_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_atomic_in_flight/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["success"] is False
-    assert payload["error"] == "Automation creation is already in progress for this draft"
-    mark_state_mock.assert_awaited_once()
-    assert mark_state_mock.await_args.args[1]["automation_creating"] is True
-    assert mark_state_mock.await_args.args[2] == {
-        "automation_id": None,
-        "automation_creating": False,
-        "automation_creating_at": None,
-    }
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_create_agent_automation_allows_stale_local_creation_claim_to_retry():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_stale_draft",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_creating": True,
-            "automation_creating_at": "2026-01-01T00:00:00+00:00",
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_if_matches",
-            new=AsyncMock(return_value=(draft, draft.state, True)),
-        ) as update_state_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_with_context_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "createAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation created successfully",
-                        "journeyUuid": "journey_retry",
-                        "triggerUuid": "trigger_retry",
-                        "active": True,
-                        "nextExecutionAt": "2026-03-09T13:00:00Z",
-                        "route": "/agentic-playbooks/journey_retry",
-                        "status": "ACTIVE",
-                        "activeVersion": 1,
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_stale_draft/agent-automation",
-            json={
-                "name": "Daily summary",
-                "instructions": "Summarize my day.",
-                "schedule": "0 8 * * 1-5",
-                "timezone": "America/New_York",
-            },
+            "/artifacts/art_auto/automation",
+            json={"name": "Updated check-in"},
         )
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["success"] is True
-    assert payload["journey_uuid"] == "journey_retry"
-    execute_graphql_mock.assert_awaited_once()
-    assert execute_graphql_mock.await_args.args[0] == "CreateAgentAutomationFromArtifact"
-    update_state_mock.assert_awaited_once()
-    assert update_state_mock.await_args.args[1]["automation_creating"] is True
-    assert update_state_mock.await_args.args[2] == {
-        "automation_id": None,
-        "automation_creating": True,
-        "automation_creating_at": "2026-01-01T00:00:00+00:00",
-    }
-    update_state_with_context_mock.assert_awaited_once()
+    assert payload["artifactId"] == "art_auto"
+    assert payload["automation"] == automation
+    update_api_mock.assert_awaited_once_with(
+        {"name": "Updated check-in", "journeyUuid": "journey-123"},
+        tool_name="update_automation_from_artifact",
+    )
+    update_artifact_mock.assert_awaited_once_with(
+        artifact_id="art_auto",
+        call_id="auth0|user_123",
+        operation="update",
+        automation=automation,
+    )
 
 
-def test_toggle_agent_automation_surfaces_backend_schedule_missing_error():
+def test_update_automation_from_artifact_preserves_explicit_nulls():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_missing_owned_trigger",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"automation_id": "journey_auto_123", "active": True},
+    artifact = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content={"journeyUuid": "journey-123", "name": "Hourly check-in"},
+        state={"last_operation": "create"},
+    )
+    automation = {
+        "journeyUuid": "journey-123",
+        "name": "Hourly check-in",
+        "status": "DRAFT",
+    }
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=artifact),
+        ),
+        patch.object(
+            _artifact_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            _artifact_automation,
+            "update_automation_via_api",
+            new=AsyncMock(return_value={"message": "Automation updated", "automation": automation}),
+        ) as update_api_mock,
+        patch.object(
+            _artifact_automation,
+            "update_automation_artifact",
+            new=AsyncMock(return_value=artifact),
+        ),
+    ):
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={
+                "trigger": {
+                    "kind": "RECURRING",
+                    "schedule": "0 * * * *",
+                    "timezone": "America/New_York",
+                    "expiresAt": None,
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    update_api_mock.assert_awaited_once_with(
+        {
+            "journeyUuid": "journey-123",
+            "trigger": {
+                "kind": "RECURRING",
+                "schedule": "0 * * * *",
+                "timezone": "America/New_York",
+                "expiresAt": None,
+            },
+        },
+        tool_name="update_automation_from_artifact",
+    )
+
+
+def test_update_automation_from_artifact_rejects_blank_name_before_lookup():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_artifact_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={"name": " Updated check-in"},
+        )
+
+    assert response.status_code == 422
+    get_artifact_mock.assert_not_awaited()
+
+
+def test_update_automation_from_artifact_rejects_empty_metadata_before_lookup():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_artifact_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={"metadata": {}},
+        )
+
+    assert response.status_code == 422
+    get_artifact_mock.assert_not_awaited()
+
+
+def test_update_automation_from_artifact_rejects_empty_body_before_lookup():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_artifact_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={},
+        )
+
+    assert response.status_code == 422
+    get_artifact_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize("payload", [{"metadata": None}, {"trigger": None}, {"agentRequest": None}])
+def test_update_automation_from_artifact_rejects_null_object_sections_before_lookup(payload):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_artifact_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json=payload,
+        )
+
+    assert response.status_code == 422
+    get_artifact_mock.assert_not_awaited()
+
+
+def test_update_automation_from_artifact_rejects_invalid_one_time_run_at_before_backend_call():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        _artifact_automation,
+        "update_automation_via_api",
+        new=AsyncMock(),
+    ) as update_api_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={"trigger": {"kind": "ONE_TIME", "runAt": "tomorrow"}},
+        )
+
+    assert response.status_code == 422
+    update_api_mock.assert_not_awaited()
+
+
+def test_update_automation_from_artifact_rejects_naive_one_time_run_at_before_backend_call():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        _artifact_automation,
+        "update_automation_via_api",
+        new=AsyncMock(),
+    ) as update_api_mock:
+        response = client.post(
+            "/artifacts/art_auto/automation",
+            json={"trigger": {"kind": "ONE_TIME", "runAt": "2026-06-08T15:00:00"}},
+        )
+
+    assert response.status_code == 422
+    update_api_mock.assert_not_awaited()
+
+
+def test_run_automation_now_from_artifact_passes_trigger_key_to_backend():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    artifact = _artifact(
+        artifact_id="art_auto_run",
+        artifact_type="automation",
+        content={"journeyUuid": "journey-123", "name": "Hourly check-in"},
+        state={"last_operation": "create"},
+    )
+    automation = {
+        "journeyUuid": "journey-123",
+        "name": "Hourly check-in",
+        "status": "ACTIVE",
+    }
+    updated = _artifact(
+        artifact_id="art_auto_run",
+        artifact_type="automation",
+        content=automation,
+        state={"last_operation": "run_now", "sync_status": "synced"},
     )
 
     with (
         patch.object(
             artifacts.ArtifactService,
             "get_artifact",
-            new=AsyncMock(return_value=draft),
+            new=AsyncMock(return_value=artifact),
         ),
         patch.object(
-            _artifact_agent_automation,
+            _artifact_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
         patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentAutomationFromArtifact": {
-                        "success": False,
-                        "error": "Automation schedule was not found",
-                    }
-                }
-            ),
-        ) as execute_graphql_mock,
+            _artifact_automation,
+            "run_automation_now_via_api",
+            new=AsyncMock(return_value={"message": "Automation run queued", "automation": automation}),
+        ) as run_api_mock,
+        patch.object(
+            _artifact_automation,
+            "update_automation_artifact",
+            new=AsyncMock(return_value=updated),
+        ) as update_artifact_mock,
     ):
         response = client.post(
-            "/artifacts/art_auto_missing_owned_trigger/agent-automation/active",
-            json={"active": False},
+            "/artifacts/art_auto_run/automation/run-now",
+            json={"triggerKey": "automation-trigger"},
         )
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["success"] is False
-    assert payload["error"] == "Automation schedule was not found"
-    execute_graphql_mock.assert_awaited_once()
+    assert payload["success"] is True
+    assert payload["artifactId"] == "art_auto_run"
+    run_api_mock.assert_awaited_once_with(
+        "journey-123",
+        trigger_key="automation-trigger",
+        tool_name="run_automation_now_from_artifact",
+    )
+    update_artifact_mock.assert_awaited_once_with(
+        artifact_id="art_auto_run",
+        call_id="auth0|user_123",
+        operation="run_now",
+        automation=automation,
+    )
 
 
-def test_toggle_agent_automation_clears_stale_creation_claim_after_backend_success():
+def test_run_automation_now_from_artifact_rejects_blank_trigger_key_before_lookup():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    stale_claim_at = "2026-01-01T00:00:00+00:00"
-    draft = _artifact(
-        artifact_id="art_auto_toggle_stale_creating",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_id": "journey_auto_123",
-            "active": True,
-            "automation_creating": True,
-            "automation_creating_at": stale_claim_at,
-        },
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "get_artifact",
+        new=AsyncMock(),
+    ) as get_artifact_mock:
+        response = client.post(
+            "/artifacts/art_auto_run/automation/run-now",
+            json={"triggerKey": " "},
+        )
+
+    assert response.status_code == 422
+    get_artifact_mock.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("method_name", "path", "api_name", "operation", "tool_name"),
+    (
+        (
+            "post",
+            "/artifacts/art_auto/automation/launch",
+            "launch_automation_via_api",
+            "launch",
+            "launch_automation_from_artifact",
+        ),
+        (
+            "post",
+            "/artifacts/art_auto/automation/pause",
+            "pause_automation_via_api",
+            "pause",
+            "pause_automation_from_artifact",
+        ),
+        (
+            "post",
+            "/artifacts/art_auto/automation/resume",
+            "resume_automation_via_api",
+            "resume",
+            "resume_automation_from_artifact",
+        ),
+        (
+            "delete",
+            "/artifacts/art_auto/automation",
+            "delete_automation_via_api",
+            "delete",
+            "delete_automation_from_artifact",
+        ),
+    ),
+)
+def test_automation_lifecycle_routes_refresh_backend_owned_snapshot(
+    method_name: str,
+    path: str,
+    api_name: str,
+    operation: str,
+    tool_name: str,
+):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    artifact = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content={"journeyUuid": "journey-123", "name": "Hourly check-in"},
+        state={"last_operation": "create"},
+    )
+    automation = {
+        "journeyUuid": "journey-123",
+        "name": "Hourly check-in",
+        "status": "ACTIVE",
+    }
+    updated = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content=automation,
+        state={"last_operation": operation, "sync_status": "synced"},
     )
 
     with (
         patch.object(
             artifacts.ArtifactService,
             "get_artifact",
-            new=AsyncMock(return_value=draft),
+            new=AsyncMock(return_value=artifact),
         ),
         patch.object(
-            _artifact_agent_automation,
+            _artifact_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
         patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
+            _artifact_automation,
+            api_name,
+            new=AsyncMock(return_value={"message": f"{operation} ok", "automation": automation}),
+        ) as api_mock,
         patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation updated successfully",
-                        "journeyUuid": "journey_auto_123",
-                        "triggerUuid": "trigger_auto_123",
-                        "active": False,
-                        "nextExecutionAt": None,
-                        "status": "ACTIVE",
-                        "activeVersion": 1,
-                        "route": "/agentic-playbooks/journey_auto_123",
-                    }
-                }
-            ),
-        ),
+            _artifact_automation,
+            "update_automation_artifact",
+            new=AsyncMock(return_value=updated),
+        ) as update_artifact_mock,
     ):
-        response = client.post(
-            "/artifacts/art_auto_toggle_stale_creating/agent-automation/active",
-            json={"active": False},
-        )
+        response = getattr(client, method_name)(path)
 
     assert response.status_code == 200
-    assert response.json()["success"] is True
-    assert update_state_mock.await_args.args[1]["automation_creating"] is False
-    assert update_state_mock.await_args.args[1]["automation_creating_at"] is None
-    assert update_state_mock.await_args.args[2] == {
-        "automation_id": "journey_auto_123",
-        "automation_creating": True,
-        "automation_creating_at": stale_claim_at,
-        "active": True,
-        "active_version": None,
-    }
-
-
-def test_toggle_agent_automation_rejects_invalid_artifact_state_without_backend_call():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_invalid_state",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"journey_uuid": "journey_auto_123", "trigger_uuid": "trigger_auto_123"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_invalid_state/agent-automation/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Artifact art_auto_invalid_state has invalid automation state"
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_toggle_agent_automation_rejects_padded_linkage_state_without_backend_call():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_padded_state",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"automation_id": " journey_auto_123 ", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(),
-        ) as execute_graphql_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_auto_padded_state/agent-automation/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Artifact art_auto_padded_state has invalid automation state"
-    execute_graphql_mock.assert_not_awaited()
-
-
-def test_toggle_agent_automation_rejects_mismatched_backend_payload_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_mismatched_backend",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"automation_id": "journey_auto_123", "active": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "toggleAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation updated successfully",
-                        "journeyUuid": "journey_other",
-                        "active": False,
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_auto_mismatched_backend/agent-automation/active",
-            json={"active": False},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Automation toggle failed: invalid backend response"
-    update_state_mock.assert_not_awaited()
-
-
-def test_toggle_and_delete_agent_automation_from_artifact():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_existing",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"automation_id": "journey_auto_123", "active": True, "active_version": 1},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as access_mock,
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                side_effect=[
-                    {
-                        "toggleAgentAutomationFromArtifact": {
-                            "success": True,
-                            "message": "Automation updated successfully",
-                            "journeyUuid": "journey_auto_123",
-                            "triggerUuid": "trigger_auto_123",
-                            "active": False,
-                            "nextExecutionAt": None,
-                            "status": "ACTIVE",
-                            "activeVersion": 1,
-                            "route": "/agentic-playbooks/journey_auto_123",
-                        },
-                    },
-                    {
-                        "deleteAgentAutomationFromArtifact": {
-                            "success": True,
-                            "message": "Automation deleted successfully",
-                            "journeyUuid": "journey_auto_123",
-                            "active": False,
-                            "status": "ARCHIVED",
-                            "activeVersion": 1,
-                            "route": "/agentic-playbooks/journey_auto_123",
-                        },
-                    },
-                ]
-            ),
-        ) as execute_graphql_mock,
-    ):
-        toggle_response = client.post(
-            "/artifacts/art_auto_existing/agent-automation/active",
-            json={"active": False},
-        )
-        delete_response = client.delete("/artifacts/art_auto_existing/agent-automation")
-
-    assert toggle_response.status_code == 200
-    assert access_mock.await_count == 2
-    for access_call in access_mock.await_args_list:
-        assert access_call.args == ("conv_123", "auth0|user_123")
-        assert access_call.kwargs == {"required_access_level": "editor"}
-    assert toggle_response.json()["active"] is False
-    assert delete_response.status_code == 200
-    delete_payload = delete_response.json()
-    assert delete_payload["success"] is True
-    assert delete_payload["journey_uuid"] == "journey_auto_123"
-    assert delete_payload["active"] is False
-    assert delete_payload["route"] == "/agentic-playbooks/journey_auto_123"
-    assert execute_graphql_mock.await_count == 2
-    assert execute_graphql_mock.await_args_list[0].args[2] == {
-        "input": {
-            "journeyUuid": "journey_auto_123",
-            "active": False,
-        }
-    }
-    assert execute_graphql_mock.await_args_list[1].args[2] == {"journeyUuid": "journey_auto_123"}
-    update_state_calls = [call.args for call in update_state_mock.await_args_list]
-    assert update_state_calls[0][1]["active"] is False
-    assert update_state_calls[0][1]["status"] == "paused"
-    assert update_state_calls[0][1]["backend_status"] == "ACTIVE"
-    assert update_state_calls[0][1]["active_version"] == 1
-    assert update_state_calls[0][2] == {
-        "automation_id": "journey_auto_123",
-        "automation_creating": False,
-        "active": True,
-        "active_version": 1,
-    }
-    system_events = update_state_mock.await_args_list[0].kwargs["system_events"]
-    assert len(system_events) == 1
-    assert system_events[0]["part_id"] == "ctx_action_art_auto_existing_pause"
-    assert 'action="pause"' in system_events[0]["content"]
-    assert update_state_calls[1][1] == {
-        "automation_id": None,
-        "status": "deleted",
-        "automation_created": False,
-        "automation_creating": False,
-        "automation_creating_at": None,
-        "automation_create_failed_at": None,
-        "deleted": True,
-        "active": False,
-        "trigger_id": None,
-        "next_run_at": None,
-        "route": None,
-        "backend_status": None,
-        "active_version": None,
-    }
-    assert update_state_calls[1][2] == {
-        "automation_id": "journey_auto_123",
-        "automation_creating": False,
-    }
-
-
-def test_delete_agent_automation_rejects_mismatched_backend_payload_without_state_write():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    draft = _artifact(
-        artifact_id="art_auto_delete_mismatched_backend",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={"automation_id": "journey_auto_123", "active": True, "active_version": 1},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "deleteAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation deleted successfully",
-                        "journeyUuid": "journey_other",
-                        "active": False,
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.delete("/artifacts/art_auto_delete_mismatched_backend/agent-automation")
-
-    assert response.status_code == 200
-    assert response.json()["success"] is False
-    assert response.json()["error"] == "Automation delete failed: invalid backend response"
-    update_state_mock.assert_not_awaited()
-
-
-def test_delete_agent_automation_clears_stale_creation_claim_after_backend_success():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    stale_claim_at = "2026-01-01T00:00:00+00:00"
-    draft = _artifact(
-        artifact_id="art_auto_delete_stale_creating",
-        artifact_type="draft_agent_automation",
-        content={"name": "Daily summary", "instructions": "Summarize my day."},
-        state={
-            "automation_id": "journey_auto_123",
-            "active": True,
-            "automation_creating": True,
-            "automation_creating_at": stale_claim_at,
-        },
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=draft),
-        ),
-        patch.object(
-            _artifact_agent_automation,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_and_record_action_events_if_matches",
-            new=AsyncMock(return_value=(draft, {}, True)),
-        ) as update_state_mock,
-        patch.object(
-            _artifact_agent_automation,
-            "execute_graphql",
-            new=AsyncMock(
-                return_value={
-                    "deleteAgentAutomationFromArtifact": {
-                        "success": True,
-                        "message": "Automation deleted successfully",
-                        "journeyUuid": "journey_auto_123",
-                        "active": False,
-                    }
-                }
-            ),
-        ),
-    ):
-        response = client.delete("/artifacts/art_auto_delete_stale_creating/agent-automation")
-
-    assert response.status_code == 200
-    assert response.json()["success"] is True
-    assert update_state_mock.await_args.args[1]["automation_creating"] is False
-    assert update_state_mock.await_args.args[1]["automation_creating_at"] is None
-    assert update_state_mock.await_args.args[2] == {
-        "automation_id": "journey_auto_123",
-        "automation_creating": True,
-        "automation_creating_at": stale_claim_at,
-    }
-
-
-def _tasks_table_spec():
-    """Build an Artifact spec for ``tasks_table`` for use in endpoint tests.
-
-    Mirrors the production registration in ``artifacts/tasks_table/ARTIFACT.py``:
-    action names live in ``event_actions`` (resolved via ``get_event_actions``),
-    not in the state-diff ``actions`` dict. Tests using this helper must also
-    patch ``artifacts.get_event_actions`` so the endpoint's allowlist check
-    exercises the production code path.
-    """
-    from framework.artifacts import Artifact as ArtifactEntry
-
-    return ArtifactEntry(
-        id="tasks_table",
-        name="tasks_table",
-        description="A live view of existing tasks the user can edit inline.",
-        label="Tasks",
-        icon="checklist",
-        body="",
-        default_status="Draft",
-        in_progress_status="Loading",
-        actions={},
-        supports_streaming=False,
-        display_mode="panel",
-        summarizer_name="tasks_table",
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["artifactId"] == "art_auto"
+    assert payload["automation"] == automation
+    api_mock.assert_awaited_once_with("journey-123", tool_name=tool_name)
+    update_artifact_mock.assert_awaited_once_with(
+        artifact_id="art_auto",
+        call_id="auth0|user_123",
+        operation=operation,
+        automation=automation,
     )
 
 
-_TASKS_TABLE_EVENT_ACTIONS = frozenset({"task_created", "task_updated", "task_deleted"})
-
-
-class _TaskUpdatedSummary(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    task_uuid: str = Field(min_length=1)
-    task_name: str | None = None
-    fields_changed: list[str] = Field(default_factory=list)
-
-
-def test_record_artifact_action_returns_404_when_artifact_missing():
+def test_automation_lifecycle_route_returns_404_when_artifact_missing():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -2435,655 +1012,121 @@ def test_record_artifact_action_returns_404_when_artifact_missing():
         "get_artifact",
         new=AsyncMock(return_value=None),
     ):
-        response = client.post(
-            "/artifacts/art_missing/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_1",
-                "summary": {"task_uuid": "t1"},
-            },
-        )
+        response = client.post("/artifacts/art_missing/automation/launch")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Artifact art_missing not found"
 
 
-def test_record_artifact_action_rejects_malformed_action_name():
-    """Pydantic pattern rejects uppercase / whitespace / special chars before the handler runs."""
+def test_automation_lifecycle_route_checks_access_before_type_validation():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-
-    response = client.post(
-        "/artifacts/art_any/action",
-        json={"actionName": "Task Updated", "eventId": "evt_1", "summary": {}},
-    )
-
-    assert response.status_code == 422
-    # Pydantic echoes the offending field path in the error.
-    assert any("action_name" in str(err) or "actionName" in str(err) for err in response.json()["detail"])
-
-
-def test_record_artifact_action_rejects_empty_event_id():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    response = client.post(
-        "/artifacts/art_any/action",
-        json={"actionName": "task_updated", "eventId": "", "summary": {}},
-    )
-
-    assert response.status_code == 422
-    assert any("event_id" in str(err) or "eventId" in str(err) for err in response.json()["detail"])
-
-
-def test_record_artifact_action_rejects_overlong_event_id():
-    """Guards ``conversation_parts.id`` (VARCHAR 255) against unbounded client input."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    response = client.post(
-        "/artifacts/art_any/action",
-        json={
-            "actionName": "task_updated",
-            "eventId": "a" * 200,
-            "summary": {},
-        },
-    )
-
-    assert response.status_code == 422
-
-
-def test_record_artifact_action_rejects_malformed_at_timestamp():
-    """``at`` is interpolated into XML attr — reject characters that would break it."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    response = client.post(
-        "/artifacts/art_any/action",
-        json={
-            "actionName": "task_updated",
-            "eventId": "evt_1",
-            "summary": {},
-            "at": 'not a timestamp" />',
-        },
-    )
-
-    assert response.status_code == 422
-
-
-def test_record_artifact_action_rejects_undeclared_action():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={"taskUuids": ["t1"]},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts,
-            "get_database",
-            new=AsyncMock(return_value=object()),
-        ),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_unknown",
-                "eventId": "evt_1",
-                "summary": {"task_uuid": "t1"},
-            },
-        )
-
-    assert response.status_code == 400
-    detail = response.json()["detail"]
-    assert "task_unknown" in detail
-    assert "tasks_table" in detail
-
-
-def test_record_artifact_action_writes_per_event_system_event_part():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={"taskUuids": ["t1", "t2"]},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ) as acl_mock,
-        patch.object(
-            artifacts,
-            "get_database",
-            new=AsyncMock(return_value=object()),
-        ),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=AsyncMock(return_value="ctx_action_art_tt_1_task_updated_evt_42"),
-        ) as write_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_42",
-                "summary": {
-                    "task_uuid": "t1",
-                    "task_name": "Follow up",
-                    "fields_changed": ["priority"],
-                },
-                "at": "2026-04-24T12:00:00Z",
-            },
-        )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "ok": True,
-        "part_id": "ctx_action_art_tt_1_task_updated_evt_42",
-        "triggers_follow_up": False,
-    }
-    acl_mock.assert_awaited_once_with("conv_123", "auth0|user_123", required_access_level="editor")
-    write_mock.assert_awaited_once()
-    kwargs = write_mock.await_args.kwargs
-    assert kwargs["artifact_id"] == "art_tt_1"
-    assert kwargs["artifact_type"] == "tasks_table"
-    assert kwargs["action_name"] == "task_updated"
-    assert kwargs["unique_suffix"] == "evt_42"
-    assert kwargs["timestamp"] == "2026-04-24T12:00:00Z"
-    assert kwargs["label"] == "Tasks"
-    # Summary is JSON-serialized so the agent sees it verbatim.
-    import json as _json
-
-    assert _json.loads(kwargs["summary"]) == {
-        "task_uuid": "t1",
-        "task_name": "Follow up",
-        "fields_changed": ["priority"],
-    }
-
-
-def test_record_artifact_action_propagates_system_event_write_failure():
-    """The action endpoint fails loud when its context write fails."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={"taskUuids": ["t1"]},
-    )
-
-    async def _raise(**_kwargs):
-        raise RuntimeError("db down")
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(
-            artifacts,
-            "get_database",
-            new=AsyncMock(return_value=object()),
-        ),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=_raise,
-        ),
-        pytest.raises(RuntimeError, match="db down"),
-    ):
-        client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_1",
-                "summary": {
-                    "task_uuid": "t1",
-                    "task_name": "Follow up",
-                    "fields_changed": ["priority"],
-                },
-                "at": "2026-04-24T12:00:00Z",
-            },
-        )
-
-
-def test_record_artifact_action_rejects_state_action_without_context_write():
-    """State-diff actions must use PATCH /state so state and replay stay atomic."""
-    from framework.artifacts import Artifact as ArtifactEntry
-
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_email_state_action",
+    wrong_type = _artifact(
+        artifact_id="art_wrong_type",
         artifact_type="draft_email",
         content={"subject": "Hi"},
     )
-    draft_email_spec = ArtifactEntry(
-        id="draft_email",
-        name="draft_email",
-        description="Email draft",
-        label="Email",
-        icon="mail",
-        body="",
-        default_status="draft",
-        in_progress_status="",
-        actions={"sent": "sent_at"},
-        supports_streaming=True,
-        display_mode="panel",
-        summarizer_name="email_summarizer",
-    )
 
     with (
         patch.object(
             artifacts.ArtifactService,
             "get_artifact",
-            new=AsyncMock(return_value=existing),
+            new=AsyncMock(return_value=wrong_type),
         ),
         patch.object(
-            artifacts,
+            _artifact_automation,
             "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=draft_email_spec),
+            new=AsyncMock(side_effect=HTTPException(status_code=403, detail="Forbidden")),
         ),
         patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=frozenset(),
-        ),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
+            _artifact_automation,
+            "launch_automation_via_api",
             new=AsyncMock(),
-        ) as write_mock,
+        ) as launch_api_mock,
     ):
-        response = client.post(
-            "/artifacts/art_email_state_action/action",
-            json={
-                "actionName": "sent",
-                "eventId": "evt_1",
-                "summary": {"to": "alice@example.com"},
-                "at": "2026-04-24T12:00:00Z",
-            },
-        )
+        response = client.post("/artifacts/art_wrong_type/automation/launch")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Forbidden"
+    launch_api_mock.assert_not_awaited()
+
+
+def test_automation_lifecycle_route_rejects_wrong_type_after_access_allowed():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    wrong_type = _artifact(
+        artifact_id="art_wrong_type",
+        artifact_type="draft_email",
+        content={"subject": "Hi"},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=wrong_type),
+        ),
+        patch.object(
+            _artifact_automation,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            _artifact_automation,
+            "launch_automation_via_api",
+            new=AsyncMock(),
+        ) as launch_api_mock,
+    ):
+        response = client.post("/artifacts/art_wrong_type/automation/launch")
 
     assert response.status_code == 400
-    assert "Declared event actions: (none)" in response.json()["detail"]
-    write_mock.assert_not_awaited()
+    assert response.json()["detail"] == "Artifact art_wrong_type is not an automation artifact"
+    launch_api_mock.assert_not_awaited()
 
 
-def test_record_artifact_action_rejects_invalid_declared_event_summary():
+def test_automation_lifecycle_route_returns_action_error_on_backend_failure():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={"taskUuids": ["t1"]},
+    artifact = _artifact(
+        artifact_id="art_auto",
+        artifact_type="automation",
+        content={"journeyUuid": "journey-123", "name": "Hourly check-in"},
+        state={"last_operation": "create"},
     )
 
     with (
         patch.object(
             artifacts.ArtifactService,
             "get_artifact",
-            new=AsyncMock(return_value=existing),
+            new=AsyncMock(return_value=artifact),
         ),
         patch.object(
-            artifacts,
+            _artifact_automation,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
         ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
         patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
+            _artifact_automation,
+            "pause_automation_via_api",
+            new=AsyncMock(side_effect=ToolError("Backend unavailable", tool_name="pause_automation_from_artifact")),
         ),
         patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-        patch.object(
-            artifacts,
-            "get_event_schema",
-            return_value=_TaskUpdatedSummary,
-        ),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=AsyncMock(return_value="should_not_write"),
-        ) as write_mock,
+            _artifact_automation,
+            "update_automation_artifact",
+            new=AsyncMock(),
+        ) as update_artifact_mock,
     ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_42",
-                "summary": {"task_name": "Missing uuid"},
-            },
-        )
-
-    assert response.status_code == 400
-    detail = response.json()["detail"]
-    assert "declared schema" in detail["message"]
-    assert any("task_uuid" in str(error) for error in detail["errors"])
-    write_mock.assert_not_awaited()
-
-
-def test_record_artifact_action_requires_authentication():
-    def _unauthorized():
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    app = _build_test_app(_unauthorized)
-    client = TestClient(app)
-
-    with patch.object(
-        artifacts.ArtifactService,
-        "get_artifact",
-        new=AsyncMock(),
-    ) as get_mock:
-        response = client.post(
-            "/artifacts/art_any/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_1",
-                "summary": {"task_uuid": "t1"},
-            },
-        )
-
-    assert response.status_code == 401
-    get_mock.assert_not_awaited()
-
-
-def test_record_artifact_action_returns_404_for_internal_artifact_types():
-    """Internal artifact types must not leak through the endpoint."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    internal_artifact = _artifact(
-        artifact_id="art_internal_1",
-        artifact_type="internal_scratch",
-        content={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=internal_artifact),
-        ),
-        patch.object(
-            artifacts.ArtifactService,
-            "is_internal_artifact_type",
-            return_value=True,
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_internal_1/action",
-            json={"actionName": "task_updated", "eventId": "evt_1", "summary": {}},
-        )
-
-    assert response.status_code == 404
-
-
-def test_record_artifact_action_returns_500_when_spec_not_registered():
-    """If the artifact exists but its type isn't in the tenant catalog, the
-    endpoint surfaces a 500 (server-side inconsistency) rather than silently
-    writing an un-routable system event."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(artifacts, "_lookup_artifact", new=AsyncMock(return_value=None)),
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={"actionName": "task_updated", "eventId": "evt_1", "summary": {}},
-        )
-
-    assert response.status_code == 500
-    assert "not registered" in response.json()["detail"]
-
-
-def test_record_artifact_action_rejects_oversize_summary():
-    """Authenticated users cannot blow up every subsequent turn's replay."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={},
-    )
-
-    huge = "x" * (17 * 1024)
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_1",
-                "summary": {"blob": huge},
-            },
-        )
-
-    assert response.status_code == 413
-
-
-def test_record_artifact_action_size_limit_counts_utf8_bytes_not_chars():
-    """Multi-byte chars (CJK/emoji) must not bypass the byte-cap by paying 1 char per code point.
-
-    Each ``あ`` is 3 bytes UTF-8; 6_000 of them → 18_000 bytes (> 16 KB) but
-    only 6_000 chars (< 16 KB), so a char-based check would let it through.
-    """
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={},
-    )
-
-    multibyte_blob = "あ" * 6_000  # 6_000 chars, 18_000 bytes UTF-8
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=_tasks_table_spec()),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=_TASKS_TABLE_EVENT_ACTIONS,
-        ),
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_1",
-                "summary": {"blob": multibyte_blob},
-            },
-        )
-
-    assert response.status_code == 413
-
-
-def test_record_artifact_action_accepts_event_only_action_names():
-    """``event_actions`` registered via the decorator allowlist action names
-    that are intentionally absent from the state-diff ``actions`` dict."""
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    existing = _artifact(
-        artifact_id="art_tt_1",
-        artifact_type="tasks_table",
-        content={},
-    )
-    # Spec with NO state-diff actions — the event-only path must still accept
-    # the action name via ``get_event_actions``.
-    from framework.artifacts import Artifact as ArtifactEntry
-
-    spec_empty_actions = ArtifactEntry(
-        id="tasks_table",
-        name="tasks_table",
-        description="A live view",
-        label="Tasks",
-        icon="checklist",
-        body="",
-        default_status="Loaded",
-        in_progress_status="Loading",
-        actions={},
-        supports_streaming=False,
-        display_mode="panel",
-        summarizer_name="tasks_table",
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=existing),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "_lookup_artifact",
-            new=AsyncMock(return_value=spec_empty_actions),
-        ),
-        patch.object(
-            artifacts,
-            "get_event_actions",
-            return_value=frozenset({"task_created", "task_updated", "task_deleted"}),
-        ),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=AsyncMock(return_value="ctx_action_art_tt_1_task_updated_evt_99"),
-        ) as write_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_tt_1/action",
-            json={
-                "actionName": "task_updated",
-                "eventId": "evt_99",
-                "summary": {"task_uuid": "t1"},
-            },
-        )
+        response = client.post("/artifacts/art_auto/automation/pause")
 
     assert response.status_code == 200
-    write_mock.assert_awaited_once()
+    assert response.json() == {
+        "success": False,
+        "message": None,
+        "error": "Backend unavailable",
+        "artifactId": "art_auto",
+        "automation": None,
+    }
+    update_artifact_mock.assert_not_awaited()
 
 
 def test_schedule_meeting_from_artifact_returns_404_when_artifact_missing():

@@ -44,9 +44,9 @@ app/endpoints/
   tenant_settings.py     # Tenant-level brand asset settings
   skills.py              # Skill catalog + agent skill assignment
   artifact_types.py      # Artifact type catalog + agent artifact assignment
-  artifact_action_routes.py # Specialized artifact action routes (scheduled-task, agent-automation)
-  _artifact_agent_automation.py # Private helper for /artifacts/{id}/agent-automation endpoints
-  _artifact_scheduled_task.py   # Private helper for /artifacts/{id}/scheduled-task endpoints
+  artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
+  _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
+  _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
   context_blocks.py      # Runtime context block introspection, build, and preload
   internal_scheduled_tasks.py # Machine-only scheduled agent task execution
   vapi_webhook.py        # VAPI voice AI webhook
@@ -109,8 +109,10 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Artifact action routes**: generic state/event slots live under `app/endpoints/artifacts.py`,
   while specialized routes are declared in `app/endpoints/artifact_action_routes.py` and
   registered onto the artifacts router via `register_artifact_action_routes(...)`. They cover
-  `POST/DELETE /artifacts/{id}/scheduled-task` (+ `/active`) for `draft_scheduled_task` and
-  `POST/DELETE /artifacts/{id}/agent-automation` (+ `/active`) for `draft_agent_automation`.
+  `POST /artifacts/{id}/automation`, `POST /artifacts/{id}/automation/launch`,
+  `POST /artifacts/{id}/automation/pause`, `POST /artifacts/{id}/automation/resume`,
+  `POST /artifacts/{id}/automation/run-now`, and `DELETE /artifacts/{id}/automation`
+  for `automation` artifacts.
   These names are also surfaced in generated artifact manifests as `"route": "backend"`.
 - **Artifact action follow-ups**: `EventAction(triggers_follow_up=True)` event actions
   (`POST /artifacts/{id}/action`) queue a hidden root-agent follow-up via
@@ -119,8 +121,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   cannot double-run the agent.
 - **Server-managed artifact state keys**: `framework/services/artifact_service.py` rejects user
   `PATCH /artifacts/{id}/state` updates that touch backend-owned keys via
-  `ArtifactStatePermissionError`. Currently `draft_agent_automation` reserves
-  `automation_id` / `trigger_id` and `draft_scheduled_task` reserves `scheduled_task_uuid` — these
+  `ArtifactStatePermissionError`. Currently `automation` reserves
+  `last_operation`, `last_operation_at`, `launched`, `paused`, `deleted`, `sync_status`, and `last_error` — these
   are written only by the specialized backend action routes in `artifact_action_routes.py`.
 
 ## Models & Validation

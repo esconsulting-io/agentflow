@@ -11,9 +11,8 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints import (
-    _artifact_agent_automation as _agent_auto,
+    _artifact_automation as _automation,
     _artifact_podcast_episode as _podcast,
-    _artifact_scheduled_task as _sched,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts.action_metadata import backend_action_route_metadata_for
@@ -66,16 +65,16 @@ def _route_from_metadata(
     )
 
 
-async def upsert_scheduled_task_from_artifact(
+async def update_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    body: _sched.UpsertScheduledTaskFromArtifactRequest = Body(...),
+    body: _automation.UpdateAutomationFromArtifactRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Create or update a scheduled task from a draft_scheduled_task artifact."""
+) -> _automation.AutomationFromArtifactResponse:
+    """Update a workflow-owned automation from its artifact."""
     from app.endpoints import artifacts
 
-    return await _sched.upsert_scheduled_task(
+    return await _automation.update_automation(
         artifact_id=artifact_id,
         body=body,
         current_user=current_user,
@@ -84,33 +83,15 @@ async def upsert_scheduled_task_from_artifact(
     )
 
 
-async def toggle_scheduled_task_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: _sched.ToggleScheduledTaskActiveRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Toggle scheduled task active state from a draft_scheduled_task artifact."""
-    from app.endpoints import artifacts
-
-    return await _sched.toggle_scheduled_task(
-        artifact_id=artifact_id,
-        body=body,
-        current_user=current_user,
-        credentials=credentials,
-        require_artifact=artifacts._require_artifact,
-    )
-
-
-async def delete_scheduled_task_from_artifact(
+async def launch_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _sched.ScheduledTaskFromArtifactResponse:
-    """Delete a scheduled task from a draft_scheduled_task artifact."""
+) -> _automation.AutomationFromArtifactResponse:
+    """Launch a workflow-owned automation from its artifact."""
     from app.endpoints import artifacts
 
-    return await _sched.delete_scheduled_task(
+    return await _automation.launch_automation(
         artifact_id=artifact_id,
         current_user=current_user,
         credentials=credentials,
@@ -118,51 +99,65 @@ async def delete_scheduled_task_from_artifact(
     )
 
 
-async def create_agent_automation_from_artifact(
+async def pause_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    body: _agent_auto.CreateAgentAutomationFromArtifactRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Create an Agent Playbook automation from a draft_agent_automation artifact."""
+) -> _automation.AutomationFromArtifactResponse:
+    """Pause a workflow-owned automation from its artifact."""
     from app.endpoints import artifacts
 
-    return await _agent_auto.create_agent_automation(
+    return await _automation.pause_automation(
         artifact_id=artifact_id,
-        body=body,
         current_user=current_user,
         credentials=credentials,
         require_artifact=artifacts._require_artifact,
     )
 
 
-async def toggle_agent_automation_from_artifact(
+async def resume_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    body: _agent_auto.ToggleAgentAutomationActiveRequest = Body(...),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Toggle an Agent Playbook automation active state from its artifact."""
+) -> _automation.AutomationFromArtifactResponse:
+    """Resume a workflow-owned automation from its artifact."""
     from app.endpoints import artifacts
 
-    return await _agent_auto.toggle_agent_automation(
+    return await _automation.resume_automation(
         artifact_id=artifact_id,
-        body=body,
         current_user=current_user,
         credentials=credentials,
         require_artifact=artifacts._require_artifact,
     )
 
 
-async def delete_agent_automation_from_artifact(
+async def run_automation_now_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _automation.RunAutomationNowFromArtifactRequest | None = Body(default=None),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _automation.AutomationFromArtifactResponse:
+    """Queue an immediate run for a workflow-owned automation from its artifact."""
+    from app.endpoints import artifacts
+
+    return await _automation.run_automation_now(
+        artifact_id=artifact_id,
+        body=body if body is not None else _automation.RunAutomationNowFromArtifactRequest(),
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
+async def delete_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     current_user: Auth0User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> _agent_auto.AgentAutomationFromArtifactResponse:
-    """Delete an Agent Playbook automation from its artifact."""
+) -> _automation.AutomationFromArtifactResponse:
+    """Delete a workflow-owned automation from its artifact."""
     from app.endpoints import artifacts
 
-    return await _agent_auto.delete_agent_automation(
+    return await _automation.delete_automation(
         artifact_id=artifact_id,
         current_user=current_user,
         credentials=credentials,
@@ -188,46 +183,46 @@ async def regenerate_podcast_episode_audio_from_artifact(
 
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
     _route_from_metadata(
-        artifact_type="draft_scheduled_task",
-        action_names=("upsert",),
-        endpoint=upsert_scheduled_task_from_artifact,
-        response_model=_sched.ScheduledTaskFromArtifactResponse,
-        summary="Create or update a scheduled task from an artifact.",
+        artifact_type="automation",
+        action_names=("update",),
+        endpoint=update_automation_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Update an automation from an artifact.",
     ),
     _route_from_metadata(
-        artifact_type="draft_scheduled_task",
-        action_names=("pause", "resume"),
-        endpoint=toggle_scheduled_task_from_artifact,
-        response_model=_sched.ScheduledTaskFromArtifactResponse,
-        summary="Toggle a scheduled task from an artifact.",
+        artifact_type="automation",
+        action_names=("launch",),
+        endpoint=launch_automation_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Launch an automation from an artifact.",
     ),
     _route_from_metadata(
-        artifact_type="draft_scheduled_task",
+        artifact_type="automation",
+        action_names=("pause",),
+        endpoint=pause_automation_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Pause an automation from an artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="automation",
+        action_names=("resume",),
+        endpoint=resume_automation_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Resume an automation from an artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="automation",
+        action_names=("run_now",),
+        endpoint=run_automation_now_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Run an automation now from an artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="automation",
         action_names=("delete",),
-        endpoint=delete_scheduled_task_from_artifact,
-        response_model=_sched.ScheduledTaskFromArtifactResponse,
-        summary="Delete a scheduled task from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="draft_agent_automation",
-        action_names=("create",),
-        endpoint=create_agent_automation_from_artifact,
-        response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-        summary="Create an Agent Playbook automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="draft_agent_automation",
-        action_names=("pause", "resume"),
-        endpoint=toggle_agent_automation_from_artifact,
-        response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-        summary="Toggle an Agent Playbook automation from an artifact.",
-    ),
-    _route_from_metadata(
-        artifact_type="draft_agent_automation",
-        action_names=("delete",),
-        endpoint=delete_agent_automation_from_artifact,
-        response_model=_agent_auto.AgentAutomationFromArtifactResponse,
-        summary="Delete an Agent Playbook automation from an artifact.",
+        endpoint=delete_automation_from_artifact,
+        response_model=_automation.AutomationFromArtifactResponse,
+        summary="Delete an automation from an artifact.",
     ),
     _route_from_metadata(
         artifact_type="podcast_episode",

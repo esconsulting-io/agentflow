@@ -52,7 +52,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     If `record` is included, `record.id` and canonical `record.type` are required.
     The user can review, edit, and save the task.
     Use this only for a normal task the user or team should track.
-    Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `<draft_scheduled_task>` instead.
+    Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `sleep` for short waits or `create_automation` for future automated work.
     To revise: add `id="art_xxx"` attribute.
     """
     assignees = content.get("assignees") or []

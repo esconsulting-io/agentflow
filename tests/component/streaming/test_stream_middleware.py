@@ -1147,7 +1147,6 @@ class TestStreamingArtifacts:
             ("draft_meeting_invite", "<name>Pipeline Review</name>"),
             ("draft_slack_message", "<text>Status update</text>"),
             ("draft_plan", "<title>Pipeline plan</title>"),
-            ("draft_scheduled_task", "<name>Follow up</name>"),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(

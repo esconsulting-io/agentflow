@@ -322,10 +322,10 @@ async def test_non_attachment_carrying_artifact_is_not_routed_through_middleware
     so the streaming pipeline never invokes the enrichment helper at all.
 
     The carrier-set gate is the single source of truth for which drafts get
-    enriched. ``draft_task`` / ``draft_plan`` / ``draft_scheduled_task`` are
+    enriched. ``draft_task`` / ``draft_plan`` / ``automation`` are
     intentionally absent so their content is never mutated by the attachment
     pipeline.
     """
     assert "draft_task" not in _ATTACHMENT_CARRIER_TYPES
     assert "draft_plan" not in _ATTACHMENT_CARRIER_TYPES
-    assert "draft_scheduled_task" not in _ATTACHMENT_CARRIER_TYPES
+    assert "automation" not in _ATTACHMENT_CARRIER_TYPES

@@ -16,6 +16,12 @@ from app.middleware.auth0_middleware import Auth0User
 from app.schemas.knowledge_bases import RetrievalOptions
 
 # Import framework components
+from framework.agent_request_options import (
+    ToolApprovalPoliciesRequest,
+    validate_reasoning_effort_override as _validate_reasoning_effort_override,
+    validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
+    validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
+)
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import (
@@ -50,7 +56,6 @@ CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
-TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 CONTEXT_REFS_MAX_ITEMS = 25
 CONTEXT_REF_MAX_FIELDS = 12
 CONTEXT_REF_SHORT_FIELD_MAX_CHARS = 64
@@ -73,13 +78,12 @@ TOOL_TEXT_MAX_CHARS = 4_000
 JSON_MAX_DEPTH = 6
 JSON_MAX_ITEMS = 200
 JSON_MAX_STRING_CHARS = 8_000
-REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh"})
 REASONING_SUMMARY_VALUES = frozenset({"auto", "concise", "detailed"})
 
 
 # Reusable Pydantic field type: required string that auto-strips whitespace and
 # rejects empty / whitespace-only values. Used across artifact-action request
-# models (agent automation, scheduled task) and the email mutation base.
+# models and the email mutation base.
 NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -330,84 +334,6 @@ def conversation_access_policy_to_grants(
         )
 
     return grants
-
-
-class ToolApprovalPolicyBucket(BaseModel):
-    """OpenAI-style per-tool approval policy filter."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tool_names: list[str]
-
-    @field_validator("tool_names")
-    @classmethod
-    def validate_tool_names(cls, v: list[str]) -> list[str]:
-        tool_names = _validate_optional_id_list(
-            v,
-            "tool_approval_policies.tool_names",
-            max_items=SELECTED_TOOLS_MAX_ITEMS,
-        )
-        if not tool_names:
-            raise ValueError("'tool_approval_policies.tool_names' cannot be empty")
-        return tool_names
-
-
-class ToolApprovalPolicies(BaseModel):
-    """Run-scoped tool approval overrides.
-
-    This mirrors OpenAI MCP ``require_approval`` policy shape, with
-    ``always`` and ``never`` buckets for explicit per-tool overrides.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    always: ToolApprovalPolicyBucket | None = None
-    never: ToolApprovalPolicyBucket | None = None
-
-    @model_validator(mode="after")
-    def validate_no_conflicts(self) -> "ToolApprovalPolicies":
-        if self.always is None and self.never is None:
-            raise ValueError("'tool_approval_policies' must include 'always' or 'never'")
-        always = set(self.always.tool_names if self.always else [])
-        never = set(self.never.tool_names if self.never else [])
-        conflict = always & never
-        if conflict:
-            raise ValueError(f"'tool_approval_policies' has conflicting tool names: {sorted(conflict)}")
-        return self
-
-
-ToolApprovalPoliciesRequest = Literal["always", "never"] | ToolApprovalPolicies
-
-
-def _tool_approval_policy_names(policy: ToolApprovalPoliciesRequest | None) -> set[str]:
-    if policy is None or isinstance(policy, str):
-        return set()
-    names: set[str] = set()
-    if policy.always is not None:
-        names.update(policy.always.tool_names)
-    if policy.never is not None:
-        names.update(policy.never.tool_names)
-    return names
-
-
-def _validate_tool_approval_policy_selection(
-    *,
-    selected_tools: list[str] | None,
-    tool_approval_policies: ToolApprovalPoliciesRequest | None,
-) -> None:
-    if selected_tools is None:
-        return
-    # selected_tools may contain tool IDs or runtime tool names. Catalog-aware
-    # resolution happens later in the execution endpoint; the request model can
-    # only prove the empty-list case.
-    if selected_tools:
-        return
-    policy_names = _tool_approval_policy_names(tool_approval_policies)
-    disabled_names = sorted(policy_names)
-    if disabled_names:
-        raise ValueError(
-            f"'tool_approval_policies' names tools that are not enabled by 'selected_tools': {disabled_names}"
-        )
 
 
 def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1065,16 +991,7 @@ class BaseAgentRequest(BaseModel):
     @field_validator("tool_approval_policies")
     @classmethod
     def validate_tool_approval_policy_size(cls, v: ToolApprovalPoliciesRequest | None):
-        if v is None:
-            return None
-        encoded = json.dumps(
-            v if isinstance(v, str) else v.model_dump(exclude_none=True),
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        if len(encoded.encode("utf-8")) > TOOL_APPROVAL_POLICIES_MAX_BYTES:
-            raise ValueError(f"'tool_approval_policies' cannot exceed {TOOL_APPROVAL_POLICIES_MAX_BYTES} bytes")
-        return v
+        return _validate_tool_approval_policy_size(v)
 
     @field_validator("context_refs")
     @classmethod
@@ -1111,12 +1028,7 @@ class BaseAgentRequest(BaseModel):
     @field_validator("reasoning_effort")
     @classmethod
     def validate_reasoning_effort_override(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if value not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"'reasoning_effort' must be one of: {supported}")
-        return value
+        return _validate_reasoning_effort_override(value)
 
     @field_validator("reasoning_summary")
     @classmethod

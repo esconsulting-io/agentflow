@@ -24,7 +24,7 @@ _summarize_draft_email = get_summarizer("draft_email")
 _summarize_draft_meeting_invite = get_summarizer("draft_meeting_invite")
 _summarize_draft_slack_message = get_summarizer("draft_slack_message")
 _summarize_draft_task = get_summarizer("draft_task")
-_summarize_draft_scheduled_task = get_summarizer("draft_scheduled_task")
+_summarize_automation = get_summarizer("automation")
 _summarize_draft_plan = get_summarizer("draft_plan")
 _summarize_report = get_summarizer("report")
 _summarize_calendar = get_summarizer("calendar")
@@ -353,50 +353,32 @@ class TestSummarizeDraftTask:
 
 
 # ---------------------------------------------------------------------------
-# _summarize_draft_scheduled_task
+# _summarize_automation
 # ---------------------------------------------------------------------------
 
 
-class TestSummarizeDraftScheduledTask:
-    def test_full_once(self):
+class TestSummarizeAutomation:
+    def test_active_with_next_run(self):
         content = {
-            "name": "Follow up with Acme",
-            "scheduleKind": "ONCE",
-            "runAt": "2026-04-15T09:00:00Z",
-            "schedule": None,
-            "timezone": "America/New_York",
+            "journeyUuid": "journey-123",
+            "name": "Hourly check-in",
+            "status": "ACTIVE",
+            "route": "/agentic-playbooks/journey-123",
+            "nextRun": "2026-06-05T14:00:00Z",
         }
-        result = _summarize_draft_scheduled_task(content)
-        assert result["name"] == "Follow up with Acme"
-        assert result["schedule_kind"] == "ONCE"
-        assert result["run_at"] == "2026-04-15T09:00:00Z"
-        assert result["timezone"] == "America/New_York"
 
-    def test_full_recurring(self):
-        content = {
-            "name": "Daily standup reminder",
-            "scheduleKind": "RECURRING",
-            "schedule": "0 9 * * 1-5",
-            "timezone": "America/Chicago",
-        }
-        result = _summarize_draft_scheduled_task(content)
-        assert result["schedule_kind"] == "RECURRING"
-        assert result["schedule"] == "0 9 * * 1-5"
-        assert result["run_at"] is None
+        result = _summarize_automation(content)
 
-    def test_minimal_content(self):
-        result = _summarize_draft_scheduled_task({"name": "Remind", "scheduleKind": "ONCE"})
-        assert result["name"] == "Remind"
-        assert result["schedule_kind"] == "ONCE"
-        assert result["run_at"] is None
-        assert result["schedule"] is None
-        assert result["timezone"] is None
+        assert result["title"] == "Hourly check-in"
+        assert result["journey_uuid"] == "journey-123"
+        assert result["status"] == "ACTIVE"
+        assert result["route"] == "/agentic-playbooks/journey-123"
+        assert result["next_run"] == "2026-06-05T14:00:00Z"
 
     def test_empty_content(self):
-        result = _summarize_draft_scheduled_task({})
-        assert result["title"] == "Untitled scheduled task"
-        assert result["name"] == "Untitled scheduled task"
-        assert result["schedule_kind"] == "?"
+        result = _summarize_automation({})
+        assert result["title"] == "Untitled automation"
+        assert result["status"] == "Unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -620,25 +602,17 @@ EXPECTED_ARTIFACTS = {
         "review_resolves_on": ("created",),
         "default_agents": ["MainAgent"],
     },
-    "draft_scheduled_task": {
-        "label": "Scheduled Task",
-        "icon": "schedule",
-        "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"scheduled": None, "deleted": None},
-        "requires_review": True,
-        "review_resolves_on": ("scheduled", "deleted"),
-        "default_agents": ["MainAgent"],
-    },
-    "draft_agent_automation": {
+    "automation": {
         "label": "Automation",
         "icon": "agentic-playbook",
         "default_status": "Draft",
-        "in_progress_status": "Composing",
-        "actions": {"automation_created": None, "deleted": None},
-        "requires_review": True,
-        "review_resolves_on": ("automation_created", "deleted"),
-        "default_agents": ["MainAgent"],
+        "in_progress_status": "",
+        "actions": {},
+        "requires_review": False,
+        "review_resolves_on": (),
+        "default_agents": [],
+        "backend_actions": ("update", "launch", "pause", "resume", "delete", "run_now"),
+        "supports_streaming": False,
     },
     "draft_plan": {
         "label": "Plan",
@@ -860,57 +834,6 @@ class TestGroupBContentSchemas:
         normalized = normalize_artifact_content("report", {"content": "# Body"})
         assert normalized["content"] == "# Body"
         assert normalized["title"] == "Report"
-
-    def test_draft_scheduled_task_schedule_kind_literal_and_normalizer(self):
-        assert get_content_schema("draft_scheduled_task") is not None
-        normalized = normalize_artifact_content(
-            "draft_scheduled_task",
-            {
-                "name": "Nightly",
-                "instructions": "Send the report",
-                "scheduleKind": "RECURRING",
-                "schedule": "0 0 * * *",
-                "timezone": "America/New_York",
-            },
-        )
-        assert normalized["scheduleKind"] == "RECURRING"
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "draft_scheduled_task",
-                {
-                    "name": "Nightly",
-                    "instructions": "Send the report",
-                    "scheduleKind": "recurring",
-                    "schedule": "0 0 * * *",
-                    "timezone": "America/New_York",
-                },
-            )
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "draft_scheduled_task",
-                {"name": "Nightly", "instructions": "Send the report", "scheduleKind": "weekly"},
-            )
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "draft_scheduled_task",
-                {
-                    "name": "Nightly",
-                    "instructions": "Send the report",
-                    "scheduleKind": "ONCE",
-                    "runAt": "   ",
-                },
-            )
-        with pytest.raises(ArtifactContentValidationError):
-            normalize_artifact_content(
-                "draft_scheduled_task",
-                {
-                    "name": "Nightly",
-                    "instructions": "Send the report",
-                    "scheduleKind": "RECURRING",
-                    "schedule": "0 0 * * *",
-                    "timezone": " Mars/Base ",
-                },
-            )
 
     def test_draft_task_priority_literal(self):
         assert get_content_schema("draft_task") is not None
