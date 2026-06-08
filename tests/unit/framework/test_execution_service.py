@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
@@ -51,6 +52,15 @@ def _make_metrics(
         models_used=["openai/gpt-5.1-mini"],
         custom_metrics=custom or {},
     )
+
+
+class _UniqueSeqViolation(Exception):
+    pgcode = "23505"
+    constraint_name = "idx_cp_conversation_seq"
+
+
+def _seq_collision_error() -> IntegrityError:
+    return IntegrityError(statement="INSERT ...", params=None, orig=_UniqueSeqViolation())
 
 
 @pytest.fixture
@@ -434,6 +444,62 @@ async def test_record_agent_text_segment_uses_supplied_part_id(mock_db):
     assert result.id == "fixed_part_id"
     assert result.status == "completed"
     assert result.extra_metadata == {"origin": "test"}
+
+
+@pytest.mark.asyncio
+async def test_record_agent_text_segment_recovers_stale_seq_by_reserving_db_seq(mock_db):
+    created_parts: list[ConversationPartData] = []
+
+    async def _create(part: ConversationPartData):
+        created_parts.append(part)
+        if len(created_parts) == 1:
+            raise _seq_collision_error()
+        return part
+
+    mock_db.create_conversation_part.side_effect = _create
+    mock_db.get_conversation_part.return_value = None
+    mock_db.reserve_conversation_part_seq_block.return_value = 42
+
+    result = await ExecutionService.record_agent_text_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="root_1",
+        content="hello world",
+        seq=3,
+        part_id="seg_fixed",
+    )
+
+    assert [part.seq for part in created_parts] == [3, 42]
+    assert result.seq == 42
+    mock_db.get_conversation_part.assert_awaited_once_with("seg_fixed")
+    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1)
+
+
+@pytest.mark.asyncio
+async def test_record_agent_text_segment_treats_matching_seq_collision_as_idempotent(mock_db):
+    existing = ConversationPartData(
+        id="seg_fixed",
+        conversation_id="conv_1",
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=3,
+        content="hello world",
+    )
+    mock_db.create_conversation_part.side_effect = _seq_collision_error()
+    mock_db.get_conversation_part.return_value = existing
+
+    result = await ExecutionService.record_agent_text_segment(
+        conversation_id="conv_1",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="root_1",
+        content="hello world",
+        seq=3,
+        part_id="seg_fixed",
+    )
+
+    assert result == existing
+    mock_db.reserve_conversation_part_seq_block.assert_not_called()
 
 
 @pytest.mark.asyncio

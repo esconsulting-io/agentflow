@@ -20,14 +20,15 @@ enqueue time). A handler retry — inline-apply crash, worker re-claim
 after SIGKILL — collides on that primary key and raises ``IntegrityError``.
 We treat the collision as "already applied" and return successfully so the
 outbox DELETE runs; at-least-once delivery stays at-most-once per logical
-segment. ``complete_execution_part`` is already keyed on the deterministic
-tool ``part_id`` and thus naturally idempotent. ``record_llm_usage`` carries
-a writer-generated ``usage_event_key`` and the table has a partial unique
-index on ``(tenant_name, usage_event_key)``, so handler retries are at-most
-once per logical usage event without coupling the provider hot path to the
-tenant database transaction. The handler generates a stable key only for
-legacy rows queued before that idempotency field existed, allowing rolling
-deploys to drain old outbox work.
+segment. ``complete_execution_part`` is keyed on the deterministic tool
+``part_id`` and deliberately lets the database reserve the terminal response
+seq; a queued local seq can be stale by the time the outbox applies.
+``record_llm_usage`` carries a writer-generated ``usage_event_key`` and the
+table has a partial unique index on ``(tenant_name, usage_event_key)``, so
+handler retries are at-most once per logical usage event without coupling the
+provider hot path to the tenant database transaction. The handler generates a
+stable key only for legacy rows queued before that idempotency field existed,
+allowing rolling deploys to drain old outbox work.
 
 **Terminal-violation contract.** A ``ForeignKeyViolationError`` means the
 ``conversations`` row the payload references is gone (test teardown dropped
@@ -191,7 +192,6 @@ async def _complete_execution_part(payload: dict[str, Any]) -> None:
         output_data=payload.get("output_data"),
         error_info=payload.get("error_info"),
         status=payload.get("status", "completed"),
-        seq=payload.get("seq"),
         extra_metadata=extra_metadata,
     )
 

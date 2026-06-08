@@ -23,6 +23,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     _absorb_integrity_error,
+    _complete_execution_part,
     _legacy_usage_event_key,
 )
 
@@ -87,6 +88,31 @@ def test_absorbs_when_sqlstate_lives_on_raw_driver_error_without_dialect_wrapper
     raw = _UniqueViolation()
     exc = IntegrityError(statement="INSERT ...", params=None, orig=raw)
     assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_z"}) is True
+
+
+@pytest.mark.asyncio
+async def test_complete_execution_part_handler_lets_database_reserve_seq(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def _complete(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.complete_execution_part",
+        _complete,
+    )
+
+    await _complete_execution_part(
+        {
+            "part_id": "call_1",
+            "output_data": {"ok": True},
+            "status": "completed",
+            "seq": 123,
+        }
+    )
+
+    assert captured["part_id"] == "call_1"
+    assert "seq" not in captured
 
 
 def test_propagates_other_integrity_errors_for_retry() -> None:

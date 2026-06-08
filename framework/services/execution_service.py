@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
+from sqlalchemy.exc import IntegrityError
+
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -30,6 +33,8 @@ from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
+_CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
+
 
 def _database_datetime(value: datetime | None, field_name: str) -> datetime | None:
     if value is None:
@@ -45,6 +50,47 @@ def _optional_seq_arg(seq: int | None) -> int | None:
     if type(seq) is not int:
         raise ValueError("seq must be an int")
     return seq
+
+
+def _is_conversation_part_seq_collision(exc: IntegrityError) -> bool:
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
+
+
+def _same_agent_segment(existing: ConversationPartData, expected: ConversationPartData) -> bool:
+    return (
+        existing.conversation_id == expected.conversation_id
+        and existing.part_type == expected.part_type
+        and existing.seq == expected.seq
+        and existing.content == expected.content
+    )
+
+
+async def _create_agent_segment_with_seq_recovery(
+    part: ConversationPartData,
+    *,
+    operation: str,
+) -> ConversationPartData:
+    db = await get_database()
+    try:
+        return await db.create_conversation_part(part)
+    except IntegrityError as exc:
+        if not _is_conversation_part_seq_collision(exc):
+            raise
+
+        existing = await db.get_conversation_part(part.id)
+        if existing is not None:
+            if _same_agent_segment(existing, part):
+                logger.debug(f"{operation} idempotent no-op after seq collision (part_id={part.id!r})")
+                return existing
+            raise
+
+        recovered_seq = await db.reserve_conversation_part_seq_block(part.conversation_id, block_size=1)
+        recovered_part = part.model_copy(update={"seq": recovered_seq})
+        logger.warning(
+            f"{operation} recovered from duplicate conversation seq "
+            f"by reserving seq={recovered_seq} for part_id={part.id!r}"
+        )
+        return await db.create_conversation_part(recovered_part)
 
 
 class ExecutionService:
@@ -244,9 +290,8 @@ class ExecutionService:
         completed_at: datetime | None = None,
     ) -> ConversationPartData:
         """Write a visible assistant text segment as a conversation_part."""
-        db = await get_database()
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
-        return await db.create_conversation_part(
+        return await _create_agent_segment_with_seq_recovery(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -260,7 +305,8 @@ class ExecutionService:
                 completed_at=_database_datetime(completed_at, "completed_at"),
                 extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
                 status=status,
-            )
+            ),
+            operation="record_agent_text_segment",
         )
 
     @staticmethod
@@ -277,11 +323,10 @@ class ExecutionService:
         completed_at: datetime | None = None,
     ) -> ConversationPartData:
         """Write a reasoning-summary segment as a first-class conversation_part."""
-        db = await get_database()
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
         persisted_started_at = _database_datetime(started_at, "started_at") or utc_now_naive()
         persisted_completed_at = _database_datetime(completed_at, "completed_at")
-        return await db.create_conversation_part(
+        return await _create_agent_segment_with_seq_recovery(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -294,7 +339,8 @@ class ExecutionService:
                 started_at=persisted_started_at,
                 completed_at=persisted_completed_at,
                 extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
-            )
+            ),
+            operation="record_agent_reasoning_segment",
         )
 
     @staticmethod
