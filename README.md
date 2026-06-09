@@ -156,5 +156,5 @@ live under `/api/v1/agent/{id}/context/*`.
 - [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
 - [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), deploy
   (`deploy.yaml`), scheduled evals (`scheduled-evals.yml`), daily PR digest
-  (`daily-pr-digest.yml`), and manual Synclinator PR review
-  (`synclinator.yml`; see [`docs/synclinator.md`](docs/synclinator.md)).
+  (`daily-pr-digest.yml`), and Code Reviewer PR review
+  (`code-reviewer.yml`; see [`docs/code-reviewer.md`](docs/code-reviewer.md)).

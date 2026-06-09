@@ -282,13 +282,15 @@ on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inp
 inherits secrets. Because logic is owned by the shared action, edits should target inputs
 (timezone, channel, dry-run) rather than reintroducing repo-local digest scripts.
 
-## Synclinator PR Review Workflow
-`.github/workflows/synclinator.yml` is a PR review workflow that runs on non-draft `pull_request_target`
-events (`opened`, `reopened`, `synchronize`, `ready_for_review`) and on manual `workflow_dispatch` with a required
-`pr_number`. The repo workflow is now a thin wrapper around the shared reusable workflow
-`SynclyUS/actions/.github/workflows/synclinator.yml@main`, passing the PR number plus a trusted checkout ref from the
-base SHA or current workflow SHA. Local Synclinator prompt/scripts were removed from this repo; keep behavior details
-in sync with the shared action rather than reintroducing repo-local review scripts.
+## Code Reviewer PR Review Workflow
+`.github/workflows/code-reviewer.yml` is a PR review workflow that runs on non-draft `pull_request` events
+(`opened`, `reopened`, `synchronize`, `ready_for_review`). The repo workflow invokes the pinned fork action
+`esconsulting-io/code-reviewer@103e21aa98d2722cd1c0aa4012d40b4867afcc89`, checks out with
+`persist-credentials: false`, passes explicit base/head SHAs to the action, posts one sticky top-level summary comment,
+does not post inline comments, and uploads `.review` output as the `code-reviewer-dry-run` artifact. Configure
+`OPENROUTER_API_KEY` as a repository or organization Actions secret. Code Reviewer behavior lives in the fork action;
+keep repo-local changes limited to trigger policy, permissions, and documented inputs rather than reintroducing
+repo-local review scripts.
 
 ## Debugging
 ```python
