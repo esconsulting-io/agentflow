@@ -673,6 +673,20 @@ class TestRequiredFieldValidation:
         request = BaseAgentRequest(message="Test", message_id="msg-456")
         assert request.conversation_id is None
 
+    def test_blank_message_without_context_raises(self):
+        with pytest.raises(ValidationError, match="message.*cannot be empty"):
+            BaseAgentRequest(message="   \t  \n", message_id="msg-456")
+
+    def test_attachment_only_message_is_allowed(self):
+        request = BaseAgentRequest(
+            message="   ",
+            message_id="msg-456",
+            attachment_ids=["file-123"],
+        )
+
+        assert request.message == ""
+        assert request.attachment_ids == ["file-123"]
+
 
 class TestContextInputBounds:
     """Regression coverage for request-controlled context fan-out limits."""

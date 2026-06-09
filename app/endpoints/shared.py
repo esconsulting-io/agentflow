@@ -918,14 +918,11 @@ class BaseAgentRequest(BaseModel):
 
     @field_validator("message")
     @classmethod
-    def validate_required_non_empty_strings(cls, v: str, info):
-        """Reject empty/whitespace-only required string fields."""
+    def validate_required_message_string(cls, v: str, info):
+        """Validate and normalize the visible user message text."""
         if not isinstance(v, str):
             raise ValueError(f"'{info.field_name}' must be a string")
-        normalized = v.strip()
-        if not normalized:
-            raise ValueError(f"'{info.field_name}' cannot be empty")
-        return normalized
+        return v.strip()
 
     @field_validator("message_id")
     @classmethod
@@ -1038,6 +1035,14 @@ class BaseAgentRequest(BaseModel):
         if value not in REASONING_SUMMARY_VALUES:
             raise ValueError(f"'reasoning_summary' must be one of: {', '.join(sorted(REASONING_SUMMARY_VALUES))}")
         return value
+
+    @model_validator(mode="after")
+    def validate_message_or_context_present(self) -> "BaseAgentRequest":
+        if self.message:
+            return self
+        if self.attachment_ids or self.knowledge_bases or self.context_refs:
+            return self
+        raise ValueError("'message' cannot be empty without attachments, knowledge bases, or context references")
 
     @model_validator(mode="after")
     def validate_tool_approval_policies_match_selected_tools(self) -> "BaseAgentRequest":
