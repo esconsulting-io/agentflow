@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.middleware.auth0_middleware import Auth0User
 from framework.execution.runtime_context import RuntimeContext
@@ -26,6 +27,17 @@ TEST_MACHINE = Auth0User(
     principal_type="machine",
     token_scopes=["agentflow:agent:chat"],
 )
+
+
+class _UniqueViolation(Exception):
+    pgcode = "23505"
+
+    def __init__(self, constraint_name: str) -> None:
+        self.constraint_name = constraint_name
+
+
+def _unique_violation_error(constraint_name: str) -> IntegrityError:
+    return IntegrityError(statement="INSERT ...", params=None, orig=_UniqueViolation(constraint_name))
 
 
 class _FakeAgent:
@@ -309,6 +321,126 @@ async def test_persist_user_message_rejects_failed_attachment_link(monkeypatch):
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "One or more attachments could not be linked to the message."
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_duplicate_part_returns_already_processed_409(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "add_user_message_part",
+        AsyncMock(side_effect=_unique_violation_error("conversation_parts_pkey")),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod._persist_user_message(
+            conversation_id="conv-dup",
+            message_id="msg-dup",
+            content="hello",
+            seq=7,
+            log_label="test",
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "Message has already been processed" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_persist_user_message_seq_collision_uses_recovery_path(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    warning_mock = Mock()
+    monkeypatch.setattr(exec_mod.logger, "warning", warning_mock)
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "add_user_message_part",
+        AsyncMock(side_effect=_unique_violation_error("idx_cp_conversation_seq")),
+    )
+
+    with pytest.raises(exec_mod._UserMessageSeqCollision):
+        await exec_mod._persist_user_message(
+            conversation_id="conv-seq",
+            message_id="msg-new",
+            content="hello",
+            seq=2,
+            log_label="test",
+        )
+
+    warning_mock.assert_called_once()
+    assert warning_mock.call_args.kwargs["exc_info"] is True
+
+
+@pytest.mark.asyncio
+async def test_reserve_seq_and_persist_user_message_recovers_seq_collision(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    reserved_seqs = [2, 65538]
+    persisted_seqs: list[int] = []
+
+    async def _reserve_seq(_conversation_id: str) -> int:
+        return reserved_seqs.pop(0)
+
+    async def _persist_user_message(**kwargs):  # noqa: ANN003
+        persisted_seqs.append(kwargs["seq"])
+        if len(persisted_seqs) == 1:
+            raise exec_mod._UserMessageSeqCollision()
+
+    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
+    monkeypatch.setattr(exec_mod, "_persist_user_message", _persist_user_message)
+
+    next_seq = await exec_mod._reserve_seq_and_persist_user_message(
+        conversation_id="conv-seq",
+        message_id="msg-new",
+        content="hello",
+        log_label="test",
+    )
+
+    assert persisted_seqs == [2, 65538]
+    assert next_seq == 65539
+
+
+@pytest.mark.asyncio
+async def test_reserve_seq_and_persist_user_message_exhausts_seq_collision_retries(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    reserved_seqs = [2, 65538, 131074]
+    persisted_seqs: list[int] = []
+    safe_increment_mock = Mock()
+
+    async def _reserve_seq(_conversation_id: str) -> int:
+        return reserved_seqs.pop(0)
+
+    async def _persist_user_message(**kwargs):  # noqa: ANN003
+        persisted_seqs.append(kwargs["seq"])
+        raise exec_mod._UserMessageSeqCollision()
+
+    monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
+    monkeypatch.setattr(exec_mod, "_persist_user_message", _persist_user_message)
+    monkeypatch.setattr(exec_mod, "safe_increment", safe_increment_mock)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod._reserve_seq_and_persist_user_message(
+            conversation_id="conv-seq",
+            message_id="msg-new",
+            content="hello",
+            log_label="test",
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.headers == {
+        "X-AgentFlow-Error-Code": "conversation_seq_reservation_exhausted",
+    }
+    assert "conversation_seq_reservation_exhausted" in exc_info.value.detail
+    assert "Could not reserve a conversation message sequence" in exc_info.value.detail
+    assert persisted_seqs == [2, 65538, 131074]
+    safe_increment_mock.assert_called_once_with(
+        "conversation.user_message_seq_collision.exhausted",
+        tags=[
+            "attempts:3",
+            "error_code:conversation_seq_reservation_exhausted",
+        ],
+    )
 
 
 def _patch_prompt_config_failure_with_pending_attachments(monkeypatch, exec_mod):

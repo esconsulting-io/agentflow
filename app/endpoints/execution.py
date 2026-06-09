@@ -90,6 +90,7 @@ from framework.context.tool_context import (
     set_skills,
     set_tool_approval_policies,
 )
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_RUN_TERMINAL_STATUSES,
@@ -114,6 +115,7 @@ from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.observability.metrics import safe_increment
 from framework.observability.tracing import tag_span
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
@@ -205,6 +207,22 @@ _CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS = 5.0
 MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
+_CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
+_CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
+_USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS = 3
+_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE = "conversation_seq_reservation_exhausted"
+
+
+class _UserMessageSeqCollision(Exception):
+    """Raised when a user message insert loses the conversation seq race."""
+
+
+def _is_user_message_duplicate_part(exc: IntegrityError) -> bool:
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_PKEY_CONSTRAINT
+
+
+def _is_user_message_seq_collision(exc: IntegrityError) -> bool:
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
 
 
 async def _with_timeout(coro, timeout_sec: float, default, label: str):
@@ -414,9 +432,29 @@ async def _persist_user_message(
 
         await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
+        db_sqlstate = sqlstate(e)
+        db_constraint = constraint_name(e)
+        if _is_user_message_seq_collision(e):
+            logger.warning(
+                f"User message conversation seq collision conversation_id={conversation_id} "
+                f"message_id={message_id} seq={seq} constraint={db_constraint} sqlstate={db_sqlstate}; "
+                "will retry with a fresh reserved seq",
+                exc_info=True,
+            )
+            raise _UserMessageSeqCollision() from e
+
+        if not _is_user_message_duplicate_part(e):
+            logger.error(
+                f"Failed to persist {log_label} user message due to database integrity error "
+                f"conversation_id={conversation_id} message_id={message_id} seq={seq} "
+                f"constraint={db_constraint} sqlstate={db_sqlstate}",
+                exc_info=True,
+            )
+            raise
+
         logger.info(
-            f"Duplicate user message part conversation_id={conversation_id} message_id={message_id}; "
-            "treating request as already processed"
+            f"Duplicate user message part conversation_id={conversation_id} message_id={message_id} "
+            f"constraint={db_constraint} sqlstate={db_sqlstate}; treating request as already processed"
         )
         raise HTTPException(
             status_code=409,
@@ -462,17 +500,55 @@ async def _reserve_seq_and_persist_user_message(
     )
 
     if conversation_id and message_id:
-        await _persist_user_message(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content=content,
-            seq=initial_seq,
-            log_label=log_label,
-            enrichment_data=enrichment_data,
-            turn_input=turn_input,
-            attachment_ids=attachment_ids,
-        )
-        initial_seq += 1
+        seq_to_persist = initial_seq
+        for attempt in range(1, _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS + 1):
+            try:
+                await _persist_user_message(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    content=content,
+                    seq=seq_to_persist,
+                    log_label=log_label,
+                    enrichment_data=enrichment_data,
+                    turn_input=turn_input,
+                    attachment_ids=attachment_ids,
+                )
+                initial_seq = seq_to_persist + 1
+                break
+            except _UserMessageSeqCollision as exc:
+                if attempt >= _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS:
+                    safe_increment(
+                        "conversation.user_message_seq_collision.exhausted",
+                        tags=[
+                            f"attempts:{attempt}",
+                            f"error_code:{_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}",
+                        ],
+                    )
+                    logger.error(
+                        f"Exhausted user message seq collision retries conversation_id={conversation_id} "
+                        f"message_id={message_id} attempts={attempt} last_seq={seq_to_persist} "
+                        f"error_code={_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}",
+                        exc_info=True,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            f"{_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}: "
+                            "Could not reserve a conversation message sequence after multiple attempts. "
+                            "Retry the request."
+                        ),
+                        headers={
+                            "X-AgentFlow-Error-Code": _USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE,
+                        },
+                    ) from exc
+
+                recovered_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+                logger.warning(
+                    f"Recovered user message seq collision conversation_id={conversation_id} "
+                    f"message_id={message_id} attempt={attempt} original_seq={seq_to_persist} "
+                    f"recovered_seq={recovered_seq}"
+                )
+                seq_to_persist = recovered_seq
 
     return initial_seq
 
