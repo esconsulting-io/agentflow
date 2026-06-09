@@ -98,7 +98,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_collect(gen):
@@ -117,6 +117,7 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
@@ -128,7 +129,6 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
-    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
@@ -223,7 +223,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001
@@ -248,6 +248,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)

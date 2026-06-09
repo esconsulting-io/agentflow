@@ -31,6 +31,22 @@ def is_vision_file(file_content: dict[str, Any]) -> bool:
     return _normalized_file_type(file_content) in VISION_FILE_TYPES
 
 
+def _create_transient_image_content(file_content: dict[str, Any], detail_level: str) -> ImageContentPart | None:
+    vision_image = file_content.get("vision_image")
+    if not isinstance(vision_image, dict):
+        return None
+
+    url = vision_image.get("url")
+    if not isinstance(url, str) or not url:
+        return None
+
+    detail = detail_level if detail_level in ["low", "high"] else vision_image.get("detail")
+    if detail not in ["low", "high"]:
+        detail = "low"
+
+    return {"type": "image_url", "image_url": {"url": url, "detail": detail}}
+
+
 def create_vision_message(
     text: str,
     file_contents: list[dict[str, Any]],
@@ -108,6 +124,10 @@ def create_image_content(file_content: dict[str, Any], detail_level: str = "auto
     """
     try:
         metadata = file_content.get("metadata", {})
+
+        transient_content = _create_transient_image_content(file_content, detail_level)
+        if transient_content:
+            return transient_content
 
         # Check if this is a URL reference first
         url = metadata.get("url")

@@ -1,5 +1,7 @@
 """Contract tests for strict attachment ingestion/retrieval behavior."""
 
+import base64
+
 import pytest
 
 from framework.attachments import ingestion as ingestion_module
@@ -141,6 +143,22 @@ async def test_get_attachment_content_requires_s3_key(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_get_attachment_content_rejects_mismatched_prefetched_metadata(monkeypatch):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+
+    def _get_s3_service(_tenant: str):
+        raise AssertionError("S3 should not be touched for mismatched metadata")
+
+    monkeypatch.setattr(ingestion_module, "get_s3_service", _get_s3_service)
+
+    with pytest.raises(ValueError, match="Provided metadata does not match attachment file-1"):
+        await ingestion_module.get_attachment_content(
+            "file-1",
+            metadata={"file_id": "file-2", "s3_key": "attachments/file-2.png"},
+        )
+
+
+@pytest.mark.asyncio
 async def test_get_attachment_content_raises_on_s3_read_failure(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
@@ -181,6 +199,46 @@ async def test_get_attachment_content_success_even_if_cleanup_fails(monkeypatch)
     payload = await ingestion_module.get_attachment_content("file-1")
     assert payload is not None
     assert payload["content"]["text"] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_get_attachment_content_can_include_transient_vision_payload(monkeypatch, tmp_path):
+    monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
+    downloaded_path = tmp_path / "file-1.png"
+    downloaded_path.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+    )
+
+    async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
+        return {
+            "file_id": file_id,
+            "file_type": ".png",
+            "file_path": "/tmp/deleted-upload.png",
+            "s3_key": "attachments/file-1.png",
+        }
+
+    class _FakeS3Service:
+        async def download_file(self, _s3_key: str):
+            return str(downloaded_path)
+
+    class _FakeParser:
+        async def parse(self, _file_path: str):
+            return {"text": "[Image: file-1.png]"}
+
+    monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
+    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
+    monkeypatch.setattr(ingestion_module, "get_parser", lambda _file_path: _FakeParser())
+
+    payload = await ingestion_module.get_attachment_content("file-1", include_vision_image=True)
+
+    assert payload is not None
+    assert payload["metadata"]["file_path"] == "/tmp/deleted-upload.png"
+    assert payload["vision_image"]["url"].startswith("data:image/png;base64,")
+    assert payload["vision_image"]["mime_type"] == "image/png"
+    assert payload["vision_image"]["detail"] in {"low", "high"}
+    assert not downloaded_path.exists()
 
 
 @pytest.mark.asyncio

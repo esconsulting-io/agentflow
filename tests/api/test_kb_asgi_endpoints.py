@@ -525,7 +525,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_build_registered_prompt_blocks(_agent_name: str, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):
         return []
 
     async def _fake_get_database():

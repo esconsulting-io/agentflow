@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import HTTPException, status
 
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import collect_file_ids_from_artifact_content, get_attachment_metadata
 from framework.execution.attachments import gather_attachment_contents
 from framework.services.access_control_service import require_conversation_access
@@ -91,6 +94,24 @@ async def get_authorized_attachment_metadata(file_id: str, current_user: Auth0Us
     return metadata
 
 
+async def gather_authorized_attachment_metadata_by_file_id(
+    attachment_ids: list[str] | None,
+    current_user: Auth0User,
+) -> dict[str, dict[str, Any]]:
+    """Fetch authorized attachment metadata keyed by requested file ID."""
+    if not attachment_ids:
+        return {}
+
+    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+
+    async def _fetch(file_id: str) -> tuple[str, dict[str, Any]]:
+        async with sem:
+            return file_id, await get_authorized_attachment_metadata(file_id, current_user)
+
+    metadata_pairs = await asyncio.gather(*(_fetch(file_id) for file_id in attachment_ids))
+    return dict(metadata_pairs)
+
+
 async def require_attachment_access_via_artifact(
     *,
     file_id: str,
@@ -165,14 +186,23 @@ async def require_attachment_access_via_artifact(
 async def gather_authorized_attachment_contents(
     attachment_ids: list[str] | None,
     current_user: Auth0User,
+    *,
+    include_vision_image: bool | Callable[[list[dict[str, Any]]], bool] = False,
 ) -> list[dict[str, Any]]:
     """Fetch attachment contents after verifying each ID is visible to the caller."""
 
-    async def _authorize_attachment(file_id: str) -> None:
-        await get_authorized_attachment_metadata(file_id, current_user)
-
     try:
-        return await gather_attachment_contents(attachment_ids, authorize_file_id=_authorize_attachment)
+        metadata_by_file_id = await gather_authorized_attachment_metadata_by_file_id(attachment_ids, current_user)
+        include_vision_payload = (
+            include_vision_image(list(metadata_by_file_id.values()))
+            if callable(include_vision_image)
+            else include_vision_image
+        )
+        return await gather_attachment_contents(
+            attachment_ids,
+            include_vision_image=include_vision_payload,
+            authorized_metadata_by_file_id=metadata_by_file_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

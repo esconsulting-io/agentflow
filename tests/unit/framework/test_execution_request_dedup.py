@@ -146,7 +146,7 @@ def _patch_common_chat_dependencies(
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
-    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         if attachment_error is not None:
             if isinstance(attachment_error, ValueError):
                 raise HTTPException(status_code=400, detail=str(attachment_error)) from attachment_error
@@ -315,7 +315,7 @@ def _patch_prompt_config_failure_with_pending_attachments(monkeypatch, exec_mod)
     attachment_task_started = asyncio.Event()
     attachment_task_cancelled = asyncio.Event()
 
-    async def _pending_attachment_contents(_attachment_ids, _current_user):  # noqa: ANN001, ARG001
+    async def _pending_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ANN001, ARG001
         attachment_task_started.set()
         try:
             await asyncio.Event().wait()
@@ -926,7 +926,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     start_run_mock = AsyncMock(side_effect=AssertionError("duplicate insert race must not start a second run"))
     captured: dict[str, Any] = {}
 
-    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user):  # noqa: ARG001
+    async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return [
             {
                 "metadata": {

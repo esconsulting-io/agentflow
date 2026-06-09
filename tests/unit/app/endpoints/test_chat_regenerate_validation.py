@@ -188,6 +188,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_gather_authorized_attachment_contents(
         _attachment_ids: list[str],
         _current_user: Auth0User,
+        **_kwargs: Any,
     ) -> list[dict[str, Any]]:
         return []
 

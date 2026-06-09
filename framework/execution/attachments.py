@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
@@ -15,6 +15,8 @@ async def gather_attachment_contents(
     attachment_ids: list[str] | None,
     *,
     authorize_file_id: Callable[[str], Awaitable[Any]] | None = None,
+    include_vision_image: bool = False,
+    authorized_metadata_by_file_id: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch attachment payloads for the provided IDs with strict validation."""
     if not attachment_ids:
@@ -43,9 +45,19 @@ async def gather_attachment_contents(
 
     async def _fetch(file_id: str) -> dict[str, Any]:
         async with sem:
+            authorized_metadata = (
+                authorized_metadata_by_file_id.get(file_id) if authorized_metadata_by_file_id else None
+            )
             if authorize_file_id is not None:
-                await authorize_file_id(file_id)
-            content = await get_attachment_content(file_id, tenant=tenant_id)
+                authorization_result = await authorize_file_id(file_id)
+                if isinstance(authorization_result, dict):
+                    authorized_metadata = authorization_result
+            content = await get_attachment_content(
+                file_id,
+                tenant=tenant_id,
+                include_vision_image=include_vision_image,
+                metadata=authorized_metadata,
+            )
             if content is None:
                 raise ValueError(f"Attachment not found or unavailable: {file_id}")
             if not isinstance(content, dict):

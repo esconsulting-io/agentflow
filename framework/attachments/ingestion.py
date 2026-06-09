@@ -23,6 +23,13 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
+from framework.vision.image_utils import (
+    determine_detail_level,
+    encode_image_to_base64,
+    get_image_mime_type,
+    validate_image_file,
+)
+from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 
@@ -54,6 +61,33 @@ def _require_attachment_file_id(file_id: str) -> str:
             raise ValueError("file_id is required")
         raise ValueError("file_id cannot contain surrounding whitespace")
     return file_id
+
+
+def _is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:
+    file_type = str(metadata.get("file_type") or "").lower()
+    return file_type in VISION_FILE_TYPES
+
+
+def _build_vision_image_payload(file_path: str, metadata: dict[str, Any]) -> dict[str, str] | None:
+    """Build a transient vision image payload while the downloaded file still exists."""
+    if not _is_vision_attachment_metadata(metadata):
+        return None
+    if not validate_image_file(file_path):
+        logger.warning(
+            f"Attachment {metadata.get('file_id') or '<unknown>'} cannot be prepared for vision from {file_path}"
+        )
+        return None
+
+    base64_image = encode_image_to_base64(file_path)
+    if not base64_image:
+        return None
+
+    mime_type = get_image_mime_type(file_path)
+    return {
+        "url": f"data:{mime_type};base64,{base64_image}",
+        "mime_type": mime_type,
+        "detail": determine_detail_level(file_path, "auto"),
+    }
 
 
 async def _upload_to_attachment_s3(
@@ -546,16 +580,29 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
         }
 
 
-async def get_attachment_content(file_id: str, tenant: str | None = None) -> dict[str, Any] | None:
+async def get_attachment_content(
+    file_id: str,
+    tenant: str | None = None,
+    *,
+    include_vision_image: bool = False,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """
     Get full content (metadata + parsed content) for an attachment from S3.
 
     Args:
         file_id: The attachment file ID
         tenant: Tenant name for S3 bucket scoping (required for S3 access)
+        include_vision_image: Include transient base64 image content for
+            vision model requests. The regular attachment content response
+            omits this large payload unless explicitly requested.
+        metadata: Optional pre-fetched, authorized attachment metadata to
+            reuse instead of querying it again.
 
     Returns:
-        Dict with keys: 'metadata' and 'content', or None if not found
+        Dict with keys: 'metadata' and 'content', plus optional
+        'vision_image' when include_vision_image=True for supported image
+        attachments. Returns None if not found.
     """
     normalized_file_id = _require_attachment_file_id(file_id)
 
@@ -565,11 +612,15 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
         raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
 
     async with _optional_tenant_context(normalized_tenant):
-        metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
-        if not metadata:
+        resolved_metadata = metadata
+        if resolved_metadata is None:
+            resolved_metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
+        elif resolved_metadata.get("file_id") != normalized_file_id:
+            raise ValueError(f"Provided metadata does not match attachment {normalized_file_id}")
+        if not resolved_metadata:
             return None
 
-        s3_key = metadata.get("s3_key")
+        s3_key = resolved_metadata.get("s3_key")
 
         # Get file from S3 (no local fallback)
         if not s3_key:
@@ -585,6 +636,9 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
                 # Parse the downloaded file
                 parser = get_parser(temp_file_path)
                 content = await parser.parse(temp_file_path)
+                vision_image = (
+                    _build_vision_image_payload(temp_file_path, resolved_metadata) if include_vision_image else None
+                )
             finally:
                 # Always clean up temp file, even if parsing fails
                 try:
@@ -594,7 +648,10 @@ async def get_attachment_content(file_id: str, tenant: str | None = None) -> dic
 
             logger.info(f"Successfully retrieved attachment {normalized_file_id} from S3")
 
-            return {"metadata": metadata, "content": content}
+            payload = {"metadata": resolved_metadata, "content": content}
+            if vision_image is not None:
+                payload["vision_image"] = vision_image
+            return payload
         except Exception as e:
             logger.error(
                 f"Error reading attachment from S3 file_id={normalized_file_id} "

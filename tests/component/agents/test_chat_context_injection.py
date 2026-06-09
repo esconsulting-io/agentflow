@@ -146,7 +146,9 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         return None
 
     def _fake_build_request_context(**_kwargs):
-        return {}
+        from framework.execution.runtime_context import RuntimeContext
+
+        return RuntimeContext()
 
     async def _fake_reserve_seq(**_kwargs):
         return 0
@@ -194,8 +196,10 @@ def _stub_attachment_authz_seam(monkeypatch):
     from app.endpoints import attachment_access as authz_mod
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
+        file_type = ".png" if str(file_id).lower().startswith("img") else ".pdf"
         return {
             "file_id": file_id,
+            "file_type": file_type,
             "uploaded_by_user_id": TEST_USER.auth0_user_id,
             "conversation_id": None,
             "metadata": {"uploaded_by_user_id": TEST_USER.auth0_user_id},
@@ -282,7 +286,10 @@ async def test_text_only_attachments_injected(monkeypatch):
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Attachment content stub
+    content_fetch_calls: list[dict[str, object]] = []
+
     async def fake_get_attachment_content(file_id: str, **_kwargs):
+        content_fetch_calls.append(_kwargs)
         return {
             "metadata": {
                 "file_id": file_id,
@@ -319,6 +326,8 @@ async def test_text_only_attachments_injected(monkeypatch):
 
     # Assert the agent saw the formatted file content in input
     assert isinstance(resp, dict) and "events" in resp
+    assert len(content_fetch_calls) == 1
+    assert content_fetch_calls[0]["include_vision_image"] is False
     assert fake_agent.last_input is not None
     assert "report.pdf" in fake_agent.last_input
     assert "PDF content goes here" in fake_agent.last_input
@@ -640,7 +649,10 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     monkeypatch.setattr(exec_mod, "build_capability_overrides", lambda _request: {})
 
     # Image attachment
+    content_fetch_calls: list[tuple[str, dict[str, object]]] = []
+
     async def fake_get_attachment_content(file_id: str, **_kwargs):
+        content_fetch_calls.append((file_id, _kwargs))
         return {
             "metadata": {
                 "file_id": file_id,
@@ -652,39 +664,23 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
                 "uploaded_at": "now",
                 "estimated_tokens": 1,
                 "summary": "Image",
-                "file_path": "/tmp/image.png",
+                "file_path": "/tmp/deleted-upload.png",
             },
             "content": {
                 "text": "Image content text",
                 "structured": {},
                 "summary": "Img",
             },
+            "vision_image": {
+                "url": "data:image/png;base64,base64",
+                "detail": "high",
+                "mime_type": "image/png",
+            },
         }
 
     from framework.execution import attachments as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
-
-    # Ensure vision path can build image content without real file IO
-    import sys
-    import types
-
-    img_utils_mod = types.ModuleType("framework.vision.image_utils")
-    import os as _os
-
-    img_utils_mod.os = _os
-    img_utils_mod.encode_image_to_base64 = lambda _p: "base64"
-    img_utils_mod.get_image_mime_type = lambda _p: "image/png"
-    img_utils_mod.get_image_size = lambda _p: (640, 480)
-    img_utils_mod.determine_detail_level = lambda _p, _d: "low"
-    img_utils_mod.validate_image_file = lambda _p: True
-    img_utils_mod.is_image_url = lambda _u: False
-    monkeypatch.setitem(sys.modules, "framework.vision.image_utils", img_utils_mod)
-    # Ensure message_formatter uses permissive validators
-    from framework.vision import message_formatter as _mf
-
-    monkeypatch.setattr(_mf, "validate_image_file", lambda _p: True, raising=False)
-    monkeypatch.setattr(_mf, "encode_image_to_base64", lambda _p: "base64", raising=False)
 
     req = exec_mod.BaseAgentRequest(
         message="What is in this image?",
@@ -696,12 +692,22 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     )
     await exec_mod.chat_with_agent(req, id="AnyAgent", current_user=TEST_USER)
 
+    assert len(content_fetch_calls) == 1
+    assert content_fetch_calls[0][0] == "img1"
+    assert content_fetch_calls[0][1]["tenant"] == "syncly"
+    assert content_fetch_calls[0][1]["include_vision_image"] is True
+    metadata = content_fetch_calls[0][1]["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["file_type"] == ".png"
     # Assert multimodal content was passed to the agent as the current user input.
     assert isinstance(fake_agent.last_input, list)
     parts = fake_agent.last_input
     # Expect text + image parts
     assert parts and parts[0].get("type") == "text"
-    assert any(p.get("type") == "image_url" for p in parts[1:])
+    assert any(
+        p.get("type") == "image_url" and p.get("image_url", {}).get("url") == "data:image/png;base64,base64"
+        for p in parts[1:]
+    )
 
 
 @pytest.mark.skipif(

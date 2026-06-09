@@ -33,7 +33,13 @@ async def test_gather_attachment_contents_rejects_blank_attachment_id(monkeypatc
 async def test_gather_attachment_contents_raises_when_attachment_missing(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_content(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+    async def _fake_get_attachment_content(
+        _file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
         return None
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
@@ -45,10 +51,16 @@ async def test_gather_attachment_contents_raises_when_attachment_missing(monkeyp
 @pytest.mark.asyncio
 async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
-    seen: list[tuple[str, str | None]] = []
+    seen: list[tuple[str, str | None, bool]] = []
 
-    async def _fake_get_attachment_content(file_id: str, tenant: str | None = None):
-        seen.append((file_id, tenant))
+    async def _fake_get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
+        seen.append((file_id, tenant, include_vision_image))
         return {
             "metadata": {"file_id": file_id, "file_type": ".pdf"},
             "content": {"text": "hello"},
@@ -58,16 +70,79 @@ async def test_gather_attachment_contents_fetches_with_tenant_context(monkeypatc
 
     result = await attachments_module.gather_attachment_contents(["file-1"])
 
-    assert seen == [("file-1", "tenant-a")]
+    assert seen == [("file-1", "tenant-a", False)]
     assert len(result) == 1
     assert result[0]["metadata"]["file_id"] == "file-1"
+
+
+@pytest.mark.asyncio
+async def test_gather_attachment_contents_can_request_vision_payload(monkeypatch):
+    monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
+    seen: list[bool] = []
+
+    async def _fake_get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
+        seen.append(include_vision_image)
+        return {
+            "metadata": {"file_id": file_id, "file_type": ".png"},
+            "content": {"text": "hello"},
+            "vision_image": {"url": "data:image/png;base64,abc", "detail": "high"},
+        }
+
+    monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
+
+    result = await attachments_module.gather_attachment_contents(["file-1"], include_vision_image=True)
+
+    assert seen == [True]
+    assert result[0]["vision_image"]["url"] == "data:image/png;base64,abc"
+
+
+@pytest.mark.asyncio
+async def test_gather_attachment_contents_reuses_authorized_metadata(monkeypatch):
+    monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
+    authorized_metadata = {"file_id": "file-1", "file_type": ".png", "s3_key": "attachments/file-1.png"}
+    seen: list[dict[str, object] | None] = []
+
+    async def _fake_get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
+        seen.append(metadata)
+        return {
+            "metadata": metadata or {"file_id": file_id, "file_type": ".png"},
+            "content": {"text": "hello"},
+        }
+
+    monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
+
+    result = await attachments_module.gather_attachment_contents(
+        ["file-1"],
+        authorized_metadata_by_file_id={"file-1": authorized_metadata},
+    )
+
+    assert seen == [authorized_metadata]
+    assert result[0]["metadata"] == authorized_metadata
 
 
 @pytest.mark.asyncio
 async def test_gather_attachment_contents_rejects_padded_attachment_id_before_fetch(monkeypatch):
     monkeypatch.setattr(attachments_module, "get_tenant_id", lambda: "tenant-a")
 
-    async def _fake_get_attachment_content(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+    async def _fake_get_attachment_content(
+        _file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
         raise AssertionError("content fetch should not run for padded attachment IDs")
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)
@@ -84,7 +159,13 @@ async def test_gather_attachment_contents_authorizes_before_content_fetch(monkey
     async def _authorize(file_id: str) -> None:
         calls.append(("authorize", file_id))
 
-    async def _fake_get_attachment_content(file_id: str, tenant: str | None = None):
+    async def _fake_get_attachment_content(
+        file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
         calls.append(("content", file_id))
         return {
             "metadata": {"file_id": file_id, "file_type": ".txt"},
@@ -105,7 +186,13 @@ async def test_gather_attachment_contents_does_not_fetch_after_authorization_fai
     async def _authorize(_file_id: str) -> None:
         raise PermissionError("denied")
 
-    async def _fake_get_attachment_content(_file_id: str, tenant: str | None = None):  # noqa: ARG001
+    async def _fake_get_attachment_content(
+        _file_id: str,
+        tenant: str | None = None,
+        *,
+        include_vision_image: bool = False,
+        metadata: dict[str, object] | None = None,
+    ):  # noqa: ARG001
         raise AssertionError("content fetch should not run after authorization failure")
 
     monkeypatch.setattr(attachments_module, "get_attachment_content", _fake_get_attachment_content)

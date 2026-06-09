@@ -787,6 +787,21 @@ def _prepare_enriched_llm_input(
     return llm_input, enrichment_data, has_images
 
 
+def _select_chat_vision_payload_inclusion(
+    request: BaseAgentRequest,
+    attachment_metadata: list[dict[str, Any]],
+) -> bool:
+    """Return whether chat attachment fetches should include transient image bytes."""
+    has_image_attachments = any(is_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
+    if not has_image_attachments:
+        return False
+
+    if not request.model or not supports_vision_model(request.model):
+        request.model = get_default_vision_model()
+
+    return bool(request.model and supports_vision_model(request.model))
+
+
 def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Use already-authorized rebuilt history as query-rewrite context."""
     rewrite_history: list[dict[str, Any]] = []
@@ -1444,7 +1459,14 @@ async def _prepare_agent_chat_run(
         )
     )
     file_contents_task = asyncio.create_task(
-        gather_authorized_attachment_contents(request.attachment_ids, current_user)
+        gather_authorized_attachment_contents(
+            request.attachment_ids,
+            current_user,
+            include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
+                request,
+                attachment_metadata,
+            ),
+        )
     )
     context_refs_task = asyncio.create_task(
         _with_timeout(
