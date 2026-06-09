@@ -1585,6 +1585,9 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_part = self._conversation_part_model_from_data(part)
                 session.add(db_part)
                 await self._touch_conversation_for_part(session, part)
+                # The attachment FK targets this row; flush before mutating attachments
+                # so SQLAlchemy cannot emit attachment UPDATEs before the part INSERT.
+                await session.flush()
 
                 for attachment_id in attachment_ids:
                     attachment = attachments_by_id[attachment_id]

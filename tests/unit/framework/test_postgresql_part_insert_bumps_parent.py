@@ -56,6 +56,41 @@ class _FakePartRow:
         self.feedback_updated_at = None
 
 
+class _TrackedAttachment:
+    """Attachment stand-in that records when FK fields are mutated."""
+
+    def __init__(
+        self,
+        captured: list[dict[str, Any]],
+        *,
+        attachment_id: str,
+        conversation_id: str | None = None,
+        part_id: str | None = None,
+    ) -> None:
+        self._captured = captured
+        self.id = attachment_id
+        self._conversation_id = conversation_id
+        self._part_id = part_id
+
+    @property
+    def conversation_id(self) -> str | None:
+        return self._conversation_id
+
+    @conversation_id.setter
+    def conversation_id(self, value: str | None) -> None:
+        self._captured.append({"op": "set_conversation_id", "attachment_id": self.id, "value": value})
+        self._conversation_id = value
+
+    @property
+    def part_id(self) -> str | None:
+        return self._part_id
+
+    @part_id.setter
+    def part_id(self, value: str | None) -> None:
+        self._captured.append({"op": "set_part_id", "attachment_id": self.id, "value": value})
+        self._part_id = value
+
+
 class _CapturingSession:
     """Record every execute() call so tests can verify the parent bump fires."""
 
@@ -63,9 +98,11 @@ class _CapturingSession:
         self,
         captured: list[dict[str, Any]],
         part_row: _FakePartRow | dict[str, _FakePartRow] | None,
+        attachments: list[_TrackedAttachment] | None = None,
     ) -> None:
         self._captured = captured
         self._part_rows = part_row if isinstance(part_row, dict) else ({part_row.id: part_row} if part_row else {})
+        self._attachments = attachments or []
 
     async def __aenter__(self):
         return self
@@ -80,6 +117,15 @@ class _CapturingSession:
     async def execute(self, stmt, params=None):
         self._captured.append({"op": "execute", "stmt": stmt, "params": params})
         sql = str(stmt)
+        if "FROM attachments" in sql:
+            attachments = self._attachments
+
+            class _AttachmentScalars:
+                def all(__self):
+                    return attachments
+
+            return SimpleNamespace(scalars=lambda: _AttachmentScalars())
+
         first_row = SimpleNamespace(seq=2) if "RETURNING next_conversation_part_seq - 1 AS seq" in sql else None
 
         class _Result:
@@ -101,6 +147,9 @@ class _CapturingSession:
     async def get(self, model, key):
         return self._part_rows.get(key)
 
+    async def flush(self):
+        self._captured.append({"op": "flush"})
+
     async def commit(self):
         self._captured.append({"op": "commit"})
 
@@ -110,12 +159,14 @@ class _SessionFactory:
         self,
         captured: list[dict[str, Any]],
         part_row: _FakePartRow | dict[str, _FakePartRow] | None,
+        attachments: list[_TrackedAttachment] | None = None,
     ) -> None:
         self._captured = captured
         self._part_row = part_row
+        self._attachments = attachments
 
     def __call__(self):
-        return _CapturingSession(self._captured, self._part_row)
+        return _CapturingSession(self._captured, self._part_row, self._attachments)
 
 
 def test_conversation_part_data_rejects_non_integer_seq():
@@ -249,6 +300,32 @@ async def test_create_user_message_part_bumps_last_message_at():
     assert len(bumps) == 1
     assert bumps[0]["params"]["is_visible"] is True
     assert bumps[0]["params"]["conversation_id"] == "conv_user_msg"
+
+
+@pytest.mark.asyncio
+async def test_create_conversation_part_with_attachments_flushes_part_before_linking():
+    captured: list[dict[str, Any]] = []
+    attachment = _TrackedAttachment(captured, attachment_id="file_1")
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None, attachments=[attachment])
+
+    part = ConversationPartData(
+        id="up_user_with_attachment",
+        conversation_id="conv_user_attachment",
+        part_type="user",
+        seq=1,
+        content="image attached",
+        started_at=datetime(2026, 6, 9, 13, 30),
+    )
+
+    await db.create_conversation_part_with_attachments(part, ["file_1"])
+
+    ops = [entry["op"] for entry in captured]
+    assert ops.index("add") < ops.index("flush")
+    assert ops.index("flush") < ops.index("set_part_id")
+    assert ops.index("set_part_id") < ops.index("commit")
+    assert attachment.conversation_id == "conv_user_attachment"
+    assert attachment.part_id == "up_user_with_attachment"
 
 
 @pytest.mark.asyncio
