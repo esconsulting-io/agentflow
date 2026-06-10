@@ -129,6 +129,310 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
     assert "api_key=[REDACTED]" in str(exc_value)
 
 
+async def test_stream_open_requests_usage_and_unstarted_close_releases_budget():
+    from framework.llm.litellm_service import LiteLLMService
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeSpanContext:
+        def __init__(self):
+            self.exited = False
+
+        def __enter__(self):
+            return SimpleNamespace(set_tag=lambda *_args, **_kwargs: None)
+
+        def __exit__(self, *_args):
+            self.exited = True
+            return False
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = False
+    svc.enable_token_counting = False
+    svc.enable_overhead_monitoring = False
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    raw_stream = FakeStream()
+    span_context = FakeSpanContext()
+    finish_span = MagicMock()
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release,
+        patch("framework.llm.litellm_service.install_shared_http_client"),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.annotation_context", return_value=contextlib.nullcontext()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+        patch("framework.llm.litellm_service.finish_llm_span", finish_span),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.start_span", return_value=span_context),
+        patch(
+            "framework.llm.litellm_service.litellm.acompletion",
+            new=AsyncMock(return_value=raw_stream),
+        ) as completion,
+    ):
+        stream = await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-4o",
+            temperature=0.7,
+            stream=True,
+            tenant_id="tenant-a",
+        )
+        assert completion.await_args.kwargs["stream_options"] == {"include_usage": True}
+
+        await stream.aclose()
+
+    release.assert_awaited_once_with("tenant-a", None)
+    assert raw_stream.closed is True
+    assert span_context.exited is True
+    finish_span.assert_called_once()
+
+
+async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fails():
+    from framework.llm.litellm_service import LiteLLMService
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeSpanContext:
+        def __init__(self):
+            self.exited = False
+
+        def __enter__(self):
+            return SimpleNamespace(set_tag=lambda *_args, **_kwargs: None)
+
+        def __exit__(self, *_args):
+            self.exited = True
+            return False
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = False
+    svc.enable_token_counting = False
+    svc.enable_overhead_monitoring = False
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    raw_stream = FakeStream()
+    span_context = FakeSpanContext()
+    finish_span = MagicMock()
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.release_budget_reservation",
+            new=AsyncMock(side_effect=RuntimeError("budget release failed")),
+        ) as release,
+        patch("framework.llm.litellm_service.install_shared_http_client"),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.annotation_context", return_value=contextlib.nullcontext()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+        patch("framework.llm.litellm_service.finish_llm_span", finish_span),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.start_span", return_value=span_context),
+        patch("framework.llm.litellm_service.logger.error") as log_error,
+        patch("framework.llm.litellm_service.litellm.acompletion", new=AsyncMock(return_value=raw_stream)),
+    ):
+        stream = await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-4o",
+            temperature=0.7,
+            stream=True,
+            tenant_id="tenant-a",
+        )
+
+        await stream.aclose()
+
+    release.assert_awaited_once_with("tenant-a", None)
+    assert raw_stream.closed is True
+    assert span_context.exited is True
+    finish_span.assert_called_once()
+    assert any(
+        call.kwargs.get("event") == "llm.stream_unstarted_close.budget_release_failed"
+        for call in log_error.call_args_list
+    )
+
+
+async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spans():
+    from framework.llm.litellm_service import LiteLLMService
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeSpanContext:
+        def __init__(self):
+            self.exited = False
+
+        def __enter__(self):
+            return SimpleNamespace(set_tag=lambda *_args, **_kwargs: None)
+
+        def __exit__(self, *_args):
+            self.exited = True
+            return False
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = False
+    svc.enable_token_counting = False
+    svc.enable_overhead_monitoring = False
+    svc._llm_semaphore = asyncio.BoundedSemaphore(1)
+    raw_stream = FakeStream()
+    span_context = FakeSpanContext()
+    finish_span = MagicMock()
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release,
+        patch("framework.llm.litellm_service.install_shared_http_client"),
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.annotation_context", return_value=contextlib.nullcontext()),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+        patch("framework.llm.litellm_service.finish_llm_span", finish_span),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.start_span", return_value=span_context),
+        patch("framework.llm.litellm_service._litellm_any.aresponses", new=AsyncMock(return_value=raw_stream)),
+    ):
+        stream = await svc.create_response(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-4o",
+            temperature=0.7,
+            stream=True,
+            tenant_id="tenant-a",
+            response_metadata={},
+        )
+
+        await stream.aclose()
+
+    release.assert_awaited_once_with("tenant-a", None)
+    assert raw_stream.closed is True
+    assert span_context.exited is True
+    finish_span.assert_called_once()
+
+
+async def test_managed_stream_logs_unstarted_close_failure():
+    from framework.llm import litellm_service
+
+    class FakeStream:
+        def __init__(self):
+            self.closed = False
+
+        async def aclose(self):
+            self.closed = True
+
+    def _on_unstarted_close():
+        raise RuntimeError("budget release failed")
+
+    raw_stream = FakeStream()
+    managed_stream = litellm_service._ManagedStream(
+        raw_stream,
+        cleanup=None,
+        on_unstarted_close=_on_unstarted_close,
+    )
+
+    with patch("framework.llm.litellm_service.logger.error") as log_error:
+        await managed_stream.aclose()
+
+    assert raw_stream.closed is True
+    log_error.assert_called_once()
+    assert log_error.call_args.kwargs["event"] == "llm.stream_unstarted_close.failed"
+
+
+def test_cost_breakdown_falls_back_to_requested_model_floor():
+    from framework.llm import litellm_service
+
+    def _fake_compute_cost(*, model_name, **_kwargs):
+        if model_name == "openai/gpt-4o-drifted":
+            raise KeyError(model_name)
+        assert model_name == "openai/gpt-4o"
+        return {
+            "input_cost_usd": 0.001,
+            "output_cost_usd": 0.002,
+            "cached_cost_usd": 0.0,
+            "cache_write_cost_usd": 0.0,
+            "total_cost_usd": 0.003,
+            "pricing_version": "test",
+            "pricing_basis": {"model": model_name},
+        }
+
+    with patch("framework.llm.litellm_service.compute_cost", side_effect=_fake_compute_cost):
+        breakdown, failed = litellm_service._cost_breakdown_with_requested_floor(
+            model_name="openai/gpt-4o-drifted",
+            requested_model_name="openai/gpt-4o",
+            input_tokens=10,
+            output_tokens=5,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            service_tier=None,
+        )
+
+    assert failed is True
+    assert breakdown is not None
+    assert breakdown["total_cost_usd"] == 0.003
+    assert breakdown["pricing_basis"]["cost_accounting_fallback"] == "requested_model_floor"
+    assert breakdown["pricing_basis"]["unpriced_provider_model_name"] == "openai/gpt-4o-drifted"
+
+
 async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
     """BYO tenant policy can rewrite the requested model. The pricing guard
     must check the *resolved* model so a remap to an unpriced target is
@@ -261,3 +565,41 @@ async def test_create_batch_completion_redacts_provider_error_details():
     assert secret not in error
     assert "abcdefghijklmnop" not in error
     assert "api_key=[REDACTED]" in error
+
+
+async def test_record_spend_after_usage_threads_user_id_and_reports_counter_failure():
+    from framework.llm import litellm_service
+
+    tenant_spend_calls: list[tuple[str | None, float]] = []
+    user_spend_calls: list[tuple[str | None, str | None, float]] = []
+
+    async def _record_tenant_spend(tenant_id, cost):
+        tenant_spend_calls.append((tenant_id, cost))
+
+    async def _record_user_spend(tenant_id, user_id, cost):
+        user_spend_calls.append((tenant_id, user_id, cost))
+        raise RuntimeError("redis write failed")
+
+    with (
+        patch("framework.llm.litellm_service.record_tenant_spend", new=_record_tenant_spend),
+        patch("framework.llm.litellm_service.record_user_spend", new=_record_user_spend),
+        patch("framework.llm.litellm_service.logger.error") as log_error,
+        patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_histograms,
+    ):
+        await litellm_service._record_spend_after_usage(
+            tenant_id="tenant-a",
+            user_id="user-1",
+            cost=0.42,
+            model="openai/gpt-4o",
+            operation="chat",
+        )
+
+    assert tenant_spend_calls == [("tenant-a", 0.42)]
+    assert user_spend_calls == [("tenant-a", "user-1", 0.42)]
+    log_error.assert_called_once()
+    assert log_error.call_args.kwargs["data"]["durable_usage_written"] is True
+    emit_histograms.assert_called_once_with(
+        model="openai/gpt-4o",
+        histograms={},
+        counters={"llm.spend_record.failed": 1},
+    )

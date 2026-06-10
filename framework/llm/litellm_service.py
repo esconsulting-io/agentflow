@@ -567,11 +567,18 @@ class _LLMSlotStream:
 class _ManagedStream:
     """Async iterator that can clean up an inner provider stream before first iteration."""
 
-    def __init__(self, stream: Any, cleanup: Any) -> None:
+    def __init__(
+        self,
+        stream: Any,
+        cleanup: Any,
+        on_unstarted_close: Callable[[], Awaitable[None] | None] | None = None,
+    ) -> None:
         self._stream = stream
         self._cleanup = cleanup
+        self._on_unstarted_close = on_unstarted_close
         self._iterator: Any | None = None
         self._closed = False
+        self._started = False
 
     def __aiter__(self):
         if self._iterator is None:
@@ -581,6 +588,7 @@ class _ManagedStream:
     async def __anext__(self):
         if self._iterator is None:
             self._iterator = self._stream.__aiter__()
+        self._started = True
         try:
             return await self._iterator.__anext__()
         except StopAsyncIteration:
@@ -597,7 +605,20 @@ class _ManagedStream:
         try:
             await _close_async_resource(self._stream)
         finally:
-            await _close_async_resource(self._cleanup)
+            try:
+                if not self._started and self._on_unstarted_close is not None:
+                    try:
+                        maybe_awaitable = self._on_unstarted_close()
+                        if inspect.isawaitable(maybe_awaitable):
+                            await maybe_awaitable
+                    except Exception as exc:  # noqa: BLE001 - cleanup must continue.
+                        logger.error(
+                            f"Failed to run unstarted LLM stream cleanup callback: {exc}",
+                            exc_info=True,
+                            event="llm.stream_unstarted_close.failed",
+                        )
+            finally:
+                await _close_async_resource(self._cleanup)
 
 
 class _StreamSlotHandle:
@@ -1078,6 +1099,22 @@ async def release_budget_reservation(tenant_id: str | None, user_id: str | None 
         )
 
 
+async def _release_budget_reservation_for_unstarted_stream(
+    tenant_id: str | None,
+    user_id: str | None,
+    *,
+    operation: str,
+) -> None:
+    try:
+        await release_budget_reservation(tenant_id, user_id)
+    except Exception as exc:  # noqa: BLE001 - cleanup must continue to close tracing spans
+        logger.error(
+            f"Failed to release budget reservation while closing unstarted {operation} stream: {exc}",
+            event="llm.stream_unstarted_close.budget_release_failed",
+            data={"operation": operation, "tenant_id": tenant_id, "has_user_id": bool(user_id)},
+        )
+
+
 @contextlib.contextmanager
 def suppress_budget_reservation_settlement():
     """Run child work without inherited budget reservations.
@@ -1422,29 +1459,9 @@ def _response_model_name(result: Any, requested_model: str) -> str:
     return requested_model
 
 
-def _cost_breakdown_or_raise(
-    *,
-    model_name: str,
-    input_tokens: int,
-    output_tokens: int,
-    cached_tokens: int,
-    cache_write_tokens: int,
-    service_tier: str | None,
-) -> CostBreakdown:
-    try:
-        return compute_cost(
-            model_name=model_name,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_tokens=cached_tokens,
-            cache_write_tokens=cache_write_tokens,
-            service_tier=service_tier,
-        )
-    except KeyError as exc:
-        raise ModelPricingMissingError(model_name) from exc
-
-
-def _stream_cost_breakdown_with_requested_floor(
+# Private helper shared by stream and non-stream accounting; the old stream-only
+# name was intentionally retired when non-stream provider drift started using it.
+def _cost_breakdown_with_requested_floor(
     *,
     model_name: str,
     requested_model_name: str,
@@ -1454,12 +1471,12 @@ def _stream_cost_breakdown_with_requested_floor(
     cache_write_tokens: int,
     service_tier: str | None,
 ) -> tuple[CostBreakdown | None, bool]:
-    """Compute streaming cost, falling back to requested-model pricing after provider drift.
+    """Compute cost, falling back to requested-model pricing after provider drift.
 
-    Streaming callers may already have flushed tokens when a provider reports a
-    drifted model id that the registry does not know. In that case, charge the
-    requested/resolved model's rate as a floor and emit a cost-accounting failure
-    counter for the drift.
+    Provider responses can report variant IDs that the registry does not know
+    even though AgentFlow routed to a priced requested model. In that case,
+    charge the requested/resolved model's rate as a floor and emit a
+    cost-accounting failure counter for the drift.
     """
     try:
         return (
@@ -1487,7 +1504,7 @@ def _stream_cost_breakdown_with_requested_floor(
             except KeyError:
                 logger.error(
                     f"Pricing missing for provider model '{model_name}' and requested fallback "
-                    f"'{requested_model_name}' during streaming cost computation",
+                    f"'{requested_model_name}' during cost computation",
                     event="llm.cost_computation.pricing_missing",
                     data={
                         "model": model_name,
@@ -1503,7 +1520,7 @@ def _stream_cost_breakdown_with_requested_floor(
             }
             return fallback, True
         logger.error(
-            f"Pricing missing for streaming model '{model_name}' and no distinct requested-model fallback is available",
+            f"Pricing missing for model '{model_name}' and no distinct requested-model fallback is available",
             event="llm.cost_computation.pricing_missing",
             data={"model": model_name},
         )
@@ -1811,6 +1828,41 @@ async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: fl
             raise RuntimeError("Redis user budget write failed") from e
     _alert_inmemory_budget_fallback(operation="record_user_spend", reason=reason)
     _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
+
+
+async def _record_spend_after_usage(
+    *,
+    tenant_id: str | None,
+    user_id: str | None,
+    cost: float | None,
+    model: str,
+    operation: str,
+) -> None:
+    """Record advisory spend counters after the caller writes the durable usage event."""
+    if cost is None:
+        return
+    try:
+        await record_tenant_spend(tenant_id, cost)
+        await record_user_spend(tenant_id, user_id, cost)
+    except Exception as exc:  # noqa: BLE001 - durable usage has already been written.
+        logger.error(
+            f"Failed to record advisory LLM spend counters for model '{model}' after durable usage event; "
+            f"preserving successful provider response: {exc}",
+            exc_info=True,
+            event="llm.spend_record.failed",
+            data={
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "operation": operation,
+                "cost": cost,
+                "durable_usage_written": True,
+            },
+        )
+        _emit_llm_histograms_async(
+            model=model,
+            histograms={},
+            counters={"llm.spend_record.failed": 1},
+        )
 
 
 async def get_tenant_spend(tenant_id: str | None) -> float:
@@ -2649,8 +2701,12 @@ class LiteLLMService:
         return _LLMSlotStream(stream, self._llm_semaphore)
 
     @staticmethod
-    def _managed_stream_response(stream, cleanup):
-        return _ManagedStream(stream, cleanup)
+    def _managed_stream_response(
+        stream: Any,
+        cleanup: Any,
+        on_unstarted_close: Callable[[], Awaitable[None] | None] | None = None,
+    ) -> _ManagedStream:
+        return _ManagedStream(stream, cleanup, on_unstarted_close=on_unstarted_close)
 
     @contextlib.asynccontextmanager
     async def _llm_stream_slot(self) -> AsyncIterator[_StreamSlotHandle]:
@@ -3011,7 +3067,7 @@ class LiteLLMService:
                 # subsets of prompt_tokens. Subtracting avoids billing
                 # cached reads at the full input rate.
                 non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                breakdown, cost_accounting_failed = _stream_cost_breakdown_with_requested_floor(
+                breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
                     model_name=observed_model,
                     requested_model_name=model,
                     input_tokens=non_cached_input,
@@ -3043,10 +3099,6 @@ class LiteLLMService:
                     pricing_version = breakdown["pricing_version"]
                     pricing_basis = breakdown["pricing_basis"]
 
-            if total_cost is not None:
-                await record_tenant_spend(tenant_id, total_cost)
-                await record_user_spend(tenant_id, _resolve_usage_user_id(context), total_cost)
-
             await _record_llm_usage_event(
                 tenant_id=tenant_id,
                 context=context,
@@ -3071,6 +3123,14 @@ class LiteLLMService:
                     "stream": True,
                     "reasoning_effort": reasoning_effort,
                 },
+            )
+
+            await _record_spend_after_usage(
+                tenant_id=tenant_id,
+                user_id=_resolve_usage_user_id(context),
+                cost=total_cost,
+                model=model,
+                operation=llmobs_operation,
             )
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
@@ -3303,6 +3363,7 @@ class LiteLLMService:
             # Keep litellm's own stream read bounded too; AgentFlow also wraps
             # yielded chunks with LLM_STREAM_IDLE_TIMEOUT below.
             litellm_params["stream_timeout"] = LLM_STREAM_IDLE_TIMEOUT
+            litellm_params["stream_options"] = {"include_usage": True}
 
         # Add optional parameters. Tool definitions get Anthropic cache_control
         # stamped on the last entry so the tools array is cached as a single
@@ -3458,10 +3519,11 @@ class LiteLLMService:
                             )
 
                             request_duration = time.perf_counter() - request_start
-                            _llm_span.set_tag("llm.ttft_seconds", request_duration)
+                            # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
+                            _llm_span.set_tag("llm.stream_open_seconds", request_duration)
                             _emit_llm_histograms_async(
                                 model=target_model,
-                                histograms={"llm.ttft_seconds": request_duration},
+                                histograms={"llm.stream_open_seconds": request_duration},
                                 counters={"llm.calls": 1},
                             )
                             _slot.slot_stream = self._wrap_stream_with_llm_slot(result)
@@ -3483,7 +3545,23 @@ class LiteLLMService:
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
                             )
-                            return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+
+                            async def _cleanup_unstarted_chat_stream() -> None:
+                                await _release_budget_reservation_for_unstarted_stream(
+                                    tenant_id,
+                                    _resolve_usage_user_id(context),
+                                    operation="chat_completion",
+                                )
+                                with contextlib.suppress(Exception):
+                                    _llm_span_cm.__exit__(None, None, None)
+                                if _cc_llmobs_span_handle is not None:
+                                    finish_llm_span(_cc_llmobs_span_handle)
+
+                            return self._managed_stream_response(
+                                metrics_stream,
+                                _slot.slot_stream,
+                                on_unstarted_close=_cleanup_unstarted_chat_stream,
+                            )
 
                     return await self._open_stream_with_retry(_open_chat_stream)
             except Exception as e:
@@ -3579,36 +3657,44 @@ class LiteLLMService:
                     cache_write_cost = 0.0
                     pricing_version = PRICING_VERSION
                     pricing_basis: dict[str, Any] = {}
-                    if self.enable_cost_tracking and result:
+                    cost_accounting_failed = False
+                    if self.enable_cost_tracking and result and total_tokens > 0:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                         cost_model = _response_model_name(result, target_model)
-                        breakdown = _cost_breakdown_or_raise(
+                        breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
                             model_name=cost_model,
+                            requested_model_name=target_model,
                             input_tokens=non_cached_input,
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
                             service_tier=effective_service_tier,
                         )
-                        # Roll cached-read and cache-write into input_cost so the
-                        # `input_cost + output_cost == total_cost` invariant
-                        # downstream dashboards rely on stays intact. All three
-                        # are input-side charges, just priced differently.
-                        input_cost_val = (
-                            breakdown["input_cost_usd"]
-                            + breakdown["cached_cost_usd"]
-                            + breakdown["cache_write_cost_usd"]
-                        )
-                        usage_input_cost = breakdown["input_cost_usd"]
-                        output_cost_val = breakdown["output_cost_usd"]
-                        cached_cost = breakdown["cached_cost_usd"]
-                        cache_write_cost = breakdown["cache_write_cost_usd"]
-                        cost = breakdown["total_cost_usd"]
-                        pricing_version = breakdown["pricing_version"]
-                        pricing_basis = breakdown["pricing_basis"]
+                        if cost_accounting_failed:
+                            logger.warning(
+                                f"Non-stream cost accounting fell back for provider model '{cost_model}' "
+                                f"requested as '{target_model}'",
+                                event="llm.cost_computation.pricing_missing",
+                                data={"model": cost_model, "requested_model": target_model, "tenant_id": tenant_id},
+                            )
+                        if breakdown is not None:
+                            # Roll cached-read and cache-write into input_cost so the
+                            # `input_cost + output_cost == total_cost` invariant
+                            # downstream dashboards rely on stays intact. All three
+                            # are input-side charges, just priced differently.
+                            input_cost_val = (
+                                breakdown["input_cost_usd"]
+                                + breakdown["cached_cost_usd"]
+                                + breakdown["cache_write_cost_usd"]
+                            )
+                            usage_input_cost = breakdown["input_cost_usd"]
+                            output_cost_val = breakdown["output_cost_usd"]
+                            cached_cost = breakdown["cached_cost_usd"]
+                            cache_write_cost = breakdown["cache_write_cost_usd"]
+                            cost = breakdown["total_cost_usd"]
+                            pricing_version = breakdown["pricing_version"]
+                            pricing_basis = breakdown["pricing_basis"]
 
-                    await record_tenant_spend(tenant_id, cost)
-                    await record_user_spend(tenant_id, _resolve_usage_user_id(context), cost)
                     await _record_llm_usage_event(
                         tenant_id=tenant_id,
                         context=context,
@@ -3632,6 +3718,14 @@ class LiteLLMService:
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
                         },
+                    )
+
+                    await _record_spend_after_usage(
+                        tenant_id=tenant_id,
+                        user_id=_resolve_usage_user_id(context),
+                        cost=cost,
+                        model=target_model,
+                        operation="chat_completion",
                     )
 
                     if context and hasattr(context, "add_llm_metrics"):
@@ -3704,20 +3798,19 @@ class LiteLLMService:
                         "llm.cache_read_tokens": cache_read_tokens,
                         "llm.cache_creation_tokens": cache_creation_tokens,
                     }
-                    if context and hasattr(context, "get_llm_metrics"):
-                        _ctx_llm = context.get_llm_metrics()
-                        _llm_span.set_tag("llm.input_tokens", _ctx_llm.get("input_tokens", 0))
-                        _llm_span.set_tag("llm.output_tokens", _ctx_llm.get("output_tokens", 0))
-                        _llm_span.set_tag("llm.total_cost", _ctx_llm.get("total_cost", 0.0))
-                        nonstream_histograms["llm.input_tokens"] = _ctx_llm.get("input_tokens", 0)
-                        nonstream_histograms["llm.output_tokens"] = _ctx_llm.get("output_tokens", 0)
-                        nonstream_histograms["llm.cost"] = _ctx_llm.get("total_cost", 0.0)
+                    _llm_span.set_tag("llm.input_tokens", input_tokens)
+                    _llm_span.set_tag("llm.output_tokens", output_tokens)
+                    _llm_span.set_tag("llm.total_cost", cost)
+                    nonstream_histograms["llm.input_tokens"] = input_tokens
+                    nonstream_histograms["llm.output_tokens"] = output_tokens
+                    nonstream_histograms["llm.cost"] = cost
                     if input_tokens > 0:
                         nonstream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
+                    nonstream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
                     _emit_llm_histograms_async(
                         model=target_model,
                         histograms=nonstream_histograms,
-                        counters={"llm.calls": 1},
+                        counters={"llm.calls": 1, **(nonstream_counters or {})},
                     )
 
                     # Anthropic prompt-cache hit/miss classification for W2.7.
@@ -4664,33 +4757,39 @@ class LiteLLMService:
                     cache_write_cost = 0.0
                     pricing_version = PRICING_VERSION
                     pricing_basis: dict[str, Any] = {}
+                    cost_accounting_failed = False
                     if self.enable_cost_tracking and total_tokens > 0:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
                         cost_model = _response_model_name(result, target_model)
-                        breakdown = _cost_breakdown_or_raise(
+                        breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
                             model_name=cost_model,
+                            requested_model_name=target_model,
                             input_tokens=non_cached_input,
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
                             service_tier=effective_service_tier,
                         )
-                        input_cost = (
-                            breakdown["input_cost_usd"]
-                            + breakdown["cached_cost_usd"]
-                            + breakdown["cache_write_cost_usd"]
-                        )
-                        output_cost = breakdown["output_cost_usd"]
-                        usage_input_cost = breakdown["input_cost_usd"]
-                        cached_cost = breakdown["cached_cost_usd"]
-                        cache_write_cost = breakdown["cache_write_cost_usd"]
-                        total_cost = breakdown["total_cost_usd"]
-                        pricing_version = breakdown["pricing_version"]
-                        pricing_basis = breakdown["pricing_basis"]
-
-                    if total_cost is not None:
-                        await record_tenant_spend(tenant_id, total_cost)
-                        await record_user_spend(tenant_id, _resolve_usage_user_id(context), total_cost)
+                        if cost_accounting_failed:
+                            logger.warning(
+                                f"Responses cost accounting fell back for provider model '{cost_model}' "
+                                f"requested as '{target_model}'",
+                                event="llm.cost_computation.pricing_missing",
+                                data={"model": cost_model, "requested_model": target_model, "tenant_id": tenant_id},
+                            )
+                        if breakdown is not None:
+                            input_cost = (
+                                breakdown["input_cost_usd"]
+                                + breakdown["cached_cost_usd"]
+                                + breakdown["cache_write_cost_usd"]
+                            )
+                            output_cost = breakdown["output_cost_usd"]
+                            usage_input_cost = breakdown["input_cost_usd"]
+                            cached_cost = breakdown["cached_cost_usd"]
+                            cache_write_cost = breakdown["cache_write_cost_usd"]
+                            total_cost = breakdown["total_cost_usd"]
+                            pricing_version = breakdown["pricing_version"]
+                            pricing_basis = breakdown["pricing_basis"]
 
                     await _record_llm_usage_event(
                         tenant_id=tenant_id,
@@ -4715,6 +4814,14 @@ class LiteLLMService:
                             "stream": False,
                             "reasoning_effort": reasoning_effort,
                         },
+                    )
+
+                    await _record_spend_after_usage(
+                        tenant_id=tenant_id,
+                        user_id=_resolve_usage_user_id(context),
+                        cost=total_cost,
+                        model=target_model,
+                        operation="responses_api",
                     )
 
                     if context is not None and hasattr(context, "add_llm_metrics"):
@@ -4761,7 +4868,10 @@ class LiteLLMService:
                         histograms["llm.cost"] = total_cost
                     if input_tokens > 0:
                         histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
-                    _emit_llm_histograms_async(model=target_model, histograms=histograms, counters={"llm.calls": 1})
+                    counters = {"llm.calls": 1}
+                    if cost_accounting_failed:
+                        counters["llm.cost_accounting.failed"] = 1
+                    _emit_llm_histograms_async(model=target_model, histograms=histograms, counters=counters)
                     if _is_anthropic_model(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
@@ -4898,10 +5008,11 @@ class LiteLLMService:
                             f"Responses API stream opened for '{target_model}' in {request_duration:.3f}s",
                         )
 
-                        _resp_span.set_tag("llm.ttft_seconds", request_duration)
+                        # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
+                        _resp_span.set_tag("llm.stream_open_seconds", request_duration)
                         _emit_llm_histograms_async(
                             model=target_model,
-                            histograms={"llm.ttft_seconds": request_duration},
+                            histograms={"llm.stream_open_seconds": request_duration},
                             counters={"llm.calls": 1},
                         )
 
@@ -4931,7 +5042,23 @@ class LiteLLMService:
                             tenant_id=tenant_id,
                             service_tier=effective_service_tier,
                         )
-                        return self._managed_stream_response(metrics_stream, _slot.slot_stream)
+
+                        async def _cleanup_unstarted_responses_stream() -> None:
+                            await _release_budget_reservation_for_unstarted_stream(
+                                tenant_id,
+                                _resolve_usage_user_id(context),
+                                operation="responses",
+                            )
+                            with contextlib.suppress(Exception):
+                                _resp_span_cm.__exit__(None, None, None)
+                            if llmobs_span_handle is not None:
+                                finish_llm_span(llmobs_span_handle)
+
+                        return self._managed_stream_response(
+                            metrics_stream,
+                            _slot.slot_stream,
+                            on_unstarted_close=_cleanup_unstarted_responses_stream,
+                        )
 
                 return await self._open_stream_with_retry(_open_responses_stream)
         except Exception as e:
