@@ -51,6 +51,7 @@ class TurnState:
     empty_response_retries: int = 0
     force_final_turn: bool = False
     continue_after_parent_message_reply: bool = False
+    parent_reply_extensions: int = 0
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final
     # fallback so a long, productive run that ends on an empty wrap-up turn

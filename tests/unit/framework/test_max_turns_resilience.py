@@ -71,6 +71,94 @@ def captured_persist(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=0)
+    context = _context()
+    run_state = _run_state(max_turns=0)
+
+    async def _unexpected_forced_final(self, **_kwargs):  # noqa: ANN001
+        raise AssertionError("max_turns=0 must not make an LLM call")
+        yield None
+
+    monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert events == []
+    assert run_state.turn_state.turn == 0
+    assert run_state.turn_state.completed is False
+
+
+@pytest.mark.asyncio
+async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=SimpleNamespace(),
+        enable_planning=True,
+        enable_reflection=False,
+        max_turns=3,
+    )
+    context = ExecutionContext(
+        call_id="root_call_1",
+        root_call_id="root_call_1",
+        conversation_history=[
+            {"role": MessageRole.USER, "content": "Earlier request"},
+            {"role": MessageRole.ASSISTANT, "content": "Earlier answer"},
+        ],
+        conversation_history_seq_map=[1, 2],
+    )
+
+    async def _unexpected_memory_management(*_args, **_kwargs):
+        raise AssertionError("max_turns=0 must not run memory summarization")
+
+    async def _unexpected_planning(**_kwargs):
+        raise AssertionError("max_turns=0 must not run planning")
+        yield None, False
+
+    async def _unexpected_turn_loop(**_kwargs):
+        raise AssertionError("max_turns=0 must not run the turn loop")
+        yield None
+
+    def _close_background_coro(coro, **_kwargs):
+        coro.close()
+
+    agent.memory_manager.manage_conversation_history = _unexpected_memory_management
+    monkeypatch.setattr(agent, "_run_planning_capability", _unexpected_planning)
+    monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
+    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_background_coro)
+
+    events = [event async for event in agent._do("do the work", context, max_turns=0, enable_planning=True)]
+
+    assert events == []
+    assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "do the work"}
+    assert context.conversation_history_seq_map == [1, 2, None]
+
+
+@pytest.mark.asyncio
+async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatch):
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=SimpleNamespace(),
+        enable_planning=False,
+        enable_reflection=False,
+        max_turns=3,
+    )
+    context = _context()
+
+    async def _unexpected_memory_management(*_args, **_kwargs):
+        raise AssertionError("invalid max_turns must fail before memory management")
+
+    agent.memory_manager.manage_conversation_history = _unexpected_memory_management
+    original_history = list(context.conversation_history)
+
+    with pytest.raises(ValueError, match="max_turns must be greater than or equal to 0"):
+        async for _event in agent._do("do the work", context, max_turns=-1):
+            pass
+
+    assert context.conversation_history == original_history
+
+
+@pytest.mark.asyncio
 async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, captured_persist):
     """C4: a productive run whose forced wrap-up turn stays empty must still
     deliver the agent's last substantive answer, not a bare error."""

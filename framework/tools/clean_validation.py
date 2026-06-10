@@ -11,7 +11,7 @@ This module provides simple, robust validation:
 
 import inspect
 import json
-from typing import Any, Literal, get_type_hints
+from typing import Any, Literal, get_origin, get_type_hints
 import warnings
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
@@ -106,6 +106,16 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
     return _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
 
 
+def _optional_container_default_factory(py_type: Any) -> type[list] | type[dict] | None:
+    """Return a safe default factory for optional JSON container params."""
+    origin = get_origin(py_type)
+    if py_type is list or origin is list:
+        return list
+    if py_type is dict or origin is dict:
+        return dict
+    return None
+
+
 def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name: str) -> type[BaseModel] | None:
     """
     Create a Pydantic model from an OpenAI-style JSON schema:
@@ -119,10 +129,24 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
     if schema.get("type") != "object":
         return None
 
-    properties = schema.get("properties") or {}
-    required = set(schema.get("required") or [])
+    properties = schema.get("properties", {})
+    if properties is None:
+        properties = {}
+    raw_required = schema.get("required", [])
+    if raw_required is None:
+        raw_required = []
     if not isinstance(properties, dict):
         return None
+    if not isinstance(raw_required, list) or not all(isinstance(name, str) and name for name in raw_required):
+        raise MalformedSchemaError("OpenAI tool schema 'required' must be a list of non-empty strings")
+    required = set(raw_required)
+    if len(required) != len(raw_required):
+        raise MalformedSchemaError("OpenAI tool schema 'required' entries must be unique")
+    unknown_required = required - set(properties)
+    if unknown_required:
+        raise MalformedSchemaError(
+            f"OpenAI tool schema requires unknown parameter(s): {', '.join(sorted(unknown_required))}"
+        )
 
     fields: dict[str, tuple[Any, FieldInfo]] = {}
     for prop_name, prop_schema in properties.items():
@@ -137,7 +161,11 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
         if prop_name in required:
             fields[prop_name] = (py_type, Field(description=description))
         else:
-            fields[prop_name] = (py_type, Field(default=None, description=description))
+            default_factory = _optional_container_default_factory(py_type)
+            if default_factory is not None:
+                fields[prop_name] = (py_type, Field(default_factory=default_factory, description=description))
+            else:
+                fields[prop_name] = (py_type, Field(default=None, description=description))
 
     if not fields:
         return None

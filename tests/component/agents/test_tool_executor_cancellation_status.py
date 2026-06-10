@@ -864,3 +864,46 @@ async def test_cancelled_batch_adds_tool_results_for_calls_waiting_on_concurrenc
     tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
     assert {message["tool_call_id"] for message in tool_messages} == {"tool_call_batch_1", "tool_call_batch_2"}
     assert all(json.loads(message["content"])["error_type"] == "OperationCancelled" for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(monkeypatch):
+    class _BrokenSemaphore:
+        def __init__(self, _value):
+            pass
+
+        async def __aenter__(self):
+            raise RuntimeError("semaphore unavailable")
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.asyncio.Semaphore", _BrokenSemaphore)
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager(),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    context = ExecutionContext(
+        call_id="agent_root_pre_entry_failure",
+        root_call_id="agent_root_pre_entry_failure",
+        conversation_history=[],
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_pre_entry_failure",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"first","blocking":true}'},
+        }
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    events = await asyncio.wait_for(_collect_events(), timeout=1.0)
+
+    assert any(event.type == EventType.ERROR and event.content["error_type"] == "ToolIncomplete" for event in events)
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"])["error_type"] == "ToolIncomplete"

@@ -14,6 +14,7 @@ from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import Event, EventType
 from framework.tools.clean_validation import (
     _inline_local_refs,
+    create_model_from_openai_schema,
     create_model_from_signature,
     parse_tool_input_to_args,
 )
@@ -73,6 +74,47 @@ async def test_openai_schema_ignores_extra_arguments():
 
     assert not any(e.type == EventType.ERROR for e in events)
     assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+
+
+def test_openai_schema_optional_containers_default_to_empty_values():
+    schema = {
+        "type": "object",
+        "properties": {
+            "filters": {"type": "array", "items": {"type": "string"}},
+            "options": {"type": "object"},
+            "note": {"type": "string"},
+        },
+        "required": [],
+    }
+
+    model = create_model_from_openai_schema(schema, model_name="OptionalContainers")
+    assert model is not None
+
+    validated = model.model_validate({})
+
+    assert validated.filters == []
+    assert validated.options == {}
+    assert validated.note is None
+
+
+@pytest.mark.parametrize(
+    ("required", "match"),
+    [
+        ("filters", "must be a list"),
+        (["filters", "filters"], "must be unique"),
+        (["missing"], "unknown parameter"),
+        ([""], "non-empty strings"),
+    ],
+)
+def test_openai_schema_rejects_malformed_required_metadata(required, match):
+    schema = {
+        "type": "object",
+        "properties": {"filters": {"type": "array", "items": {"type": "string"}}},
+        "required": required,
+    }
+
+    with pytest.raises(MalformedSchemaError, match=match):
+        create_model_from_openai_schema(schema, model_name="MalformedRequired")
 
 
 @pytest.mark.asyncio

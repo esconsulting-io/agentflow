@@ -492,9 +492,58 @@ class ToolExecutor:
             # tool_call order; semaphore throttles parallelism, excess waits.
             tool_semaphore = asyncio.Semaphore(MAX_CONCURRENT_TOOLS)
 
+            async def _mark_tool_task_complete() -> None:
+                batch.completed_count += 1
+                if batch.completed_count == batch.expected_tools:
+                    with contextlib.suppress(Exception):
+                        await batch.event_queue.put(None)
+
+            def _record_missing_tool_result(call: dict[str, Any]) -> None:
+                tool_call_id = call.get("id")
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    return
+                if tool_call_id in batch.tool_results:
+                    return
+
+                request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
+                fallback_result = (
+                    {
+                        "error_message": "Operation cancelled by user request",
+                        "error_type": "OperationCancelled",
+                    }
+                    if request_cancelled
+                    else {
+                        "error_message": "Tool did not produce a result before the executor stopped waiting",
+                        "error_type": "ToolIncomplete",
+                    }
+                )
+                batch.tool_results[tool_call_id] = {
+                    "tool_name": _tool_call_function_name(call),
+                    "result": fallback_result,
+                    "success": False,
+                }
+                with contextlib.suppress(asyncio.QueueFull):
+                    batch.event_queue.put_nowait(
+                        Event.error(
+                            call_id=tool_call_id,
+                            error_message=fallback_result["error_message"],
+                            error_type=fallback_result["error_type"],
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=context.metadata,
+                            seq=context.next_seq(),
+                        )
+                    )
+
             async def _run_throttled(call: dict[str, Any]) -> None:
-                async with tool_semaphore:
-                    await self._run_single_tool(call, batch)
+                try:
+                    async with tool_semaphore:
+                        await self._run_single_tool(call, batch)
+                except Exception as exc:  # noqa: BLE001 — wrapper failures must not wedge the event drain
+                    _record_context_error(context, "ToolExecutor._run_throttled", exc)
+                finally:
+                    _record_missing_tool_result(call)
+                    await _mark_tool_task_complete()
 
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(_run_throttled(tool_call)))
@@ -1467,7 +1516,7 @@ class ToolExecutor:
         finally:
             # CancelledError (BaseException) bypasses `except Exception`,
             # batch.tool_results may be empty here. Store a synthetic error
-            # BEFORE completed_count + sentinel — otherwise execute() emits
+            # before the outer task wrapper posts completion — otherwise execute() emits
             # the assistant tool_calls message without a matching tool-result
             # and the next LLM request fails with "No tool output found".
             if tool_call_id and tool_call_id not in batch.tool_results:
@@ -1571,10 +1620,10 @@ class ToolExecutor:
                         )
                 except Exception as e:  # noqa: BLE001 — must not stall the event-queue drain
                     # enqueue_outbox does a synchronous INSERT; letting a
-                    # SQLAlchemy/asyncpg error escape would skip the
-                    # completed_count + sentinel below and wedge execute()
-                    # until its outer timeout. Record and continue, but do
-                    # not let the LLM consume a result that cannot be replayed.
+                    # SQLAlchemy/asyncpg error escape would skip tool-task
+                    # completion and wedge execute() until its outer timeout.
+                    # Record and continue, but do not let the LLM consume a
+                    # result that cannot be replayed.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
                     if tool_call_id:
                         persistence_error = {
@@ -1604,8 +1653,3 @@ class ToolExecutor:
                                     seq=context.next_seq(),
                                 )
                             )
-
-            batch.completed_count += 1
-            if batch.completed_count == batch.expected_tools:
-                with contextlib.suppress(Exception):
-                    await batch.event_queue.put(None)

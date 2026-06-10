@@ -1185,10 +1185,6 @@ class Agent(PromptMixin, Executable):
                     buffer_key = f"index:{delta_index}"
                 elif delta_id:
                     buffer_key = f"id:{delta_id}"
-                elif len(tool_calls_buffer) == 1:
-                    # Compatibility for providers that stream a single call
-                    # and omit both id and index on argument continuations.
-                    buffer_key = next(iter(tool_calls_buffer))
                 else:
                     continue
 
@@ -1572,7 +1568,9 @@ class Agent(PromptMixin, Executable):
         )
 
         try:
-            if run_state.effective_capabilities["planning"]:
+            # ``max_turns=0`` is an explicit no-LLM budget used by dry-run and
+            # test callers; planning is also an LLM turn and must obey it.
+            if run_state.max_turns > 0 and run_state.effective_capabilities["planning"]:
                 async for event, completed in self._run_planning_capability(
                     context=context,
                     run_state=run_state,
@@ -1581,7 +1579,7 @@ class Agent(PromptMixin, Executable):
                     if completed:
                         run_state.turn_state.completed = True
 
-            if not run_state.turn_state.completed:
+            if run_state.max_turns > 0 and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
@@ -1708,6 +1706,14 @@ class Agent(PromptMixin, Executable):
 
         history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
         normalized_user_input = capability_query or _stringify_user_input_for_capabilities(input)
+        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
+        # unchanged — ``or self.config.max_turns`` would silently swap it for
+        # the config default.
+        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
+        if isinstance(resolved_max_turns, bool) or not isinstance(resolved_max_turns, int):
+            raise ValueError("max_turns must be an integer")
+        if resolved_max_turns < 0:
+            raise ValueError("max_turns must be greater than or equal to 0")
 
         # Append before memory management (which may prune). Never gate on
         # last-message role: a trailing user-role replay (e.g. artifact
@@ -1724,6 +1730,10 @@ class Agent(PromptMixin, Executable):
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
 
         async def _manage_memory():
+            if resolved_max_turns <= 0:
+                # Compaction can call the summarizer LLM; a zero-turn run is
+                # an explicit no-model budget, so leave history untouched.
+                return context.conversation_history
             return await self.memory_manager.manage_conversation_history(
                 context.conversation_history,
                 conversation_id=context.conversation_id,
@@ -1750,10 +1760,6 @@ class Agent(PromptMixin, Executable):
         if history_seq_map is not None:
             context.conversation_history_seq_map = history_seq_map
 
-        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
-        # unchanged — ``or self.config.max_turns`` would silently swap it for
-        # the config default.
-        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_capabilities = {
             "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
@@ -1930,7 +1936,7 @@ class Agent(PromptMixin, Executable):
             if outcome == TurnOutcome.FAIL:
                 return
 
-        if not ts.completed and ts.turn >= run_state.max_turns:
+        if not ts.completed and run_state.max_turns > 0 and ts.turn >= run_state.max_turns:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
@@ -2099,9 +2105,19 @@ class Agent(PromptMixin, Executable):
                 ts.continue_after_parent_message_reply = False
             if is_parent_message_reply and not ts.force_final_turn:
                 # A side-channel parent reply should not consume the child's
-                # final chance to continue its delegated task.
+                # final chance to continue its delegated task. Keep that escape
+                # hatch bounded so repeated parent pings cannot uncap the run.
                 if ts.turn >= run_state.max_turns:
-                    run_state.max_turns = ts.turn + 1
+                    original_max_turns = max(run_state.max_turns - ts.parent_reply_extensions, 0)
+                    extension_limit = max(original_max_turns // 2, 1) if original_max_turns > 0 else 0
+                    if ts.parent_reply_extensions < extension_limit:
+                        ts.parent_reply_extensions += 1
+                        run_state.max_turns = ts.turn + 1
+                    else:
+                        logger.warning(
+                            f"Parent-reply continuation limit reached for {self.name} "
+                            f"(extensions={ts.parent_reply_extensions}, limit={extension_limit})"
+                        )
                 yield None, TurnOutcome.CONTINUE
                 return
             yield None, TurnOutcome.COMPLETED
