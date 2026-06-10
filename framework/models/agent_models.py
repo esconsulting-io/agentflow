@@ -1,8 +1,8 @@
 """
 Agent Models
 
-Agent configuration models and outcome models for different agent capabilities
-like planning, thinking, reflection, and knowledge base integration.
+Agent configuration models and outcome models for agent capabilities like
+planning, reflection, and knowledge base integration.
 """
 
 from datetime import datetime

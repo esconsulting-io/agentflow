@@ -654,6 +654,28 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
 
 
 @pytest.mark.asyncio
+async def test_update_conversation_part_rejects_unknown_update_key():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_1", conversation_id="conv_update")
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    with pytest.raises(ValueError, match="Unknown conversation part update field 'statuz'"):
+        await db.update_conversation_part("part_1", {"statuz": "completed"})
+
+
+def test_apply_updates_rejects_unknown_update_key():
+    db = make_postgresql_db()
+    row = SimpleNamespace(extra_metadata={})
+
+    db._apply_updates(row, {"metadata": {"ok": True}})
+    assert row.extra_metadata == {"ok": True}
+
+    with pytest.raises(ValueError, match="Unknown update field 'metdata'"):
+        db._apply_updates(row, {"metdata": {"typo": True}})
+
+
+@pytest.mark.asyncio
 async def test_update_conversation_part_visible_part_bumps_last_message_at():
     """Updating a top-level ``agent_text`` part (e.g. streaming-finalize checkpoint)
     must bump ``last_message_at`` — the assistant's final reply is the visible

@@ -720,6 +720,7 @@ async def create_podcast_episode(
             reasoning_effort=kwargs.get("reasoning_effort"),
         )
         await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        content_before_audio = dict(content)
 
         yield await _advance_progress(
             artifact_id,
@@ -748,16 +749,20 @@ async def create_podcast_episode(
             max_size_bytes=_MAX_PODCAST_BYTES,
         )
 
-        content.update(
-            {
-                "audio_file_id": result["file_id"],
-                "audio_filename": result["name"],
-                "audio_content_type": result["content_type"],
-                "duration_seconds": duration_seconds,
-                "size_bytes": result["size"],
-            }
+        audio_content_delta = {
+            "audio_file_id": result["file_id"],
+            "audio_filename": result["name"],
+            "audio_content_type": result["content_type"],
+            "duration_seconds": duration_seconds,
+            "size_bytes": result["size"],
+        }
+        content = {**content, **audio_content_delta}
+        await ArtifactService.merge_artifact_content(
+            artifact_id,
+            audio_content_delta,
+            message_id,
+            base_content=content_before_audio,
         )
-        await ArtifactService.update_artifact_content(artifact_id, content, message_id)
         yield await _advance_progress(
             artifact_id,
             4,

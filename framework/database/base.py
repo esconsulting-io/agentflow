@@ -1886,12 +1886,20 @@ class DatabaseInterface(ABC):
         content: dict[str, Any],
         updated_by_part_id: str,
         expected_version: int | None = None,
+        merge_content: bool = False,
+        merge_content_base: dict[str, Any] | None = None,
     ) -> "ArtifactData | None":
         """Update an artifact's content (agent updating an existing artifact).
 
         Args:
             expected_version: If set, reject when the stored content's ``version``
                 field doesn't match (optimistic locking within the same transaction).
+            merge_content: If true, merge ``content`` into the locked current content
+                instead of replacing the whole object.
+            merge_content_base: Optional starting content snapshot. When provided
+                with ``merge_content``, each key is updated only if the locked
+                current value still matches the starting value. Missing keys are
+                distinguished from explicit null values.
         """
         pass
 

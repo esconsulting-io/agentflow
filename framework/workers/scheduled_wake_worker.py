@@ -107,7 +107,18 @@ class ScheduledWakeWorker(PollingWorker):
             data={"tenant": self.tenant, "claimed_count": len(wakeups)},
         )
         for wakeup in wakeups:
-            await self._process_wakeup(wakeup)
+            try:
+                await self._process_wakeup(wakeup)
+            except Exception as exc:  # noqa: BLE001 — one bad status write must not strand the batch
+                logger.error(
+                    "Scheduled wake-up processing failed outside item handler",
+                    data={
+                        "tenant": self.tenant,
+                        "wakeup_id": wakeup.get("id"),
+                        "conversation_id": wakeup.get("conversation_id"),
+                        "error": str(exc),
+                    },
+                )
 
     def _retry_delay_seconds(self, attempts: int) -> float:
         attempt_number = max(1, attempts)

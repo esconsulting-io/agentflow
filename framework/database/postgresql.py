@@ -231,8 +231,9 @@ class PostgreSQLDatabase(DatabaseInterface):
             if skip_none and value is None:
                 continue
             column = self._FIELD_TO_COLUMN.get(key, key)
-            if hasattr(db_obj, column):
-                setattr(db_obj, column, value)
+            if not hasattr(db_obj, column):
+                raise ValueError(f"Unknown update field {key!r} for {type(db_obj).__name__}")
+            setattr(db_obj, column, value)
 
     @staticmethod
     def _conversation_part_update_value(key: str, value: Any) -> Any:
@@ -1623,8 +1624,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     return None
 
                 for key, value in updates.items():
-                    if hasattr(db_part, key):
-                        setattr(db_part, key, self._conversation_part_update_value(key, value))
+                    column = self._FIELD_TO_COLUMN.get(key, key)
+                    if not hasattr(db_part, column):
+                        raise ValueError(f"Unknown conversation part update field {key!r}")
+                    setattr(db_part, column, self._conversation_part_update_value(column, value))
 
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
                     db_part.completed_at = utc_now_naive()
@@ -2886,6 +2889,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         content: dict[str, Any],
         updated_by_part_id: str,
         expected_version: int | None = None,
+        merge_content: bool = False,
+        merge_content_base: dict[str, Any] | None = None,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -2900,6 +2905,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 self._raise_if_artifact_version_mismatch(db_artifact, artifact_id, expected_version)
 
                 current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
+                if merge_content:
+                    missing = object()
+                    merged_content = dict(current_content)
+                    for key, value in content.items():
+                        if merge_content_base is None or current_content.get(key, missing) == merge_content_base.get(
+                            key, missing
+                        ):
+                            merged_content[key] = value
+                    content = merged_content
                 if content == current_content:
                     return self._artifact_to_data(db_artifact)
 

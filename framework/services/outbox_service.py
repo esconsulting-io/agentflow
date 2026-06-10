@@ -93,12 +93,11 @@ async def enqueue_outbox(
     returns the write is guaranteed to survive a process crash.
 
     Happy-path latency: by default the caller also kicks off an inline
-    apply via ``fire_and_forget``. The inline apply takes a row-level
-    lock (``FOR UPDATE SKIP LOCKED``) before running the handler, which
-    means the background worker can't race and double-apply the same row.
-    On handler failure (or process death before apply), the row stays in
-    the table and the worker retries on its next tick with exponential
-    backoff.
+    apply via ``fire_and_forget``. The inline apply keeps a row-level
+    lock (``FOR UPDATE SKIP LOCKED``) while running the handler, then
+    deletes the row in the same transaction. A process death rolls back
+    the claim transaction, so the durable row is visible to the worker on
+    its next tick.
 
     Set ``apply_inline=False`` for tests or paths that want to defer
     application to the worker (useful for failure-injection tests).
@@ -182,25 +181,46 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
                 )
                 return
 
+            row_id = row["id"]
+            prev_attempts = int(row["attempts"])
+
             try:
                 await handler(payload)
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
                 attempts = await _park_and_commit(
                     session,
-                    row_id=row["id"],
-                    prev_attempts=int(row["attempts"]),
+                    row_id=row_id,
+                    prev_attempts=prev_attempts,
                     error=str(exc),
                 )
                 logger.warning(
-                    f"Outbox inline-apply for {handler_name!r} failed on attempt {attempts}; worker will retry: {exc}"
+                    "Outbox inline-apply handler failed; worker will retry",
+                    event="outbox.inline_apply.handler_failed",
+                    data={
+                        "handler_name": handler_name,
+                        "row_id": row_id,
+                        "attempts": attempts,
+                        "error": str(exc),
+                    },
                 )
                 return
 
-            await session.execute(
-                sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
-                {"id": row["id"]},
-            )
-            await session.commit()
+            try:
+                await session.execute(
+                    sa.text("DELETE FROM persistence_outbox WHERE id = :id"),
+                    {"id": row_id},
+                )
+                await session.commit()
+            except Exception as exc:  # noqa: BLE001 — row remains durable when delete/commit fails
+                logger.warning(
+                    "Outbox inline-apply handler succeeded but row release failed; worker will retry",
+                    event="outbox.inline_apply.release_failed",
+                    data={
+                        "handler_name": handler_name,
+                        "row_id": row_id,
+                        "error": str(exc),
+                    },
+                )
     except Exception as exc:  # noqa: BLE001
         logger.error(
             f"Outbox inline-apply for {handler_name!r} errored out of band: {exc}",

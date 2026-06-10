@@ -648,6 +648,67 @@ async def test_postgres_content_update_rejects_missing_expected_version() -> Non
     assert session.committed is False
 
 
+async def test_postgres_content_merge_preserves_keys_changed_since_base() -> None:
+    db_artifact = _db_artifact(
+        content={
+            "title": "User edited title",
+            "html": "",
+            "source_summary": None,
+            "custom_note": "keep me",
+        },
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    await database.update_artifact_content(
+        "art_1",
+        {"title": "Generated title", "html": "<html></html>", "source_summary": "Generated summary"},
+        "part_2",
+        merge_content=True,
+        merge_content_base={"title": "HTML Canvas", "html": "", "source_summary": None},
+    )
+
+    assert db_artifact.content == {
+        "title": "User edited title",
+        "html": "<html></html>",
+        "source_summary": "Generated summary",
+        "custom_note": "keep me",
+    }
+    assert session.committed is True
+
+
+async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_current_null() -> None:
+    db_artifact = _db_artifact(
+        content={
+            "title": "Podcast",
+            "audio_file_id": None,
+        },
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    await database.update_artifact_content(
+        "art_1",
+        {"audio_file_id": "file_generated", "audio_filename": "episode.mp3"},
+        "part_2",
+        merge_content=True,
+        merge_content_base={"title": "Podcast"},
+    )
+
+    assert db_artifact.content == {
+        "title": "Podcast",
+        "audio_file_id": None,
+        "audio_filename": "episode.mp3",
+    }
+    assert session.committed is True
+
+
 async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

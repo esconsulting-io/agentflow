@@ -476,7 +476,7 @@ class Agent(PromptMixin, Executable):
             self.register_tool(tool)
 
     def register_sub_agent(self, agent: "Agent") -> None:
-        """Register a sub-agent as a first-class entry in the tool manager.
+        """Register a sub-agent directly in the tool manager.
 
         Sub-agents expose the same tool-protocol surface as ``Tool`` (``id``,
         ``name``, ``role``, ``get_tool_definition``, ``input_schema_openai``,

@@ -25,7 +25,7 @@ _MAX_LLM_TOOL_NAME_LENGTH = 64
 class ToolManager:
     """Manages the registration and retrieval of tools (and sub-agents) for an agent.
 
-    Sub-agents are stored here as first-class entries alongside tools. The
+    Sub-agents are stored here as registry entries alongside tools. The
     distinguishing discriminator is ``entry.role`` (``ExecutionType.TOOL`` vs
     ``ExecutionType.SUB_AGENT``); callers that need to dispatch differently
     (e.g. ``ToolExecutor``) branch on that role instead of maintaining a

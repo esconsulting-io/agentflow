@@ -1929,9 +1929,9 @@ async def test_tool_run_http_exception_finalizes_conversation_run_with_real_deta
     def http_error_tool() -> dict:
         return {"ok": True}
 
-    master = Agent(name="MainAgent", description="direct HTTP failure")
-    master.register_tool(Tool(name="http_error_tool", description="d", func=http_error_tool))
-    agent_id = test_registry.register(master)
+    main = Agent(name="MainAgent", description="direct HTTP failure")
+    main.register_tool(Tool(name="http_error_tool", description="d", func=http_error_tool))
+    agent_id = test_registry.register(main)
 
     finish_run = AsyncMock(return_value=None)
 

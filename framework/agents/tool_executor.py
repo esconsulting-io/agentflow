@@ -1060,7 +1060,7 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
 
-            # Sub-agents are first-class tool_manager entries; dispatch
+            # Sub-agents share the tool_manager registry; dispatch
             # through their own .run() so lifecycle emission is single-sourced.
             if is_sub_agent:
                 if context.depth >= MAX_SUB_AGENT_DEPTH:

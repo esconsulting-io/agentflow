@@ -427,7 +427,12 @@ async def _create_canvas_artifact(
             "validation",
             "Checking the HTML contract...",
         )
-        await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        await ArtifactService.merge_artifact_content(
+            artifact_id,
+            content,
+            message_id,
+            base_content=initial_content,
+        )
         yield await _advance_progress(
             artifact_id,
             artifact_type,

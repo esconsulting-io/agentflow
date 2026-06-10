@@ -3,13 +3,19 @@ Conversation title generation service with database integration.
 """
 
 import asyncio
+from collections import OrderedDict
+import time
 
 from framework.context.tool_context import get_tenant_id
+from framework.database.connection import get_current_tenant
 from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
+
+_TITLE_CACHE_MAX_ENTRIES = 512
+_TITLE_CACHE_TTL_SECONDS = 300
 
 
 class ConversationTitleService:
@@ -17,37 +23,74 @@ class ConversationTitleService:
 
     def __init__(self, llm_service: LiteLLMService | None = None):
         self.llm_service = llm_service
-        self._conversation_titles: dict[str, str] = {}
-        self._inflight: dict[str, asyncio.Task[str | None]] = {}
+        self._inflight: dict[tuple[str, str], asyncio.Task[str | None]] = {}
+        self._conversation_titles: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+
+    @staticmethod
+    def _current_cache_tenant() -> str:
+        return get_tenant_id() or get_current_tenant() or ""
+
+    def _title_cache_key(self, conversation_id: str, *, tenant: str | None = None) -> tuple[str, str]:
+        tenant = self._current_cache_tenant() if tenant is None else tenant
+        return tenant, conversation_id
+
+    def _get_cached_title(self, conversation_id: str, *, tenant: str | None = None) -> str | None:
+        key = self._title_cache_key(conversation_id, tenant=tenant)
+        cached = self._conversation_titles.get(key)
+        if cached is None:
+            return None
+        title, cached_at = cached
+        if time.monotonic() - cached_at > _TITLE_CACHE_TTL_SECONDS:
+            self._conversation_titles.pop(key, None)
+            return None
+        self._conversation_titles.move_to_end(key)
+        return title
+
+    def _cache_title(self, conversation_id: str, title: str, *, tenant: str | None = None) -> None:
+        if not title:
+            return
+        key = self._title_cache_key(conversation_id, tenant=tenant)
+        self._conversation_titles[key] = (title, time.monotonic())
+        self._conversation_titles.move_to_end(key)
+        while len(self._conversation_titles) > _TITLE_CACHE_MAX_ENTRIES:
+            self._conversation_titles.popitem(last=False)
 
     async def generate_title(self, message: str, conversation_id: str, max_length: int = 50) -> str | None:
         """Generate a concise title for a conversation."""
         if not message or not message.strip():
             return None
 
-        if conversation_id in self._conversation_titles:
-            existing_title = self._conversation_titles[conversation_id]
-            if existing_title != "New Conversation":
-                return existing_title
+        tenant = self._current_cache_tenant()
+        existing_title = await self.get_title(conversation_id)
+        if existing_title and existing_title != "New Conversation":
+            return existing_title
 
-        if conversation_id in self._inflight:
-            task = self._inflight[conversation_id]
+        inflight_key = self._title_cache_key(conversation_id, tenant=tenant)
+        if inflight_key in self._inflight:
+            task = self._inflight[inflight_key]
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                self._inflight.pop(conversation_id, None)
+                self._inflight.pop(inflight_key, None)
                 raise
 
-        task = asyncio.ensure_future(self._do_generate_title(message, conversation_id, max_length))
-        self._inflight[conversation_id] = task
+        task = asyncio.ensure_future(self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant))
+        self._inflight[inflight_key] = task
         try:
             return await task
         finally:
-            self._inflight.pop(conversation_id, None)
+            self._inflight.pop(inflight_key, None)
 
-    async def _do_generate_title(self, message: str, conversation_id: str, max_length: int) -> str | None:
+    async def _do_generate_title(
+        self,
+        message: str,
+        conversation_id: str,
+        max_length: int,
+        *,
+        cache_tenant: str | None = None,
+    ) -> str | None:
         truncated_message = message[:1000] + "...(truncated)" if len(message) > 1000 else message
 
         try:
@@ -126,11 +169,8 @@ class ConversationTitleService:
             if len(title) > max_length:
                 title = title[: max_length - 3] + "..."
 
-            # Store in memory cache
-            self._conversation_titles[conversation_id] = title
-
             # Persist title to database
-            await self._persist_title_to_database(conversation_id, title)
+            await self._persist_title_to_database(conversation_id, title, tenant=cache_tenant)
 
             logger.info(f"Generated and persisted title for conversation {conversation_id}: {title}")
             return title
@@ -142,11 +182,10 @@ class ConversationTitleService:
             )
             # Generate fallback title
             fallback_title = self.get_fallback_title(message, max_length)
-            self._conversation_titles[conversation_id] = fallback_title
 
             # Persist fallback title to database
             try:
-                await self._persist_title_to_database(conversation_id, fallback_title)
+                await self._persist_title_to_database(conversation_id, fallback_title, tenant=cache_tenant)
             except (ValueError, TypeError, RuntimeError) as persist_error:
                 logger.error(f"Failed to persist fallback title to database: {persist_error}")
 
@@ -167,12 +206,13 @@ class ConversationTitleService:
 
         return llm_service
 
-    async def _persist_title_to_database(self, conversation_id: str, title: str) -> None:
+    async def _persist_title_to_database(self, conversation_id: str, title: str, *, tenant: str | None = None) -> None:
         """Persist conversation title to database."""
         try:
             from framework.services.conversation_service import ConversationService
 
             await ConversationService.update_conversation(conversation_id, title=title)
+            self._cache_title(conversation_id, title, tenant=tenant)
             logger.debug(f"Persisted title to database for conversation {conversation_id}: {title}")
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Could not persist title to database for conversation {conversation_id}: {e}")
@@ -186,19 +226,18 @@ class ConversationTitleService:
         return title or "New Conversation"
 
     async def get_title(self, conversation_id: str) -> str | None:
-        """Get the title for a conversation from cache or database."""
-        # First check memory cache
-        if conversation_id in self._conversation_titles:
-            return self._conversation_titles[conversation_id]
+        """Get the title for a conversation from database."""
+        tenant = self._current_cache_tenant()
+        cached_title = self._get_cached_title(conversation_id, tenant=tenant)
+        if cached_title is not None:
+            return cached_title
 
-        # If not in cache, try to get from database
         try:
             from framework.services.conversation_service import ConversationService
 
             conversation = await ConversationService.get_conversation(conversation_id)
             if conversation and conversation.title:
-                # Cache the title for future use
-                self._conversation_titles[conversation_id] = conversation.title
+                self._cache_title(conversation_id, conversation.title, tenant=tenant)
                 logger.debug(f"Retrieved title '{conversation.title}' from database for conversation {conversation_id}")
                 return conversation.title
 
@@ -209,8 +248,5 @@ class ConversationTitleService:
 
     async def set_title(self, conversation_id: str, title: str) -> None:
         """Manually set a title for a conversation (database-backed)."""
-        # Update in-memory cache
-        self._conversation_titles[conversation_id] = title
-
         # Persist to database
         await self._persist_title_to_database(conversation_id, title)

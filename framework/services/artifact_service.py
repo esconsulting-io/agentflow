@@ -591,6 +591,33 @@ class ArtifactService:
         return artifact
 
     @staticmethod
+    async def merge_artifact_content(
+        artifact_id: str,
+        content_delta: dict[str, Any],
+        updated_by_part_id: str,
+        base_content: dict[str, Any] | None = None,
+    ) -> ArtifactData | None:
+        """Patch generated content fields into the locked current artifact content.
+
+        ``content_delta`` is the field set produced by an async tool step, and it
+        is merged into the artifact row's current content inside
+        ``update_artifact_content``'s row lock. When ``base_content`` is provided,
+        each delta key is applied only if the stored value still matches that
+        starting snapshot; concurrent user edits to the same key win. An absent
+        base key is distinct from a current explicit null.
+        """
+        db = await get_database()
+        artifact = await db.update_artifact_content(
+            artifact_id,
+            content_delta,
+            updated_by_part_id,
+            merge_content=True,
+            merge_content_base=base_content,
+        )
+        await ArtifactService._sync_review_marker(artifact)
+        return artifact
+
+    @staticmethod
     async def update_artifact_content_state_with_context(
         artifact_id: str,
         content: dict[str, Any],

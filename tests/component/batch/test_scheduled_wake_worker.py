@@ -125,3 +125,44 @@ async def test_scheduled_wake_worker_process_terminal_failure_after_max_attempts
         wakeup_id="wake_failed",
         error_message="terminal boom",
     )
+
+
+@pytest.mark.asyncio
+async def test_scheduled_wake_worker_poll_continues_after_status_write_failure():
+    worker = ScheduledWakeWorker(tenant="tenant_a")
+    first = _base_wakeup(wakeup_id="wake_retry_write_fails", attempts=1, max_attempts=3)
+    second = _base_wakeup(wakeup_id="wake_second", attempts=1, max_attempts=3)
+
+    async def _trigger(job_id: str, **_kwargs):
+        if job_id == "wake_retry_write_fails":
+            raise RuntimeError("follow-up failed")
+
+    with (
+        patch(
+            "framework.workers.scheduled_wake_worker.claim_due_scheduled_wakeups",
+            new=AsyncMock(return_value=[first, second]),
+        ),
+        patch(
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_followup",
+            new=AsyncMock(side_effect=_trigger),
+        ) as trigger_mock,
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_retry",
+            new=AsyncMock(side_effect=RuntimeError("retry write failed")),
+        ),
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_completed",
+            new=AsyncMock(return_value=True),
+        ) as mark_completed_mock,
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_failed",
+            new=AsyncMock(),
+        ),
+    ):
+        await worker.poll()
+
+    assert [call.kwargs["job_id"] for call in trigger_mock.await_args_list] == [
+        "wake_retry_write_fails",
+        "wake_second",
+    ]
+    mark_completed_mock.assert_awaited_once_with("wake_second")

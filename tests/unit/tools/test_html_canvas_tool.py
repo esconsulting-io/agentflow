@@ -42,9 +42,9 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
         patch.object(html_canvas_module.ArtifactService, "update_artifact_state", new=update_state),
         patch.object(
             html_canvas_module.ArtifactService,
-            "update_artifact_content",
+            "merge_artifact_content",
             new=AsyncMock(return_value=created_artifact),
-        ) as update_content,
+        ) as merge_content,
         patch.object(html_canvas_module, "_materialize_html", new=materialize),
     ):
         streamed = [
@@ -79,7 +79,12 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == expected_progress_phases[0]
     assert create_artifact.await_args.kwargs["validate_content"] is False
-    update_content.assert_awaited_once_with(created_artifact.id, content, "msg_1")
+    merge_content.assert_awaited_once_with(
+        created_artifact.id,
+        content,
+        "msg_1",
+        base_content=create_artifact.await_args.kwargs["content"],
+    )
     assert update_state.await_args_list[-1].args[1] == {
         "stream_status": "complete",
         "status_label": None,

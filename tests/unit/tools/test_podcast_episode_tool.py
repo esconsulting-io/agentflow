@@ -58,6 +58,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         ) as create_artifact,
         patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
         patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()) as update_content,
+        patch.object(podcast_module.ArtifactService, "merge_artifact_content", new=AsyncMock()) as merge_content,
         patch.object(podcast_module, "_generate_script", new=generate_script),
         patch.object(podcast_module, "_resolve_xai_api_key", new=AsyncMock(return_value="xai-key")),
         patch.object(podcast_module, "_synthesize_segments", new=AsyncMock(return_value=[b"mp3-a", b"mp3-b"])),
@@ -111,9 +112,16 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     assert create_state["progress_phase"] == "script"
     assert create_artifact.await_args.kwargs["validate_content"] is False
 
-    final_content = update_content.await_args_list[-1].args[1]
-    assert final_content["audio_file_id"] == "file-podcast"
-    assert final_content["size_bytes"] == 2048
+    script_content = update_content.await_args_list[-1].args[1]
+    audio_content_delta = merge_content.await_args_list[-1].args[1]
+    assert audio_content_delta["audio_file_id"] == "file-podcast"
+    assert audio_content_delta["size_bytes"] == 2048
+    merge_content.assert_awaited_once_with(
+        "art_podcast_1",
+        audio_content_delta,
+        "msg_1",
+        base_content=script_content,
+    )
     ingest_bytes.assert_awaited_once_with(
         content_bytes=b"stitched-mp3",
         filename="Renewal-Briefing.mp3",

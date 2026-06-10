@@ -358,3 +358,27 @@ async def test_consume_memory_suppression_logs_redis_delete_failure(monkeypatch)
     warning.assert_called_once()
     assert warning.call_args.kwargs["event"] == "memory.sleep_time.suppression_delete_failed"
     increment.assert_called_once_with("memory.sleep_time.suppression_delete_failed")
+
+
+@pytest.mark.asyncio
+async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    metrics: list[list[str]] = []
+
+    class ProviderLayerError(Exception):
+        pass
+
+    async def _fake_get_db():
+        raise ProviderLayerError("provider tier unavailable")
+
+    def _safe_increment(_metric_name: str, *, tags: list[str]) -> None:
+        metrics.append(tags)
+
+    monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-error", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    assert any("outcome:error" in tags for tags in metrics)

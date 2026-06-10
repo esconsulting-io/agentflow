@@ -1,5 +1,5 @@
 """
-Regression pins for W2.1: SubAgent is a first-class tool-manager entry.
+Regression pins for W2.1: SubAgent is a native tool-manager entry.
 
 These tests guard the invariants that the refactor established. If a future
 change re-introduces a parallel ``sub_agents`` registry, wraps a SubAgent in
@@ -248,7 +248,7 @@ def test_tool_does_not_expose_callable_type_kwarg_or_sub_agent_instance():
     t = Tool(name="plain_tool", description="t", func=lambda: None)
     assert not hasattr(t, "callable_type"), (
         "Tool.callable_type was used to mark fake-Tool sub-agent wrappers; "
-        "it must stay removed now that SubAgent is first-class."
+        "it must stay removed now that SubAgent has its own registry entry."
     )
     assert not hasattr(t, "sub_agent_instance"), (
         "Tool.sub_agent_instance was the back-reference from the fake-Tool "

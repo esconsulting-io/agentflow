@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from framework.services import outbox_service
+
+pytestmark = pytest.mark.unit
+
+
+class _FakeMappingResult:
+    def __init__(self, row: dict[str, Any] | None) -> None:
+        self._row = row
+
+    def mappings(self) -> _FakeMappingResult:
+        return self
+
+    def first(self) -> dict[str, Any] | None:
+        return self._row
+
+
+class _FakeSession:
+    def __init__(self, db: _FakeDB) -> None:
+        self.db = db
+        self.committed = False
+        self.statements: list[str] = []
+
+    async def __aenter__(self) -> _FakeSession:
+        self.db.active_sessions += 1
+        self.db.sessions.append(self)
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.db.active_sessions -= 1
+
+    async def execute(self, stmt: object, params: dict[str, Any] | None = None) -> _FakeMappingResult:
+        sql = str(stmt)
+        self.statements.append(sql)
+        if "SELECT id, attempts FROM persistence_outbox" in sql:
+            return _FakeMappingResult({"id": "row_1", "attempts": 0})
+        return _FakeMappingResult(None)
+
+    async def commit(self) -> None:
+        if self.db.fail_release_commit and any("DELETE FROM persistence_outbox" in stmt for stmt in self.statements):
+            raise RuntimeError("release failed")
+        self.committed = True
+
+
+class _FakeDB:
+    def __init__(self) -> None:
+        self.active_sessions = 0
+        self.sessions: list[_FakeSession] = []
+        self.fail_release_commit = False
+
+    def async_session_factory(self) -> _FakeSession:
+        return _FakeSession(self)
+
+
+@pytest.mark.asyncio
+async def test_inline_outbox_handler_runs_inside_claim_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    handler_observations: list[tuple[int, bool]] = []
+
+    async def _get_database() -> _FakeDB:
+        return db
+
+    async def _handler(_payload: dict[str, Any]) -> None:
+        handler_observations.append((db.active_sessions, db.sessions[0].committed))
+
+    monkeypatch.setattr(outbox_service, "get_database", _get_database)
+    monkeypatch.setitem(outbox_service._handlers, "lease_test", _handler)
+
+    await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
+
+    assert handler_observations == [(1, False)]
+    assert len(db.sessions) == 1
+    assert not any("next_retry_at = NOW() + make_interval" in stmt for stmt in db.sessions[0].statements)
+    assert any("DELETE FROM persistence_outbox" in stmt for stmt in db.sessions[0].statements)
+
+
+@pytest.mark.asyncio
+async def test_inline_outbox_logs_release_failure_after_handler_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeDB()
+    db.fail_release_commit = True
+    handler_calls = 0
+    warnings: list[dict[str, Any]] = []
+
+    async def _get_database() -> _FakeDB:
+        return db
+
+    async def _handler(_payload: dict[str, Any]) -> None:
+        nonlocal handler_calls
+        handler_calls += 1
+
+    def _warning(message: str, **kwargs: Any) -> None:
+        warnings.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(outbox_service, "get_database", _get_database)
+    monkeypatch.setattr(outbox_service.logger, "warning", _warning)
+    monkeypatch.setitem(outbox_service._handlers, "lease_test", _handler)
+
+    await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
+
+    assert handler_calls == 1
+    assert warnings == [
+        {
+            "message": "Outbox inline-apply handler succeeded but row release failed; worker will retry",
+            "event": "outbox.inline_apply.release_failed",
+            "data": {
+                "handler_name": "lease_test",
+                "row_id": "row_1",
+                "error": "release failed",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeDB()
+    warnings: list[dict[str, Any]] = []
+
+    async def _get_database() -> _FakeDB:
+        return db
+
+    async def _handler(_payload: dict[str, Any]) -> None:
+        raise RuntimeError("handler boom")
+
+    def _warning(message: str, **kwargs: Any) -> None:
+        warnings.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(outbox_service, "get_database", _get_database)
+    monkeypatch.setattr(outbox_service.logger, "warning", _warning)
+    monkeypatch.setitem(outbox_service._handlers, "lease_test", _handler)
+
+    await outbox_service._apply_with_claim("row_1", "lease_test", {"ok": True})
+
+    assert warnings == [
+        {
+            "message": "Outbox inline-apply handler failed; worker will retry",
+            "event": "outbox.inline_apply.handler_failed",
+            "data": {
+                "handler_name": "lease_test",
+                "row_id": "row_1",
+                "attempts": 1,
+                "error": "handler boom",
+            },
+        }
+    ]

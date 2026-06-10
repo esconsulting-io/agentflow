@@ -463,7 +463,7 @@ def schedule_memory_creation(
                 conversation_text=conversation_text,
                 outcome=_outcome,
             )
-        except (ValueError, TypeError, RuntimeError) as e:
+        except Exception as e:  # noqa: BLE001 — isolated background task must emit the error metric for any failure
             _outcome("error", level=logging.WARNING, error=repr(str(e)))
 
     fire_and_forget(_create(), description="sleep-time memory creation")
