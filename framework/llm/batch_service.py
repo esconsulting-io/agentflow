@@ -4,6 +4,7 @@ Centralized batch processing service for LLM operations.
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 import json
 from typing import Any
 
@@ -11,6 +12,35 @@ from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+
+def _record_batch_result_count_mismatch(
+    *,
+    expected: int,
+    actual: int,
+    model: str,
+    model_use_case: str,
+) -> None:
+    logger.error(
+        "LLM batch returned mismatched provider result count",
+        event="llm.batch.result_count_mismatch",
+        data={
+            "expected": expected,
+            "actual": actual,
+            "model": model,
+            "model_use_case": model_use_case,
+        },
+    )
+    with contextlib.suppress(Exception):
+        from framework.observability.metrics import safe_increment
+
+        safe_increment(
+            "llm_batch_result_count_mismatch",
+            tags=[
+                f"model:{model}",
+                f"model_use_case:{model_use_case}",
+            ],
+        )
 
 
 class BatchLLMService:
@@ -68,11 +98,11 @@ class BatchLLMService:
         if cancellation_token and cancellation_token.is_set():
             raise OperationCancelled("batch")
 
-        # Build message sets for all items. Record per-index build errors
-        # so we can return {success: False, ...} for them later instead of
-        # round-tripping a placeholder prompt through the LLM and surfacing
-        # garbage output as a successful result.
+        # Build message sets for all valid items. Record per-index build errors
+        # so we can return {success: False, ...} for them later without
+        # round-tripping placeholder prompts through the LLM.
         message_sets: list[list[dict]] = []
+        message_index_map: list[int] = []
         build_errors: dict[int, str] = {}
         for index, item in enumerate(items):
             if cancellation_token and cancellation_token.is_set():
@@ -80,32 +110,48 @@ class BatchLLMService:
             try:
                 messages = build_messages(item)
                 message_sets.append(messages)
+                message_index_map.append(index)
             except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
                 logger.error(f"Failed to build messages for item {index}: {e}")
                 build_errors[index] = f"build_messages failed: {e}"
-                # Placeholder preserves index alignment for create_batch_completion;
-                # the LLM response for this slot is ignored below.
-                message_sets.append([{"role": "user", "content": ""}])
 
-        # Process with LLM service create_batch_completion
-        llm_results = await self.llm_service.create_batch_completion(
-            message_sets=message_sets,
-            model=model,
-            temperature=temperature,
-            max_concurrent=max_concurrent,
-            stream=False,
-            response_format=response_format,
-            max_tokens=max_tokens,
-            tenant_id=tenant_id,
-            model_use_case=model_use_case,
-            cancellation_token=cancellation_token,
-        )
+        # Process valid items only; failed builders already have result slots.
+        llm_results: list[dict] = []
+        if message_sets:
+            llm_results = await self.llm_service.create_batch_completion(
+                message_sets=message_sets,
+                model=model,
+                temperature=temperature,
+                max_concurrent=max_concurrent,
+                stream=False,
+                response_format=response_format,
+                max_tokens=max_tokens,
+                tenant_id=tenant_id,
+                model_use_case=model_use_case,
+                cancellation_token=cancellation_token,
+            )
+        if len(llm_results) != len(message_index_map):
+            _record_batch_result_count_mismatch(
+                expected=len(message_index_map),
+                actual=len(llm_results),
+                model=model,
+                model_use_case=model_use_case,
+            )
+            raise RuntimeError(
+                f"LLM batch returned {len(llm_results)} result(s) for {len(message_index_map)} submitted item(s)"
+            )
+        llm_results_by_index = dict(zip(message_index_map, llm_results, strict=True))
 
         # Format results
         results = []
-        for index, llm_result in enumerate(llm_results):
+        for index, _item in enumerate(items):
             if index in build_errors:
                 results.append({"success": False, "result": None, "error": build_errors[index]})
+                continue
+
+            llm_result = llm_results_by_index.get(index)
+            if llm_result is None:
+                results.append({"success": False, "result": None, "error": "Missing LLM result"})
                 continue
 
             if not llm_result.get("success"):

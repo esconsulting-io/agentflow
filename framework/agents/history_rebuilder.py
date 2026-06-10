@@ -94,9 +94,9 @@ def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
     return f"{tenant}:{conversation_id}:tz:{tz}"
 
 
-def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, before_seq: int) -> str:
+def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, replay_version: int, before_seq: int) -> str:
     tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:before:{before_seq}"
+    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:replay:{replay_version}:before:{before_seq}"
 
 
 def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
@@ -304,16 +304,16 @@ async def get_sub_agent_scoped_history_cached(
     *,
     include_seq_map: bool = False,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
-    """Return rebuilt sub-agent history using a replay-version-guarded cache.
+    """Return rebuilt sub-agent history using a replay-version-keyed cache.
 
     The returned list container is caller-owned, but message dictionaries are
     shared cache payloads. Treat message dictionaries as immutable; replace list
     entries when pruning/evicting instead of mutating nested values.
     """
     initial_replay_version = await _get_conversation_replay_version(conversation_id)
-    cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, before_seq)
 
     if initial_replay_version is not None:
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
         snapshot = await _sub_agent_history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
             await _sub_agent_history_cache.delete(cache_key)
@@ -345,6 +345,7 @@ async def get_sub_agent_scoped_history_cached(
     if initial_replay_version is not None:
         final_replay_version = await _get_conversation_replay_version(conversation_id)
         if final_replay_version == initial_replay_version:
+            cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, final_replay_version, before_seq)
             payload: dict[str, Any] = {
                 "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
                 "replay_version": final_replay_version,

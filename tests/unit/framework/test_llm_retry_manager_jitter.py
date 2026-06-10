@@ -135,3 +135,24 @@ async def test_tool_error_marked_not_retryable_bypasses_matching_retry_type():
         await RetryManager.execute_with_retry(fail_with_non_retryable_tool_error, config)
 
     assert attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_exhausted_retry_raises_original_exception():
+    config = RetryManager.configure_retry(
+        strategy=RetryStrategy.FIXED,
+        max_retries=1,
+        retry_delay=0,
+        retry_on_exceptions=[ConnectionError],
+    )
+    attempts = 0
+
+    async def fail_with_connection_error():
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionError("temporary network failure")
+
+    with pytest.raises(ConnectionError, match="temporary network failure"):
+        await RetryManager.execute_with_retry(fail_with_connection_error, config)
+
+    assert attempts == 2

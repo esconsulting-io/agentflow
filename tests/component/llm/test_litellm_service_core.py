@@ -664,6 +664,48 @@ async def test_json_response_format_prepends_guardrail():
     assert passed_messages[1]["role"] == "user"
 
 
+@pytest.mark.asyncio
+async def test_json_response_format_preserves_first_anthropic_system_cache_slot(service):
+    messages = [
+        {"role": "system", "content": "durable tenant prompt"},
+        {"role": "user", "content": "give me json"},
+    ]
+    service.enable_cost_tracking = False
+
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="{}", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=messages,
+            model="anthropic/claude-sonnet-4-5-20250929",
+            temperature=0.7,
+            stream=False,
+            response_format={"type": "json_object"},
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args
+    passed_messages = call_kwargs.kwargs.get("messages") or call_kwargs[1].get("messages")
+    assert passed_messages[0]["role"] == "system"
+    assert passed_messages[1]["role"] == "system"
+    assert "JSON" in passed_messages[1]["content"]
+    assert passed_messages[2]["role"] == "user"
+
+
 # ---------------------------------------------------------------------------
 # 8. Temperature normalization is applied
 # ---------------------------------------------------------------------------

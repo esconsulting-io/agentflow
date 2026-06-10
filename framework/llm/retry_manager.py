@@ -16,7 +16,6 @@ framework, addressing several key challenges:
    - Provides unified tracking of retry attempts
 
 3. Error Handling:
-   - Standardizes error reporting through ToolRetryFailedError
    - Preserves original error contexts and stack traces
    - Simplifies debugging of retry-related issues
 
@@ -42,14 +41,12 @@ Usage:
 
 import asyncio
 from collections.abc import Awaitable, Callable
-import logging
 from typing import Any, TypeVar
 
 import httpx
 
 # Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
-    RetryError,
     retry as tenacity_retry,
     retry_if_exception,
     stop_after_attempt,
@@ -58,10 +55,8 @@ from tenacity import (
     wait_random_exponential,
 )
 
-from framework.exceptions import ToolError, ToolRetryFailedError
+from framework.exceptions import ToolError
 from framework.models.core_models import RetryStrategy
-
-logger = logging.getLogger(__name__)
 
 # Type variable for generic return type
 T = TypeVar("T")
@@ -230,37 +225,17 @@ class RetryManager:
             The result of the function, preserving its original return type
 
         Raises:
-            ToolRetryFailedError: If all retry attempts fail
-            Exception: Any unhandled exception from the function
+            Exception: The final exception raised by the function after retries
+                are exhausted. ``configure_retry`` uses ``reraise=True`` so
+                tenacity preserves the original exception type instead of
+                wrapping it in ``RetryError``.
         """
         if not retry_config["retry_enabled"] or not retry_config["retry_decorator"]:
             # Execute without retry
             return await func(*args, **kwargs)
 
-        # Execute with retry
-        try:
+        @retry_config["retry_decorator"]
+        async def retry_wrapper():
+            return await func(*args, **kwargs)
 
-            @retry_config["retry_decorator"]
-            async def retry_wrapper():
-                return await func(*args, **kwargs)
-
-            return await retry_wrapper()
-
-        except RetryError as e:
-            # Extract information about the failed attempts
-            last_exception = e.last_attempt.exception() if e.last_attempt else None
-            attempts = e.last_attempt.attempt_number if e.last_attempt else 0
-
-            # Create a dedicated ToolRetryFailedError
-            retry_error = ToolRetryFailedError(
-                message=f"Operation failed after {attempts} attempt(s)",
-                attempts=attempts,
-                last_exception=last_exception,
-            )
-
-            logger.error(
-                f"Operation failed after {attempts} attempts. Last error: {last_exception}",
-                exc_info=False,
-            )
-
-            raise retry_error from e
+        return await retry_wrapper()

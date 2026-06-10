@@ -3322,10 +3322,16 @@ class LiteLLMService:
         # ``litellm.acompletion`` doesn't reuse a dead instance.
         install_shared_http_client(_litellm_any)
 
-        # Handle JSON response_format first by prepending a strict JSON guardrail.
+        # Keep JSON-mode guidance out of the first system/developer slot so
+        # Anthropic prompt-cache tagging still lands on the durable prompt.
         working_messages = list(messages)
         if response_format and response_format.get("type") == "json_object":
-            working_messages.insert(0, {"role": "system", "content": "Return ONLY valid JSON."})
+            insertion_index = 0
+            for index, message in enumerate(working_messages):
+                if isinstance(message, dict) and message.get("role") in {"system", "developer"}:
+                    insertion_index = index + 1
+                    break
+            working_messages.insert(insertion_index, {"role": "system", "content": "Return ONLY valid JSON."})
 
         normalized_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(working_messages):

@@ -206,6 +206,44 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    first_parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "answer before 42", call_id="sub_call_1"),
+    ]
+    second_parts = [
+        _sub_agent_part(1, "user", "delegated question"),
+        _sub_agent_part(2, "agent_text", "answer before 42", call_id="sub_call_1"),
+        _sub_agent_part(43, "user", "later delegated question"),
+        _sub_agent_part(44, "agent_text", "answer before 84", call_id="sub_call_2"),
+    ]
+    get_history = AsyncMock(side_effect=[first_parts, second_parts])
+    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=11))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        first = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+        second = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=84,
+        )
+
+    assert first[-1]["content"] == "answer before 42"
+    assert second[-1]["content"] == "answer before 84"
+    assert get_history.await_count == 2
+    assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [42, 84]
+
+
+@pytest.mark.asyncio
 async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
