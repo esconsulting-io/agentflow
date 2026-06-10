@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.bootstrap.tenant_bootstrap import (
     TenantBootstrapError,
     _assert_tenant_scoped_database,
+    _retire_removed_system_skills,
     _sync_prompt_defaults,
     _sync_relationships,
     _sync_resource_catalog,
@@ -41,6 +42,14 @@ class _FakeRowsResult:
         if len(self._rows) > 1:
             raise AssertionError("Expected at most one row")
         return self.first()
+
+    def scalar(self):
+        row = self.first()
+        if row is None:
+            return None
+        if isinstance(row, tuple):
+            return row[0]
+        return row
 
 
 class _FakePromptSyncSession:
@@ -167,6 +176,7 @@ class _ModelDumpConfig:
 class _FakeResourceCatalogSession:
     def __init__(self) -> None:
         self.execute_calls: list[dict[str, object]] = []
+        self.commit_count = 0
 
     async def __aenter__(self):
         return self
@@ -174,11 +184,16 @@ class _FakeResourceCatalogSession:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
+    async def commit(self):
+        self.commit_count += 1
+
     async def execute(self, stmt, params):
         self.execute_calls.append({"stmt": stmt, "params": params})
         sql = str(stmt)
         if "SELECT name, id FROM agents" in sql:
             return _FakeRowsResult([SimpleNamespace(name="MainAgent", id="agent-main-1")])
+        if "WITH stale AS" in sql and "UPDATE skills" in sql:
+            return _FakeRowsResult([0])
         raise AssertionError(f"Unexpected SQL: {sql}")
 
 
@@ -218,6 +233,25 @@ class _FakeResourceCatalogDb:
     async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str):
         self.artifact_assignments.append((agent_id, artifact_id))
         return True
+
+
+class _FakeRetireSystemSkillsSession:
+    def __init__(self) -> None:
+        self.execute_calls: list[dict[str, object]] = []
+        self.commit_count = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, stmt, params):
+        self.execute_calls.append({"stmt": stmt, "params": params})
+        return _FakeRowsResult([(2, 1)])
+
+    async def commit(self):
+        self.commit_count += 1
 
 
 @pytest.mark.asyncio
@@ -564,8 +598,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         default_agents=["MainAgent"],
     )
 
-    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda: [skill_default])
-    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda: [artifact_default])
+    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: [skill_default])
+    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: [artifact_default])
 
     set_current_tenant("tenant-a")
     try:
@@ -581,6 +615,36 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
     }
     assert fake_db.skill_assignments == [("agent-main-1", "skill-1")]
     assert fake_db.artifact_assignments == [("agent-main-1", "artifact-1")]
+
+
+@pytest.mark.asyncio
+async def test_retire_removed_system_skills_deactivates_only_bootstrap_owned_rows():
+    fake_session = _FakeRetireSystemSkillsSession()
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+
+    retired = await _retire_removed_system_skills(fake_db, active_skill_ids=["skill-live"])
+
+    assert retired == 2
+    assert fake_session.commit_count == 1
+    assert fake_session.execute_calls[0]["params"] == {"active_skill_ids": ["skill-live"]}
+    sql = str(fake_session.execute_calls[0]["stmt"])
+    assert "WHERE is_system_skill = true" in sql
+    assert "AND is_active = true" in sql
+    assert "cardinality(CAST(:active_skill_ids AS uuid[])) > 0" in sql
+    assert "id = ANY(CAST(:active_skill_ids AS uuid[]))" in sql
+    assert "UPDATE agent_skills" in sql
+
+
+@pytest.mark.asyncio
+async def test_retire_removed_system_skills_skips_empty_active_skill_ids():
+    fake_session = _FakeRetireSystemSkillsSession()
+    fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
+
+    retired = await _retire_removed_system_skills(fake_db, active_skill_ids=[])
+
+    assert retired == 0
+    assert fake_session.execute_calls == []
+    assert fake_session.commit_count == 0
 
 
 @pytest.mark.asyncio
@@ -649,8 +713,8 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
         ),
     ]
 
-    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda: skill_defaults)
-    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda: artifact_defaults)
+    monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: skill_defaults)
+    monkeypatch.setattr("framework.artifacts.defaults.load_artifact_defaults", lambda **_kwargs: artifact_defaults)
 
     set_current_tenant("tenant-a")
     try:

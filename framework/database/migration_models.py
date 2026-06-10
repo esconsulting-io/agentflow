@@ -78,7 +78,7 @@ class Agent(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     # Relationships
-    conversations = orm_relationship("Conversation", back_populates="agent", cascade="all, delete-orphan")
+    conversations = orm_relationship("Conversation", back_populates="agent", passive_deletes=True)
 
     # Indexes
     __table_args__ = (
@@ -115,7 +115,7 @@ class Conversation(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     replay_version = Column(BigInteger, nullable=False, server_default="0")
-    next_conversation_part_seq = Column(Integer, nullable=False, server_default="0")
+    next_conversation_part_seq = Column(BigInteger, nullable=False, server_default="0")
 
     # Relationships
     agent = orm_relationship("Agent", back_populates="conversations")
@@ -611,7 +611,7 @@ class ConversationPart(Base):
         nullable=False,
     )
     part_type = Column(String(50), nullable=False)
-    seq = Column(Integer, nullable=False)
+    seq = Column(BigInteger, nullable=False)
 
     content = Column(Text)  # Transcript text only (user/system/agent)
     # content may be NULL for tool/system parts; coalesce keeps the generated
@@ -783,11 +783,13 @@ class SkillModel(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    is_system_skill = Column(Boolean, nullable=False, server_default=sa.text("false"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
         Index("idx_skills_name", "name", unique=True),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
+        Index("idx_skills_system_active", "is_system_skill", "is_active"),
         Index("idx_skills_is_active", "is_active"),
         Index("idx_skills_created_at", "created_at"),
         Index("idx_skills_created_by", "created_by_user_id"),

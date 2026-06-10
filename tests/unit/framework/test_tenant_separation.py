@@ -344,7 +344,7 @@ class TestTenantToolState:
 
         async def fake_sync(_db, *, raise_on_error=True):
             nonlocal sync_calls
-            assert raise_on_error is False
+            assert raise_on_error is True
             sync_calls += 1
             tool_state._active_system_tool_names = {"synced_tool"}
             tool_state._tool_target_agents["synced_tool"].add("MainAgent")

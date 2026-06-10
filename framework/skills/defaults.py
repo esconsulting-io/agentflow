@@ -170,7 +170,7 @@ def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
     out: list[SkillDefault] = []
     for skill_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         try:
-            skill = _load_one(skill_dir)
+            skill = _load_one(skill_dir, strict=strict)
             if _skill_enabled(skill):
                 out.append(skill)
         except (ValueError, TypeError) as e:
@@ -180,7 +180,7 @@ def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
     return out
 
 
-def _load_one(skill_dir: Path) -> SkillDefault:
+def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
     skill_md = _find_skill_md(skill_dir)
     if skill_md is None:
         raise ValueError(f"Missing SKILL.md in {skill_dir}")
@@ -212,6 +212,8 @@ def _load_one(skill_dir: Path) -> SkillDefault:
                 relative_path = relative_path[: -len(GZIP_SUPPORT_FILE_SUFFIX)]
             files[relative_path] = _read_support_file(path)
         except (OSError, UnicodeDecodeError, ValueError, binascii.Error, gzip.BadGzipFile) as e:
+            if strict:
+                raise ValueError(f"Unreadable skill file {path}: {e}") from e
             logger.warning(f"Skipping unreadable skill file {path}: {e}")
 
     return SkillDefault(

@@ -1838,6 +1838,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        part_type: str | None = None,
+        root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq.
@@ -1853,6 +1855,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 (strict greater, matching the ``DatabaseBackend`` contract
                 and the "parts newer than what's cached" semantics the
                 history rebuilder and memory-checkpoint callers expect).
+            part_type: If provided, only return parts with this exact type.
+            root_call_id: If provided, only return parts for this root call.
             include_replaced: If true, bypass the active-view filter and
                 return rows whose turn has been superseded. Cancellation
                 cares about runtime execution state regardless of UI
@@ -1872,6 +1876,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # the last summarised part in the checkpoint window and
                     # always falling the rebuilder through to a full rebuild.
                     stmt = stmt.where(ConversationPart.seq > min_seq)
+                if part_type is not None:
+                    stmt = stmt.where(ConversationPart.part_type == part_type)
+                if root_call_id is not None:
+                    stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
                 if parent_call_id != "__unset__":
                     if parent_call_id is None:
                         stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
@@ -3741,6 +3749,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         tags: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
+        is_system_skill: bool = False,
     ) -> dict[str, Any]:
         """Idempotent upsert of a skill row + its support files.
 
@@ -3751,14 +3760,15 @@ class PostgreSQLDatabase(DatabaseInterface):
                 await session.execute(
                     text(
                         "INSERT INTO skills "
-                        "(id, name, description, body, tags, created_by_user_id, enabled, is_active) "
+                        "(id, name, description, body, tags, created_by_user_id, is_system_skill, enabled, is_active) "
                         "VALUES (CAST(:id AS uuid), :name, :description, :body, CAST(:tags AS jsonb), "
-                        ":created_by, true, true) "
+                        ":created_by, :is_system_skill, true, true) "
                         "ON CONFLICT (id) DO UPDATE SET "
                         "name = EXCLUDED.name, "
                         "description = EXCLUDED.description, "
                         "body = EXCLUDED.body, "
                         "tags = EXCLUDED.tags, "
+                        "is_system_skill = EXCLUDED.is_system_skill, "
                         "is_active = true, "
                         "updated_at = CURRENT_TIMESTAMP"
                     ),
@@ -3769,6 +3779,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
                         "created_by": created_by_user_id,
+                        "is_system_skill": is_system_skill,
                     },
                 )
 
@@ -3808,7 +3819,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, enabled, "
-                            "created_by_user_id, created_at, updated_at "
+                            "created_by_user_id, is_system_skill, created_at, updated_at "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
                         {"id": id},
@@ -3817,7 +3828,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, enabled, "
-                            "created_by_user_id, created_at, updated_at "
+                            "created_by_user_id, is_system_skill, created_at, updated_at "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
                         {"name": name},
@@ -3835,7 +3846,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(
                     text(
                         "SELECT id::text, name, description, body, tags, enabled, "
-                        "created_by_user_id, created_at, updated_at "
+                        "created_by_user_id, is_system_skill, created_at, updated_at "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
                 )
@@ -3862,6 +3873,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             tags=tags,
             files=files,
             created_by_user_id=created_by_user_id,
+            is_system_skill=False,
         )
 
     async def update_db_skill(

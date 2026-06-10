@@ -541,8 +541,7 @@ class Tool(Executable):
                 exclude_parameters=FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
             )
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
-            return None
+            raise ValueError(f"Failed to generate schema for tool '{self.name}': {e}") from e
 
     def _setup_retry_config(self) -> dict[str, Any]:
         """Setup retry configuration using RetryManager."""
@@ -688,8 +687,7 @@ class Tool(Executable):
                 # MalformedSchemaError (FrameworkError) propagates — a tool
                 # with a broken schema must fail loudly rather than expose
                 # an empty-properties shape that lets the LLM emit anything.
-                logger.warning(f"Failed to generate schema for tool '{self.name}': {e}")
-                base_schema = {"type": "object", "properties": {}, "required": []}
+                raise ValueError(f"Failed to generate schema for tool '{self.name}': {e}") from e
         properties = base_schema.setdefault("properties", {})
         if isinstance(properties, dict):
             if self.supports_async:

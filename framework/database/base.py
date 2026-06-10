@@ -1029,6 +1029,8 @@ class DatabaseInterface(ABC):
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        part_type: str | None = None,
+        root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts ordered by seq ASC.
@@ -1036,6 +1038,7 @@ class DatabaseInterface(ABC):
         If parent_call_id is "__unset__", no parent_call_id filter is applied.
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
         If min_seq is provided, only parts with seq > min_seq are returned.
+        If part_type or root_call_id are provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         used by cancellation paths that must see replaced-but-still-running
         rows (runtime execution state, not UI visibility).
@@ -1513,6 +1516,7 @@ class DatabaseInterface(ABC):
         tags: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
+        is_system_skill: bool = False,
     ) -> dict[str, Any]:
         """Create or replace a skill catalog row."""
         pass

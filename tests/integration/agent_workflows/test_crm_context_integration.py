@@ -27,6 +27,14 @@ def fresh_registry():
     return registry
 
 
+@pytest.fixture(autouse=True)
+def restore_global_prompt_block_registry():
+    """Keep decorator side effects from leaking into later startup validation tests."""
+    snapshot = dict(prompt_block_registry._blocks)
+    yield
+    prompt_block_registry._blocks = snapshot
+
+
 class TestPromptBlockRegistry:
     """Tests for the prompt block registry and @prompt_block decorator."""
 

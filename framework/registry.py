@@ -108,16 +108,16 @@ class TenantToolState:
             db = await get_database()
             if not db or not hasattr(db, "async_session_factory") or db.async_session_factory is None:
                 logger.warning("Database not available for loading tenant tool state")
-                self._loaded = True
                 return
 
-            await self.sync_decorator_targets_to_db(db, raise_on_error=False)
+            await self.sync_decorator_targets_to_db(db, raise_on_error=True)
             if self._active_system_tool_names is None:
                 try:
                     assignment_count = await self._load_active_tool_assignments(db)
                     logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
                 except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
                     logger.error(f"Failed to load tool assignments: {e}")
+                    raise
 
             # Load user-created tools from tools table
             try:
@@ -146,8 +146,9 @@ class TenantToolState:
                             continue
 
                     logger.debug(f"Loaded {len(self._user_tools)} user-created tools for tenant")
-            except (ValueError, TypeError, RuntimeError) as e:
+            except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.warning(f"Error loading user tools: {e}")
+                raise
 
             self._loaded = True
 

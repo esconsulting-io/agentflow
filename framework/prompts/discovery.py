@@ -58,7 +58,12 @@ class PromptDiscoveryResult:
         return len(self.static) + len(self.dynamic)
 
 
-def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscoveryResult:
+def discover_prompts(
+    root: Path,
+    *,
+    skip_existing: bool = False,
+    raise_on_failure: bool = False,
+) -> PromptDiscoveryResult:
     """Scan ``<root>/static/`` and ``<root>/dynamic/`` for prompt block folders."""
     result = PromptDiscoveryResult()
     if not root.exists():
@@ -84,6 +89,8 @@ def discover_prompts(root: Path, *, skip_existing: bool = False) -> PromptDiscov
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
                 logger.warning(f"Failed to load prompt at {folder}: {exc}")
+                if raise_on_failure:
+                    raise
                 continue
             if kind == "skipped":
                 continue

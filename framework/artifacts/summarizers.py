@@ -16,6 +16,7 @@ instead of silently falling back to passthrough.
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -30,6 +31,8 @@ _SUMMARIZERS: dict[str, Summarizer] = {}
 # here; a missing lookup raises KeyError instead of silently falling back to
 # passthrough.
 _STRICT_TYPES: set[str] = set()
+_MAX_FALLBACK_SUMMARY_CHARS = 2000
+_MAX_FALLBACK_FIELDS = 20
 
 
 def get_summarizer(name: str | None) -> Summarizer:
@@ -67,7 +70,32 @@ def is_registered(name: str) -> bool:
 
 
 def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
-    return content
+    title = None
+    for key in ("title", "name", "label", "subject"):
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            title = value.strip()
+            break
+    if title is None:
+        title = "Artifact content"
+
+    fields: dict[str, str] = {}
+    for key, value in content.items():
+        if len(fields) >= _MAX_FALLBACK_FIELDS:
+            break
+        if key.startswith("_"):
+            continue
+        try:
+            rendered = json.dumps(value, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            rendered = str(value)
+        if rendered:
+            fields[str(key)] = rendered[:_MAX_FALLBACK_SUMMARY_CHARS]
+
+    return {
+        "title": title[:240],
+        "fields": fields,
+    }
 
 
 __all__ = ["Summarizer", "get_summarizer", "is_registered"]

@@ -32,6 +32,7 @@ class Skill:
     is_available_in_catalog: bool = True
     is_registered_to_agent: bool | None = None
     created_by_user_id: str | None = None
+    is_system_skill: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -126,8 +127,9 @@ def _row_to_skill(row) -> Skill:
         is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 5, True)),
         is_registered_to_agent=_row_value(row, "is_registered_to_agent", 6),
         created_by_user_id=_row_value(row, "created_by_user_id", 7),
-        created_at=_row_value(row, "created_at", 8),
-        updated_at=_row_value(row, "updated_at", 9),
+        is_system_skill=bool(_row_value(row, "is_system_skill", 8, False)),
+        created_at=_row_value(row, "created_at", 9),
+        updated_at=_row_value(row, "updated_at", 10),
     )
 
 
@@ -150,9 +152,10 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND a.is_active = true AND s.enabled = true"
             result = await session.execute(
                 sa_text(
-                    "SELECT s.id, s.name, s.description, s.body, s.tags, "
+                    "SELECT s.id, s.name, s.description, '' AS body, s.tags, "
                     "s.enabled AS is_available_in_catalog, "
-                    "a.is_active AS is_registered_to_agent, s.created_by_user_id, s.created_at, s.updated_at "
+                    "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
+                    "s.is_system_skill, s.created_at, s.updated_at "
                     "FROM skills s "
                     "JOIN agent_skills a ON s.id = a.skill_id "
                     "WHERE a.agent_id = :agent_id AND s.is_active = true "
@@ -165,9 +168,9 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND enabled = true"
             result = await session.execute(
                 sa_text(
-                    "SELECT id, name, description, body, tags, enabled AS is_available_in_catalog, "
+                    "SELECT id, name, description, '' AS body, tags, enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
-                    "created_by_user_id, created_at, updated_at "
+                    "created_by_user_id, is_system_skill, created_at, updated_at "
                     "FROM skills WHERE is_active = true "
                     f"{disabled_filter} ORDER BY name"
                 )
@@ -189,7 +192,7 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
             sa_text(
                 "SELECT id, name, description, body, tags, enabled AS is_available_in_catalog, "
                 "NULL AS is_registered_to_agent, "
-                "created_by_user_id, created_at, updated_at FROM skills "
+                "created_by_user_id, is_system_skill, created_at, updated_at FROM skills "
                 "WHERE (name = :v OR id::text = :v) AND is_active = true "
                 f"{disabled_filter} "
                 "LIMIT 1"

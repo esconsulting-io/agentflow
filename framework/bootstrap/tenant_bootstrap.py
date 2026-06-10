@@ -380,11 +380,12 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     """
     _assert_tenant_scoped_database(db)
 
+    from config.settings import AGENTFLOW_STRICT_DISCOVERY
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.skills.defaults import load_skill_defaults
 
-    skill_defaults = load_skill_defaults()
-    artifact_defaults = load_artifact_defaults()
+    skill_defaults = load_skill_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
+    artifact_defaults = load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
 
     # Render any templated skills against the tenant's brand_profile and
     # tenant_config brand-asset URLs before upsert. Static skills pass
@@ -441,6 +442,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 body=rendered_overrides.get(default.id, (default.body, default.files))[0],
                 tags=default.tags,
                 files=rendered_overrides.get(default.id, (default.body, default.files))[1],
+                is_system_skill=True,
             )
         except IntegrityError as exc:
             if sqlstate(exc) != PG_UNIQUE_VIOLATION:
@@ -450,6 +452,13 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             )
             continue
         synced_skill_defaults.append(default)
+
+    retired_skill_count = await _retire_removed_system_skills(
+        db,
+        active_skill_ids=[default.id for default in synced_skill_defaults],
+    )
+    if retired_skill_count:
+        logger.info(f"Retired {retired_skill_count} removed system skill(s)")
 
     synced_artifact_defaults = []
     for default in artifact_defaults:
@@ -485,15 +494,64 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
                 grants.append(db.assign_skill_if_absent(agent_id, default.id))
+            else:
+                logger.warning(
+                    f"Skipping default skill grant for '{default.name}': system agent '{agent_name}' not found"
+                )
     for default in synced_artifact_defaults:
         for agent_name in default.default_agents:
             agent_id = name_to_agent_id.get(agent_name)
             if agent_id:
                 grants.append(db.assign_artifact_if_absent(agent_id, default.id))
+            else:
+                logger.warning(
+                    f"Skipping default artifact grant for '{default.name}': system agent '{agent_name}' not found"
+                )
     if grants:
         await asyncio.gather(*grants)
 
     return len(synced_skill_defaults), len(synced_artifact_defaults)
+
+
+async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str]) -> int:
+    """Deactivate bootstrap-owned skills no longer shipped by the current code."""
+    # An empty keep-set means discovery found no code-owned system skills to
+    # retire against. Never translate that into "retire every system skill."
+    if not active_skill_ids:
+        return 0
+
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text(
+                """
+                WITH stale AS (
+                    UPDATE skills
+                    SET is_active = false,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE is_system_skill = true
+                      AND is_active = true
+                      AND cardinality(CAST(:active_skill_ids AS uuid[])) > 0
+                      AND NOT (id = ANY(CAST(:active_skill_ids AS uuid[])))
+                    RETURNING id
+                ),
+                retired_grants AS (
+                    UPDATE agent_skills
+                    SET is_active = false,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE skill_id IN (SELECT id FROM stale)
+                      AND is_active = true
+                    RETURNING skill_id
+                )
+                SELECT
+                    (SELECT count(*) FROM stale) AS retired_count,
+                    (SELECT count(*) FROM retired_grants) AS retired_grant_count
+                """
+            ),
+            {"active_skill_ids": active_skill_ids},
+        )
+        retired_count = int(result.scalar() or 0)
+        await session.commit()
+        return retired_count
 
 
 async def bootstrap_tenant(db: Any) -> BootstrapResult:

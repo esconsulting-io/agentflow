@@ -283,12 +283,8 @@ def _env_path_list(name: str) -> list[str]:
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
-AGENTFLOW_STRICT_DISCOVERY = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "").lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
+_STRICT_DISCOVERY_RAW = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "true").strip().lower()
+AGENTFLOW_STRICT_DISCOVERY = _STRICT_DISCOVERY_RAW not in {"0", "false", "no", "off"}
 
 
 logger = get_logger()

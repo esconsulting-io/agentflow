@@ -377,14 +377,14 @@ class TestGetSummarizerStrict:
         fn = summarizers.get_summarizer("unknown_but_not_strict")
         result = fn({"a": 1})
 
-        assert result == {"a": 1}  # passthrough
+        assert result == {"title": "Artifact content", "fields": {"a": "1"}}
         assert any("No summarizer registered" in m for m in warnings)
 
     def test_none_name_returns_passthrough(self):
         from framework.artifacts.summarizers import get_summarizer
 
         fn = get_summarizer(None)
-        assert fn({"a": 1}) == {"a": 1}
+        assert fn({"a": 1}) == {"title": "Artifact content", "fields": {"a": "1"}}
 
     def test_registered_type_wins_over_strict(self, isolated_registries):
         # Type in both _SUMMARIZERS and _STRICT_TYPES → the summarizer wins;

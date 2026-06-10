@@ -299,6 +299,7 @@ async def render_and_persist_brand_skill() -> None:
             # tag list seeded by ``_sync_resource_catalog`` at bootstrap.
             tags=brand_default.tags,
             files=files,
+            is_system_skill=True,
         )
 
     tenant = get_current_tenant()

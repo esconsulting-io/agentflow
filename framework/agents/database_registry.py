@@ -167,7 +167,7 @@ class DatabaseBackedRegistry:
                     ) from exc
 
             try:
-                agents = await db.list_agents()
+                agents = await db.list_agents(limit=None)
                 self._name_to_id_cache[tenant_key] = {}
                 for agent in agents:
                     self._cache_agent_name(tenant_key, agent)
@@ -434,7 +434,7 @@ class DatabaseBackedRegistry:
         )
 
         try:
-            agents = await db.list_agents()
+            agents = await db.list_agents(limit=None)
             self._name_to_id_cache[tenant_key] = {}
             for agent in agents:
                 self._cache_agent_name(tenant_key, agent)

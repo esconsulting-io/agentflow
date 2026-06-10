@@ -83,6 +83,21 @@ def test_unknown_field_is_rejected(tmp_path: Path):
     assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
 
 
+def test_non_raising_discovery_logs_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _write_static_prompt_md(tmp_path, "bad_field", "agents: [MainAgent]\ndescription: x\nicon: star")
+
+    from framework.prompts import discovery
+
+    warnings: list[str] = []
+    monkeypatch.setattr(discovery.logger, "warning", lambda message, **_kwargs: warnings.append(message))
+
+    result = discovery.discover_prompts(tmp_path, raise_on_failure=False)
+
+    assert result.static == []
+    assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
+    assert any("Failed to load prompt at" in message for message in warnings)
+
+
 def test_underscore_folder_is_skipped(tmp_path: Path):
     _write_static_prompt_md(tmp_path, "_template", "agents: [MainAgent]\ndescription: x\ncategory: context")
     _write_static_prompt_md(tmp_path, "real_block", "agents: [MainAgent]\ndescription: x\ncategory: context")

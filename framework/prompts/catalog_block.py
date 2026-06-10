@@ -17,7 +17,7 @@ from typing import Any
 from framework.context.tool_context import get_agent_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockEmpty
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
 
 logger = get_logger()
 
@@ -68,7 +68,7 @@ async def render_catalog_block(
         catalog = await list_func(db=db, agent_id=agent_id, scope=scope_getter())
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")
-        raise PromptBlockEmpty() from e
+        raise SkipPromptBlockCache("", reason=f"{resource_label} catalog fetch failed") from e
     if not catalog:
         raise PromptBlockEmpty()
     return render_xml(catalog)
