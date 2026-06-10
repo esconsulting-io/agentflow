@@ -9,7 +9,6 @@ import ast
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import io
 import json
 import math
 import os
@@ -446,11 +445,18 @@ class SecureExecutor:
         safe_builtins_with_import["isinstance"] = isinstance
         safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(*args, **kwargs)
 
+        print_collectors = []
+        print_collector_cls = PrintCollector
+
+        def _make_print_collector(_getattr_=None):
+            collector = print_collector_cls(_getattr_)
+            print_collectors.append(collector)
+            return collector
+
         restricted_globals = {
             "__builtins__": safe_builtins_with_import,
             "__name__": "__main__",
-            # Use RestrictedPython's PrintCollector
-            "_print_": PrintCollector,
+            "_print_": _make_print_collector,
             # Essential guards
             "_getattr_": safer_getattr,
             "_getitem_": default_guarded_getitem,
@@ -481,18 +487,19 @@ class SecureExecutor:
             restricted_globals["pandas"] = pd
             restricted_globals["pd"] = pd
 
-        # Capture output
-        old_stdout = sys.stdout
-        captured_output = io.StringIO()
-        sys.stdout = captured_output
-
         try:
             exec(compiled_code, restricted_globals)
-            # Collect output from PrintCollector
+
             try:
-                output = captured_output.getvalue() or restricted_globals.get("_print", lambda: "")()
+                printed = restricted_globals.get("printed")
+                collector_output = (
+                    printed
+                    if isinstance(printed, str)
+                    else "".join(str(collector()) for collector in print_collectors if callable(collector))
+                )
             except (ValueError, TypeError, RuntimeError):
-                output = captured_output.getvalue()
+                collector_output = ""
+            output = collector_output
             execution_time = time.monotonic() - start_time
 
             # Try to get the result from the execution context
@@ -522,5 +529,3 @@ class SecureExecutor:
                 error=f"RestrictedPython execution failed: {str(e)}",
                 execution_time=execution_time,
             )
-        finally:
-            sys.stdout = old_stdout

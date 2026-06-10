@@ -1,3 +1,5 @@
+import io
+
 import pytest
 
 from framework.tools import secure_executor as secure_executor_module
@@ -273,6 +275,31 @@ def test_restricted_executor_emits_result_json_once_in_output():
     assert result.success is True
     assert result.result == {"value": 7}
     assert result.output.count('{"value": 7}') == 1
+
+
+def test_restricted_executor_captures_prints_without_replacing_global_stdout(monkeypatch):
+    sentinel_stdout = io.StringIO()
+    monkeypatch.setattr(secure_executor_module.sys, "stdout", sentinel_stdout)
+    executor = SecureExecutor(mode="restricted")
+
+    result = executor.execute_securely(
+        "\n".join(
+            [
+                "def make() -> dict:",
+                "    print('sandbox log')",
+                "    return {'value': 9}",
+            ]
+        ),
+        "make",
+        (),
+        {},
+    )
+
+    assert secure_executor_module.sys.stdout is sentinel_stdout
+    assert sentinel_stdout.getvalue() == ""
+    assert result.success is True
+    assert "sandbox log" in result.output
+    assert result.output.endswith('{"value": 9}')
 
 
 def test_wasm_executor_parses_final_result_line(monkeypatch):

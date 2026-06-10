@@ -51,20 +51,29 @@ import httpx
 from tenacity import (
     RetryError,
     retry as tenacity_retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     stop_after_delay,
     wait_fixed,
     wait_random_exponential,
 )
 
-from framework.exceptions import ToolRetryFailedError
+from framework.exceptions import ToolError, ToolRetryFailedError
 from framework.models.core_models import RetryStrategy
 
 logger = logging.getLogger(__name__)
 
 # Type variable for generic return type
 T = TypeVar("T")
+
+
+def _retry_if_retryable_exception_type(exception_types: tuple[type[Exception], ...]):
+    def _is_retryable_exception(exc: BaseException) -> bool:
+        if not isinstance(exc, exception_types):
+            return False
+        return not (isinstance(exc, ToolError) and not exc.is_retryable)
+
+    return retry_if_exception(_is_retryable_exception)
 
 
 class RetryManager:
@@ -154,7 +163,7 @@ class RetryManager:
 
             # Set up exception types to retry on
             if retry_on_exceptions:
-                retry_config["retry"] = retry_if_exception_type(tuple(retry_on_exceptions))
+                retry_config["retry"] = _retry_if_retryable_exception_type(tuple(retry_on_exceptions))
             else:
                 # Default transient errors: network/timeout + LLM rate-limits
                 # Import litellm error types lazily to avoid hard dep at module level
@@ -184,7 +193,7 @@ class RetryManager:
                     IOError,
                     *_llm_retry_errors,
                 )
-                retry_config["retry"] = retry_if_exception_type(default_retry_exceptions)
+                retry_config["retry"] = _retry_if_retryable_exception_type(default_retry_exceptions)
                 retry_config["retry_on_exceptions"] = default_retry_exceptions
 
             # Create tenacity decorator

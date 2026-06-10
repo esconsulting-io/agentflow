@@ -144,7 +144,7 @@ class _CapturingSession:
 
         return _Result()
 
-    async def get(self, model, key):
+    async def get(self, model, key, **_kwargs):
         return self._part_rows.get(key)
 
     async def flush(self):
@@ -443,6 +443,7 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_1", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
+    request_row.status = "running"
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 
@@ -484,6 +485,7 @@ async def test_complete_execution_part_atomic_copies_replaced_at_to_new_response
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_replaced", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
+    request_row.status = "running"
     request_row.replaced_at = datetime(2026, 4, 26, 12, 30)
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
@@ -509,6 +511,7 @@ async def test_complete_execution_part_atomic_preserves_existing_response_seq_on
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_retry", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
+    request_row.status = "running"
     response_row = _FakePartRow(part_id="call_retry__response", conversation_id="conv_atomic")
     response_row.part_type = "tool_response"
     response_row.seq = 9
@@ -534,10 +537,45 @@ async def test_complete_execution_part_atomic_preserves_existing_response_seq_on
 
 
 @pytest.mark.asyncio
+async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_request():
+    captured: list[dict[str, Any]] = []
+    request_row = _FakePartRow(part_id="call_terminal", conversation_id="conv_atomic")
+    request_row.part_type = "tool_request"
+    request_row.status = "cancelled"
+    response_row = _FakePartRow(part_id="call_terminal__response", conversation_id="conv_atomic")
+    response_row.part_type = "tool_response"
+    response_row.status = "cancelled"
+    response_row.output_data = {"original": True}
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(
+        captured,
+        {
+            request_row.id: request_row,
+            response_row.id: response_row,
+        },
+    )
+
+    result = await db.complete_execution_part_atomic(
+        request_part_id=request_row.id,
+        response_part_id=response_row.id,
+        request_updates={"status": "completed"},
+        response_updates={"status": "completed", "output_data": {"revived": True}},
+    )
+
+    assert result is not None
+    assert result.output_data == {"original": True}
+    assert request_row.status == "cancelled"
+    assert response_row.status == "cancelled"
+    assert response_row.output_data == {"original": True}
+    assert captured == []
+
+
+@pytest.mark.asyncio
 async def test_complete_execution_part_atomic_rejects_bad_response_seq_on_retry():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_bad_seq", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
+    request_row.status = "running"
     response_row = _FakePartRow(part_id="call_bad_seq__response", conversation_id="conv_atomic")
     response_row.part_type = "tool_response"
     db = make_postgresql_db()
@@ -563,6 +601,7 @@ async def test_complete_execution_part_atomic_rejects_string_completed_at():
     captured: list[dict[str, Any]] = []
     request_row = _FakePartRow(part_id="call_bad_timestamp", conversation_id="conv_atomic")
     request_row.part_type = "tool_request"
+    request_row.status = "running"
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=request_row)
 

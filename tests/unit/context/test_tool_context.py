@@ -2,6 +2,9 @@
 Unit tests for tool execution context propagation.
 """
 
+import asyncio
+from contextvars import copy_context
+
 import pytest
 
 from framework.context.tool_context import (
@@ -297,6 +300,49 @@ def test_resource_scopes_bind_from_runtime_context_preserves_empty_allowlists():
     assert get_knowledge_bases() == []
     assert get_skills() == ["skill_a"]
     assert get_artifacts() == []
+
+
+def test_resource_scope_setters_snapshot_cache_across_copied_contexts():
+    set_knowledge_bases(["kb-parent"])
+    set_skills(["skill-parent"])
+    set_artifacts(["artifact-parent"])
+    set_tool_approval_policies({"never": ["approval_parent"]})
+
+    child_context = copy_context()
+    child_context.run(set_knowledge_bases, ["kb-child"])
+    child_context.run(set_skills, ["skill-child"])
+    child_context.run(set_artifacts, ["artifact-child"])
+    child_context.run(set_tool_approval_policies, {"always": ["approval_child"]})
+
+    assert get_knowledge_bases() == ["kb-parent"]
+    assert get_skills() == ["skill-parent"]
+    assert get_artifacts() == ["artifact-parent"]
+    assert get_tool_approval_policy("approval_parent") == "never"
+    assert get_tool_approval_policy("approval_child") is None
+
+    assert child_context.run(get_knowledge_bases) == ["kb-child"]
+    assert child_context.run(get_skills) == ["skill-child"]
+    assert child_context.run(get_artifacts) == ["artifact-child"]
+    assert child_context.run(get_tool_approval_policy, "approval_child") == "always"
+    assert child_context.run(get_tool_approval_policy, "approval_parent") is None
+
+
+async def test_resource_scope_setters_isolate_parallel_child_tasks():
+    set_artifacts(["artifact-parent"])
+
+    async def child_scope(artifact_id: str) -> list[str] | None:
+        set_artifacts([artifact_id])
+        await asyncio.sleep(0)
+        return get_artifacts()
+
+    left_artifacts, right_artifacts = await asyncio.gather(
+        child_scope("artifact-left"),
+        child_scope("artifact-right"),
+    )
+
+    assert left_artifacts == ["artifact-left"]
+    assert right_artifacts == ["artifact-right"]
+    assert get_artifacts() == ["artifact-parent"]
 
 
 def test_resource_scopes_bind_ignores_missing_request_context():

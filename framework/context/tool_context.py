@@ -9,6 +9,7 @@ Uses Python's contextvars for thread-safe, async-safe context propagation.
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from threading import RLock
 from typing import Any, Literal
 
 from framework.models.approval_models import ApprovalConfig
@@ -47,6 +48,7 @@ current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin"
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
+_REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
 def _validate_optional_context_value(value: str | None, field_name: str) -> str | None:
@@ -237,6 +239,17 @@ REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 
+def _request_cache_snapshot() -> dict[str, Any]:
+    return dict(current_request_cache.get() or {})
+
+
+def _set_request_cache_value(key: str, value: Any) -> None:
+    with _REQUEST_CACHE_UPDATE_LOCK:
+        cache = _request_cache_snapshot()
+        cache[key] = value
+        current_request_cache.set(cache)
+
+
 def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
     """Set run-scoped knowledge_base allowlist (resource ids).
 
@@ -244,10 +257,9 @@ def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
     intersect these with the agent's assignments. Allowlist semantics — the
     override can never grant a KB the agent isn't entitled to.
     """
-    cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_KNOWLEDGE_BASES_KEY] = _validate_context_string_list(
-        knowledge_base_ids,
-        "knowledge_base_ids",
+    _set_request_cache_value(
+        _REQUEST_CACHE_KNOWLEDGE_BASES_KEY,
+        _validate_context_string_list(knowledge_base_ids, "knowledge_base_ids"),
     )
 
 
@@ -265,8 +277,7 @@ def set_skills(skill_ids: list[str]) -> None:
     The ``available_skills`` prompt block intersects these with the agent's
     assigned skills. Allowlist semantics — never grants beyond entitlement.
     """
-    cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_SKILLS_KEY] = _validate_context_string_list(skill_ids, "skill_ids")
+    _set_request_cache_value(_REQUEST_CACHE_SKILLS_KEY, _validate_context_string_list(skill_ids, "skill_ids"))
 
 
 def get_skills() -> list[str] | None:
@@ -283,8 +294,10 @@ def set_artifacts(artifact_ids: list[str]) -> None:
     The ``available_artifacts`` prompt block intersects these with the agent's
     assigned artifacts. Allowlist semantics — never grants beyond entitlement.
     """
-    cache = ensure_request_cache()
-    cache[_REQUEST_CACHE_ARTIFACTS_KEY] = _validate_context_string_list(artifact_ids, "artifact_ids")
+    _set_request_cache_value(
+        _REQUEST_CACHE_ARTIFACTS_KEY,
+        _validate_context_string_list(artifact_ids, "artifact_ids"),
+    )
 
 
 def get_artifacts() -> list[str] | None:
@@ -315,15 +328,14 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
     - "always" / "never" for every enabled tool.
     - {"always": [...], "never": [...]} for per-tool overrides.
     """
-    cache = ensure_request_cache()
     if policy is None:
-        cache.pop(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, None)
+        _clear_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY)
         return
 
     if isinstance(policy, str):
         if policy not in {"always", "never"}:
             raise ValueError("tool approval policy must be 'always' or 'never'")
-        cache[_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY] = policy
+        _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, policy)
         return
 
     if not isinstance(policy, dict):
@@ -346,7 +358,7 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
         context_policy["always"] = always_require_approval
     if never_require_approval:
         context_policy["never"] = never_require_approval
-    cache[_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY] = context_policy
+    _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, context_policy)
 
 
 def bind_tool_approval_policies_from_request_context(request_context: Any) -> None:
@@ -370,9 +382,12 @@ def _request_context_value(request_context: Any, key: str) -> Any:
 
 
 def _clear_request_cache_value(key: str) -> None:
-    cache = current_request_cache.get()
-    if cache is not None:
-        cache.pop(key, None)
+    with _REQUEST_CACHE_UPDATE_LOCK:
+        cache = current_request_cache.get()
+        if cache is not None:
+            next_cache = dict(cache)
+            next_cache.pop(key, None)
+            current_request_cache.set(next_cache)
 
 
 def bind_resource_scopes_from_request_context(request_context: Any) -> None:

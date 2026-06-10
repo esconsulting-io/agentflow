@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 from tenacity import wait_fixed, wait_random_exponential
 
+from framework.exceptions import ToolExecutionError
 from framework.llm.retry_manager import RetryManager
 from framework.models.core_models import RetryStrategy
 
@@ -108,3 +109,29 @@ def test_fixed_strategy_unchanged():
     )
 
     assert isinstance(config["wait"], wait_fixed)
+
+
+@pytest.mark.asyncio
+async def test_tool_error_marked_not_retryable_bypasses_matching_retry_type():
+    attempts = 0
+    config = RetryManager.configure_retry(
+        strategy=RetryStrategy.FIXED,
+        max_retries=3,
+        retry_delay=0,
+        retry_on_exceptions=[ToolExecutionError],
+    )
+
+    async def fail_with_non_retryable_tool_error():
+        nonlocal attempts
+        attempts += 1
+        raise ToolExecutionError(
+            "approval denied",
+            tool_name="approval_tool",
+            is_retryable=False,
+            error_type="APPROVAL_DENIED",
+        )
+
+    with pytest.raises(ToolExecutionError, match="approval denied"):
+        await RetryManager.execute_with_retry(fail_with_non_retryable_tool_error, config)
+
+    assert attempts == 1

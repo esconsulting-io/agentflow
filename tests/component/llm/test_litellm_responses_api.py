@@ -14,6 +14,7 @@ from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
+    ModelPricingMissingError,
     RedactedProviderDiagnosticError,
 )
 
@@ -1798,6 +1799,77 @@ class TestCreateResponse:
 
         assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
         assert compute_cost.call_args.kwargs["service_tier"] == "flex"
+
+    @pytest.mark.asyncio
+    async def test_non_stream_responses_pricing_drift_fails_loud(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            model="xai/grok-4-provider-drift",
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+        preflight_breakdown = {
+            "input_cost_usd": 0.0,
+            "output_cost_usd": 0.0,
+            "cached_cost_usd": 0.0,
+            "cache_write_cost_usd": 0.0,
+            "total_cost_usd": 0.0,
+            "pricing_version": "test-pricing",
+            "pricing_basis": {"model_name": "xai/grok-4"},
+        }
+
+        def _compute_cost(**kwargs):
+            if kwargs["model_name"] == "xai/grok-4" and kwargs["input_tokens"] == 0 and kwargs["output_tokens"] == 0:
+                return preflight_breakdown
+            raise KeyError("provider model drift")
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            ),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
+            patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock) as tenant_spend,
+            patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock) as user_spend,
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.observability.metrics.MetricsClient.get"),
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_result)
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            with pytest.raises(ModelPricingMissingError) as exc_info:
+                await service.create_response(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="xai/grok-4",
+                    temperature=0.7,
+                    stream=False,
+                    response_metadata={},
+                )
+
+        assert exc_info.value.model_name == "xai/grok-4-provider-drift"
+        tenant_spend.assert_not_awaited()
+        user_spend.assert_not_awaited()
+        usage_event.assert_awaited_once()
+        assert usage_event.await_args.kwargs["success"] is False
+        assert usage_event.await_args.kwargs["error_type"] == "ModelPricingMissingError"
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_public_text_protocol_leak_fails_at_llm_boundary(self):

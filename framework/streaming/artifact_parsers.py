@@ -226,8 +226,8 @@ def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: st
         return None
 
     closing_tag = f"</{artifact_type}>"
-    closing_tag_index = xml_content.rfind(closing_tag)
-    if closing_tag_index == -1 or closing_tag_index < opening_tag_match.end():
+    closing_tag_index = xml_content.find(closing_tag, opening_tag_match.end())
+    if closing_tag_index == -1:
         return None
 
     return xml_content[opening_tag_match.end() : closing_tag_index]

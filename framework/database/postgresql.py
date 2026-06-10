@@ -96,7 +96,7 @@ from framework.memory.recall import ARCHIVAL_RECALL_SQL, FTS_QUERY_TSQUERY_SQL, 
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.services.conversation_stream_signatures import pending_execution_signature
-from framework.services.execution_contract import PENDING_EXECUTION_STATUSES
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_terminal_status
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
@@ -1702,13 +1702,16 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         try:
             async with self.async_session_factory() as session:
-                request_row = await session.get(ConversationPart, request_part_id)
+                request_row = await session.get(ConversationPart, request_part_id, with_for_update=True)
                 if request_row is None:
                     return None
                 if not is_execution_request_part_type(request_row.part_type):
                     raise ValueError(
                         f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
                     )
+                if is_terminal_status(request_row.status):
+                    response_row = await session.get(ConversationPart, response_part_id)
+                    return self._conversation_part_to_data(response_row) if response_row is not None else None
 
                 request_values = dict(request_updates)
                 response_values = dict(response_updates)

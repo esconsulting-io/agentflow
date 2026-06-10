@@ -120,6 +120,22 @@ def test_parse_magazine_preserves_inner_html_document() -> None:
     assert "raw_xml" not in parsed
 
 
+def test_parse_magazine_uses_first_closing_tag() -> None:
+    xml_content = (
+        "<magazine>"
+        "<!DOCTYPE html><html><head><title>Closing Tag Example</title></head>"
+        "<body><main><p>Literal close follows: </magazine>"
+        "<p>outside the artifact</p></main></body></html>"
+        "</magazine>"
+    )
+
+    parsed = parse_artifact_xml("magazine", xml_content)
+
+    assert parsed["title"] == "Closing Tag Example"
+    assert "Literal close follows:" in parsed["html"]
+    assert "outside the artifact" not in parsed["html"]
+
+
 def test_malformed_xml_raising_expat_error_is_caught_not_propagated() -> None:
     """Regression: a payload xmltodict can't tokenize must not crash the stream.
 

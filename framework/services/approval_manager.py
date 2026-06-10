@@ -37,6 +37,7 @@ class ApprovalManager:
         self.pending_requests: dict[str, ApprovalRequest] = {}
         self.response_futures: dict[str, asyncio.Future] = {}
         self.timeout_tasks: dict[str, asyncio.Task] = {}
+        self.resolving_requests: set[str] = set()
         self.approval_stats: dict[str, ApprovalStats] = {}
         self.auto_approval_cache: set[str] = set()
         self.default_config = ApprovalConfig()
@@ -442,29 +443,41 @@ class ApprovalManager:
         """Persist the terminal state and resolve any live waiter.
 
         Guards against the race between timeout and user response:
-        set_result is synchronous and atomic within the event loop, so we
-        attempt it first.  Only the caller that wins the set_result race
-        persists, preventing double-write of conflicting terminal states.
+        the first caller to mark the request as resolving persists before
+        releasing the waiter, preventing tools from executing against a durable
+        request that still appears pending.
         """
         future = self.response_futures.get(request.id)
-        if future is not None:
+        if future is not None and future.done():
+            logger.info(f"Approval {request.id} already resolved, ignoring {response.status}")
+            return
+        if request.id in self.resolving_requests:
+            logger.info(f"Approval {request.id} is already resolving, ignoring {response.status}")
+            return
+        self.resolving_requests.add(request.id)
+        try:
+            await self._persist_response_state(request, response)
+            future = self.response_futures.get(request.id)
+            if future is None:
+                await self._cleanup_request(request.id)
+                return
             if future.done():
-                logger.info(f"Approval {request.id} already resolved, ignoring {response.status}")
+                logger.info(f"Approval {request.id} future resolved concurrently")
                 return
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
                 logger.info(f"Approval {request.id} future resolved concurrently")
                 return
-            await self._persist_response_state(request, response)
             return  # waiter's finally block handles cleanup
-        await self._persist_response_state(request, response)
-        await self._cleanup_request(request.id)
+        finally:
+            self.resolving_requests.discard(request.id)
 
     async def _cleanup_request(self, request_id: str):
         """Clean up resources for a completed request."""
         self.pending_requests.pop(request_id, None)
         self.response_futures.pop(request_id, None)
+        self.resolving_requests.discard(request_id)
         timeout_task = self.timeout_tasks.pop(request_id, None)
         if timeout_task and not timeout_task.done():
             timeout_task.cancel()

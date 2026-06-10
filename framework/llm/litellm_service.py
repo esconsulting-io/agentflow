@@ -74,7 +74,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
 )
-from framework.billing.pricing import PRICING_VERSION, compute_cost
+from framework.billing.pricing import PRICING_VERSION, CostBreakdown, compute_cost
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -1413,6 +1413,102 @@ def _require_model_pricing(model_name: str) -> None:
         raise ModelPricingMissingError(model_name) from exc
 
 
+def _response_model_name(result: Any, requested_model: str) -> str:
+    """Return the provider-reported model when present, otherwise the requested model."""
+    provider_model = getattr(result, "model", None)
+    if isinstance(provider_model, str) and provider_model:
+        return provider_model
+    return requested_model
+
+
+def _cost_breakdown_or_raise(
+    *,
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    service_tier: str | None,
+) -> CostBreakdown:
+    try:
+        return compute_cost(
+            model_name=model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_tokens=cached_tokens,
+            cache_write_tokens=cache_write_tokens,
+            service_tier=service_tier,
+        )
+    except KeyError as exc:
+        raise ModelPricingMissingError(model_name) from exc
+
+
+def _stream_cost_breakdown_with_requested_floor(
+    *,
+    model_name: str,
+    requested_model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+    service_tier: str | None,
+) -> tuple[CostBreakdown | None, bool]:
+    """Compute streaming cost, falling back to requested-model pricing after provider drift.
+
+    Streaming callers may already have flushed tokens when a provider reports a
+    drifted model id that the registry does not know. In that case, charge the
+    requested/resolved model's rate as a floor and emit a cost-accounting failure
+    counter for the drift.
+    """
+    try:
+        return (
+            compute_cost(
+                model_name=model_name,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                cache_write_tokens=cache_write_tokens,
+                service_tier=service_tier,
+            ),
+            False,
+        )
+    except KeyError:
+        if requested_model_name and requested_model_name != model_name:
+            try:
+                fallback = compute_cost(
+                    model_name=requested_model_name,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cached_tokens=cached_tokens,
+                    cache_write_tokens=cache_write_tokens,
+                    service_tier=service_tier,
+                )
+            except KeyError:
+                logger.error(
+                    f"Pricing missing for provider model '{model_name}' and requested fallback "
+                    f"'{requested_model_name}' during streaming cost computation",
+                    event="llm.cost_computation.pricing_missing",
+                    data={
+                        "model": model_name,
+                        "requested_model": requested_model_name,
+                    },
+                )
+                return None, True
+            fallback["pricing_basis"] = {
+                **fallback["pricing_basis"],
+                "cost_accounting_fallback": "requested_model_floor",
+                "unpriced_provider_model_name": model_name,
+                "requested_model_name": requested_model_name,
+            }
+            return fallback, True
+        logger.error(
+            f"Pricing missing for streaming model '{model_name}' and no distinct requested-model fallback is available",
+            event="llm.cost_computation.pricing_missing",
+            data={"model": model_name},
+        )
+        return None, True
+
+
 async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -> tuple[int, int]:
     current_time = time.time() if now is None else now
     retry_after = max(1, _RATE_LIMIT_WINDOW_SECONDS - int(current_time % _RATE_LIMIT_WINDOW_SECONDS))
@@ -2678,6 +2774,7 @@ class LiteLLMService:
         tool_call_slots: dict[int | str, dict[str, Any]] = {}
         completed = False
         stream_error_type: str | None = None
+        observed_model = model
         enabled_tool_names = expected_tool_names or set()
         public_text_gate = _PublicTextProtocolGate(
             enabled_tool_names=enabled_tool_names,
@@ -2736,6 +2833,9 @@ class LiteLLMService:
                 usage = getattr(chunk, "usage", None)
                 if usage:
                     last_chunk_usage = usage
+                observed_chunk_model = getattr(chunk, "model", None)
+                if isinstance(observed_chunk_model, str) and observed_chunk_model:
+                    observed_model = observed_chunk_model
 
                 suppress_withheld_content_chunk = False
                 if chunk and hasattr(chunk, "choices") and chunk.choices:
@@ -2903,37 +3003,30 @@ class LiteLLMService:
             cache_write_cost = 0.0
             pricing_version = PRICING_VERSION
             pricing_basis: dict[str, Any] = {}
+            cost_accounting_failed = False
             if self.enable_cost_tracking and total_tokens > 0 and model:
                 # compute_cost wants the *non-cached* input token count —
                 # provider usage reports cache_read / cache_creation as
                 # subsets of prompt_tokens. Subtracting avoids billing
                 # cached reads at the full input rate.
                 non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                # `_require_model_pricing` runs preflight before we touch the
-                # provider, but a streaming response can still arrive after
-                # the pricing dict is hot-reloaded or the provider returns a
-                # drifted model name (`gpt-4o` → `gpt-4o-2024-08-06`). At
-                # this point we've already flushed tokens to the client, so
-                # raising would tear down the SSE mid-flight. Skip cost
-                # accounting and log instead.
-                try:
-                    breakdown = compute_cost(
-                        model_name=model,
-                        input_tokens=non_cached_input,
-                        output_tokens=output_tokens,
-                        cached_tokens=cache_read_tokens,
-                        cache_write_tokens=cache_creation_tokens,
-                        service_tier=service_tier,
-                    )
-                except KeyError:
+                breakdown, cost_accounting_failed = _stream_cost_breakdown_with_requested_floor(
+                    model_name=observed_model,
+                    requested_model_name=model,
+                    input_tokens=non_cached_input,
+                    output_tokens=output_tokens,
+                    cached_tokens=cache_read_tokens,
+                    cache_write_tokens=cache_creation_tokens,
+                    service_tier=service_tier,
+                )
+                if cost_accounting_failed:
                     logger.warning(
-                        f"Pricing missing for model '{model}' at post-completion cost computation "
-                        "(preflight passed earlier — likely registry hot-reload or model-name drift); "
-                        "skipping cost accounting for this call.",
+                        f"Streaming cost accounting fell back for provider model '{observed_model}' "
+                        f"requested as '{model}'",
                         event="llm.cost_computation.pricing_missing",
-                        data={"model": model, "tenant_id": tenant_id},
+                        data={"model": observed_model, "requested_model": model, "tenant_id": tenant_id},
                     )
-                else:
+                if breakdown is not None:
                     # Roll cached-read and cache-write into input_cost so the
                     # `input_cost + output_cost == total_cost` invariant
                     # downstream dashboards rely on stays intact. All three
@@ -3018,7 +3111,8 @@ class LiteLLMService:
                 stream_histograms["llm.ttft_seconds"] = first_token_time - stream_start
             if input_tokens > 0:
                 stream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
-            _emit_llm_histograms_async(model=model, histograms=stream_histograms)
+            stream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
+            _emit_llm_histograms_async(model=model, histograms=stream_histograms, counters=stream_counters)
 
             # Anthropic prompt-cache hit/miss classification for W2.7.
             # The histograms above graph raw token *amounts*; the counter
@@ -3488,45 +3582,31 @@ class LiteLLMService:
                     pricing_basis: dict[str, Any] = {}
                     if self.enable_cost_tracking and result:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                        # Same defense-in-depth as the streaming path above:
-                        # `_require_model_pricing` runs preflight, but a hot
-                        # registry reload or provider model-name drift between
-                        # preflight and post-completion can still raise here.
-                        # Skip cost accounting and log instead of crashing.
-                        try:
-                            breakdown = compute_cost(
-                                model_name=target_model,
-                                input_tokens=non_cached_input,
-                                output_tokens=output_tokens,
-                                cached_tokens=cache_read_tokens,
-                                cache_write_tokens=cache_creation_tokens,
-                                service_tier=effective_service_tier,
-                            )
-                        except KeyError:
-                            logger.warning(
-                                f"Pricing missing for model '{target_model}' at post-completion cost computation "
-                                "(preflight passed earlier — likely registry hot-reload or model-name drift); "
-                                "skipping cost accounting for this call.",
-                                event="llm.cost_computation.pricing_missing",
-                                data={"model": target_model, "tenant_id": tenant_id},
-                            )
-                        else:
-                            # Roll cached-read and cache-write into input_cost so the
-                            # `input_cost + output_cost == total_cost` invariant
-                            # downstream dashboards rely on stays intact. All three
-                            # are input-side charges, just priced differently.
-                            input_cost_val = (
-                                breakdown["input_cost_usd"]
-                                + breakdown["cached_cost_usd"]
-                                + breakdown["cache_write_cost_usd"]
-                            )
-                            usage_input_cost = breakdown["input_cost_usd"]
-                            output_cost_val = breakdown["output_cost_usd"]
-                            cached_cost = breakdown["cached_cost_usd"]
-                            cache_write_cost = breakdown["cache_write_cost_usd"]
-                            cost = breakdown["total_cost_usd"]
-                            pricing_version = breakdown["pricing_version"]
-                            pricing_basis = breakdown["pricing_basis"]
+                        cost_model = _response_model_name(result, target_model)
+                        breakdown = _cost_breakdown_or_raise(
+                            model_name=cost_model,
+                            input_tokens=non_cached_input,
+                            output_tokens=output_tokens,
+                            cached_tokens=cache_read_tokens,
+                            cache_write_tokens=cache_creation_tokens,
+                            service_tier=effective_service_tier,
+                        )
+                        # Roll cached-read and cache-write into input_cost so the
+                        # `input_cost + output_cost == total_cost` invariant
+                        # downstream dashboards rely on stays intact. All three
+                        # are input-side charges, just priced differently.
+                        input_cost_val = (
+                            breakdown["input_cost_usd"]
+                            + breakdown["cached_cost_usd"]
+                            + breakdown["cache_write_cost_usd"]
+                        )
+                        usage_input_cost = breakdown["input_cost_usd"]
+                        output_cost_val = breakdown["output_cost_usd"]
+                        cached_cost = breakdown["cached_cost_usd"]
+                        cache_write_cost = breakdown["cache_write_cost_usd"]
+                        cost = breakdown["total_cost_usd"]
+                        pricing_version = breakdown["pricing_version"]
+                        pricing_basis = breakdown["pricing_basis"]
 
                     await record_tenant_spend(tenant_id, cost)
                     await record_user_spend(tenant_id, _resolve_usage_user_id(context), cost)
@@ -4538,35 +4618,27 @@ class LiteLLMService:
                     pricing_basis: dict[str, Any] = {}
                     if self.enable_cost_tracking and total_tokens > 0:
                         non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                        try:
-                            breakdown = compute_cost(
-                                model_name=target_model,
-                                input_tokens=non_cached_input,
-                                output_tokens=output_tokens,
-                                cached_tokens=cache_read_tokens,
-                                cache_write_tokens=cache_creation_tokens,
-                                service_tier=effective_service_tier,
-                            )
-                        except KeyError:
-                            logger.warning(
-                                f"Pricing missing for model '{target_model}' at non-stream Responses cost "
-                                "computation; skipping cost accounting for this call.",
-                                event="llm.cost_computation.pricing_missing",
-                                data={"model": target_model, "tenant_id": tenant_id},
-                            )
-                        else:
-                            input_cost = (
-                                breakdown["input_cost_usd"]
-                                + breakdown["cached_cost_usd"]
-                                + breakdown["cache_write_cost_usd"]
-                            )
-                            output_cost = breakdown["output_cost_usd"]
-                            usage_input_cost = breakdown["input_cost_usd"]
-                            cached_cost = breakdown["cached_cost_usd"]
-                            cache_write_cost = breakdown["cache_write_cost_usd"]
-                            total_cost = breakdown["total_cost_usd"]
-                            pricing_version = breakdown["pricing_version"]
-                            pricing_basis = breakdown["pricing_basis"]
+                        cost_model = _response_model_name(result, target_model)
+                        breakdown = _cost_breakdown_or_raise(
+                            model_name=cost_model,
+                            input_tokens=non_cached_input,
+                            output_tokens=output_tokens,
+                            cached_tokens=cache_read_tokens,
+                            cache_write_tokens=cache_creation_tokens,
+                            service_tier=effective_service_tier,
+                        )
+                        input_cost = (
+                            breakdown["input_cost_usd"]
+                            + breakdown["cached_cost_usd"]
+                            + breakdown["cache_write_cost_usd"]
+                        )
+                        output_cost = breakdown["output_cost_usd"]
+                        usage_input_cost = breakdown["input_cost_usd"]
+                        cached_cost = breakdown["cached_cost_usd"]
+                        cache_write_cost = breakdown["cache_write_cost_usd"]
+                        total_cost = breakdown["total_cost_usd"]
+                        pricing_version = breakdown["pricing_version"]
+                        pricing_basis = breakdown["pricing_basis"]
 
                     if total_cost is not None:
                         await record_tenant_spend(tenant_id, total_cost)
