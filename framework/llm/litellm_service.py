@@ -84,6 +84,7 @@ from framework.context.tool_context import (
 )
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.model_registry import (
+    get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
@@ -1676,6 +1677,7 @@ async def record_llm_usage_event(
         return
     if total_cost_usd <= 0:
         await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
+    canonical_model = get_canonical_model_id(model) or model
     payload = {
         "usage_event_key": f"llm_usage_{uuid.uuid4().hex}",
         "tenant_name": tenant_id,
@@ -1685,8 +1687,8 @@ async def record_llm_usage_event(
         "agent_name": _resolve_usage_agent_name(context),
         "conversation_id": getattr(context, "conversation_id", None),
         "call_id": getattr(context, "call_id", None),
-        "provider": get_model_provider(model),
-        "model_name": model,
+        "provider": get_model_provider(canonical_model),
+        "model_name": canonical_model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cached_tokens": cached_tokens,

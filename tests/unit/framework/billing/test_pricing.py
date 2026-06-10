@@ -6,15 +6,16 @@ Pure-function tests against the canonical model registry — no mocks, no DB.
 import pytest
 
 from framework.billing.pricing import PRICING_VERSION, compute_cost
-from framework.llm.model_registry import MODEL_REGISTRY
+from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-# Collect the provider-qualified (MODEL_REGISTRY contains both "prov/model" and
-# bare aliases pointing at the same spec) keys that have a rate table. That's
-# everything ``compute_cost`` should handle.
+# Collect canonical provider-qualified model IDs that have a rate table. That's
+# everything the public model list should advertise as cost-trackable.
 _MODELS_WITH_RATES = sorted(
-    {key for key, spec in MODEL_REGISTRY.items() if "/" in key and spec.cost_per_1k_tokens is not None}
+    model_id
+    for model_id in get_supported_model_ids()
+    if (spec := get_model_spec(model_id)) is not None and spec.cost_per_1k_tokens is not None
 )
 
 
@@ -202,6 +203,35 @@ def test_bare_model_alias_resolves_via_registry():
     full = compute_cost(model_name="anthropic/claude-opus-4-6", input_tokens=1000, output_tokens=1000)
     bare = compute_cost(model_name="claude-opus-4-6", input_tokens=1000, output_tokens=1000)
     assert full == bare
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["gpt-5.4-mini-2026-03-17", "openai/gpt-5.4-mini-2026-03-17"],
+)
+def test_openai_release_snapshot_alias_uses_canonical_pricing_basis(model_name: str):
+    """Provider-returned OpenAI snapshot IDs share the canonical model pricing."""
+    result = compute_cost(
+        model_name=model_name,
+        input_tokens=1000,
+        output_tokens=1000,
+        cached_tokens=1000,
+    )
+
+    assert result["input_cost_usd"] == pytest.approx(0.00075, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.0045, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.000075, abs=1e-10)
+    assert result["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
+
+
+def test_openai_release_snapshot_unknown_date_fails_closed():
+    """Adjacent snapshot dates are not inferred from a priced canonical model."""
+    with pytest.raises(KeyError, match="gpt-5.4-mini-2026-03-18"):
+        compute_cost(
+            model_name="gpt-5.4-mini-2026-03-18",
+            input_tokens=1000,
+            output_tokens=1000,
+        )
 
 
 @pytest.mark.parametrize("model_name", _MODELS_WITH_RATES)

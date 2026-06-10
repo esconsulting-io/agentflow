@@ -8,6 +8,7 @@ import pytest
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 from framework.llm.model_registry import (
     SupportedModelId,
+    get_canonical_model_id,
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,
@@ -81,6 +82,22 @@ def test_gpt_54_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
     assert spec.context_window == 400_000
     assert spec.max_tokens == 128_000
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high", "xhigh"]
+
+
+def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
+    canonical = get_model_spec("openai/gpt-5.4-mini")
+
+    assert get_model_spec("gpt-5.4-mini-2026-03-17") is canonical
+    assert get_model_spec("openai/gpt-5.4-mini-2026-03-17") is canonical
+    assert get_model_spec("gpt-5.4-mini-2026-03-18") is None
+    assert get_canonical_model_id("gpt-5.4-mini-2026-03-17") == "openai/gpt-5.4-mini"
+    assert get_canonical_model_id("openai/gpt-5.4-mini-2026-03-17") == "openai/gpt-5.4-mini"
+    assert get_canonical_model_id("gpt-5.4-mini-2026-03-18") is None
+
+    assert "openai/gpt-5.4-mini-2026-03-17" not in get_supported_model_ids()
+    assert is_supported_model("openai/gpt-5.4-mini-2026-03-17") is False
+    with pytest.raises(ValueError, match="Unsupported model"):
+        normalize_supported_model_id("openai/gpt-5.4-mini-2026-03-17")
 
 
 def test_default_agent_model_is_supported() -> None:

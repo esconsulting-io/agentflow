@@ -874,6 +874,66 @@ async def test_non_stream_completion_pricing_drift_fails_loud(service):
 
 
 @pytest.mark.asyncio
+async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service):
+    """Provider-style dated OpenAI model IDs should pass pricing preflight and group usage canonically."""
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000),
+    )
+    snapshot_model = "gpt-5.4-mini-2026-03-17"
+    scoped_tenants: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(tenant_id: str):
+        scoped_tenants.append(tenant_id)
+        yield
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model=snapshot_model)),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
+        patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span"),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+    ):
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        result = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model=snapshot_model,
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-123",
+        )
+
+    assert result is fake_response
+    tenant_spend.assert_awaited_once_with("tenant-123", pytest.approx(0.00525, abs=1e-10))
+    enqueue.assert_awaited_once()
+    assert scoped_tenants == ["tenant-123"]
+    payload = enqueue.await_args.args[1]
+    assert payload["model_name"] == "openai/gpt-5.4-mini"
+    assert payload["provider"] == "openai"
+    assert payload["total_cost_usd"] == pytest.approx(0.00525, abs=1e-10)
+    assert payload["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
 async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupported_provider(service):
     """Audit data must reflect the tier actually sent to the provider."""
     fake_response = SimpleNamespace(
@@ -931,7 +991,7 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
 
 
 @pytest.mark.asyncio
-async def test_create_chat_completion_releases_budget_when_api_key_resolution_fails(service):
+async def test_create_chat_completion_releases_budget_when_credential_resolution_fails(service):
     context = SimpleNamespace(user_id="auth0|alice")
     with (
         patch(
@@ -1037,6 +1097,35 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
     enqueue.assert_awaited_once()
     assert enqueue.await_args.args[1]["tenant_name"] == "tenant-a"
     assert enqueue.await_args.args[1]["usage_event_key"].startswith("llm_usage_")
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_grouping():
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
+    with (
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
+    ):
+        await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
+            model="gpt-5.4-mini-2026-03-17",
+            input_tokens=10,
+            output_tokens=5,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            total_cost_usd=0.01,
+            success=True,
+        )
+
+    payload = enqueue.await_args.args[1]
+    assert payload["provider"] == "openai"
+    assert payload["model_name"] == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio

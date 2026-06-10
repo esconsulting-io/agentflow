@@ -133,7 +133,10 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):
@@ -163,7 +166,10 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
         patch("framework.observability.tracing.start_span"),
         patch("framework.observability.metrics.MetricsClient.get"),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
     ):

@@ -2010,7 +2010,7 @@ class TestCreateResponse:
             )
 
     @pytest.mark.asyncio
-    async def test_create_response_releases_budget_when_api_key_resolution_fails(self):
+    async def test_create_response_releases_budget_when_credential_resolution_fails(self):
         service = LiteLLMService()
         context = SimpleNamespace(user_id="auth0|alice")
         with (

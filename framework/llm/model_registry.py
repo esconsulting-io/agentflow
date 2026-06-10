@@ -563,14 +563,33 @@ _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "x
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
+
+def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[str, ...]:
+    """Return provider response aliases for OpenAI dated snapshot names."""
+    provider, bare_model_id = model_id.split("/", 1)
+    if provider != "openai" or not bare_model_id.startswith("gpt-") or not spec.released_at:
+        return ()
+    snapshot_id = f"{bare_model_id}-{spec.released_at}"
+    return (snapshot_id, f"{provider}/{snapshot_id}")
+
+
 # Build the lookup registry: both canonical "provider/model" and bare "model"
 # keys point to the same ModelSpec.
 MODEL_REGISTRY: dict[str, ModelSpec] = {}
+_MODEL_ID_ALIASES: dict[str, str] = {}
 for _key, _spec in _CANONICAL_REGISTRY.items():
     MODEL_REGISTRY[_key] = _spec
     _bare = _key.split("/", 1)[1]
     if _bare not in MODEL_REGISTRY:
         MODEL_REGISTRY[_bare] = _spec
+        _MODEL_ID_ALIASES[_bare] = _key
+
+    # Some OpenAI paths surface concrete snapshot IDs (for example,
+    # "gpt-5.4-mini-2026-03-17") around runtime calls and usage metadata.
+    # Keep those aliases lookup-only so public supported-model lists remain
+    # canonical.
+    for _alias in _openai_release_snapshot_aliases(_key, _spec):
+        _MODEL_ID_ALIASES.setdefault(_alias, _key)
 
 
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
@@ -638,7 +657,7 @@ def get_supported_model_ids_for_display() -> list[str]:
 
 
 def is_supported_model(model: object) -> bool:
-    """True iff model is a non-empty provider-qualified string and is in MODEL_REGISTRY."""
+    """True iff model is a non-empty canonical provider-qualified string."""
     if not isinstance(model, str):
         return False
     if not model or model != model.strip():
@@ -646,6 +665,17 @@ def is_supported_model(model: object) -> bool:
     if "/" not in model:
         return False
     return model in _CANONICAL_REGISTRY
+
+
+def get_canonical_model_id(model: str) -> str | None:
+    """Return the canonical provider-qualified ID for registered model aliases.
+
+    This is a narrow registry lookup, not permissive model normalization:
+    unknown provider IDs and unsupported snapshot dates return ``None``.
+    """
+    if model in _CANONICAL_REGISTRY:
+        return model
+    return _MODEL_ID_ALIASES.get(model)
 
 
 def normalize_supported_model_id(
@@ -734,7 +764,7 @@ def get_model_context_window(model: str) -> int | None:
 
 def get_model_spec(model: str) -> ModelSpec | None:
     """
-    Get the full model specification for a given model.
+    Get the full model specification for a canonical model ID or lookup alias.
 
     Args:
         model: Model identifier
@@ -746,6 +776,10 @@ def get_model_spec(model: str) -> ModelSpec | None:
     spec = MODEL_REGISTRY.get(model)
     if spec:
         return spec
+
+    canonical_model = _MODEL_ID_ALIASES.get(model)
+    if canonical_model:
+        return _CANONICAL_REGISTRY[canonical_model]
 
     return None
 

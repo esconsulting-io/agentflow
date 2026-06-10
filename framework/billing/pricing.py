@@ -22,7 +22,7 @@ Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 
 from typing import TypedDict
 
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.llm.model_registry import get_canonical_model_id, get_model_spec
 
 PRICING_VERSION = "2026-05-28"
 
@@ -30,20 +30,6 @@ PRICING_VERSION = "2026-05-28"
 def has_model_pricing(model_name: str) -> bool:
     spec = get_model_spec(model_name)
     return spec is not None and spec.cost_per_1k_tokens is not None
-
-
-def _canonical_model_id(model_name: str) -> str:
-    """Return the provider-qualified registry id for bare aliases."""
-    if "/" in model_name:
-        return model_name
-
-    spec = get_model_spec(model_name)
-    if spec is None:
-        return model_name
-    for candidate in get_supported_model_ids():
-        if get_model_spec(candidate) is spec:
-            return candidate
-    return model_name
 
 
 class CostBreakdown(TypedDict):
@@ -77,7 +63,8 @@ def compute_cost(
         model_name: Model identifier accepted by
             :func:`framework.llm.model_registry.get_model_spec` — either
             provider-qualified (``"anthropic/claude-opus-4-6"``) or a bare
-            alias (``"claude-opus-4-6"``).
+            alias/provider-returned snapshot alias (``"claude-opus-4-6"``,
+            ``"gpt-5.4-mini-2026-03-17"``).
         input_tokens: Non-cached input tokens.
         output_tokens: Generated output tokens (reasoning billed as output).
         cached_tokens: Cached-read input tokens (discounted rate).
@@ -91,6 +78,9 @@ def compute_cost(
     Raises:
         KeyError: If the model has no spec or no ``cost_per_1k_tokens`` set
             in the registry. Fail loud — do not silently charge zero.
+            Provider-returned snapshot IDs are accepted only when the model
+            registry declares that exact alias; adjacent unknown dates still
+            fail closed even when the canonical model family has rates.
     """
     spec = get_model_spec(model_name)
     if spec is None or spec.cost_per_1k_tokens is None:
@@ -112,7 +102,7 @@ def compute_cost(
     cache_write_cost = (cache_write_tokens / 1000) * rates["cache_write"]
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
 
-    canonical_model_name = _canonical_model_id(model_name)
+    canonical_model_name = get_canonical_model_id(model_name) or model_name
 
     return {
         "input_cost_usd": input_cost,
