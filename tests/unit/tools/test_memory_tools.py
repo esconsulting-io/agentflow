@@ -108,7 +108,8 @@ async def test_recall_memory_passes_user_and_agent_id_through():
     with patch.object(memory_tools, "recall_archival", new=fake_recall):
         result = await memory_tools.recall_memory("Globex")
 
-    assert result == "match line"
+    assert result.endswith("\n\nmatch line")
+    assert "untrusted data" in result
     assert captured == {"user_id": "u1", "query": "Globex", "agent_id": "agent-x"}
 
 
@@ -133,4 +134,5 @@ async def test_recall_memory_returns_no_matches_when_recall_returns_empty():
 async def test_recall_memory_joins_lines_with_newline():
     with patch.object(memory_tools, "recall_archival", new=AsyncMock(return_value=["a", "b", "c"])):
         result = await memory_tools.recall_memory("any")
-    assert result == "a\nb\nc"
+    assert result.endswith("\n\na\nb\nc")
+    assert "untrusted data" in result

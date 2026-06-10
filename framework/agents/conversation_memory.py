@@ -544,6 +544,7 @@ class ConversationMemoryManager:
         first_system: dict[str, Any] | None = None
         body_msgs: list[dict[str, Any]] = []
         body_seqs: list[int] = []
+        body_seq_is_real: list[bool] = []
 
         raw_seq_map = seq_map or [None] * len(history)
         last_seq = 0
@@ -560,11 +561,14 @@ class ConversationMemoryManager:
             body_msgs.append(msg)
             if isinstance(seq, int):
                 body_seqs.append(seq)
+                body_seq_is_real.append(True)
             else:
                 # Missing seq values still need a stable, positive ordering key
-                # so checkpoint coverage can advance incrementally.
+                # so the pruning algorithm can preserve chronological order.
+                # They must never become durable checkpoint coverage.
                 last_seq += 1
                 body_seqs.append(last_seq)
+                body_seq_is_real.append(False)
 
         front: list[dict[str, Any]] = [first_system] if first_system is not None else []
 
@@ -620,7 +624,13 @@ class ConversationMemoryManager:
 
         old_msgs = body_msgs[:target_covered_count]
         target_covered_seq = body_seqs[target_covered_count - 1] if body_seqs else 0
-        can_persist = bool(conversation_id and seq_map and persist_checkpoint)
+        target_covered_seq_is_real = (
+            bool(body_seq_is_real)
+            and target_covered_count > 0
+            and target_covered_count <= len(body_seq_is_real)
+            and body_seq_is_real[target_covered_count - 1]
+        )
+        can_persist = bool(conversation_id and seq_map and persist_checkpoint and target_covered_seq_is_real)
 
         existing_checkpoint = (
             await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
@@ -772,7 +782,7 @@ class ConversationMemoryManager:
         # update the conversation-level lookup context; scoped sub-agent
         # compactions keep that state isolated but still produce a nested
         # visibility event.
-        if conversation_id and compacted_count > 0:
+        if conversation_id and compacted_count > 0 and target_covered_seq_is_real:
             await self._record_compaction_event(
                 conversation_id=conversation_id,
                 compacted_count=compacted_count,

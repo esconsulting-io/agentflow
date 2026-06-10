@@ -578,7 +578,7 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     finalized: dict[str, Any] = {}
 
     async def delayed_terminal_event():
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(touch_started.wait(), timeout=0.2)
         yield Event(EventType.END, call_id="root", content={"result": "ok"})
 
     async def hung_touch_run(_run_id: str | None) -> None:
@@ -620,7 +620,7 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
             request_lock_owner_token=None,
             conversation_run_id="run_123",
         ),
-        timeout=0.2,
+        timeout=0.3,
     )
     release_touch.set()
     await asyncio.sleep(0)

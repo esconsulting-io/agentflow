@@ -150,7 +150,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["fetched_part_ids"].append(part_id)
         return captured.get("target_part")
 
-    async def _stub_get_conversation_parts(_conversation_id: str):
+    async def _stub_get_conversation_parts(_conversation_id: str, **_kwargs: Any):
         return []
 
     async def _stub_rebuild_history(

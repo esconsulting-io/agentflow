@@ -13,6 +13,7 @@ from framework.memory.memory_service import (
     recall_archival,
 )
 from framework.memory.sleep_time import suppress_memory_creation
+from framework.prompts.system_context import untrusted_context_data
 
 MemoryContent = Annotated[
     str,
@@ -127,4 +128,4 @@ async def recall_memory(query: MemoryQuery = "") -> str:
         return "No memories stored."
     if not results:
         return "No matching memories found."
-    return "\n".join(results)
+    return untrusted_context_data("\n".join(results), source="memory recall")

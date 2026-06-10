@@ -33,6 +33,7 @@ logger = get_logger()
 APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
+_MAX_ARTIFACT_REPLAY_SUMMARY_BYTES = 8 * 1024
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     "automation": frozenset(
         {
@@ -170,9 +171,7 @@ def _build_artifact_summary_events_from_spec(
     if not summary_dict:
         return []
 
-    summary = f"{_artifact_id_hint(artifact.id, artifact.artifact_type)}\n" + json.dumps(
-        summary_dict, ensure_ascii=False, default=str
-    )
+    summary = f"{_artifact_id_hint(artifact.id, artifact.artifact_type)}\n{_serialize_replay_summary(summary_dict)}"
     return [
         build_artifact_summary_event_payload(
             artifact_id=artifact.id,
@@ -221,7 +220,7 @@ def _build_artifact_action_events_from_spec(
             summary_dict["value"] = new_flag
             if timestamp:
                 summary_dict["at"] = str(timestamp)
-        summary = json.dumps(summary_dict, ensure_ascii=False, default=str) if summary_dict else spec.label
+        summary = _serialize_replay_summary(summary_dict) if summary_dict else spec.label
         events.append(
             build_artifact_action_event_payload(
                 artifact_id=artifact.id,
@@ -233,6 +232,19 @@ def _build_artifact_action_events_from_spec(
             )
         )
     return events
+
+
+def _serialize_replay_summary(summary_dict: dict[str, Any]) -> str:
+    summary = json.dumps(summary_dict, ensure_ascii=False, default=str)
+    if len(summary.encode("utf-8")) <= _MAX_ARTIFACT_REPLAY_SUMMARY_BYTES:
+        return summary
+    return json.dumps(
+        {
+            "title": str(summary_dict.get("title") or "Artifact summary"),
+            "summary_omitted": "artifact summary exceeded replay size limit",
+        },
+        ensure_ascii=False,
+    )
 
 
 def _state_action_flag(type_name: str, action_name: str, value: Any) -> bool:

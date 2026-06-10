@@ -58,6 +58,11 @@ _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
 _MAX_PROMPT_BLOCK_BODY_CHARS = 200_000
+_DISTRIBUTED_INVALIDATION_TTL_SEC = _MAX_TTL_SEC * 2
+_DISTRIBUTED_TENANT_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:tenant:"
+_DISTRIBUTED_USER_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:user:"
+_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block:"
+_DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX = "agentflow:prompt_block_cache:block_global:"
 _current_prompt_block_name: ContextVar[str | None] = ContextVar(
     "current_prompt_block_name",
     default=None,
@@ -482,6 +487,9 @@ class PromptBlockRegistry:
         stale = [k for k in self._cache if k.startswith(prefix)]
         for k in stale:
             self._cache.pop(k, None)
+        self._schedule_distributed_invalidation(
+            f"{_DISTRIBUTED_USER_INVALIDATION_PREFIX}{resolved_tenant_id}:{resolved_user_id}"
+        )
 
     def invalidate_tenant_cache(self, tenant_id: str) -> None:
         """Evict every cached block for ``tenant_id`` across all users.
@@ -500,6 +508,7 @@ class PromptBlockRegistry:
         stale = [k for k in self._cache if k.startswith(prefix)]
         for k in stale:
             self._cache.pop(k, None)
+        self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
 
     def invalidate_block_cache(self, name: str, *, tenant_id: str | None = None) -> int:
         """Evict cached entries for a single prompt block and return the count."""
@@ -515,7 +524,75 @@ class PromptBlockRegistry:
                 stale.append(key)
         for key in stale:
             self._cache.pop(key, None)
+        if tenant_id is None:
+            self._schedule_distributed_invalidation(f"{_DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX}{block_name}")
+        else:
+            self._schedule_distributed_invalidation(f"{_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX}{tenant_id}:{block_name}")
         return len(stale)
+
+    @staticmethod
+    def _schedule_distributed_invalidation(key: str) -> None:
+        async def _bump() -> None:
+            try:
+                from framework.utils.redis_pool import get_shared_redis
+
+                redis = await get_shared_redis()
+                if redis is None:
+                    return
+                value = await redis.incr(key)
+                if value == 1:
+                    await redis.expire(key, _DISTRIBUTED_INVALIDATION_TTL_SEC)
+            except Exception as exc:  # noqa: BLE001 — local eviction already happened
+                logger.debug(f"Distributed prompt block cache invalidation failed for {key}: {exc}")
+
+        try:
+            from framework.utils.async_tasks import fire_and_forget
+
+            coro = _bump()
+            try:
+                fire_and_forget(coro, description="prompt block distributed cache invalidation")
+            except RuntimeError:
+                coro.close()
+                raise
+        except RuntimeError:
+            logger.debug("No running loop for distributed prompt block cache invalidation")
+
+    @staticmethod
+    async def _distributed_cache_key(cache_key: str) -> str:
+        parts = cache_key.split(":")
+        if len(parts) < 4:
+            return cache_key
+        tenant_id = parts[0]
+        user_id = parts[1]
+        block_name = parts[3]
+        try:
+            from framework.utils.redis_pool import get_shared_redis
+
+            redis = await get_shared_redis()
+            if redis is None:
+                return cache_key
+            tenant_key = f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}"
+            user_key = f"{_DISTRIBUTED_USER_INVALIDATION_PREFIX}{tenant_id}:{user_id}"
+            block_key = f"{_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX}{tenant_id}:{block_name}"
+            global_block_key = f"{_DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX}{block_name}"
+            tenant_version, user_version, block_version, global_block_version = await redis.mget(
+                [tenant_key, user_key, block_key, global_block_key]
+            )
+        except Exception as exc:  # noqa: BLE001 — local cache still has normal TTL bounds
+            logger.debug(f"Distributed prompt block cache key lookup failed: {exc}")
+            return cache_key
+
+        def _decode(value: Any) -> str:
+            if value is None:
+                return "0"
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="replace")
+            return str(value)
+
+        return (
+            f"{cache_key}:v{_decode(tenant_version)}.{_decode(user_version)}."
+            f"{_decode(block_version)}.{_decode(global_block_version)}"
+        )
 
     def _evict_expired(self) -> None:
         now = time.monotonic()
@@ -669,6 +746,8 @@ class PromptBlockRegistry:
                 continue
 
             cache_key = self._cache_key(reg, agent_name)
+            if cache_key:
+                cache_key = await self._distributed_cache_key(cache_key)
             cache_keys[reg.name] = cache_key
             if cache_key:
                 cached = self._cache.get(cache_key)

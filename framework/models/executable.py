@@ -789,8 +789,10 @@ class Executable(ABC):
             success = False
             final_result = None
             self.error_count += 1
-            terminal_error_type = type(e).__name__
-            terminal_error_message = str(e)
+            explicit_error_type = getattr(e, "error_type", None)
+            explicit_error_message = getattr(e, "error_message", None)
+            terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
+            terminal_error_message = str(explicit_error_message) if explicit_error_message else str(e)
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
@@ -804,8 +806,8 @@ class Executable(ABC):
                     error_info = redact_value(e.to_error_info().model_dump())  # type: ignore[attr-defined]
                 except (ValueError, TypeError, RuntimeError):
                     error_info = None
-            safe_error_type = redact_text(type(e).__name__, max_chars=256)
-            safe_error_message = redact_text(str(e))
+            safe_error_type = redact_text(terminal_error_type, max_chars=256)
+            safe_error_message = redact_text(terminal_error_message)
             error_classification = classify_agent_chat_error(
                 error_type=safe_error_type,
                 error_message=safe_error_message,

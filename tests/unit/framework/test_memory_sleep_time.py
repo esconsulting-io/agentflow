@@ -10,6 +10,7 @@ from framework.memory.memory_service import MemoryOperation
 from framework.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
     _MEMORY_OPERATION_SCHEMA,
+    _consume_memory_suppression,
     _format_current_memories,
     _format_parts,
     _last_creation_count,
@@ -329,3 +330,31 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
     wiki_mock.assert_awaited_once()
     assert _last_creation_count["conv-suppressed-wiki"] == 6
     assert "conv-suppressed-wiki" not in _suppressed_conversations
+
+
+@pytest.mark.asyncio
+async def test_consume_memory_suppression_logs_redis_delete_failure(monkeypatch):
+    class LegacyRedis:
+        async def get(self, key):
+            self.key = key
+            return "1"
+
+        async def delete(self, key):
+            self.delete_key = key
+            raise sleep_time.redis.exceptions.TimeoutError("redis unavailable")
+
+    redis = LegacyRedis()
+    monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=redis))
+
+    with (
+        patch.object(sleep_time.logger, "warning") as warning,
+        patch.object(sleep_time, "safe_increment") as increment,
+    ):
+        suppressed = await _consume_memory_suppression("conv-redis-delete")
+
+    assert suppressed is True
+    assert redis.key == f"{sleep_time._REDIS_SUPPRESSION_PREFIX}conv-redis-delete"
+    assert redis.delete_key == redis.key
+    warning.assert_called_once()
+    assert warning.call_args.kwargs["event"] == "memory.sleep_time.suppression_delete_failed"
+    increment.assert_called_once_with("memory.sleep_time.suppression_delete_failed")

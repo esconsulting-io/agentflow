@@ -73,6 +73,15 @@ class TestBuildPrompt:
         assert "action_guidance" in result.blocks_used
         assert "Drafting vs. Sending" in result.prompt
 
+    @pytest.mark.asyncio
+    async def test_async_build_skips_sync_token_estimation(self):
+        """Prompt builds inside request handlers must not run tokenization on the event loop."""
+        result = build_prompt(agent_name="MainAgent")
+
+        assert isinstance(result, PromptResult)
+        assert result.prompt
+        assert result.token_count is None
+
 
 class TestPromptBuilder:
     """Test the PromptBuilder class."""

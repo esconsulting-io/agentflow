@@ -306,6 +306,7 @@ class ConversationService:
         title: str | None = None,
         metadata: dict[str, Any] | None = None,
         is_active: bool | None = None,
+        return_updated: bool = True,
     ) -> ConversationData | None:
         """Update a conversation.
 
@@ -328,6 +329,9 @@ class ConversationService:
 
         if scalar_updates:
             return await db.update_conversation(conversation_id, scalar_updates)
+
+        if not return_updated:
+            return None
 
         # metadata-only update: fetch and return the current state
         return await ConversationService.get_conversation(conversation_id)
@@ -1167,6 +1171,8 @@ class ConversationService:
         limit: int | None = None,
         offset: int = 0,
         min_seq: int | None = None,
+        part_type: str | None = None,
+        root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
         """Get conversation parts, optionally filtered by parent_call_id.
@@ -1174,6 +1180,7 @@ class ConversationService:
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
         If min_seq is provided, only parts with seq > min_seq are returned.
+        If part_type or root_call_id are provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         cancellation needs to see replaced rows whose underlying execution may
         still be running.
@@ -1185,6 +1192,8 @@ class ConversationService:
             limit=limit,
             offset=offset,
             min_seq=min_seq,
+            part_type=part_type,
+            root_call_id=root_call_id,
             include_replaced=include_replaced,
         )
 
@@ -1340,6 +1349,7 @@ class ConversationService:
         await ConversationService.update_conversation(
             conversation_id,
             metadata={ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: None},
+            return_updated=False,
         )
 
     @staticmethod
@@ -1399,6 +1409,7 @@ class ConversationService:
             metadata={
                 ConversationService.MEMORY_CHECKPOINT_METADATA_KEY: checkpoint,
             },
+            return_updated=False,
         )
 
     @staticmethod
@@ -1503,6 +1514,7 @@ class ConversationService:
                     "response_id": response_id,
                 }
             },
+            return_updated=False,
         )
 
     @staticmethod
@@ -1533,6 +1545,7 @@ class ConversationService:
         await ConversationService.update_conversation(
             conversation_id,
             metadata={ConversationService.LAST_RESPONSE_ID_METADATA_KEY: None},
+            return_updated=False,
         )
 
     @staticmethod

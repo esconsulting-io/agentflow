@@ -12,6 +12,7 @@ Usage:
     print(result.prompt)
 """
 
+import asyncio
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
@@ -83,6 +84,12 @@ def build_prompt(
 
 def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
     """Estimate token count for text. Returns None if estimation fails."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return None
     try:
         return litellm.token_counter(model=model or DEFAULT_AGENT_LLM_MODEL, text=text)
     except (ValueError, TypeError, RuntimeError) as e:

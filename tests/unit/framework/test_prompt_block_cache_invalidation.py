@@ -238,6 +238,36 @@ def test_invalidate_block_cache_drops_only_named_block():
     assert "tenant-b:alice:MainAgent:crm_context" in reg._cache
 
 
+def test_invalidate_block_cache_bumps_tenant_block_generation(monkeypatch):
+    calls: list[str] = []
+    reg = _fresh_registry()
+
+    monkeypatch.setattr(
+        PromptBlockRegistry,
+        "_schedule_distributed_invalidation",
+        staticmethod(calls.append),
+    )
+
+    reg.invalidate_block_cache("crm_context", tenant_id="tenant-a")
+
+    assert calls == ["agentflow:prompt_block_cache:block:tenant-a:crm_context"]
+
+
+def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(monkeypatch):
+    calls: list[str] = []
+    reg = _fresh_registry()
+
+    monkeypatch.setattr(
+        PromptBlockRegistry,
+        "_schedule_distributed_invalidation",
+        staticmethod(calls.append),
+    )
+
+    reg.invalidate_block_cache("crm_context")
+
+    assert calls == ["agentflow:prompt_block_cache:block_global:crm_context"]
+
+
 @pytest.mark.asyncio
 async def test_legacy_multi_section_wrapped_block_is_not_nested():
     reg = _fresh_registry()

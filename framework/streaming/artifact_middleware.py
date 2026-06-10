@@ -375,6 +375,7 @@ class ArtifactMiddleware:
         self.last_emitted_artifact_marker: str | None = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
+        self.last_partial_parsed_body_size = 0
         self.last_partial_persisted_body_size = 0
         self.current_artifact_stream_status: str | None = None
         self._queued_live_stream_payloads: list[dict[str, Any]] = []
@@ -1430,7 +1431,7 @@ class ArtifactMiddleware:
             )
         return stream_status
 
-    def _assert_stream_status_transition(self, next_status: str) -> str:
+    def _validate_stream_status_transition(self, next_status: str) -> str:
         normalized_next = self._normalize_stream_status(next_status)
         current_status = self.current_artifact_stream_status
         allowed_next_statuses = ALLOWED_STREAM_STATUS_TRANSITIONS.get(current_status, set())
@@ -1442,6 +1443,10 @@ class ArtifactMiddleware:
                 f"{current_status or 'unset'} -> {normalized_next}. "
                 f"Allowed: {sorted(allowed_next_statuses)}"
             )
+        return normalized_next
+
+    def _assert_stream_status_transition(self, next_status: str) -> str:
+        normalized_next = self._validate_stream_status_transition(next_status)
         self.current_artifact_stream_status = normalized_next
         return normalized_next
 
@@ -1662,6 +1667,13 @@ class ArtifactMiddleware:
         if artifact_default and not artifact_default.stream_result:
             return ""
 
+        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
+        if (
+            self.last_partial_parsed_body_size > 0
+            and body_size - self.last_partial_parsed_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+        ):
+            return ""
+
         if not self.artifact_execution_marked:
             try:
                 self._assert_stream_status_transition("executing")
@@ -1676,6 +1688,7 @@ class ArtifactMiddleware:
             artifact_type,
             self.buffer,
         )
+        self.last_partial_parsed_body_size = body_size
         has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
             artifact_type, partial_content
         )
@@ -1695,7 +1708,6 @@ class ArtifactMiddleware:
             and partial_content_signature == self.last_partial_content_signature
         ):
             return ""
-        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
         if (
             renderable_unit_count == self.last_partial_renderable_unit_count
             and body_size - self.last_partial_persisted_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
@@ -1999,6 +2011,7 @@ class ArtifactMiddleware:
         self.last_emitted_artifact_marker = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature = None
+        self.last_partial_parsed_body_size = 0
         self.last_partial_persisted_body_size = 0
         self.current_artifact_stream_status = None
         self._artifact_progress_index = -1
@@ -2097,7 +2110,7 @@ class ArtifactMiddleware:
 
         artifact_id = self.active_artifact_id
         if artifact_id:
-            self._assert_stream_status_transition("complete")
+            terminal_stream_status = self._validate_stream_status_transition("complete")
             terminal_state = self._terminal_artifact_state(artifact_type, "complete")
             if isinstance(cache_id, str) and cache_id:
                 terminal_state["source_cache_id"] = cache_id
@@ -2118,6 +2131,7 @@ class ArtifactMiddleware:
                         content=persisted_content,
                         state=persisted_state,
                     )
+                self.current_artifact_stream_status = terminal_stream_status
                 return self._emit_artifact_marker_if_changed(
                     artifact_type=artifact_type,
                     artifact_id=artifact.id,
@@ -2149,8 +2163,9 @@ class ArtifactMiddleware:
         should_assert_stream_transition = self._is_streaming_artifact() and (
             stream_status is not None or self.current_artifact_stream_status is not None
         )
+        stream_status_to_commit: str | None = None
         if should_assert_stream_transition:
-            self._assert_stream_status_transition(stream_status_to_emit)
+            stream_status_to_commit = self._validate_stream_status_transition(stream_status_to_emit)
 
         # Check if artifact has an id attribute (agent is updating an existing artifact)
         existing_id = self._extract_artifact_id(artifact_xml)
@@ -2192,6 +2207,8 @@ class ArtifactMiddleware:
                     write_context=write_context,
                 )
             if artifact:
+                if stream_status_to_commit is not None:
+                    self.current_artifact_stream_status = stream_status_to_commit
                 self._track_streamed_artifact(artifact.id)
                 context_state = artifact.state
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
@@ -2224,6 +2241,8 @@ class ArtifactMiddleware:
             },
             write_context=write_context,
         )
+        if stream_status_to_commit is not None:
+            self.current_artifact_stream_status = stream_status_to_commit
         self._track_streamed_artifact(artifact.id)
 
         persisted_content = artifact.content if isinstance(artifact.content, dict) else content

@@ -952,7 +952,7 @@ async def test_user_interaction_generator_timeout_resumes_after_interaction_comp
     assert len(error_events) == 1
     content = error_events[0].content
     assert isinstance(content, dict)
-    assert content.get("error_type") == "ToolExecutionError"
+    assert content.get("error_type") == "TIMEOUT"
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 
@@ -1077,7 +1077,7 @@ async def test_async_generator_tool_timeout_is_enforced():
     assert len(error_events) == 1
     content = error_events[0].content
     assert isinstance(content, dict)
-    assert content.get("error_type") == "ToolExecutionError"
+    assert content.get("error_type") == "TIMEOUT"
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 
@@ -1110,7 +1110,7 @@ async def test_async_generator_uses_remaining_timeout_after_execution_phase():
     assert len(error_events) == 1
     content = error_events[0].content
     assert isinstance(content, dict)
-    assert content.get("error_type") == "ToolExecutionError"
+    assert content.get("error_type") == "TIMEOUT"
     assert "timed out" in str(content.get("error_message", "")).lower()
 
 

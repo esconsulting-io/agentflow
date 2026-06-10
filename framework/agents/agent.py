@@ -117,6 +117,15 @@ def _datetime_payload(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+class AgentStreamEventError(RuntimeError):
+    """Raised when a child LLM stream emits a typed error event."""
+
+    def __init__(self, error_type: str, error_message: str) -> None:
+        self.error_type = error_type
+        self.error_message = error_message
+        super().__init__(f"{error_type}: {error_message}")
+
+
 def _stringify_user_input_for_capabilities(user_input: Any) -> str:
     """Normalize user input into text for planning/retrieval/reflection tools.
 
@@ -611,9 +620,9 @@ class Agent(PromptMixin, Executable):
                     return sub_agent
                 return None
 
-            except Exception as e:  # noqa: BLE001 — fallback on agent load failure
+            except Exception as e:  # noqa: BLE001 — load failures are distinct from not-found
                 logger.error(f"Failed to load sub-agent {lookup}: {e}", exc_info=True)
-                return None
+                raise RuntimeError(f"Failed to load sub-agent {lookup}") from e
 
     def list_sub_agent_ids(self) -> list[str]:
         """
@@ -708,10 +717,8 @@ class Agent(PromptMixin, Executable):
                 yield event
         finally:
             context.seq_counter = max(context.seq_counter, max_child_seq + 1)
-            if parent_agent_name is not None:
-                set_agent_name(parent_agent_name)
-            if parent_agent_id is not None:
-                set_agent_id(parent_agent_id)
+            set_agent_name(parent_agent_name)
+            set_agent_id(parent_agent_id)
 
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
         """
@@ -851,6 +858,8 @@ class Agent(PromptMixin, Executable):
             # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
             # let the second failure bubble out as a terminal error.
             try:
+                prior_history_for_recovery = context.conversation_history
+                prior_seq_map_for_recovery = context.conversation_history_seq_map
                 recovered = await self.memory_manager.reactive_recovery(
                     working_messages,
                     model=target_model,
@@ -859,6 +868,13 @@ class Agent(PromptMixin, Executable):
                     root_call_id=context.root_call_id,
                 )
                 working_messages = recovered
+                context.conversation_history = recovered
+                if prior_seq_map_for_recovery is not None:
+                    context.conversation_history_seq_map = remap_history_seq_map(
+                        prior_history=prior_history_for_recovery,
+                        prior_seq_map=prior_seq_map_for_recovery,
+                        pruned_history=recovered,
+                    )
                 create_response_kwargs["messages"] = working_messages
                 response_metadata.clear()
                 stream_generator = await asyncio.wait_for(
@@ -1415,7 +1431,7 @@ class Agent(PromptMixin, Executable):
                         {"error_message": error_message, "error_type": error_type},
                         force=True,
                     )
-                    raise RuntimeError(f"{error_type}: {error_message}")
+                    raise AgentStreamEventError(str(error_type), str(error_message))
                 else:
                     yield event, None
             normal_chat_done = True
@@ -1439,9 +1455,11 @@ class Agent(PromptMixin, Executable):
             raise
         except Exception as exc:
             if not durable_finalized:
+                error_type = getattr(exc, "error_type", type(exc).__name__)
+                error_message = getattr(exc, "error_message", str(exc))
                 await _checkpoint_durable_text(
                     "failed_partial",
-                    {"error_message": str(exc), "error_type": type(exc).__name__},
+                    {"error_message": str(error_message), "error_type": str(error_type)},
                     force=True,
                 )
             raise
@@ -1670,6 +1688,7 @@ class Agent(PromptMixin, Executable):
                 logger.warning(
                     f"Failed to rebuild LLM history from parts for conversation '{context.conversation_id}': {e}"
                 )
+                raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
         context.conversation_history_seq_map = history_seq_map
         if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
             raise ValueError(
@@ -2242,6 +2261,7 @@ class Agent(PromptMixin, Executable):
             # existing streamed row rather than writing a duplicate one.
             run_state.turn_state.last_assistant_content = turn_result.content
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id
+            run_state.turn_state.last_assistant_content_streamed = not will_reflect
             if context.conversation_id:
                 await self._complete_or_record_turn_text(
                     context=context,
@@ -2592,6 +2612,16 @@ class Agent(PromptMixin, Executable):
         fallback_content = run_state.turn_state.last_assistant_content
         if fallback_content:
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
+            fallback_seq = context.next_seq()
+            if not run_state.turn_state.last_assistant_content_streamed:
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content=fallback_content,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=fallback_seq,
+                )
             await self._persist_final_assistant_turn(
                 context=context,
                 run_state=run_state,
@@ -2599,7 +2629,7 @@ class Agent(PromptMixin, Executable):
                     content=fallback_content,
                     tool_calls=[],
                     reasoning="",
-                    content_start_seq=context.next_seq(),
+                    content_start_seq=fallback_seq,
                     reasoning_start_seq=None,
                     durable_text_part_id=run_state.turn_state.last_assistant_part_id,
                 ),

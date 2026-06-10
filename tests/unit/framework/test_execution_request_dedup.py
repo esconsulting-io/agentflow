@@ -101,6 +101,33 @@ def _assert_non_stream_response(response: dict[str, Any], *, conversation_id: st
     assert response["message_id"] == message_id
 
 
+@pytest.mark.asyncio
+async def test_agent_text_response_payload_filters_query_to_root_agent_text(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    captured: dict[str, Any] = {}
+
+    async def _fake_get_conversation_parts(conversation_id: str, **kwargs: Any):
+        captured["conversation_id"] = conversation_id
+        captured.update(kwargs)
+        return [
+            SimpleNamespace(id="seg_2", seq=2, part_type=exec_mod.AGENT_TEXT_PART_TYPE, content="second"),
+            SimpleNamespace(id="seg_1", seq=1, part_type=exec_mod.AGENT_TEXT_PART_TYPE, content="first"),
+        ]
+
+    monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", _fake_get_conversation_parts)
+
+    payload = await exec_mod._agent_text_response_payload("conv_1", "root_1")
+
+    assert captured["conversation_id"] == "conv_1"
+    assert captured["part_type"] == exec_mod.AGENT_TEXT_PART_TYPE
+    assert captured["root_call_id"] == "root_1"
+    assert payload == {
+        "assistant_message": "first\n\nsecond",
+        "assistant_part_id": "seg_2",
+    }
+
+
 def _build_request(
     exec_mod,
     *,

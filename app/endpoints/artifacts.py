@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
+from sqlalchemy import text
 
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
@@ -83,6 +84,7 @@ def _is_stale_in_progress(timestamp: Any) -> bool:
 # shape multi-event artifacts produce (field deltas, task names) while still
 # bounding authenticated-user write volume.
 _MAX_ACTION_SUMMARY_BYTES = 16 * 1024
+_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION = 200
 
 
 CREATE_TASK_MUTATION = """
@@ -183,6 +185,60 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
             ),
         )
     return summary_text
+
+
+def _escape_like_pattern(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def _enforce_action_event_count_cap(
+    *,
+    conversation_id: str,
+    artifact_id: str,
+    action_name: str,
+    event_id: str,
+) -> None:
+    part_id = f"ctx_action_{artifact_id}_{action_name}_{event_id}"
+    prefix = f"ctx_action_{artifact_id}_{action_name}_"
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text(
+                """
+                SELECT
+                    EXISTS (
+                        SELECT 1
+                        FROM conversation_parts
+                        WHERE conversation_id = :conversation_id
+                          AND id = :part_id
+                          AND replaced_at IS NULL
+                    ) AS existing_event,
+                    count(*) FILTER (
+                        WHERE id LIKE :prefix_pattern ESCAPE '\\'
+                    ) AS event_count
+                FROM conversation_parts
+                WHERE conversation_id = :conversation_id
+                  AND part_type = 'system_event'
+                  AND replaced_at IS NULL
+                """
+            ),
+            {
+                "conversation_id": conversation_id,
+                "part_id": part_id,
+                "prefix_pattern": f"{_escape_like_pattern(prefix)}%",
+            },
+        )
+        row = result.one()
+    if row.existing_event:
+        return
+    if int(row.event_count or 0) >= _MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Artifact action '{action_name}' already has "
+                f"{_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION} recorded events for artifact {artifact_id}."
+            ),
+        )
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -601,6 +657,12 @@ async def record_artifact_action(
         summary=summary,
     )
     summary_text = _serialize_action_summary(summary)
+    await _enforce_action_event_count_cap(
+        conversation_id=artifact.conversation_id,
+        artifact_id=artifact.id,
+        action_name=body.action_name,
+        event_id=body.event_id,
+    )
     part_id = await write_artifact_action_part(
         conversation_id=artifact.conversation_id,
         artifact_id=artifact.id,

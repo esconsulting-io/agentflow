@@ -427,7 +427,7 @@ async def _run_scheduled_job_worker() -> None:
     """Poll for due scheduled jobs across all known tenants concurrently."""
     from framework.database.connection import tenant_context
     from framework.workers.scheduled_job_handlers import register_all_handlers
-    from framework.workers.scheduled_job_worker import poll_tenant
+    from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
 
     register_all_handlers()
     POLL_INTERVAL = 60
@@ -444,7 +444,7 @@ async def _run_scheduled_job_worker() -> None:
             async def _poll_tenant(name: str) -> None:
                 async with sem, tenant_context(name):
                     try:
-                        await asyncio.wait_for(poll_tenant(name), timeout=120)
+                        await asyncio.wait_for(poll_tenant(name), timeout=POLL_TENANT_TIMEOUT_SECONDS)
                     except asyncio.TimeoutError:
                         logger.warning(f"Scheduled job worker poll timed out for tenant {name}")
                     except Exception:

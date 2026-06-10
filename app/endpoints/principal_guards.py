@@ -109,6 +109,27 @@ def require_user_or_scoped_machine_principal(
     )
 
 
+def require_user_or_scoped_machine_principal_any(
+    current_principal: Auth0User,
+    *,
+    required_scopes: tuple[str, ...],
+    detail: str,
+) -> None:
+    """Allow normal users, or machine principals with at least one accepted scope."""
+    if not required_scopes:
+        raise ValueError("required_scopes must be non-empty")
+    if current_principal.principal_type == "user":
+        return
+    if current_principal.principal_type == "machine" and any(
+        _machine_has_scope(current_principal, scope) for scope in required_scopes
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=detail,
+    )
+
+
 def require_user_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_type != "user":

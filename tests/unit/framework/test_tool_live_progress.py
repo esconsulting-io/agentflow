@@ -189,8 +189,7 @@ async def test_live_progress_requires_terminal_non_live_result(monkeypatch: pyte
     assert [event.type for event in events].count(EventType.END) == 0
     error_event = events[-1]
     assert error_event.type == EventType.ERROR
-    assert error_event.content["error_type"] == "ToolExecutionError"
-    assert error_event.content["error_info"]["error_type"] == "MISSING_TERMINAL_RESULT"
+    assert error_event.content["error_type"] == "MISSING_TERMINAL_RESULT"
 
 
 async def test_artifact_live_deltas_from_tool_persist(

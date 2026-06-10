@@ -36,7 +36,7 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
-    require_user_or_scoped_machine_principal,
+    require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -1155,12 +1155,12 @@ async def _resolve_or_create_conversation(
 async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
     if not root_call_id:
         return {}
-    parts = await ConversationService.get_conversation_parts(conversation_id)
-    assistant_parts = [
-        part
-        for part in sorted(parts, key=lambda p: p.seq)
-        if part.part_type == AGENT_TEXT_PART_TYPE and part.root_call_id == root_call_id
-    ]
+    parts = await ConversationService.get_conversation_parts(
+        conversation_id,
+        part_type=AGENT_TEXT_PART_TYPE,
+        root_call_id=root_call_id,
+    )
+    assistant_parts = [part for part in sorted(parts, key=lambda p: p.seq) if part.part_type == AGENT_TEXT_PART_TYPE]
     assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
     if not assistant_message:
         return {}
@@ -2556,6 +2556,23 @@ async def chat_with_agent(
     current_user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
+    """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
+    return await _chat_with_agent_impl(
+        request=request,
+        id=id,
+        current_user=current_user,
+        credentials=credentials,
+    )
+
+
+async def _chat_with_agent_impl(
+    *,
+    request: BaseAgentRequest,
+    id: str,
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+    machine_scope_overrides: tuple[str, ...] | None = None,
+) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
     User tokens propagate to downstream tools; machine principals run
@@ -2572,9 +2589,10 @@ async def chat_with_agent(
     _sse_slot_acquired = False
     runtime_call_id: str | None = None
     try:
-        require_user_or_scoped_machine_principal(
+        accepted_machine_scopes = (MACHINE_AGENT_CHAT_SCOPE, *(machine_scope_overrides or ()))
+        require_user_or_scoped_machine_principal_any(
             current_user,
-            required_scope=MACHINE_AGENT_CHAT_SCOPE,
+            required_scopes=accepted_machine_scopes,
             detail="Machine token is missing required scope for agent chat execution.",
         )
         # Dedup lock first — reject duplicates before any expensive DB work.
@@ -3005,11 +3023,12 @@ async def chat_with_agent_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
-    return await chat_with_agent(
+    return await _chat_with_agent_impl(
         request=request,
         id=id,
         current_user=current_principal,
         credentials=credentials,
+        machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
     )
 
 

@@ -40,7 +40,7 @@ class _ActiveCall:
 ACTIVE_CALLS: dict[str, _ActiveCall] = {}
 _ACTIVE_CALLS_LOCK = asyncio.Lock()
 
-DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 3600
+DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 24 * 3600
 _DISTRIBUTED_CANCEL_TTL_SECONDS = DEFAULT_STALE_CALL_MAX_AGE_SECONDS
 
 
@@ -493,16 +493,21 @@ async def is_call_cancelled(call_id: str) -> bool:
 
 
 async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_SECONDS) -> list[str]:
-    """Remove entries from ACTIVE_CALLS older than `max_age_seconds`."""
+    """Remove leaked ACTIVE_CALLS entries that are old and already terminal.
+
+    Cleanup must not be a cancellation policy. A request older than the scan
+    window may still be valid, so only reap entries whose token was already set
+    or whose distributed-cancel poller has stopped.
+    """
     now = time.monotonic()
     stale_ids: list[str] = []
     stale_tasks: list[asyncio.Task[None]] = []
     async with _ACTIVE_CALLS_LOCK:
         for call_id, active in list(ACTIVE_CALLS.items()):
-            if now - active.registered_at > max_age_seconds:
+            old_enough = now - active.registered_at > max_age_seconds
+            poll_task_done = active.poll_task is not None and active.poll_task.done()
+            if old_enough and (active.token.is_set() or poll_task_done):
                 stale_ids.append(call_id)
-                # Wake any awaiting coroutine so it can exit.
-                active.token.set()
                 if active.poll_task and not active.poll_task.done():
                     stale_tasks.append(active.poll_task)
                     active.poll_task.cancel()

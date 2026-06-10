@@ -9,6 +9,7 @@ from framework.agents.agent import Agent
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.streaming.artifact_middleware import ArtifactMiddleware
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.unit
@@ -699,6 +700,86 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         fake_update_artifact_state,
     )
     return captured
+
+
+@pytest.mark.asyncio
+async def test_streaming_artifact_finalize_failure_can_still_emit_error_marker(monkeypatch):
+    states: list[dict] = []
+
+    async def fake_update_artifact_content_state_with_context(**_kwargs):
+        raise RuntimeError("db write failed")
+
+    async def fake_update_artifact_state(artifact_id: str, state: dict):
+        states.append(state)
+        return SimpleNamespace(id=artifact_id, state=state)
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content_state_with_context",
+        fake_update_artifact_content_state_with_context,
+    )
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+        fake_update_artifact_state,
+    )
+
+    middleware = ArtifactMiddleware(conversation_id="conv_finalize", message_id="msg_finalize")
+    middleware.in_tag = True
+    middleware.tag_type = "draft_email"
+    middleware.tag_start = "<draft_email>"
+    middleware.active_artifact_id = "art_finalize"
+    middleware.current_artifact_stream_status = "executing"
+
+    with pytest.raises(RuntimeError, match="db write failed"):
+        await middleware._finalize_streaming_artifact(
+            "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body></draft_email>"
+        )
+
+    assert middleware.current_artifact_stream_status == "executing"
+
+    marker = await middleware._mark_incomplete_streaming_artifact_as_error(
+        "finalize_failed",
+        extra_state={"failure_reason": "finalize_failed"},
+    )
+
+    assert states[-1]["stream_status"] == "error"
+    assert states[-1]["failure_reason"] == "finalize_failed"
+    assert 'stream_status="error"' in marker
+
+
+@pytest.mark.asyncio
+async def test_streaming_progress_skips_full_partial_parse_between_byte_intervals(monkeypatch):
+    parse_calls = 0
+
+    async def fake_update_artifact_content(**_kwargs):
+        return SimpleNamespace(id="art_partial_parse", content={"subject": "Hi"}, state={})
+
+    monkeypatch.setattr(
+        "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+        fake_update_artifact_content,
+    )
+
+    middleware = ArtifactMiddleware(conversation_id="conv_partial_parse", message_id="msg_partial_parse")
+    middleware.in_tag = True
+    middleware.tag_type = "draft_email"
+    middleware.tag_start = "<draft_email>"
+    middleware.active_artifact_id = "art_partial_parse"
+    middleware.current_artifact_stream_status = "executing"
+    middleware.artifact_execution_marked = True
+    middleware.buffer = "<draft_email><subject>Hi"
+
+    def fake_parse(_artifact_type: str, _artifact_xml: str) -> dict:
+        nonlocal parse_calls
+        parse_calls += 1
+        return {"subject": "Hi"}
+
+    monkeypatch.setattr(middleware, "_parse_partial_streaming_artifact_content", fake_parse)
+
+    assert await middleware._emit_streaming_progress_marker_if_needed()
+    assert parse_calls == 1
+
+    middleware.buffer += "!"
+    assert await middleware._emit_streaming_progress_marker_if_needed() == ""
+    assert parse_calls == 1
 
 
 @pytest.mark.parametrize(

@@ -47,6 +47,8 @@ _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
 _REDIS_LAST_COUNT_PREFIX = "agentflow_sleep_lastcount:"
 _REDIS_LAST_COUNT_TTL_SEC = 3600
+_REDIS_SUPPRESSION_PREFIX = "agentflow_sleep_suppressed:"
+_REDIS_SUPPRESSION_TTL_SEC = 3600
 
 # Transient Redis failures degrade to the local LRU fallback. ValueError /
 # TypeError from int() / str() conversions indicate corrupted Redis values
@@ -240,6 +242,47 @@ def suppress_memory_creation(conversation_id: str) -> None:
     """Skip the next sleep-time memory creation for this conversation."""
     _lru_touch(_suppressed_conversations, conversation_id, True)
 
+    async def _set_remote_suppression() -> None:
+        redis = await _get_redis()
+        if redis is None:
+            return
+        await redis.set(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}", "1", ex=_REDIS_SUPPRESSION_TTL_SEC)
+
+    coro = _set_remote_suppression()
+    try:
+        fire_and_forget(coro, description="sleep-time memory suppression")
+    except RuntimeError:
+        coro.close()
+
+
+async def _consume_memory_suppression(conversation_id: str) -> bool:
+    local_suppressed = conversation_id in _suppressed_conversations
+    if local_suppressed:
+        _suppressed_conversations.pop(conversation_id, None)
+
+    redis = await _get_redis()
+    if redis is None:
+        return local_suppressed
+    try:
+        remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}")
+    except AttributeError:
+        key = f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}"
+        remote = await redis.get(key)
+        if remote is not None:
+            try:
+                await redis.delete(key)
+            except _REDIS_TRANSIENT_ERRORS as e:
+                logger.warning(
+                    f"sleep_time suppression Redis delete failed; remote suppression may replay: {e}",
+                    event="memory.sleep_time.suppression_delete_failed",
+                    data={"conversation_id": conversation_id, "error": str(e)},
+                )
+                safe_increment("memory.sleep_time.suppression_delete_failed")
+    except _REDIS_TRANSIENT_ERRORS as e:
+        logger.debug(f"sleep_time suppression read via Redis failed, using local fallback: {e}")
+        remote = None
+    return local_suppressed or remote is not None
+
 
 async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int:
     """Sync the local generation counter to Redis for cross-worker coordination.
@@ -364,9 +407,7 @@ def schedule_memory_creation(
             _outcome("skipped_superseded")
             return
 
-        memory_suppressed = conversation_id in _suppressed_conversations
-        if memory_suppressed:
-            _suppressed_conversations.pop(conversation_id, None)
+        memory_suppressed = await _consume_memory_suppression(conversation_id)
 
         try:
             from framework.context.tool_context import set_full_context

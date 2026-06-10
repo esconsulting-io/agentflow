@@ -64,6 +64,9 @@ class TurnState:
     # key so surfacing the already-streamed answer checkpoints that row
     # instead of writing a duplicate ``agent_text`` row.
     last_assistant_part_id: str | None = None
+    # False when reflection buffered and suppressed the pre-tool text from the
+    # client stream. The forced-final fallback must emit it before persisting.
+    last_assistant_content_streamed: bool = True
 
 
 class TurnOutcome(enum.Enum):

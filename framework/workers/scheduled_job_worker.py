@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import time
 from typing import Any
 from uuid import uuid4
@@ -29,6 +30,10 @@ _metrics = MetricsClient.get()
 JobHandler = Callable[[str, dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]]
 
 _HANDLERS: dict[str, JobHandler] = {}
+CLAIM_LIMIT = 10
+HANDLER_TIMEOUT_SECONDS = 900
+STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
+POLL_TENANT_TIMEOUT_SECONDS = (HANDLER_TIMEOUT_SECONDS * CLAIM_LIMIT) + 60
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
@@ -94,7 +99,15 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                 job_id = str(job["id"])
                 schedule = job["schedule"]
                 tz = job.get("timezone") or "UTC"
-                scheduled_run_at = _normalize_scheduled_run_at(job["scheduled_run_at"])
+                raw_scheduled_run_at = job["scheduled_run_at"]
+                if raw_scheduled_run_at is None:
+                    logger.warning(
+                        f"Skipping scheduled job {job_id} with null next_run_at (tenant {tenant_id})",
+                        event="worker.scheduled.null_next_run_at",
+                        data={"tenant_id": tenant_id, "job_id": job_id},
+                    )
+                    continue
+                scheduled_run_at = _normalize_scheduled_run_at(raw_scheduled_run_at)
                 next_run = _calculate_next_run(schedule, tz)
                 execution_key = _build_execution_key(job_id, scheduled_run_at)
                 exec_id = str(uuid4())
@@ -142,15 +155,54 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
             raise
 
 
+async def reap_stale_executions(
+    tenant_id: str,
+    *,
+    stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
+) -> int:
+    """Mark orphaned running executions failed so crashes do not leave them forever-running."""
+    if stale_after_seconds <= 0:
+        raise ValueError("stale_after_seconds must be > 0")
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(
+                """
+                UPDATE scheduled_job_executions
+                SET status = 'failed',
+                    completed_at = now(),
+                    error = :error
+                WHERE tenant_id = :tenant_id
+                  AND status = 'running'
+                  AND started_at < :cutoff
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "cutoff": cutoff,
+                "error": f"Execution marked failed after exceeding stale timeout ({stale_after_seconds}s).",
+            },
+        )
+        await session.commit()
+        return int(result.rowcount or 0)
+
+
+def _jsonb_param(value: Any) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False)
+
+
 async def _complete_execution(exec_id: str, status: str, error: str | None = None, result_json: Any = None) -> None:
     async with get_async_session() as session:
         await session.execute(
             text(
                 "UPDATE scheduled_job_executions "
-                "SET status = :status, completed_at = now(), error = :error, result_json = :result_json "
+                "SET status = :status, completed_at = now(), error = :error, "
+                "result_json = CAST(:result_json AS jsonb) "
                 "WHERE id = :id"
             ),
-            {"id": exec_id, "status": status, "error": error, "result_json": result_json},
+            {"id": exec_id, "status": status, "error": error, "result_json": _jsonb_param(result_json)},
         )
         await session.commit()
 
@@ -175,7 +227,11 @@ async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None
 
 async def poll_tenant(tenant_id: str) -> None:
     async with tenant_context(tenant_id):
-        claimed_jobs = await _claim_due_jobs(tenant_id)
+        reaped = await reap_stale_executions(tenant_id)
+        if reaped:
+            logger.warning(f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}")
+
+        claimed_jobs = await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
         if not claimed_jobs:
             return
 
@@ -184,7 +240,18 @@ async def poll_tenant(tenant_id: str) -> None:
         for job in claimed_jobs:
             job_id = str(job["id"])
             job_type = job["job_type"]
-            config = job.get("config_json") or {}
+            raw_config = job.get("config_json")
+            if raw_config is None:
+                config = {}
+            elif isinstance(raw_config, dict):
+                config = raw_config
+            else:
+                await _complete_execution(
+                    job["execution_id"],
+                    "failed",
+                    error=f"Scheduled job config_json must be an object, got {type(raw_config).__name__}",
+                )
+                continue
             exec_id = job["execution_id"]
             execution_key = job["execution_key"]
 
@@ -199,12 +266,23 @@ async def poll_tenant(tenant_id: str) -> None:
             result: dict[str, Any] | None = None
 
             try:
-                result = await asyncio.wait_for(handler(tenant_id, config), timeout=300)
+                handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)
+                if handler_result is not None and not isinstance(handler_result, dict):
+                    raise TypeError(
+                        f"Scheduled job handler must return dict or None, got {type(handler_result).__name__}"
+                    )
+                _jsonb_param(handler_result)
+                result = handler_result
             except asyncio.TimeoutError:
-                error_msg = "Handler timed out after 300s"
+                error_msg = f"Handler timed out after {HANDLER_TIMEOUT_SECONDS}s"
+                result = {
+                    "failure_type": "handler_timeout",
+                    "timeout_seconds": HANDLER_TIMEOUT_SECONDS,
+                }
                 logger.error(f"Scheduled job {job_type} timed out (tenant {tenant_id}, key {execution_key})")
             except Exception as e:
                 error_msg = str(e)
+                result = None
                 logger.error(
                     f"Scheduled job {job_type} failed (tenant {tenant_id}, key {execution_key}): {e}",
                     exc_info=True,
