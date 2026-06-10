@@ -1694,6 +1694,14 @@ class TestUnbufferedStreamingTags:
         assert result2 == chunk2
 
     @pytest.mark.asyncio
+    async def test_partial_disambiguated_buffered_prefix_passes_through_without_waiting_for_close(self, middleware):
+        result1 = await middleware.process_chunk("Before <draft_p")
+        result2 = await middleware.process_chunk("x visible text")
+
+        assert result1 == "Before "
+        assert result2 == "<draft_px visible text"
+
+    @pytest.mark.asyncio
     async def test_partial_line_chart_chunks_pass_through(self, middleware):
         chunk1 = 'Before <line_chart x="Jan,Feb" y="10,20'
         chunk2 = ',30" theme="modern" /> after'
@@ -2084,6 +2092,37 @@ class TestArtifactHotPathFixes:
             )
             in out
         )
+
+    @pytest.mark.asyncio
+    async def test_c1_pending_partial_open_tag_skips_regex_stack(self, middleware, monkeypatch):
+        """Once a partial opener is held, later attr bytes only scan the suffix."""
+        assert await middleware.process_chunk('Before <draft_email subject="') == "Before "
+
+        calls = {"cache": 0, "artifact": 0, "match": 0}
+
+        async def _expand_cache_refs():
+            calls["cache"] += 1
+
+        async def _resolve_artifact_refs():
+            calls["artifact"] += 1
+
+        def _find_first_match_outside_markdown_code(pattern):
+            calls["match"] += 1
+            return pattern.search(middleware.buffer)
+
+        monkeypatch.setattr(middleware, "_expand_cache_refs", _expand_cache_refs)
+        monkeypatch.setattr(middleware, "_resolve_artifact_refs", _resolve_artifact_refs)
+        monkeypatch.setattr(
+            middleware,
+            "_find_first_match_outside_markdown_code",
+            _find_first_match_outside_markdown_code,
+        )
+
+        for _ in range(100):
+            assert await middleware.process_chunk("x" * 32) == ""
+
+        assert calls == {"cache": 0, "artifact": 0, "match": 0}
+        assert middleware.buffer.startswith("<draft_email")
 
     @pytest.mark.asyncio
     async def test_c3_non_tag_path_overflow_flushes_as_visible_text(

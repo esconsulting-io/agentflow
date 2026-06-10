@@ -21,6 +21,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
 from framework.models.question_models import QuestionPermissionError
+from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
@@ -373,10 +374,14 @@ async def record_conversation_run_event_markers(
         source_type = "approval_request" if kind == "needs_approval" else "question_request"
         call_id, parent_call_id, root_call_id = event_call_ids(event)
         try:
-            await ConversationService.create_marker(
+            await ConversationService.project_marker_and_run_status(
+                marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
                 conversation_id=conversation_id,
                 user_id=user_id,
                 kind=kind,
+                marker_state="active",
+                run_id=run_id,
+                run_status="waiting_for_user",
                 source_type=source_type,
                 source_id=request_id,
                 severity="warning" if kind == "needs_approval" else "info",
@@ -387,24 +392,24 @@ async def record_conversation_run_event_markers(
                     "parent_call_id": parent_call_id,
                     "root_call_id": root_call_id,
                 },
-                marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"Failed to create {kind} marker for request {request_id}: {e}")
-        if run_id is not None:
-            with contextlib.suppress(Exception):
-                await ConversationService.update_run(run_id, status="waiting_for_user")
+            logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
         return
 
     kind = "needs_approval" if raw_event_type.startswith("approval_") else "needs_reply"
     marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
     try:
-        await ConversationService.resolve_marker(marker_id)
+        await ConversationService.project_marker_and_run_status(
+            marker_id=marker_id,
+            conversation_id=conversation_id,
+            kind=kind,
+            marker_state="resolved",
+            run_id=run_id,
+            run_status="running",
+        )
     except Exception as e:  # noqa: BLE001
-        logger.warning(f"Failed to resolve {kind} marker {marker_id}: {e}")
-    if run_id is not None:
-        with contextlib.suppress(Exception):
-            await ConversationService.update_run(run_id, status="running")
+        logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
 
 
 async def consume_agent_chat_stream(
@@ -443,6 +448,24 @@ async def consume_agent_chat_stream(
     record_markers = record_markers_func or record_conversation_run_event_markers
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
+    workflow_llmobs_handle = start_llmobs_span(
+        "workflow",
+        name="agent_chat.consume",
+        ml_app=resolve_ml_app(),
+        session_id=conversation_id,
+        metadata={
+            "conversation_id": conversation_id,
+            "tenant_name": tenant_name,
+            "agent_id": agent_id,
+            "conversation_run_id": conversation_run_id,
+        },
+        tags={
+            "conversation_id": conversation_id,
+            "root_call_id": root_call_id,
+            "agent_id": agent_id or "",
+            "conversation_run_id": conversation_run_id or "",
+        },
+    )
     if conversation_run_id is not None:
         run_freshness_task = asyncio.create_task(
             _refresh_conversation_run_until_stopped(run_id=conversation_run_id, stop_event=run_freshness_stop),
@@ -543,8 +566,24 @@ async def consume_agent_chat_stream(
                 with contextlib.suppress(Exception):
                     await sink.finish()
             finally:
-                if finish_watchdog is not None:
-                    await finish_watchdog()
+                try:
+                    if finish_watchdog is not None:
+                        await finish_watchdog()
+                finally:
+                    try:
+                        workflow_llmobs_handle.annotate(
+                            output_data={"final_status": final_status},
+                            tags={
+                                "root_call_id": root_call_id,
+                                "final_status": final_status,
+                            },
+                        )
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"LLMObs workflow annotation failed for conversation {conversation_id}: {e}")
+                    try:
+                        workflow_llmobs_handle.close()
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"LLMObs workflow span close failed for conversation {conversation_id}: {e}")
 
     return AgentChatConsumptionResult(status=final_status, error_info=error_info, sink_failed=sink_failed)
 

@@ -5,10 +5,13 @@ Each parser converts a file into structured text content that can be
 injected into LLM context. Parsers follow a common async protocol.
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
+
+from bs4 import BeautifulSoup
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
@@ -20,6 +23,68 @@ logger = get_logger()
 # Configuration constants
 MAX_PREVIEW_ROWS = 10
 MAX_TEXT_LENGTH = 100_000
+
+
+def _truncate_context_text(text: str) -> str:
+    if len(text) <= MAX_TEXT_LENGTH:
+        return text
+    return text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+
+
+def _parse_text_file(file_path: str) -> dict[str, Any]:
+    content = _truncate_context_text(Path(file_path).read_text(encoding="utf-8"))
+    word_count = len(content.split())
+
+    return {
+        "text": content,
+        "structured": None,
+        "summary": f"Text file with {word_count:,} words",
+    }
+
+
+def _parse_json_file(file_path: str) -> dict[str, Any]:
+    data = json.loads(Path(file_path).read_text(encoding="utf-8"))
+
+    formatted_json = _truncate_context_text(json.dumps(data, indent=2, ensure_ascii=False))
+    text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
+
+    return {"text": text, "summary": "JSON file"}
+
+
+def _extract_html_title(soup: BeautifulSoup) -> str | None:
+    # Python 3.11.15+ treats ``<title>`` as RCDATA per CPython #137836, so the
+    # stdlib html.parser hands BeautifulSoup the inner markup as one literal
+    # NavigableString. Concatenating children with ``str(c)`` preserves raw
+    # nested markup on old and new interpreters, then a second parse outside the
+    # title context resolves nested tags uniformly.
+    title_tag = soup.find("title")
+    if not title_tag:
+        return None
+
+    raw_inner = "".join(str(c) for c in title_tag.children)
+    inner_soup = BeautifulSoup(raw_inner, "html.parser")
+    return " ".join(inner_soup.get_text(separator=" ").split()) or None
+
+
+def _parse_html_file(file_path: str) -> dict[str, Any]:
+    raw_html = Path(file_path).read_text(encoding="utf-8")
+
+    soup = BeautifulSoup(raw_html, "html.parser")
+    for tag in soup(["script", "style", "meta", "link", "noscript"]):
+        tag.decompose()
+
+    text = _truncate_context_text(soup.get_text(separator=" ", strip=True))
+    title = _extract_html_title(soup)
+
+    summary = f"HTML file ({len(raw_html):,} bytes)"
+    if title:
+        summary = f"{summary}: {title}"
+
+    return {
+        "text": text,
+        "structured": {"title": title} if title else None,
+        "summary": summary,
+    }
 
 
 class PDFParser:
@@ -50,8 +115,7 @@ class PDFParser:
                 wrap_errors=False,
             )
 
-            if len(text) > MAX_TEXT_LENGTH:
-                text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+            text = _truncate_context_text(text)
 
             return {
                 "text": text,
@@ -92,19 +156,7 @@ class TextParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            with open(file_path, encoding="utf-8") as f:
-                content = f.read()
-
-            if len(content) > MAX_TEXT_LENGTH:
-                content = content[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-
-            word_count = len(content.split())
-
-            return {
-                "text": content,
-                "structured": None,
-                "summary": f"Text file with {word_count:,} words",
-            }
+            return await asyncio.to_thread(_parse_text_file, file_path)
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing text file {file_path}: {e}")
             return {
@@ -168,17 +220,8 @@ class JSONParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            with open(file_path, encoding="utf-8") as f:
-                data = json.load(f)
-
-            formatted_json = json.dumps(data, indent=2, ensure_ascii=False)
-            if len(formatted_json) > MAX_TEXT_LENGTH:
-                formatted_json = formatted_json[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-
-            text = f"JSON File: {os.path.basename(file_path)}\n\n{formatted_json}"
-
-            return {"text": text, "summary": "JSON file"}
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
+            return await asyncio.to_thread(_parse_json_file, file_path)
+        except (OSError, UnicodeError, json.JSONDecodeError, TypeError) as e:
             logger.error(f"Error parsing JSON file {file_path}: {e}")
             return {
                 "text": f"Error reading JSON file: {str(e)}",
@@ -196,8 +239,7 @@ class DocxParser:
             doc = docx.Document(file_path)
             text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
 
-            if len(text) > MAX_TEXT_LENGTH:
-                text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
+            text = _truncate_context_text(text)
 
             return {
                 "text": text,
@@ -265,48 +307,7 @@ class HTMLParser:
 
     async def parse(self, file_path: str) -> dict[str, Any]:
         try:
-            from bs4 import BeautifulSoup
-
-            with open(file_path, encoding="utf-8") as f:
-                raw_html = f.read()
-
-            soup = BeautifulSoup(raw_html, "html.parser")
-            for tag in soup(["script", "style", "meta", "link", "noscript"]):
-                tag.decompose()
-
-            text = soup.get_text(separator=" ", strip=True)
-            if len(text) > MAX_TEXT_LENGTH:
-                text = text[:MAX_TEXT_LENGTH] + "\n[... content truncated ...]"
-
-            # Python 3.11.15+ treats ``<title>`` as RCDATA per CPython #137836, so
-            # the stdlib html.parser hands BeautifulSoup the inner markup as one
-            # literal NavigableString. ``decode_contents()`` would HTML-escape
-            # that text node back to ``&lt;b&gt;``, making the re-parse a no-op.
-            # ``str(c)`` on a NavigableString returns the raw text without
-            # escaping, and ``str(c)`` on a child Tag returns its serialized
-            # markup — so concatenating children yields the original inner HTML
-            # on both old (children=[NavigableString, Tag, ...]) and new
-            # (children=[NavigableString]) interpreters. Re-parsing outside the
-            # title context then resolves nested tags as real elements; the
-            # whitespace collapse flattens "Hello <b>World</b>" to "Hello World"
-            # identically everywhere.
-            title_tag = soup.find("title")
-            if title_tag:
-                raw_inner = "".join(str(c) for c in title_tag.children)
-                inner_soup = BeautifulSoup(raw_inner, "html.parser")
-                title = " ".join(inner_soup.get_text(separator=" ").split()) or None
-            else:
-                title = None
-
-            summary = f"HTML file ({len(raw_html):,} bytes)"
-            if title:
-                summary = f"{summary}: {title}"
-
-            return {
-                "text": text,
-                "structured": {"title": title} if title else None,
-                "summary": summary,
-            }
+            return await asyncio.to_thread(_parse_html_file, file_path)
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing HTML file {file_path}: {e}")
             return {

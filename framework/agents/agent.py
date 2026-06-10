@@ -42,6 +42,7 @@ from framework.agents.history_rebuilder import (
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
 )
+from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
 from framework.artifacts import Artifact, list_artifacts
@@ -1759,6 +1760,10 @@ class Agent(PromptMixin, Executable):
         )
         if history_seq_map is not None:
             context.conversation_history_seq_map = history_seq_map
+        evict_stale_tool_results(
+            context.conversation_history,
+            conversation_id=context.conversation_id,
+        )
 
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_capabilities = {

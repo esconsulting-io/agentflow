@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlalchemy.orm import sessionmaker
 
 from framework.artifacts.specs import normalize_artifact_state
+from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ASYNCPG_PGBOUNCER_CONNECT_ARGS,
@@ -5508,39 +5509,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         )
 
     def _agent_to_data(self, db_agent: Agent) -> AgentConfig:
-        metadata = db_agent.extra_metadata or {}
-
-        return AgentConfig(
-            id=db_agent.id,
-            name=db_agent.name,
-            label=metadata.get("label"),
-            description=db_agent.description,
-            icon=db_agent.icon,
-            icon_type=getattr(db_agent, "icon_type", "heroicon"),
-            created_by_user_id=db_agent.created_by_user_id,  # Auth0 user ID string
-            is_system_agent=db_agent.is_system_agent,
-            tool_count=db_agent.tool_count,
-            sub_agent_count=db_agent.sub_agent_count,
-            llm_config=db_agent.llm_config or {},
-            system_prompt=db_agent.system_prompt,
-            custom_instructions=db_agent.custom_instructions,
-            additional_context=db_agent.additional_context,
-            max_turns=db_agent.max_turns,
-            voice=getattr(db_agent, "voice", None) or "default",
-            style=getattr(db_agent, "style", None) or "default",
-            verbosity=getattr(db_agent, "verbosity", None) or "medium",
-            enable_planning=db_agent.enable_planning,
-            enable_reflection=db_agent.enable_reflection,
-            max_reflection_attempts=db_agent.max_reflection_attempts,
-            knowledge_bases=None,
-            max_conversation_messages=db_agent.max_conversation_messages,
-            keep_messages=db_agent.keep_messages,
-            metadata=metadata,
-            icon_color=metadata.get("icon_color"),
-            created_at=db_agent.created_at,
-            updated_at=db_agent.updated_at,
-            is_active=db_agent.is_active,
-        )
+        return agent_model_to_config(db_agent)
 
     def _user_settings_to_data(self, db_settings: UserSettings) -> UserSettingsData:
         return UserSettingsData(

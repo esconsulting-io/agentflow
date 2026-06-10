@@ -286,7 +286,7 @@ def _isolated_history_cache(monkeypatch):
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_rebuild_evicts_stale_tool_payload_but_preserves_audit(_isolated_history_cache):
+async def test_pre_llm_eviction_stubs_stale_tool_payload_but_preserves_audit(_isolated_history_cache):
     db = await get_database()
     base_ts = utc_now_naive()
     payload_body = "x" * (EVICTION_SIZE_THRESHOLD + 4096)
@@ -354,6 +354,7 @@ async def test_rebuild_evicts_stale_tool_payload_but_preserves_audit(_isolated_h
             await db.create_conversation_part(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
+        evict_stale_tool_results(history, conversation_id=conversation_id)
 
         tool_messages = [
             m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
@@ -379,7 +380,7 @@ async def test_rebuild_evicts_stale_tool_payload_but_preserves_audit(_isolated_h
     not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
     reason="DATABASE_URL or TENANT not set",
 )
-async def test_rebuild_keeps_payload_within_same_user_turn(_isolated_history_cache):
+async def test_pre_llm_eviction_keeps_payload_within_same_user_turn(_isolated_history_cache):
     db = await get_database()
     base_ts = utc_now_naive()
     payload_body = "y" * (EVICTION_SIZE_THRESHOLD + 4096)
@@ -439,6 +440,7 @@ async def test_rebuild_keeps_payload_within_same_user_turn(_isolated_history_cac
             await db.create_conversation_part(part)
 
         history = await history_rebuilder.rebuild(conversation_id)
+        evict_stale_tool_results(history, conversation_id=conversation_id)
 
         tool_messages = [
             m for m in history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "retrieval"
@@ -525,6 +527,7 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
             await db.create_conversation_part(part)
 
         first_history = await history_rebuilder.rebuild(conversation_id)
+        evict_stale_tool_results(first_history, conversation_id=conversation_id)
         first_tool_msg = next(
             m for m in first_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )
@@ -535,6 +538,11 @@ async def test_rebuild_cache_snapshot_is_not_polluted_by_eviction(_isolated_hist
         )
 
         second_history = await history_rebuilder.rebuild(conversation_id)
+        second_tool_msg = next(
+            m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
+        )
+        assert json.loads(second_tool_msg["content"]) == full_output
+        evict_stale_tool_results(second_history, conversation_id=conversation_id)
         second_tool_msg = next(
             m for m in second_history if m.get("role") in (MessageRole.TOOL, "tool") and m.get("name") == "load_skill"
         )

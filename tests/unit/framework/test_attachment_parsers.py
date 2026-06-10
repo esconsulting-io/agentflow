@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.attachments.parsers import PARSER_REGISTRY, HTMLParser, TextParser, get_parser
+from framework.attachments.parsers import PARSER_REGISTRY, HTMLParser, JSONParser, TextParser, get_parser
 from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -143,6 +143,51 @@ async def test_html_parser_summary_without_title(tmp_path) -> None:
     assert result["summary"].startswith("HTML file (")
     assert result["summary"].endswith(" bytes)")
     assert result["structured"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("parser", "filename", "content", "expected_text", "expected_worker"),
+    [
+        (TextParser(), "doc.txt", "plain text", "plain text", "_parse_text_file"),
+        (JSONParser(), "doc.json", '{"answer": 42}', '"answer": 42', "_parse_json_file"),
+        (HTMLParser(), "doc.html", "<html><body>Hello</body></html>", "Hello", "_parse_html_file"),
+    ],
+)
+async def test_async_text_like_parsers_offload_file_parsing(
+    tmp_path,
+    monkeypatch,
+    parser,
+    filename,
+    content,
+    expected_text,
+    expected_worker,
+) -> None:
+    file_path = tmp_path / filename
+    file_path.write_text(content, encoding="utf-8")
+    calls = []
+
+    async def _to_thread(func, *args, **kwargs):
+        calls.append((func, args, kwargs))
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr("framework.attachments.parsers.asyncio.to_thread", _to_thread)
+
+    result = await parser.parse(str(file_path))
+
+    assert expected_text in result["text"]
+    assert len(calls) == 1
+    assert calls[0][0].__name__ == expected_worker
+    assert calls[0][1] == (str(file_path),)
+    assert calls[0][2] == {}
+
+
+@pytest.mark.asyncio
+async def test_json_parser_handles_missing_file(tmp_path) -> None:
+    result = await JSONParser().parse(str(tmp_path / "missing.json"))
+
+    assert result["summary"] == "Error reading JSON file"
+    assert "No such file" in result["text"] or "cannot find" in result["text"]
 
 
 def test_filetype_enum_includes_html_and_md() -> None:

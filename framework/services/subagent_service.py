@@ -2,14 +2,15 @@
 Sub-agent service for managing dynamic user-created sub-agents.
 """
 
-import asyncio
 from typing import Any
 import uuid
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from config.settings import DEFAULT_TOOL_LLM_CONFIG
+from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
+from framework.database.migration_models import Agent as AgentModel, AgentSubagents
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -281,24 +282,18 @@ class SubAgentService:
         """List sub-agent relationships assigned to a parent agent."""
         db = await get_database()
         async with db.async_session_factory() as session:
-            where = "WHERE parent_id = :parent_id"
-            if not include_disabled:
-                where += " AND is_active = true"
-            result = await session.execute(
-                text(f"SELECT child_id, is_active FROM agent_subagents {where} ORDER BY created_at, child_id"),
-                {"parent_id": parent_agent_id},
+            stmt = (
+                select(AgentModel, AgentSubagents.is_active)
+                .join(AgentModel, AgentModel.id == AgentSubagents.child_id)
+                .where(AgentSubagents.parent_id == parent_agent_id)
+                .order_by(AgentSubagents.created_at, AgentSubagents.child_id)
             )
-            relationship_rows = [(str(row[0]), bool(row[1])) for row in result.fetchall()]
-
-        loaded = await asyncio.gather(*(db.get_agent(cid) for cid, _ in relationship_rows), return_exceptions=True)
-        relationships = []
-        for (agent_id, enabled), agent in zip(relationship_rows, loaded, strict=True):
-            if isinstance(agent, BaseException) or agent is None:
-                logger.warning(f"Skipping missing sub-agent relationship child '{agent_id}'")
-                continue
-            if include_system_agents or not agent.is_system_agent:
-                relationships.append((agent, enabled))
-        return relationships
+            if not include_disabled:
+                stmt = stmt.where(AgentSubagents.is_active.is_(True))
+            if not include_system_agents:
+                stmt = stmt.where(AgentModel.is_system_agent.is_(False))
+            result = await session.execute(stmt)
+            return [(agent_model_to_config(agent), bool(enabled)) for agent, enabled in result.fetchall()]
 
     @staticmethod
     async def list_sub_agents(

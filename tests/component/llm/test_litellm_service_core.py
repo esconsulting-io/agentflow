@@ -134,7 +134,10 @@ async def test_non_stream_chat_completion_protocol_leak_fails_at_llm_boundary(se
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
@@ -744,7 +747,10 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         with (
             patch("framework.llm.litellm_service.litellm") as mock_litellm,
             patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
@@ -887,7 +893,10 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
     with (
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")),
@@ -931,7 +940,7 @@ async def test_create_chat_completion_releases_budget_when_api_key_resolution_fa
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch(
-            "framework.llm.litellm_service.resolve_tenant_api_key",
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
         ),
         patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,

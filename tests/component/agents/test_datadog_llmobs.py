@@ -58,6 +58,12 @@ class _FakeLLMObsHandle:
         self.closed = True
 
 
+class _FailingCloseLLMObsHandle(_FakeLLMObsHandle):
+    def close(self, _exc_info=None):  # noqa: ANN001
+        self.closed = True
+        raise RuntimeError("llmobs close failed")
+
+
 class _FakeMemoryManager:
     async def manage_conversation_history(self, history, **_kwargs):  # noqa: ANN001
         return history
@@ -311,6 +317,62 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
     assert output_data["result"]["secret_value"] == "[REDACTED]"
     assert output_data["result"]["nested"]["password"] == "[REDACTED]"
     assert len(output_data["result"]["nested"]["payload"]) < 5000
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_llmobs_close_failure_does_not_wedge_completion():
+    executor = ToolExecutor(
+        tool_manager=_FakeToolManager({"search_web": _FakeTool()}),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+    )
+    execution_context = ExecutionContext(
+        call_id="agent-root",
+        root_call_id="agent-root",
+        conversation_id="conv-close-fail",
+        message_id="msg-close-fail",
+    )
+    tool_calls = [
+        {
+            "id": "tool-call-close-fail",
+            "type": "function",
+            "function": {
+                "name": "search_web",
+                "arguments": '{"query":"test","blocking":true}',
+            },
+        }
+    ]
+    handles: list[_FailingCloseLLMObsHandle] = []
+
+    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
+        handle = _FailingCloseLLMObsHandle(kind, dict(kwargs))
+        handles.append(handle)
+        return handle
+
+    with (
+        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("framework.agents.tool_executor.annotate_llmobs_span"),
+        patch("framework.agents.tool_executor.create_job", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.get_status", new=AsyncMock(return_value=None)),
+        patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+    ):
+
+        async def _collect_events() -> list[Event]:
+            return [
+                event
+                async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
+            ]
+
+        await asyncio.wait_for(_collect_events(), timeout=2)
+
+    assert handles and handles[0].closed
+    assert any(
+        message.get("tool_call_id") == "tool-call-close-fail"
+        for message in execution_context.conversation_history
+        if isinstance(message, dict)
+    )
 
 
 @pytest.mark.asyncio

@@ -9,14 +9,12 @@ coroutine which Agent delegates to.
 """
 
 import asyncio
-import copy
 from datetime import datetime
 import json
 from typing import Any, Literal, overload
 
 from pydantic import ValidationError
 
-from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -59,6 +57,10 @@ logger = get_logger()
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
 # code already tolerates both enum and string roles via ``normalize_role``.
+#
+# Cached message dictionaries are treated as immutable. Callers that need to
+# prune, append, or evict should operate on their returned list container and
+# replace entries rather than mutating message dictionaries in place.
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
@@ -179,7 +181,6 @@ async def rebuild(
                 and isinstance(cached_seq_map, list)
             ):
                 fresh_history = list(cached_history)
-                evict_stale_tool_results(fresh_history, conversation_id=conversation_id)
                 if include_seq_map:
                     return fresh_history, list(cached_seq_map)
                 return fresh_history
@@ -202,7 +203,6 @@ async def rebuild(
                     # seq_map containers so caller mutations (append,
                     # insert) don't leak into the cached snapshot.
                     fresh_history = list(cached_history)
-                    evict_stale_tool_results(fresh_history, conversation_id=conversation_id)
                     if include_seq_map:
                         return fresh_history, list(cached_seq_map)
                     return fresh_history
@@ -228,7 +228,6 @@ async def rebuild(
                             replay_version=initial_replay_version,
                             user_timezone=user_timezone,
                         )
-                    evict_stale_tool_results(history, conversation_id=conversation_id)
                     if include_seq_map:
                         return history, seq_map
                     return history
@@ -261,7 +260,6 @@ async def rebuild(
                 user_timezone=user_timezone,
             )
 
-    evict_stale_tool_results(history, conversation_id=conversation_id)
     if include_seq_map:
         return history, seq_map
     return history
@@ -306,7 +304,12 @@ async def get_sub_agent_scoped_history_cached(
     *,
     include_seq_map: bool = False,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
-    """Return rebuilt sub-agent history using a replay-version-guarded cache."""
+    """Return rebuilt sub-agent history using a replay-version-guarded cache.
+
+    The returned list container is caller-owned, but message dictionaries are
+    shared cache payloads. Treat message dictionaries as immutable; replace list
+    entries when pruning/evicting instead of mutating nested values.
+    """
     initial_replay_version = await _get_conversation_replay_version(conversation_id)
     cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, before_seq)
 
@@ -322,9 +325,9 @@ async def get_sub_agent_scoped_history_cached(
             if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
                 if include_seq_map:
                     if isinstance(cached_seq_map, list) and len(cached_seq_map) == len(cached_history):
-                        return copy.deepcopy(cached_history), list(cached_seq_map)
+                        return list(cached_history), list(cached_seq_map)
                 else:
-                    return copy.deepcopy(cached_history)
+                    return list(cached_history)
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
@@ -345,7 +348,7 @@ async def get_sub_agent_scoped_history_cached(
             payload: dict[str, Any] = {
                 "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
                 "replay_version": final_replay_version,
-                "history": copy.deepcopy(history),
+                "history": list(history),
             }
             if seq_map is not None:
                 payload["seq_map"] = list(seq_map)

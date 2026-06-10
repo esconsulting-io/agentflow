@@ -41,7 +41,10 @@ def mocked_non_stream_responses(fake_result, *, model: str = "xai/grok-4"):
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model=model)),
         ),
-        patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
@@ -1116,6 +1119,9 @@ class TestCreateResponse:
         correctly, so non-``previous_response_id`` providers dispatch there.
         """
         service = LiteLLMService()
+        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
+        resolve_tenant_model = AsyncMock(return_value=resolved_model)
+        pricing_guard = MagicMock()
 
         async def fake_stream():
             yield SimpleNamespace(
@@ -1123,7 +1129,26 @@ class TestCreateResponse:
             )
 
         meta: dict = {}
-        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+        with (
+            patch("framework.llm.litellm_service.litellm") as mock_litellm,
+            patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
+            patch("framework.llm.litellm_service._require_model_pricing", new=pricing_guard),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch("framework.llm.litellm_service.install_shared_http_client"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llm_span"),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1150,6 +1175,8 @@ class TestCreateResponse:
 
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
+            resolve_tenant_model.assert_awaited_once()
+            pricing_guard.assert_called_once_with("anthropic/claude-sonnet-4-20250514")
             call_kwargs = mock_litellm.acompletion.call_args[1]
             assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
             assert call_kwargs["max_tokens"] == 200
@@ -1765,7 +1792,10 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.resolve_tenant_model",
                 new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
             ),
-            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
@@ -1990,7 +2020,7 @@ class TestCreateResponse:
             ),
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
             patch(
-                "framework.llm.litellm_service.resolve_tenant_api_key",
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
                 new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
             ),
             patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
@@ -2634,7 +2664,10 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-            patch("framework.llm.litellm_service.resolve_tenant_api_key", new=AsyncMock(return_value=None)),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_model",
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),

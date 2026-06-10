@@ -116,6 +116,7 @@ from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.tenant_llm_service import (
+    ResolvedTenantModel,
     resolve_tenant_api_key as resolve_tenant_api_key,  # noqa: F401 - compatibility patch target for existing tests
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
@@ -3208,6 +3209,7 @@ class LiteLLMService:
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
+        _resolved_model: ResolvedTenantModel | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -3232,27 +3234,24 @@ class LiteLLMService:
         if tenant_id is None:
             tenant_id = get_tenant_id()
 
-        # Resolve + price BEFORE reserving capacity. If the BYO policy
-        # remaps to an unpriced model (or `resolve_tenant_model` raises),
-        # we'd otherwise increment the shared RPM counter and never
-        # decrement it — a misconfigured tenant could quietly drain the
-        # whole rate-limit window for legitimate callers. Mirrors the
-        # ordering in `create_response`, `embed_documents`, `embed_query`.
-        resolved_model = await resolve_tenant_model(
-            tenant_id,
-            target_model,
-            allow_fallback=allow_model_policy_fallback,
-            require_vision=require_vision_model,
-        )
+        # Resolve + price BEFORE reserving capacity. If the BYO policy remaps
+        # to an unpriced model (or `resolve_tenant_model` raises), we'd
+        # otherwise increment the shared RPM counter and never decrement it.
+        # `_resolved_model` is used only by `_create_chat_completion_resolved`
+        # when create_response already paid this DB/pricing cost for fallback
+        # providers.
+        resolved_model = _resolved_model
+        if resolved_model is None:
+            resolved_model = await resolve_tenant_model(
+                tenant_id,
+                target_model,
+                allow_fallback=allow_model_policy_fallback,
+                require_vision=require_vision_model,
+            )
+            target_model = resolved_model.model
+            if self.enable_cost_tracking:
+                _require_model_pricing(target_model)
         target_model = resolved_model.model
-        # Guard pricing against the *resolved* model — BYO tenant policy
-        # can rewrite the requested model, and the post-call `compute_cost`
-        # below uses `target_model` (the resolved one). Guarding the
-        # original model would let an unpriced BYO remap slip past
-        # preflight and crash the request after the provider call already
-        # spent money.
-        if self.enable_cost_tracking:
-            _require_model_pricing(target_model)
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -3760,6 +3759,57 @@ class LiteLLMService:
                         f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
                     )
                     raise
+
+    async def _create_chat_completion_resolved(
+        self,
+        *,
+        messages: list[dict],
+        resolved_model: ResolvedTenantModel,
+        temperature: float,
+        stream: bool = True,
+        tools: list[dict] | None = None,
+        tool_choice: str = "auto",
+        response_format: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        verbosity: str | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        context: Any | None = None,
+        reasoning_effort: str | None = None,
+        tenant_id: str | None = None,
+        service_tier: str | None = None,
+        model_use_case: str = "chat",
+        request_timeout: int | float | None = None,
+    ) -> Any:
+        """Create a chat completion after tenant model policy has already resolved."""
+        return await self.create_chat_completion(
+            messages=messages,
+            model=resolved_model.model,
+            temperature=temperature,
+            stream=stream,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            verbosity=verbosity,
+            stop=stop,
+            seed=seed,
+            context=context,
+            reasoning_effort=reasoning_effort,
+            tenant_id=tenant_id,
+            service_tier=service_tier,
+            model_use_case=model_use_case,
+            allow_model_policy_fallback=False,
+            require_vision_model=False,
+            request_timeout=request_timeout,
+            _resolved_model=resolved_model,
+        )
 
     def _record_primary_metrics(
         self,
@@ -4347,9 +4397,9 @@ class LiteLLMService:
         # is a no-op outside _CHAINABLE_PROVIDERS. Dispatch here, before
         # tenant/budget so create_chat_completion's own gate runs once.
         if not self._supports_previous_response_id(target_model):
-            return await self.create_chat_completion(
+            return await self._create_chat_completion_resolved(
                 messages=messages,
-                model=target_model,
+                resolved_model=resolved_model,
                 temperature=temperature,
                 stream=stream,
                 tools=tools,
@@ -4367,8 +4417,6 @@ class LiteLLMService:
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 model_use_case=model_use_case,
-                allow_model_policy_fallback=allow_model_policy_fallback,
-                require_vision_model=require_vision_model,
                 request_timeout=effective_request_timeout,
             )
 

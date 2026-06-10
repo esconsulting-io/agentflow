@@ -6,9 +6,11 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 import hashlib
+import json
 from typing import Any
 import uuid
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
@@ -816,6 +818,148 @@ class ConversationService:
         """Resolve a conversation marker."""
         db = await get_database()
         return await db.resolve_conversation_marker(marker_id)
+
+    @staticmethod
+    async def project_marker_and_run_status(
+        *,
+        marker_id: str,
+        conversation_id: str,
+        kind: str,
+        marker_state: str,
+        run_status: str,
+        run_id: str | None = None,
+        user_id: str | None = None,
+        source_type: str | None = None,
+        source_id: str | None = None,
+        severity: str | None = None,
+        value: dict[str, Any] | None = None,
+    ) -> None:
+        """Project an interaction marker and run status in one database write."""
+        ConversationService._validate_marker(
+            kind=kind,
+            state=marker_state,
+            severity=severity,
+            source_type=source_type,
+        )
+        ConversationService._validate_run_status(run_status)
+        now = utc_now_naive()
+        db = await get_database()
+        if marker_state == "active":
+            marker_value = json_object_arg(value, "value")
+            stmt = text(
+                """
+                WITH marker_write AS (
+                    INSERT INTO conversation_markers (
+                        id,
+                        conversation_id,
+                        user_id,
+                        kind,
+                        state,
+                        source_type,
+                        source_id,
+                        severity,
+                        value,
+                        created_at,
+                        updated_at,
+                        resolved_at
+                    )
+                    VALUES (
+                        :marker_id,
+                        :conversation_id,
+                        :user_id,
+                        :kind,
+                        'active',
+                        :source_type,
+                        :source_id,
+                        :severity,
+                        CAST(:value_json AS jsonb),
+                        :now,
+                        :now,
+                        NULL
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        conversation_id = EXCLUDED.conversation_id,
+                        user_id = EXCLUDED.user_id,
+                        kind = EXCLUDED.kind,
+                        state = 'active',
+                        source_type = EXCLUDED.source_type,
+                        source_id = EXCLUDED.source_id,
+                        severity = EXCLUDED.severity,
+                        value = EXCLUDED.value,
+                        updated_at = EXCLUDED.updated_at,
+                        resolved_at = NULL
+                    WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
+                      AND conversation_markers.kind = EXCLUDED.kind
+                    RETURNING id
+                ),
+                run_write AS (
+                    UPDATE conversation_runs
+                    SET status = :run_status,
+                        updated_at = :now
+                    WHERE :run_id IS NOT NULL
+                      AND id = :run_id
+                      AND conversation_id = :conversation_id
+                    RETURNING id
+                )
+                SELECT
+                    (SELECT count(*) FROM marker_write) AS marker_count,
+                    (SELECT count(*) FROM run_write) AS run_count
+                """
+            )
+            params = {
+                "marker_id": marker_id,
+                "conversation_id": conversation_id,
+                "user_id": user_id,
+                "kind": kind,
+                "source_type": source_type,
+                "source_id": source_id,
+                "severity": severity,
+                "value_json": json.dumps(marker_value),
+                "now": now,
+                "run_id": run_id,
+                "run_status": run_status,
+            }
+        elif marker_state == "resolved":
+            stmt = text(
+                """
+                WITH marker_write AS (
+                    UPDATE conversation_markers
+                    SET state = 'resolved',
+                        resolved_at = :now,
+                        updated_at = :now
+                    WHERE id = :marker_id
+                      AND conversation_id = :conversation_id
+                      AND kind = :kind
+                    RETURNING id
+                ),
+                run_write AS (
+                    UPDATE conversation_runs
+                    SET status = :run_status,
+                        updated_at = :now
+                    WHERE :run_id IS NOT NULL
+                      AND id = :run_id
+                      AND conversation_id = :conversation_id
+                    RETURNING id
+                )
+                SELECT
+                    (SELECT count(*) FROM marker_write) AS marker_count,
+                    (SELECT count(*) FROM run_write) AS run_count
+                """
+            )
+            params = {
+                "marker_id": marker_id,
+                "conversation_id": conversation_id,
+                "kind": kind,
+                "now": now,
+                "run_id": run_id,
+                "run_status": run_status,
+            }
+        else:
+            raise ValueError(f"Unsupported conversation marker state: {marker_state}")
+
+        async with db.async_session_factory() as session:
+            await session.execute(stmt, params)
+            await session.commit()
 
     @staticmethod
     async def list_markers(

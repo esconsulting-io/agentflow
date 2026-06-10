@@ -177,6 +177,89 @@ async def test_auto_skip_pending_question_requests_does_not_block_chat_when_mark
     )
 
 
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_projects_approval_request_once(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    create_marker = AsyncMock()
+    update_run = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "create_marker", create_marker)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_REQUIRED,
+            call_id="approval_call",
+            parent_call_id="root",
+            root_call_id="root",
+            content={"id": "approval_123"},
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    project_marker_and_run_status.assert_awaited_once()
+    kwargs = project_marker_and_run_status.await_args.kwargs
+    assert kwargs["marker_id"] == agent_chat_runtime.conversation_interaction_marker_id(
+        "conv_123", "needs_approval", "approval_123"
+    )
+    assert kwargs["kind"] == "needs_approval"
+    assert kwargs["marker_state"] == "active"
+    assert kwargs["run_id"] == "run_123"
+    assert kwargs["run_status"] == "waiting_for_user"
+    assert kwargs["value"] == {
+        "request_id": "approval_123",
+        "run_id": "run_123",
+        "call_id": "approval_call",
+        "parent_call_id": "root",
+        "root_call_id": "root",
+    }
+    create_marker.assert_not_awaited()
+    update_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    resolve_marker = AsyncMock()
+    update_run = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "resolve_marker", resolve_marker)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_APPROVED,
+            call_id="approval_call",
+            root_call_id="root",
+            content={"request_id": "approval_123"},
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    project_marker_and_run_status.assert_awaited_once_with(
+        marker_id=agent_chat_runtime.conversation_interaction_marker_id("conv_123", "needs_approval", "approval_123"),
+        conversation_id="conv_123",
+        kind="needs_approval",
+        marker_state="resolved",
+        run_id="run_123",
+        run_status="running",
+    )
+    resolve_marker.assert_not_awaited()
+    update_run.assert_not_awaited()
+
+
 def test_error_info_from_event_preserves_explicit_empty_message() -> None:
     info = agent_chat_runtime.error_info_from_event(
         {"type": "error", "content": {"error_type": "ValueError", "error_message": ""}}
@@ -352,6 +435,18 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
+    started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    annotated_spans: list[dict[str, Any]] = []
+    closed_spans: list[bool] = []
+
+    class _SpanHandle:
+        span = SimpleNamespace(id="workflow_span")
+
+        def annotate(self, **kwargs: Any) -> None:
+            annotated_spans.append(kwargs)
+
+        def close(self) -> None:
+            closed_spans.append(True)
 
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
@@ -367,10 +462,16 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
+    def start_llmobs_span(*args: Any, **kwargs: Any) -> _SpanHandle:
+        started_spans.append((args, kwargs))
+        return _SpanHandle()
+
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", schedule_memory)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(agent_chat_runtime, "start_llmobs_span", start_llmobs_span)
 
     sink = CollectingSink()
     result = await agent_chat_runtime.consume_agent_chat_stream(
@@ -401,6 +502,31 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
+    assert started_spans == [
+        (
+            ("workflow",),
+            {
+                "name": "agent_chat.consume",
+                "ml_app": "agentflow-test",
+                "session_id": "conv_123",
+                "metadata": {
+                    "conversation_id": "conv_123",
+                    "tenant_name": "tenant-a",
+                    "agent_id": "agent_123",
+                    "conversation_run_id": "run_123",
+                },
+                "tags": {
+                    "conversation_id": "conv_123",
+                    "root_call_id": "root",
+                    "agent_id": "agent_123",
+                    "conversation_run_id": "run_123",
+                },
+            },
+        )
+    ]
+    assert annotated_spans[-1]["output_data"] == {"final_status": "completed"}
+    assert annotated_spans[-1]["tags"] == {"root_call_id": "root", "final_status": "completed"}
+    assert closed_spans == [True]
 
 
 @pytest.mark.asyncio

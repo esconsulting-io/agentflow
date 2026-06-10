@@ -686,16 +686,9 @@ class _RecordingSub(SubAgent):
     """No-op sub-agent that records the scoped history it was handed."""
 
     received_histories: list[list[dict[str, object]]] = []
-    mutate_nested_history: bool = False
 
     async def _do(self, _input, context, **_kwargs):
         _RecordingSub.received_histories.append(context.conversation_history)
-        if _RecordingSub.mutate_nested_history and len(_RecordingSub.received_histories) == 1:
-            for message in context.conversation_history:
-                thinking_blocks = message.get("thinking_blocks")
-                if isinstance(thinking_blocks, list) and thinking_blocks:
-                    thinking_blocks[0]["thinking"] = "mutated by first delegation"
-                    break
         yield Event.delta(
             call_id=context.call_id,
             content={"final_response": "ok", "tool_calls": []},
@@ -705,11 +698,8 @@ class _RecordingSub(SubAgent):
         )
 
 
-class TestScopedHistoryMemoization:
-    """Repeated delegations to the same sub-agent at the same before_seq within
-    a single ToolExecutor (one Agent._do() run) must reuse the parsed scoped
-    history: the DB read is skipped and the O(parts) rebuild runs at most once.
-    """
+class TestScopedHistoryCaching:
+    """ToolExecutor delegates scoped-history reuse to the shared cache helper."""
 
     @pytest.fixture(autouse=True)
     def _clear_services(self):
@@ -720,7 +710,6 @@ class TestScopedHistoryMemoization:
 
         ServiceRegistry.register("llm_service", _DummyLLM())
         _RecordingSub.received_histories = []
-        _RecordingSub.mutate_nested_history = False
         yield
         ServiceRegistry.clear()
 
@@ -735,32 +724,26 @@ class TestScopedHistoryMemoization:
         ]
 
     @pytest.mark.asyncio
-    async def test_second_delegation_reuses_parsed_scoped_history(self):
+    async def test_same_cutoff_delegations_call_shared_cache_helper(self):
         master = Agent(name="MemoMaster")
         sub = _RecordingSub(name="MemoSub", description="test")
         master.register_sub_agent(sub)
 
-        prior_parts = [
-            _make_part("user", "First question", seq=10, parent_call_id="inv1"),
-            _make_part(
-                "agent_text",
-                "First answer",
-                seq=12,
-                parent_call_id="inv1",
-                call_id="inv1",
-                extra_metadata={"thinking_blocks": [{"type": "thinking", "thinking": "original nested block"}]},
-            ),
-        ]
-        _RecordingSub.mutate_nested_history = True
-
-        # One ToolExecutor == one Agent._do() run; the memo lives here.
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
 
-        get_history = AsyncMock(return_value=build_sub_agent_scoped_history_with_seq_map(prior_parts))
+        def _scoped_history() -> tuple[list[dict[str, object]], list[int | None]]:
+            return build_sub_agent_scoped_history_with_seq_map(
+                [
+                    _make_part("user", "First question", seq=10, parent_call_id="inv1"),
+                    _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
+                ]
+            )
+
+        get_history = AsyncMock(side_effect=lambda **_kwargs: _scoped_history())
 
         def _fresh_context(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -797,8 +780,8 @@ class TestScopedHistoryMemoization:
             ),
         ):
             # Two turns of the same run. Both contexts start at the same seq so
-            # both sub-agent dispatches capture the same before_seq, producing
-            # a hit in the per-sub-agent latest-snapshot memo.
+            # both sub-agent dispatches ask the shared cache helper for the same
+            # before_seq.
             ctx1 = _fresh_context(100)
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub", "c1"), context=ctx1):
                 pass
@@ -807,32 +790,24 @@ class TestScopedHistoryMemoization:
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub", "c2"), context=ctx2):
                 pass
 
-        # Scoped history lookup happened exactly once (skipped on the memo hit).
-        assert get_history.await_count == 1
-        # Both delegations received the scoped history (same content)...
+        # ToolExecutor no longer has its own duplicate memo; SharedCache owns
+        # reuse inside get_sub_agent_scoped_history_cached.
+        assert get_history.await_count == 2
+        assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [100, 100]
         assert len(_RecordingSub.received_histories) == 2
         first, second = _RecordingSub.received_histories
-        assert second == [
+        expected_history = [
             {"role": "user", "content": "First question"},
-            {
-                "role": "assistant",
-                "content": "First answer",
-                "thinking_blocks": [{"type": "thinking", "thinking": "original nested block"}],
-            },
+            {"role": "assistant", "content": "First answer"},
         ]
-        # ...as independent copies — the cached parse must not be aliased so a
-        # sub-agent's in-place history mutation can't corrupt the memo.
+        assert first == expected_history
+        assert second == expected_history
         assert first is not second
-        assert first[1]["thinking_blocks"] is not second[1]["thinking_blocks"]
-        assert first[1]["thinking_blocks"][0] is not second[1]["thinking_blocks"][0]
-        assert first[1]["thinking_blocks"][0]["thinking"] == "mutated by first delegation"
-        assert second[1]["thinking_blocks"][0]["thinking"] == "original nested block"
 
     @pytest.mark.asyncio
     async def test_distinct_before_seq_rebuilds_again(self):
         """A different before_seq is a cache miss — correctness over reuse: the
-        growing transcript must be re-read and re-parsed for the new cutoff,
-        while the memo keeps only the latest snapshot for the sub-agent.
+        growing transcript must be re-read and re-parsed for the new cutoff.
         """
         master = Agent(name="MemoMaster2")
         sub = _RecordingSub(name="MemoSub2", description="test")
@@ -888,19 +863,13 @@ class TestScopedHistoryMemoization:
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSub2", "d2"), context=_ctx(80)):
                 pass
 
-        # Distinct before_seq → cache miss and two reads, no stale reuse. The
-        # memo is still bounded to the latest snapshot for this sub-agent.
+        # Distinct before_seq -> two helper reads, no stale reuse.
         assert get_history.await_count == 2
-        last_before_seq = get_history.await_args_list[-1].kwargs["before_seq"]
-        assert len(executor._sub_agent_scoped_history_memo) == 1
-        assert executor._sub_agent_scoped_history_memo == {
-            "MemoSub2": (last_before_seq, _RecordingSub.received_histories[-1], [5, 7])
-        }
+        assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [50, 80]
 
     @pytest.mark.asyncio
-    async def test_out_of_order_concurrent_history_rebuilds_keep_latest_memo(self):
-        """Concurrent duplicate sub-agent calls can finish out of order; an
-        older cutoff must not overwrite a newer parsed snapshot."""
+    async def test_out_of_order_concurrent_history_rebuilds_do_not_share_executor_memo(self):
+        """Concurrent duplicate sub-agent calls rely on the shared cache helper."""
         master = Agent(name="MemoMasterRace")
         sub = _RecordingSub(name="MemoSubRace", description="test")
         master.register_sub_agent(sub)
@@ -964,18 +933,11 @@ class TestScopedHistoryMemoization:
         ):
             await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
 
-        latest_seq = max(seen_before_seq)
-        assert len(executor._sub_agent_scoped_history_memo) == 1
-        memo_seq, memoized_history, memoized_seq_map = executor._sub_agent_scoped_history_memo["MemoSubRace"]
-        assert memo_seq == latest_seq
-        assert memoized_seq_map == [5, 7]
-        assert memoized_history[0]["content"] == f"Q {latest_seq}"
+        assert sorted(seen_before_seq) == [50, 80]
 
     @pytest.mark.asyncio
-    async def test_successful_empty_history_is_memoized(self):
-        """An empty scoped history is still a successful DB read and should be
-        cached so repeated same-cutoff delegations skip the DB.
-        """
+    async def test_successful_empty_history_flows_through_shared_cache_helper(self):
+        """An empty scoped history is still a successful shared-cache helper result."""
         master = Agent(name="MemoMasterEmpty")
         sub = _RecordingSub(name="MemoSubEmpty", description="test")
         master.register_sub_agent(sub)
@@ -1026,7 +988,6 @@ class TestScopedHistoryMemoization:
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSubEmpty", "e2"), context=_ctx()):
                 pass
 
-        assert get_history.await_count == 1
+        assert get_history.await_count == 2
         assert _RecordingSub.received_histories == [[], []]
-        before_seq = get_history.await_args.kwargs["before_seq"]
-        assert executor._sub_agent_scoped_history_memo == {"MemoSubEmpty": (before_seq, [], [])}
+        assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [42, 42]

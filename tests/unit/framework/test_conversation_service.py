@@ -18,6 +18,33 @@ from framework.services.conversation_service import ConversationService
 pytestmark = pytest.mark.unit
 
 
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.executes: list[tuple[str, dict[str, object]]] = []
+        self.commits = 0
+
+    async def execute(self, statement: object, params: dict[str, object]) -> None:
+        self.executes.append((str(statement), params))
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+class _RecordingSessionContext:
+    def __init__(self, session: _RecordingSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> _RecordingSession:
+        return self.session
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        return False
+
+
+def _recording_database(session: _RecordingSession) -> SimpleNamespace:
+    return SimpleNamespace(async_session_factory=lambda: _RecordingSessionContext(session))
+
+
 def test_validate_conversation_grant_values_restricts_owner_and_tenant_write_access():
     assert validate_conversation_grant_values("tenant", "*", "viewer") == ("tenant", "*", "viewer")
     assert validate_conversation_grant_values("user", "auth0|alice", "editor") == (
@@ -319,6 +346,68 @@ async def test_update_marker_rejects_non_object_value():
             "marker_1",
             value=[],  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.asyncio
+async def test_project_marker_and_run_status_executes_single_cte_write():
+    session = _RecordingSession()
+    db = _recording_database(session)
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.project_marker_and_run_status(
+            marker_id="marker_123",
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            kind="needs_approval",
+            marker_state="active",
+            run_id="run_123",
+            run_status="waiting_for_user",
+            source_type="approval_request",
+            source_id="approval_123",
+            severity="warning",
+            value={"request_id": "approval_123"},
+        )
+
+    assert len(session.executes) == 1
+    sql, params = session.executes[0]
+    assert "WITH marker_write AS" in sql
+    assert "run_write AS" in sql
+    assert "ON CONFLICT (id) DO UPDATE" in sql
+    assert "WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id" in sql
+    assert "AND conversation_markers.kind = EXCLUDED.kind" in sql
+    assert "AND conversation_id = :conversation_id" in sql
+    assert params["marker_id"] == "marker_123"
+    assert params["conversation_id"] == "conv_123"
+    assert params["run_id"] == "run_123"
+    assert params["run_status"] == "waiting_for_user"
+    assert params["value_json"] == '{"request_id": "approval_123"}'
+    assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_project_marker_and_run_status_resolve_is_scoped_to_conversation_and_kind():
+    session = _RecordingSession()
+    db = _recording_database(session)
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.project_marker_and_run_status(
+            marker_id="marker_123",
+            conversation_id="conv_123",
+            kind="needs_reply",
+            marker_state="resolved",
+            run_id="run_123",
+            run_status="running",
+        )
+
+    assert len(session.executes) == 1
+    sql, params = session.executes[0]
+    assert "WHERE id = :marker_id" in sql
+    assert "AND conversation_id = :conversation_id" in sql
+    assert "AND kind = :kind" in sql
+    assert params["conversation_id"] == "conv_123"
+    assert params["kind"] == "needs_reply"
+    assert params["run_status"] == "running"
+    assert session.commits == 1
 
 
 @pytest.mark.asyncio

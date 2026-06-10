@@ -3,7 +3,6 @@
 
 import asyncio
 import contextlib
-import copy
 import dataclasses
 import json
 import os
@@ -354,15 +353,6 @@ class ToolExecutor:
         self.agent_id = agent_id
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
-        # One ToolExecutor per Agent._do() run. The sub-agent scoped-history
-        # rebuild is an O(parts) parse of the whole growing transcript that
-        # runs on the critical path before a sub-agent's first token. Keep only
-        # the most recent parsed snapshot per sub-agent so repeated delegations
-        # at the same before_seq don't re-read/re-parse while monotonically
-        # increasing before_seq values cannot grow the memo without bound.
-        # The pre-eviction parse is cached; ``evict_stale_tool_results`` still
-        # runs per delegation on a private copy.
-        self._sub_agent_scoped_history_memo: dict[str, tuple[int, list[dict[str, Any]], list[int | None] | None]] = {}
 
     async def execute(
         self,
@@ -1111,12 +1101,6 @@ class ToolExecutor:
                 scoped_history_seq_map: list[int | None] | None = None
                 conversation_id = context.conversation_id
                 if conversation_id:
-                    memo_entry = self._sub_agent_scoped_history_memo.get(tool_name)
-                    memoized_history: list[dict[str, Any]] | None = None
-                    memoized_seq_map: list[int | None] | None = None
-                    if memo_entry is not None and memo_entry[0] == history_before_seq:
-                        memoized_history = memo_entry[1]
-                        memoized_seq_map = memo_entry[2]
 
                     async def _persist_sub_agent_setup() -> tuple[bool, list[tuple[str, BaseException]]]:
                         write_coros: list[tuple[str, Any]] = []
@@ -1149,33 +1133,16 @@ class ToolExecutor:
 
                     sub_agent_setup_task = asyncio.create_task(_persist_sub_agent_setup())
 
-                    if memoized_history is None:
-                        try:
-                            history_result = await get_sub_agent_scoped_history_cached(
-                                conversation_id=conversation_id,
-                                tool_name=tool_name,
-                                before_seq=history_before_seq,
-                                include_seq_map=True,
-                            )
-                            memoized_history, memoized_seq_map = history_result
-                            existing_memo = self._sub_agent_scoped_history_memo.get(tool_name)
-                            if existing_memo is None or history_before_seq >= existing_memo[0]:
-                                self._sub_agent_scoped_history_memo[tool_name] = (
-                                    history_before_seq,
-                                    memoized_history,
-                                    memoized_seq_map,
-                                )
-                        except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
-                            _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
-
-                    if memoized_history is not None:
-                        # The sub-agent's _do() appends to the list it
-                        # receives and evict_stale_tool_results rewrites
-                        # entries in place — hand each delegation a private
-                        # copy so the cached parse stays pristine.
-                        scoped_history = copy.deepcopy(memoized_history)
-                        scoped_history_seq_map = list(memoized_seq_map) if memoized_seq_map is not None else None
-                        evict_stale_tool_results(scoped_history, conversation_id=conversation_id)
+                    try:
+                        history_result = await get_sub_agent_scoped_history_cached(
+                            conversation_id=conversation_id,
+                            tool_name=tool_name,
+                            before_seq=history_before_seq,
+                            include_seq_map=True,
+                        )
+                        scoped_history, scoped_history_seq_map = history_result
+                    except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
+                        _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
 
                 # The model control is intentionally hidden from the LLM-facing
                 # sub-agent schema. Honor only user/request-level defaults or
@@ -1583,7 +1550,10 @@ class ToolExecutor:
                     )
                 except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
                     logger.warning(f"LLMObs output annotation failed for tool '{tool_name}': {_llmobs_err}")
-                tool_llmobs_handle.close()
+                try:
+                    tool_llmobs_handle.close()
+                except Exception as _llmobs_err:  # noqa: BLE001 — observability must never wedge tool completion
+                    logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
 
             await _await_sub_agent_setup()
             if _start_part_coro is not None:

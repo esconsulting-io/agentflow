@@ -35,13 +35,93 @@ class _Result:
 
 
 @dataclass
+class _DbAgent:
+    id: str
+    name: str
+    label: str | None = None
+    description: str | None = None
+    icon: str | None = None
+    icon_type: str = "heroicon"
+    created_by_user_id: str | None = None
+    is_system_agent: bool = True
+    tool_count: int = 0
+    sub_agent_count: int = 0
+    llm_config: dict[str, Any] | None = None
+    system_prompt: str | None = None
+    custom_instructions: str | None = None
+    additional_context: dict[str, Any] | None = None
+    max_turns: int = 10
+    voice: str = "default"
+    style: str = "default"
+    verbosity: str = "medium"
+    enable_planning: bool = False
+    enable_reflection: bool = False
+    max_reflection_attempts: int = 3
+    max_conversation_messages: int = 50
+    keep_messages: int = 5
+    extra_metadata: dict[str, Any] | None = None
+    created_at: Any = None
+    updated_at: Any = None
+    is_active: bool = True
+
+    @classmethod
+    def from_config(cls, agent: AgentConfig) -> _DbAgent:
+        return cls(
+            id=agent.id,
+            name=agent.name,
+            label=agent.label,
+            description=agent.description,
+            icon=agent.icon,
+            icon_type=agent.icon_type,
+            created_by_user_id=agent.created_by_user_id,
+            is_system_agent=agent.is_system_agent,
+            tool_count=agent.tool_count,
+            sub_agent_count=agent.sub_agent_count,
+            llm_config=agent.llm_config,
+            system_prompt=agent.system_prompt,
+            custom_instructions=agent.custom_instructions,
+            additional_context=agent.additional_context,
+            max_turns=agent.max_turns,
+            voice=agent.voice,
+            style=agent.style,
+            verbosity=agent.verbosity,
+            enable_planning=agent.enable_planning,
+            enable_reflection=agent.enable_reflection,
+            max_reflection_attempts=agent.max_reflection_attempts,
+            max_conversation_messages=agent.max_conversation_messages,
+            keep_messages=agent.keep_messages,
+            extra_metadata=agent.metadata,
+            created_at=agent.created_at,
+            updated_at=agent.updated_at,
+            is_active=agent.is_active,
+        )
+
+
+@dataclass
 class _FakeSession:
     edges: dict[tuple[str, str], bool]
+    agents: dict[str, AgentConfig]
     inserted_edges: list[tuple[str, str]]
     count_refreshes: list[str]
+    executed_sql: list[str]
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None):
         sql = str(statement)
+        bound_params = params or getattr(statement.compile(), "params", {})
+        if "JOIN agents" in sql and "agent_subagents" in sql:
+            parent_id = bound_params.get("parent_id") or bound_params.get("parent_id_1")
+            active_only = "agent_subagents.is_active IS true" in sql or "agent_subagents.is_active = true" in sql
+            exclude_system = "agents.is_system_agent IS false" in sql or "agents.is_system_agent = false" in sql
+            self.executed_sql.append(sql)
+            rows = []
+            for (parent, child_id), enabled in self.edges.items():
+                if parent != parent_id or (active_only and not enabled):
+                    continue
+                child = self.agents.get(child_id)
+                if child is None or (exclude_system and child.is_system_agent):
+                    continue
+                rows.append((_DbAgent.from_config(child), enabled))
+            return _Result(rows=rows)
         if "SELECT parent_id, child_id FROM agent_subagents" in sql:
             return _Result(rows=[edge for edge, enabled in self.edges.items() if enabled])
         if "SELECT child_id, is_active FROM agent_subagents" in sql:
@@ -98,18 +178,26 @@ class _SessionContext:
 class _FakeDB:
     def __init__(self, agents: dict[str, AgentConfig], edges: list[tuple[str, str]]):
         self.agents = agents
-        self.session = _FakeSession(edges=dict.fromkeys(edges, True), inserted_edges=[], count_refreshes=[])
+        self.session = _FakeSession(
+            edges=dict.fromkeys(edges, True),
+            agents=agents,
+            inserted_edges=[],
+            count_refreshes=[],
+            executed_sql=[],
+        )
         self.updates: list[tuple[str, dict[str, Any]]] = []
         self.deleted_agents: list[str] = []
         self.active_tools: dict[str, set[str]] = {}
         self.assigned_tools: list[tuple[str, str]] = []
         self.unassigned_tools: list[tuple[str, str]] = []
         self.fail_assign_tool_name: str | None = None
+        self.get_agent_calls: list[str] = []
 
     def async_session_factory(self):
         return _SessionContext(self.session)
 
     async def get_agent(self, agent_id: str):
+        self.get_agent_calls.append(agent_id)
         return self.agents.get(agent_id)
 
     async def update_agent(self, agent_id: str, updates: dict[str, Any]):
@@ -203,6 +291,9 @@ async def test_list_sub_agent_relationships_can_include_disabled(fake_database):
         ("user_child", True),
         ("a", False),
     ]
+    assert fake_database.get_agent_calls == []
+    assert len(fake_database.session.executed_sql) == 2
+    assert all("JOIN agents" in sql for sql in fake_database.session.executed_sql)
 
 
 async def test_would_create_cycle_detects_descendant_path(fake_database):

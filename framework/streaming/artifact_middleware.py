@@ -384,6 +384,13 @@ class ArtifactMiddleware:
         # each delta rescans from here instead of from 0 — O(total) total work
         # over the stream instead of O(total^2) per large artifact.
         self._close_scan_start = 0
+        # Same incremental-scan idea for normal-buffer partial open tags. Once
+        # a chunk ends with a possible buffered opener (for example
+        # ``<draft_email title="...``), the expensive full-buffer regex passes
+        # can wait until newly appended bytes contain either the closing ``>``
+        # or a malformed nested ``<``.
+        self._pending_partial_tag_name: str | None = None
+        self._partial_tag_scan_start = 0
         # Track markdown code context so literal tag references like
         # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
@@ -484,6 +491,7 @@ class ArtifactMiddleware:
             )
             self.buffer = ""
             self._close_scan_start = 0
+            self._clear_pending_partial_tag_scan()
             return await self._resolve_magazine_payload(output)
 
         output = await self._resolve_magazine_payload(output)
@@ -509,6 +517,7 @@ class ArtifactMiddleware:
             # isn't lost on the way out.
             output = self.buffer
             self.buffer = ""
+            self._clear_pending_partial_tag_scan()
             self._advance_markdown_code_context(output)
             return output
 
@@ -627,6 +636,7 @@ class ArtifactMiddleware:
 
         parts.append(self.buffer[last_end:])
         self.buffer = "".join(parts)
+        self._clear_pending_partial_tag_scan()
 
     async def _resolve_artifact_refs(self) -> None:
         """Resolve ``<artifact ref="art_xxx" />`` tags to wire-format markers.
@@ -731,6 +741,7 @@ class ArtifactMiddleware:
 
         parts.append(self.buffer[last_end:])
         self.buffer = "".join(parts)
+        self._clear_pending_partial_tag_scan()
 
     def _render_artifact_ref_marker(self, artifact: ArtifactData) -> str:
         """Build the wire-format marker for a resolved ``<artifact ref=...>``.
@@ -939,6 +950,9 @@ class ArtifactMiddleware:
         4. Opening tags (start buffering until closing tag)
         5. Partial tags at buffer end (keep buffering)
         """
+        if self._pending_partial_tag_is_waiting():
+            return ""
+
         await self._expand_cache_refs()
         await self._resolve_artifact_refs()
 
@@ -952,6 +966,7 @@ class ArtifactMiddleware:
             before = self.buffer[: self_close_match.start()]
             tag = self_close_match.group(0)
             self.buffer = self.buffer[self_close_match.end() :]
+            self._clear_pending_partial_tag_scan()
             # Fence parity advances only from visible prose, never from tag
             # text: a backtick inside a tag/attribute is XML payload, not a
             # markdown fence, and counting it would desync every later tag.
@@ -967,6 +982,7 @@ class ArtifactMiddleware:
                 before = self.buffer[: cache_ref_match.start()]
                 tag = cache_ref_match.group(0)
                 self.buffer = self.buffer[cache_ref_match.end() :]
+                self._clear_pending_partial_tag_scan()
                 self._advance_markdown_code_context(before)
                 accumulated.append(before + tag)
 
@@ -984,6 +1000,7 @@ class ArtifactMiddleware:
             # Emit everything before the tag
             output = self.buffer[: match.start()]
             self.buffer = self.buffer[match.start() :]
+            self._clear_pending_partial_tag_scan()
             self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
@@ -1015,24 +1032,28 @@ class ArtifactMiddleware:
             ) and not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start()):
                 output = self.buffer[: partial_open_with_attrs_match.start()]
                 self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
+                self._remember_pending_partial_tag_scan(partial_tag_type)
                 self._advance_markdown_code_context(output)
                 return prefix + output
 
         partial_match = PARTIAL_TAG_PATTERN.search(self.buffer)
         if partial_match:
             partial_tag = partial_match.group(0)
+            partial_name = self._partial_tag_name(partial_tag)
             if self._should_buffer_partial_tag(partial_tag) and not self._is_position_inside_markdown_code(
                 partial_match.start()
             ):
                 # Keep possible buffered-tag prefix in buffer, emit the rest.
                 output = self.buffer[: partial_match.start()]
                 self.buffer = self.buffer[partial_match.start() :]
+                self._remember_pending_partial_tag_scan(partial_name)
                 self._advance_markdown_code_context(output)
                 return prefix + output
 
         # No tag-related content, emit everything
         output = self.buffer
         self.buffer = ""
+        self._clear_pending_partial_tag_scan()
         self._advance_markdown_code_context(output)
         return prefix + output
 
@@ -1107,22 +1128,67 @@ class ArtifactMiddleware:
                 return match
         return None
 
+    @staticmethod
+    def _partial_tag_name(partial_tag: str) -> str | None:
+        if partial_tag == "<":
+            return None
+        if not partial_tag.startswith("<"):
+            return None
+        partial_body = partial_tag[1:].lstrip()
+        if not partial_body or partial_body.startswith("/"):
+            return None
+        name_match = re.match(r"[a-z_][a-z0-9_]*", partial_body)
+        if not name_match:
+            return None
+        return name_match.group(0)
+
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
         if partial_tag == "<":
             # A bare "<" could still be the start of any buffered tag.
             return True
-        if not partial_tag.startswith("<"):
+        partial_name = self._partial_tag_name(partial_tag)
+        if partial_name is None:
             return False
-        partial_body = partial_tag[1:].lstrip()
-        if not partial_body or partial_body.startswith("/"):
-            return False
-        name_match = re.match(r"[a-z_][a-z0-9_]*", partial_body)
-        if not name_match:
-            return False
-        partial_name = name_match.group(0)
+        return self._is_buffered_tag_prefix(partial_name)
+
+    @staticmethod
+    def _is_buffered_tag_prefix(partial_name: str) -> bool:
         if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
             return True
         return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
+
+    def _remember_pending_partial_tag_scan(self, tag_name: str | None) -> None:
+        self._pending_partial_tag_name = tag_name
+        self._partial_tag_scan_start = len(self.buffer) if tag_name else 0
+
+    def _clear_pending_partial_tag_scan(self) -> None:
+        self._pending_partial_tag_name = None
+        self._partial_tag_scan_start = 0
+
+    def _pending_partial_tag_is_waiting(self) -> bool:
+        tag_name = self._pending_partial_tag_name
+        if not tag_name:
+            return False
+        if not self.buffer.startswith(f"<{tag_name}"):
+            self._clear_pending_partial_tag_scan()
+            return False
+        current_tag_name = self._partial_tag_name(self.buffer)
+        if current_tag_name is None or not self._is_buffered_tag_prefix(current_tag_name):
+            self._clear_pending_partial_tag_scan()
+            return False
+
+        start = min(max(1, self._partial_tag_scan_start), len(self.buffer))
+        close_idx = self.buffer.find(">", start)
+        nested_open_idx = self.buffer.find("<", start)
+        if nested_open_idx != -1 and (close_idx == -1 or nested_open_idx < close_idx):
+            self._clear_pending_partial_tag_scan()
+            return False
+        if close_idx == -1:
+            self._partial_tag_scan_start = len(self.buffer)
+            return True
+
+        self._clear_pending_partial_tag_scan()
+        return False
 
     def _find_closing_tag(self, closing_tag: str) -> int:
         """Locate ``closing_tag`` in the buffer without rescanning from 0.
@@ -1866,6 +1932,7 @@ class ArtifactMiddleware:
         )
         output = error_marker if self.tag_type in get_artifact_types() else self.buffer + self._synthesize_close_tag()
         self.buffer = ""
+        self._clear_pending_partial_tag_scan()
         self._reset_current_tag_state()
         return output
 
@@ -2191,5 +2258,6 @@ class ArtifactMiddleware:
 
         output = self.buffer
         self.buffer = ""
+        self._clear_pending_partial_tag_scan()
         self._advance_markdown_code_context(output)
         return output
