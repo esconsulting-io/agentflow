@@ -36,7 +36,7 @@ class TaskUpdatedSummary(TaskActionSummary):
         "task_updated": EventAction(summary_schema=TaskUpdatedSummary),
         "task_deleted": EventAction(summary_schema=TaskActionSummary),
     },
-    agent=["MainAgent"],
+    agent=["MainAgent", "TasksAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Tasks Table:**

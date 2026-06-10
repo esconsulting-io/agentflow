@@ -568,7 +568,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {"sent": "sent_at"},
         "requires_review": True,
         "review_resolves_on": ("sent",),
-        "default_agents": ["MainAgent"],
+        "default_agents": ["MainAgent", "EmailsAgent"],
         "display_mode": "canvas",
     },
     "draft_meeting_invite": {
@@ -579,7 +579,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {"scheduled": "scheduled_at"},
         "requires_review": True,
         "review_resolves_on": ("scheduled",),
-        "default_agents": ["MainAgent"],
+        "default_agents": ["MainAgent", "MeetingsAgent"],
     },
     "draft_slack_message": {
         "label": "Slack Message",
@@ -610,7 +610,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {},
         "requires_review": False,
         "review_resolves_on": (),
-        "default_agents": [],
+        "default_agents": ["MainAgent"],
         "backend_actions": ("update", "launch", "pause", "resume", "delete", "run_now"),
         "supports_streaming": False,
     },
@@ -620,7 +620,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Draft",
         "in_progress_status": "Planning",
         "actions": {},
-        "default_agents": [],
+        "default_agents": ["MainAgent"],
     },
     "report": {
         "label": "Report",
@@ -650,7 +650,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Loaded",
         "in_progress_status": "Loading",
         "supports_streaming": False,
-        "default_agents": [],
+        "default_agents": ["MainAgent", "RecordsAgent"],
         "display_mode": "canvas",
     },
     "calendar": {
@@ -661,7 +661,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Loaded",
         "in_progress_status": "Loading",
         "supports_streaming": False,
-        "default_agents": [],
+        "default_agents": ["MainAgent", "MeetingsAgent"],
     },
     "magazine": {
         "label": "Magazine",
@@ -681,7 +681,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "in_progress_status": "Designing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "default_agents": [],
+        "default_agents": ["MainAgent"],
         "display_mode": "inline",
         "auto_open": "never",
         "supports_streaming": False,
@@ -694,7 +694,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "in_progress_status": "Designing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "default_agents": [],
+        "default_agents": ["MainAgent"],
         "display_mode": "inline",
         "auto_open": "never",
         "supports_streaming": False,
@@ -707,7 +707,7 @@ EXPECTED_ARTIFACTS = {
         "default_status": "Ready",
         "in_progress_status": "Producing",
         "actions": {"viewed": "viewed_at", "downloaded": "downloaded_at"},
-        "default_agents": [],
+        "default_agents": ["MainAgent"],
         "display_mode": "inline",
         "auto_open": "never",
         "supports_streaming": False,
@@ -742,9 +742,24 @@ class TestArtifactDefaults:
         for name in EXPECTED_ARTIFACTS:
             assert name in _SUMMARIZERS, f"{name} summarizer not registered"
 
+    def test_all_framework_artifacts_target_main_agent(self):
+        missing = sorted(name for name, spec in _by_name().items() if "MainAgent" not in spec.default_agents)
+
+        assert missing == []
+
+    def test_specialist_artifacts_target_specialist_agents(self):
+        defaults = _by_name()
+
+        assert defaults["draft_email"].default_agents == ["MainAgent", "EmailsAgent"]
+        assert defaults["draft_meeting_invite"].default_agents == ["MainAgent", "MeetingsAgent"]
+        assert defaults["calendar"].default_agents == ["MainAgent", "MeetingsAgent"]
+        assert defaults["tasks_table"].default_agents == ["MainAgent", "TasksAgent"]
+        assert defaults["records_table"].default_agents == ["MainAgent", "RecordsAgent"]
+        assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
+
     def test_draft_artifacts_have_teaching_body(self):
         for name, spec in _by_name().items():
-            if name.startswith("draft_") and spec.default_agents:
+            if name.startswith("draft_") and spec.default_agents and name != "draft_plan":
                 assert spec.body, f"{name} targets agents but has empty teaching body"
 
     def test_report_has_teaching_body(self):

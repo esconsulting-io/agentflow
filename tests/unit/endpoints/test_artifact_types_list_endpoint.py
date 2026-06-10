@@ -308,11 +308,88 @@ async def test_system_artifact_type_update_is_rejected(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+    deleted_ids: list[str] = []
+    invalidated_tenants: list[str] = []
+
+    class _FakeDB:
+        async def delete_db_artifact(self, row_id: str) -> bool:
+            deleted_ids.append(row_id)
+            return True
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", invalidated_tenants.append)
+
+    response = await artifact_types_endpoint.delete_artifact_type(
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert deleted_ids == [artifact_id]
+    assert invalidated_tenants == ["tenant-a"]
+    assert response.message == "Artifact type 'custom_artifact' deleted."
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+
+    class _FakeDB:
+        async def delete_db_artifact(self, _row_id: str) -> bool:
+            return False
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(
+        artifact_types_endpoint,
+        "_invalidate_artifact_catalog_caches",
+        lambda _tenant: pytest.fail("cache invalidation should not run after missed delete"),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.delete_artifact_type(
+            id_or_name="custom_artifact",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 404
+    assert "not found" in exc.value.detail
+
+
+@pytest.mark.asyncio
 async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_deleted_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeDB:
-        async def create_db_artifact(self, **_kwargs):
+        async def get_agent_by_name(self, name: str):
+            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
+            return SimpleNamespace(id="agent-main-id")
+
+        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -346,7 +423,11 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
 @pytest.mark.asyncio
 async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeDB:
-        async def create_db_artifact(self, **_kwargs):
+        async def get_agent_by_name(self, name: str):
+            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
+            return SimpleNamespace(id="agent-main-id")
+
+        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -372,6 +453,100 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
             ),
             current_user=SimpleNamespace(auth0_user_id="auth0|user"),
         )
+
+
+@pytest.mark.asyncio
+async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_id = "cccccccc-dddd-eeee-ffff-000000000000"
+    create_calls: list[dict[str, object]] = []
+
+    class _FakeDB:
+        async def get_agent_by_name(self, name: str):
+            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
+            return SimpleNamespace(id="agent-main-id")
+
+        async def create_db_artifact_assigned_to_agent(self, **kwargs):
+            create_calls.append(kwargs)
+            return {"id": artifact_id}
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: [artifact_types_endpoint.MAIN_AGENT_NAME] for row_id in ids}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, id_or_name: str, *, include_disabled: bool = False):
+        assert include_disabled is True
+        if id_or_name == "custom_artifact":
+            return None
+        assert id_or_name == artifact_id
+        return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+
+    response = await artifact_types_endpoint.create_artifact_type(
+        artifact_types_endpoint.ArtifactTypeCreateRequest(
+            name="custom_artifact",
+            description="Custom artifact",
+            label="Custom artifact",
+        ),
+        current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+    )
+
+    assert create_calls
+    assert create_calls[0]["agent_id"] == "agent-main-id"
+    assert create_calls[0]["name"] == "custom_artifact"
+    assert response["agents"] == [artifact_types_endpoint.MAIN_AGENT_NAME]
+
+
+@pytest.mark.asyncio
+async def test_create_artifact_type_rejects_missing_main_agent_before_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_called = False
+
+    class _FakeDB:
+        async def get_agent_by_name(self, name: str):
+            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
+            return None
+
+        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
+            nonlocal create_called
+            create_called = True
+            return {"id": "cccccccc-dddd-eeee-ffff-000000000000"}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False):
+        assert include_disabled is True
+        return None
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.create_artifact_type(
+            artifact_types_endpoint.ArtifactTypeCreateRequest(
+                name="custom_artifact",
+                description="Custom artifact",
+                label="Custom artifact",
+            ),
+            current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 500
+    assert create_called is False
 
 
 @pytest.mark.asyncio
@@ -413,6 +588,145 @@ async def test_agent_artifact_availability_rejects_globally_disabled_type(monkey
 
 
 @pytest.mark.asyncio
+async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec(id="cccccccc-dddd-eeee-ffff-000000000000", name="custom_artifact")
+    assign_calls: list[tuple[str, str]] = []
+
+    class _FakeDB:
+        async def assign_artifact(self, agent_id: str, artifact_id: str) -> None:
+            assign_calls.append((agent_id, artifact_id))
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert _id_or_name == "custom_artifact"
+        assert include_disabled is True
+        return spec
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+
+    response = await artifact_types_endpoint.attach_artifact_to_agent(
+        id="agent-main-id",
+        artifact_id="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert assign_calls == [("agent-main-id", spec.id)]
+    assert response.message == "Artifact type 'custom_artifact' attached to agent 'agent-main-id'"
+
+
+@pytest.mark.asyncio
+async def test_agent_artifact_availability_rejects_disabling_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec(id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name="custom_artifact")
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
+
+    async def _get_database():
+        return SimpleNamespace()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return spec
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.update_agent_artifact_registration(
+            artifact_types_endpoint.ArtifactTypeRegistrationUpdate(enabled=False),
+            id="agent-main-id",
+            artifact_id=spec.id,
+            current_user=SimpleNamespace(),
+        )
+
+    assert exc.value.status_code == 409
+    assert "must remain registered" in exc.value.detail
+
+
+def test_main_agent_artifact_guard_uses_resolved_agent_name_only() -> None:
+    artifact_types_endpoint._guard_main_agent_artifact_assignment(
+        SimpleNamespace(name="OtherAgent", _db_agent_id=artifact_types_endpoint.MAIN_AGENT_NAME)
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        artifact_types_endpoint._guard_main_agent_artifact_assignment(
+            SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
+        )
+
+    assert exc.value.status_code == 409
+    assert "must remain registered" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_agent_artifact_availability_uses_resolved_db_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec(id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name="custom_artifact")
+    unassign_calls: list[tuple[str, str]] = []
+
+    class _FakeDB:
+        async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
+            unassign_calls.append((agent_id, artifact_id))
+            return True
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: ["OtherAgent"] for row_id in ids}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_agent_by_id(_id: str):
+        assert _id == "agent-other-id"
+        return SimpleNamespace(name="OtherAgent", _db_agent_id="agent-other-db-id")
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return spec
+
+    async def _list_artifacts(*, db, agent_id: str, include_disabled: bool):  # noqa: ARG001
+        assert agent_id == "agent-other-db-id"
+        assert include_disabled is True
+        return [spec]
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+
+    response = await artifact_types_endpoint.update_agent_artifact_registration(
+        artifact_types_endpoint.ArtifactTypeRegistrationUpdate(enabled=False),
+        id="agent-other-id",
+        artifact_id=spec.id,
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert unassign_calls == [("agent-other-db-id", spec.id)]
+    assert response["agents"] == ["OtherAgent"]
+
+
+@pytest.mark.asyncio
 async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="custom_artifact")
     unassign_calls: list[tuple[str, str]] = []
@@ -450,6 +764,39 @@ async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatc
 
     assert unassign_calls == [("agent-db-id", spec.id)]
     assert response.message == "Artifact type 'custom_artifact' detached from agent 'agent-1'"
+
+
+@pytest.mark.asyncio
+async def test_detach_artifact_rejects_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec(id="dddddddd-eeee-ffff-0000-111111111111", name="custom_artifact")
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
+
+    async def _get_database():
+        return SimpleNamespace()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return spec
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.detach_artifact_from_agent(
+            id="agent-main-id",
+            artifact_id="custom_artifact",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+    assert "must remain registered" in exc.value.detail
 
 
 def test_artifact_type_requests_reject_db_overflow_fields() -> None:

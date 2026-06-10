@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
+from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
 from framework.artifacts.defaults import (
     ArtifactAutoOpen,
@@ -42,7 +43,6 @@ from framework.artifacts.defaults import (
     register_default,
 )
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
-from framework.content_layout import normalize_agents
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -317,7 +317,7 @@ def artifact(
                 "declared in actions."
             )
 
-    default_agents = normalize_agents(agent)
+    default_agents = _validate_default_agents(type_name, agent)
     normalized_progress_updates = normalize_progress_phrases(
         progress_updates, owner_label=f"@artifact(artifact_type={type_name!r})"
     )
@@ -382,6 +382,42 @@ def _normalize_action_name(type_name: str, action_name: str, *, field_name: str)
             f"{_NAME_PATTERN.pattern}."
         )
     return normalized
+
+
+def _validate_default_agents(type_name: str, agent: str | list[str] | None) -> list[str]:
+    if agent is None:
+        return [MAIN_AGENT_NAME]
+    if isinstance(agent, str):
+        if not agent or agent != agent.strip():
+            raise ValueError(f"@artifact(artifact_type={type_name!r}) agent must be a non-empty canonical agent name.")
+        default_agents = [agent]
+    elif isinstance(agent, list):
+        default_agents = []
+        seen: set[str] = set()
+        for index, name in enumerate(agent):
+            if not isinstance(name, str):
+                raise TypeError(
+                    f"@artifact(artifact_type={type_name!r}) agent[{index}] must be str; got {type(name).__name__}."
+                )
+            if not name or name != name.strip():
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) agent[{index}] must be a non-empty canonical agent name."
+                )
+            if name in seen:
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) agent entries must be unique; duplicate {name!r}."
+                )
+            seen.add(name)
+            default_agents.append(name)
+    else:
+        raise TypeError(f"@artifact(artifact_type={type_name!r}) agent must be str | list[str] | None.")
+
+    if default_agents and MAIN_AGENT_NAME not in default_agents:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) agent must include {MAIN_AGENT_NAME!r}; "
+            "use agent=[] only for artifact types that should not be assigned to default agents."
+        )
+    return default_agents
 
 
 def _resolve_teaching_body(fn: Summarizer) -> str:

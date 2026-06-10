@@ -165,6 +165,36 @@ def _make_grant(
     )
 
 
+def _make_marker(
+    *,
+    marker_id: str = "cm_review_1",
+    conversation_id: str = "conv_1",
+    user_id: str | None = None,
+    kind: str = "needs_review",
+    state: str = "active",
+    source_type: str | None = "artifact",
+    source_id: str | None = "art_1",
+    severity: str | None = "warning",
+    value: dict | None = None,
+    resolved_at: datetime | None = None,
+) -> SimpleNamespace:
+    now = datetime.now(timezone.utc)
+    return SimpleNamespace(
+        id=marker_id,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        kind=kind,
+        state=state,
+        source_type=source_type,
+        source_id=source_id,
+        severity=severity,
+        value=value or {"artifact_id": source_id or "art_1", "artifact_type": "draft_email"},
+        created_at=now,
+        updated_at=now,
+        resolved_at=resolved_at,
+    )
+
+
 def _make_part(
     *,
     part_id: str,
@@ -2588,6 +2618,116 @@ def test_update_conversation_strips_title_whitespace():
 
     assert response.status_code == 200
     update_mock.assert_awaited_once_with("conv_upd", title="Trimmed Title", is_active=None, metadata=None)
+
+
+# ---------------------------------------------------------------------------
+# markers
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_conversation_marker_resolves_visible_marker():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+        user_id=None,
+    )
+    resolved = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+        user_id=None,
+        state="resolved",
+        resolved_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+    )
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ) as get_marker_mock,
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(return_value=resolved),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post("/conversations/conv_review/markers/cm_review_1/resolve")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == "cm_review_1"
+    assert body["conversation_id"] == "conv_review"
+    assert body["state"] == "resolved"
+    access_mock.assert_awaited_once_with(
+        "conv_review",
+        "auth0|user_test",
+        required_access_level="editor",
+    )
+    get_marker_mock.assert_awaited_once_with("cm_review_1")
+    resolve_marker_mock.assert_awaited_once_with("cm_review_1")
+
+
+def test_resolve_conversation_marker_rejects_marker_for_another_conversation():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_other",
+        user_id=None,
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post("/conversations/conv_review/markers/cm_review_1/resolve")
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
+
+
+def test_resolve_conversation_marker_rejects_marker_for_another_user():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+        user_id="auth0|other_user",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post("/conversations/conv_review/markers/cm_review_1/resolve")
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

@@ -1928,6 +1928,35 @@ async def list_conversation_markers(
     )
 
 
+@router.post(
+    "/{conversation_id}/markers/{marker_id}/resolve",
+    response_model=ConversationMarkerResponse,
+)
+async def resolve_conversation_marker(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    marker_id: str = Path(..., description="The marker ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> ConversationMarkerResponse:
+    """Resolve an action marker owned by or visible to the current user."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+    marker = await ConversationService.get_marker(marker_id)
+    if (
+        marker is None
+        or marker.conversation_id != conversation_id
+        or (marker.user_id is not None and marker.user_id != current_user.auth0_user_id)
+    ):
+        raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
+
+    resolved = await ConversationService.resolve_marker(marker_id)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
+    return _conversation_marker_to_response(resolved)
+
+
 @router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),

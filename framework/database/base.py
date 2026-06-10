@@ -1633,6 +1633,29 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def create_db_artifact_assigned_to_agent(
+        self,
+        *,
+        agent_id: str,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str = "sparkles",
+        default_status: str = "Draft",
+        in_progress_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        """Create a new artifact type catalog row and active agent assignment atomically."""
+        pass
+
+    @abstractmethod
     async def update_db_artifact(
         self,
         artifact_id: str,

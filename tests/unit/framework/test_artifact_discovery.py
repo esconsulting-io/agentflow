@@ -146,6 +146,7 @@ class TestArtifactDecorator:
 
         default = _DEFAULTS["test_empty_doc"]
         assert default.body == ""
+        assert default.default_agents == ["MainAgent"]
 
     def test_metadata_kwargs_propagate(self, isolated_registries):
         from framework.artifacts import StateAction, artifact
@@ -189,15 +190,49 @@ class TestArtifactDecorator:
         d = _DEFAULTS["test_desc_default"]
         assert d.description == "The Label"
 
-    def test_artifact_type_alias_and_agent_normalization(self, isolated_registries):
+    def test_artifact_type_alias_accepts_single_agent_name(self, isolated_registries):
         from framework.artifacts import artifact
         from framework.artifacts.defaults import _DEFAULTS
 
-        @artifact(artifact_type="test_agent_normalized", label="Test", agent="MainAgent")
+        @artifact(artifact_type="test_agent_single_name", label="Test", agent="MainAgent")
         def summarize(content):
             return {}
 
-        assert _DEFAULTS["test_agent_normalized"].default_agents == ["MainAgent"]
+        assert _DEFAULTS["test_agent_single_name"].default_agents == ["MainAgent"]
+
+    def test_artifact_keeps_explicit_empty_agent_list(self, isolated_registries):
+        from framework.artifacts import artifact
+        from framework.artifacts.defaults import _DEFAULTS
+
+        @artifact(artifact_type="test_agent_opt_out", label="Test", agent=[])
+        def summarize(content):
+            return {}
+
+        assert _DEFAULTS["test_agent_opt_out"].default_agents == []
+
+    def test_artifact_rejects_agent_defaults_without_main_agent(self, isolated_registries):
+        from framework.artifacts import artifact
+
+        with pytest.raises(ValueError, match="must include 'MainAgent'"):
+
+            @artifact(artifact_type="test_agent_specific", label="Test", agent=["RecordsAgent"])
+            def summarize(content):
+                return {}
+
+    def test_artifact_rejects_malformed_agent_defaults(self, isolated_registries):
+        from framework.artifacts import artifact
+
+        with pytest.raises(ValueError, match="canonical agent name"):
+
+            @artifact(artifact_type="test_agent_whitespace", label="Test", agent=[" MainAgent "])
+            def summarize_whitespace(content):
+                return {}
+
+        with pytest.raises(ValueError, match="duplicate 'MainAgent'"):
+
+            @artifact(artifact_type="test_agent_duplicate", label="Test", agent=["MainAgent", "MainAgent"])
+            def summarize_duplicate(content):
+                return {}
 
     def test_duplicate_type_raises(self, isolated_registries):
         from framework.artifacts import artifact

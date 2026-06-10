@@ -13,6 +13,7 @@ from framework.tools.result_summarizers import infer_record_object_type, summari
     supports_streaming=False,
     display_mode="canvas",
     description="Clickable CRM records table for cached Records-tool rows.",
+    agent=["MainAgent", "RecordsAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """**Records Table:**

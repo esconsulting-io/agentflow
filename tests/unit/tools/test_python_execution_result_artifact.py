@@ -54,7 +54,7 @@ def test_python_execution_result_is_not_live_until_sandboxed_tools_are_enabled()
     default = get_artifact_default("python_execution_result")
 
     assert default is not None
-    assert default.default_agents == []
+    assert default.default_agents == ["MainAgent"]
     assert default.auto_open == "on_complete"
     assert "python_runner" not in RESULT_SUMMARIZER_REGISTRY
     assert "python_analysis" not in RESULT_SUMMARIZER_REGISTRY

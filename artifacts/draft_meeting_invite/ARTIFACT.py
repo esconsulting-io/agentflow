@@ -37,7 +37,7 @@ class DraftMeetingInviteContent(BaseModel):
     review_resolves_on=["scheduled"],
     in_progress_status="Composing",
     description="A meeting invitation the user can review, edit, and schedule.",
-    agent=["MainAgent"],
+    agent=["MainAgent", "MeetingsAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Meeting Scheduler:**

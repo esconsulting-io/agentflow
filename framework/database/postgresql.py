@@ -4114,6 +4114,123 @@ class PostgreSQLDatabase(DatabaseInterface):
             created_by_user_id=created_by_user_id,
         )
 
+    async def create_db_artifact_assigned_to_agent(
+        self,
+        *,
+        agent_id: str,
+        name: str,
+        description: str,
+        body: str,
+        label: str,
+        icon: str = "sparkles",
+        default_status: str = "Draft",
+        in_progress_status: str = "",
+        actions: dict[str, str | None] | None = None,
+        requires_review: bool = False,
+        review_resolves_on: Sequence[str] | None = None,
+        supports_streaming: bool = True,
+        display_mode: str = "panel",
+        summarizer_name: str | None = None,
+        created_by_user_id: str | None,
+    ) -> dict[str, Any]:
+        artifact_id = str(uuid.uuid4())
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        WITH inserted_artifact AS (
+                            INSERT INTO artifacts (
+                                id, name, description, body, label, icon,
+                                default_status, in_progress_status, actions,
+                                requires_review, review_resolves_on, supports_streaming,
+                                display_mode, summarizer_name, created_by_user_id, enabled, is_active
+                            )
+                            VALUES (
+                                CAST(:id AS uuid), :name, :description, :body, :label, :icon,
+                                :default_status, :in_progress_status, CAST(:actions AS jsonb),
+                                :requires_review, CAST(:review_resolves_on AS jsonb), :supports_streaming,
+                                :display_mode, :summarizer_name, :created_by, true, true
+                            )
+                            RETURNING
+                                id,
+                                id::text AS text_id,
+                                name,
+                                description,
+                                body,
+                                label,
+                                icon,
+                                default_status,
+                                in_progress_status,
+                                actions,
+                                requires_review,
+                                review_resolves_on,
+                                supports_streaming,
+                                display_mode,
+                                summarizer_name,
+                                enabled,
+                                created_by_user_id,
+                                created_at,
+                                updated_at
+                        ),
+                        assigned_artifact AS (
+                            INSERT INTO agent_artifacts (agent_id, artifact_id, is_active)
+                            SELECT CAST(:agent_id AS uuid), id, true
+                            FROM inserted_artifact
+                            ON CONFLICT (agent_id, artifact_id) DO UPDATE SET
+                                is_active = true,
+                                updated_at = CURRENT_TIMESTAMP
+                            RETURNING artifact_id
+                        )
+                        SELECT
+                            ia.text_id AS id,
+                            ia.name,
+                            ia.description,
+                            ia.body,
+                            ia.label,
+                            ia.icon,
+                            ia.default_status,
+                            ia.in_progress_status,
+                            ia.actions,
+                            ia.requires_review,
+                            ia.review_resolves_on,
+                            ia.supports_streaming,
+                            ia.display_mode,
+                            ia.summarizer_name,
+                            ia.enabled,
+                            ia.created_by_user_id,
+                            ia.created_at,
+                            ia.updated_at
+                        FROM inserted_artifact ia
+                        JOIN assigned_artifact aa ON aa.artifact_id = ia.id
+                        """
+                    ),
+                    {
+                        "id": artifact_id,
+                        "agent_id": agent_id,
+                        "name": name,
+                        "description": description,
+                        "body": body,
+                        "label": label,
+                        "icon": icon,
+                        "default_status": default_status,
+                        "in_progress_status": in_progress_status,
+                        "actions": json.dumps(actions or {}),
+                        "requires_review": requires_review,
+                        "review_resolves_on": json.dumps(list(review_resolves_on or ())),
+                        "supports_streaming": supports_streaming,
+                        "display_mode": display_mode,
+                        "summarizer_name": summarizer_name,
+                        "created_by": created_by_user_id,
+                    },
+                )
+                row = result.fetchone()
+                await session.commit()
+                return dict(row._mapping) if row else {}
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create artifact {artifact_id!r} assigned to agent {agent_id!r}: {e}")
+            raise
+
     async def update_db_artifact(
         self,
         artifact_id: str,
@@ -4190,13 +4307,46 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "UPDATE artifacts SET is_active = false, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = CAST(:id AS uuid)"
+                        """
+                        WITH deleted_artifact AS (
+                            UPDATE artifacts
+                            SET is_active = false,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = CAST(:id AS uuid)
+                                AND is_active = true
+                            RETURNING id
+                        ),
+                        deactivated_assignments AS (
+                            UPDATE agent_artifacts
+                            SET is_active = false,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE artifact_id IN (SELECT id FROM deleted_artifact)
+                            RETURNING artifact_id
+                        )
+                        SELECT
+                            EXISTS(SELECT 1 FROM deleted_artifact) AS deleted,
+                            (SELECT COUNT(*) FROM deactivated_assignments) AS deactivated_assignments;
+                        """
                     ),
                     {"id": artifact_id},
                 )
+                row = result.one_or_none()
+                if row is None:
+                    await session.commit()
+                    return False
+                deleted = bool(row.deleted)
+                deactivated_assignments = int(row.deactivated_assignments)
                 await session.commit()
-                return result.rowcount > 0
+                if deleted:
+                    logger.info(
+                        f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
+                        event="artifact_deleted",
+                        data={
+                            "artifact_id": artifact_id,
+                            "deactivated_assignments": deactivated_assignments,
+                        },
+                    )
+                return deleted
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
             raise

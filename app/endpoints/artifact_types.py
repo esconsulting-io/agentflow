@@ -21,6 +21,7 @@ from app.endpoints.control_plane_permissions import require_artifact_scope_for_m
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import MAIN_AGENT_NAME
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
@@ -169,6 +170,29 @@ async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -
     return _spec_to_dict(spec, agents=agents_map.get(spec.id, []), include_body=include_body)
 
 
+def _is_main_agent(agent) -> bool:
+    return getattr(agent, "name", None) == MAIN_AGENT_NAME
+
+
+def _guard_main_agent_artifact_assignment(agent) -> None:
+    if _is_main_agent(agent):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Artifact types must remain registered to {MAIN_AGENT_NAME}.",
+        )
+
+
+async def _get_main_agent_db_id(db) -> str:
+    agent = await db.get_agent_by_name(MAIN_AGENT_NAME)
+    agent_id = getattr(agent, "id", None)
+    if not isinstance(agent_id, str) or not agent_id:
+        raise HTTPException(
+            status_code=500,
+            detail=f"{MAIN_AGENT_NAME} is missing from the tenant agent catalog.",
+        )
+    return agent_id
+
+
 def _validate_review_metadata(
     *,
     artifact_name: str,
@@ -300,8 +324,10 @@ async def create_artifact_type(
         requires_review=request.requires_review,
         review_resolves_on=request.review_resolves_on,
     )
+    main_agent_id = await _get_main_agent_db_id(db)
     try:
-        row = await db.create_db_artifact(
+        row = await db.create_db_artifact_assigned_to_agent(
+            agent_id=main_agent_id,
             name=request.name,
             description=request.description,
             body=request.body,
@@ -388,7 +414,11 @@ async def delete_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
-    await db.delete_db_artifact(spec.id)
+    # ``delete_db_artifact`` deactivates agent_artifacts rows before the
+    # catalog row is soft-deleted, including the mandatory MainAgent link.
+    deleted = await db.delete_db_artifact(spec.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
 
@@ -452,6 +482,9 @@ async def attach_artifact_to_agent(
             status_code=409,
             detail=f"Artifact type '{spec.name}' is unavailable in the catalog and cannot be registered to an agent",
         )
+    # MainAgent is the root artifact catalog owner: every available artifact
+    # type may be attached to it, but detach/disable paths below keep that
+    # registration from being accidentally removed.
     await db.assign_artifact(_resolve_agent_db_id(agent, id), spec.id)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' attached to agent '{id}'")
@@ -478,6 +511,8 @@ async def update_agent_artifact_registration(
             status_code=409,
             detail=f"Artifact type '{spec.name}' is unavailable in the catalog and cannot be registered to an agent",
         )
+    if not request.enabled:
+        _guard_main_agent_artifact_assignment(agent)
     agent_db_id = _resolve_agent_db_id(agent, id)
     if request.enabled:
         await db.assign_artifact(agent_db_id, spec.id)
@@ -513,6 +548,7 @@ async def detach_artifact_from_agent(
     spec = await get_artifact(db, artifact_id, include_disabled=True)
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
+    _guard_main_agent_artifact_assignment(agent)
     removed = await db.unassign_artifact(_resolve_agent_db_id(agent, id), spec.id)
     if not removed:
         raise HTTPException(
