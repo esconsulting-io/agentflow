@@ -27,6 +27,7 @@ from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module
 pytestmark = [
@@ -207,7 +208,7 @@ class TestMeetingsAgentSimple:
         # Test calling non-existent tool
         with pytest.raises((ValueError, RuntimeError)):
             events = []
-            async for event in meetings_agent.call_tool("non_existent_tool", {}, execution_context):
+            async for event in execute_agent_tool(meetings_agent, "non_existent_tool", {}, execution_context):
                 events.append(event)
 
         # Test invalid agent creation (should not raise during creation)

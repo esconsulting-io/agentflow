@@ -31,6 +31,7 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
     pytest.mark.core,
@@ -187,8 +188,8 @@ class TestInitialSeqPropagation:
         clear_context()
 
     @pytest.mark.asyncio
-    async def test_call_sub_agent_passes_initial_seq(self):
-        """call_sub_agent() must forward parent seq so parts order correctly."""
+    async def test_tool_executor_sub_agent_dispatch_passes_initial_seq(self):
+        """ToolExecutor must forward parent seq so parts order correctly."""
 
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
@@ -226,7 +227,7 @@ class TestInitialSeqPropagation:
             new_callable=AsyncMock,
             return_value=[],
         ):
-            async for _ in master.call_sub_agent("CaptureSub", "hello", parent_ctx):
+            async for _ in execute_agent_sub_agent(master, "CaptureSub", "hello", parent_ctx):
                 pass
 
         assert SeqCapturingSub.captured_initial_seq is not None

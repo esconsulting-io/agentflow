@@ -3,8 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import execution
 from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
@@ -181,6 +182,28 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
         ]
     }
     load_children_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_sub_agent_child_ids_fails_closed_on_query_error(monkeypatch):
+    class _BrokenSession:
+        async def __aenter__(self):
+            raise RuntimeError("database unavailable")
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _BrokenDB:
+        def async_session_factory(self):
+            return _BrokenSession()
+
+    monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_BrokenDB()))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await execution._load_sub_agent_child_ids()
+
+    assert exc_info.value.status_code == 503
+    assert str(exc_info.value.detail).startswith("Unable to apply eval sub-agent filter. error_id=")
 
 
 def test_internal_eval_agents_rejects_user_principal(monkeypatch):

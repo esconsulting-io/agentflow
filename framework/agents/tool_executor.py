@@ -774,24 +774,10 @@ class ToolExecutor:
         display_metadata: dict[str, Any] | None,
         extra_config: dict[str, Any] | None = None,
         extra_additional_data: dict[str, Any] | None = None,
-        existing_job_checked: bool = False,
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
         job_id = f"{job_id_prefix}_{tool_call_id}"
-        if not existing_job_checked:
-            existing_result = await self._resume_existing_non_blocking(
-                batch,
-                role=role,
-                job_id_prefix=job_id_prefix,
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                tool_args=tool_args,
-                display_metadata=display_metadata,
-                extra_additional_data=extra_additional_data,
-            )
-            if existing_result is not None:
-                return existing_result
         background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         config_payload = {
             "operation": operation,
@@ -1212,7 +1198,6 @@ class ToolExecutor:
                             "style": sa_style_override,
                             "verbosity": sa_verbosity_override,
                         },
-                        existing_job_checked=True,
                     )
                     return
                 else:
@@ -1268,7 +1253,6 @@ class ToolExecutor:
                             "tool_supports_async": tool_obj.supports_async,
                         },
                         extra_additional_data=_extra_data,
-                        existing_job_checked=True,
                     )
                     return
                 else:

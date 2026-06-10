@@ -6,6 +6,7 @@ UI components (email drafts, meeting schedulers, etc.) with structured content
 and user interaction state.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 from typing import Any, Sequence
@@ -314,6 +315,25 @@ class ArtifactService:
         return artifact_type in INTERNAL_ARTIFACT_TYPES
 
     @staticmethod
+    async def _update_state_with_events_core(
+        artifact_id: str,
+        run_update: Callable[[Any, Callable[..., list[dict[str, Any]]]], Awaitable[Any]],
+        marker_from_result: Callable[[Any], ArtifactData | None],
+        not_found_result: Any,
+        *,
+        db: Any | None = None,
+        current: ArtifactData | None = None,
+    ) -> Any:
+        database = db or await get_database()
+        artifact = current or await database.get_artifact(artifact_id)
+        if artifact is None:
+            return not_found_result
+        spec, summarizer = await _load_artifact_context_spec(database, artifact.artifact_type)
+        result = await run_update(database, _build_artifact_action_event_builder(spec, summarizer))
+        await ArtifactService._sync_review_marker(marker_from_result(result))
+        return result
+
+    @staticmethod
     async def create_artifact(
         conversation_id: str,
         artifact_type: str,
@@ -436,19 +456,20 @@ class ArtifactService:
         system_events: Sequence[dict[str, Any]] = (),
     ) -> ArtifactData | None:
         """Merge backend action state and record derived action events atomically."""
-        db = await get_database()
-        current = await db.get_artifact(artifact_id)
-        if current is None:
-            return None
-        spec, summarizer = await _load_artifact_context_spec(db, current.artifact_type)
-
-        artifact, _previous = await db.update_artifact_state_and_system_events(
+        result = await ArtifactService._update_state_with_events_core(
             artifact_id,
-            state,
-            system_events=system_events,
-            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+            lambda db, event_builder: db.update_artifact_state_and_system_events(
+                artifact_id,
+                state,
+                system_events=system_events,
+                system_event_builder=event_builder,
+            ),
+            lambda result: result[0],
+            None,
         )
-        await ArtifactService._sync_review_marker(artifact)
+        if result is None:
+            return None
+        artifact, _previous = result
         return artifact
 
     @staticmethod
@@ -459,21 +480,18 @@ class ArtifactService:
         system_events: Sequence[dict[str, Any]] = (),
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Merge backend action state and record derived action events when current state matches."""
-        db = await get_database()
-        current = await db.get_artifact(artifact_id)
-        if current is None:
-            return None, {}, False
-        spec, summarizer = await _load_artifact_context_spec(db, current.artifact_type)
-
-        artifact, previous, updated = await db.update_artifact_state_and_system_events_if_matches(
+        return await ArtifactService._update_state_with_events_core(
             artifact_id,
-            state,
-            expected_state,
-            system_events=system_events,
-            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+            lambda db, event_builder: db.update_artifact_state_and_system_events_if_matches(
+                artifact_id,
+                state,
+                expected_state,
+                system_events=system_events,
+                system_event_builder=event_builder,
+            ),
+            lambda result: result[0] if result[2] else None,
+            (None, {}, False),
         )
-        await ArtifactService._sync_review_marker(artifact if updated else None)
-        return artifact, previous, updated
 
     @staticmethod
     async def update_artifact_state_if_matches(
@@ -515,14 +533,21 @@ class ArtifactService:
 
         _reject_server_managed_user_state(artifact.artifact_type, state)
 
-        spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
-
-        artifact, _previous = await db.update_artifact_state_and_system_events(
+        result = await ArtifactService._update_state_with_events_core(
             artifact_id,
-            state,
-            system_event_builder=_build_artifact_action_event_builder(spec, summarizer),
+            lambda db, event_builder: db.update_artifact_state_and_system_events(
+                artifact_id,
+                state,
+                system_event_builder=event_builder,
+            ),
+            lambda result: result[0],
+            None,
+            db=db,
+            current=artifact,
         )
-        await ArtifactService._sync_review_marker(artifact)
+        if result is None:
+            return None
+        artifact, _previous = result
         return artifact
 
     @staticmethod
@@ -758,52 +783,3 @@ class ArtifactService:
         from framework.services.artifact_review_markers import sync_review_marker_for_artifact
 
         await sync_review_marker_for_artifact(artifact)
-
-    @staticmethod
-    async def get_artifacts_for_context(conversation_id: str) -> list[dict[str, Any]]:
-        """Get artifacts with their action timeline for context building.
-
-        This method is used by the context builder to extract artifact actions
-        that occurred between messages. It returns artifacts with their states
-        and timestamps formatted for injection into the LLM context.
-
-        Args:
-            conversation_id: The conversation to get artifacts for
-
-        Returns:
-            List of artifact data with action information
-        """
-        artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-
-        result = []
-        for artifact in artifacts:
-            if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-                continue
-            artifact_info = {
-                "artifact_id": artifact.id,
-                "artifact_type": artifact.artifact_type,
-                "content": artifact.content,
-                "state": artifact.state,
-                "created_at": artifact.created_at,
-                "updated_at": artifact.updated_at,
-                "actions": [],
-            }
-
-            # Extract actions from state (fields ending in _at are timestamps)
-            if artifact.state:
-                for key, value in artifact.state.items():
-                    if key.endswith("_at") and value:
-                        # This is a timestamp field, derive action name
-                        action_name = key[:-3]  # Remove "_at" suffix
-                        artifact_info["actions"].append(
-                            {
-                                "action": action_name,
-                                "timestamp": value,
-                                "artifact_id": artifact.id,
-                                "artifact_type": artifact.artifact_type,
-                            }
-                        )
-
-            result.append(artifact_info)
-
-        return result

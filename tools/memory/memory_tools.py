@@ -8,7 +8,8 @@ from framework.exceptions import ToolError
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
-    MEMORY_CONTENT_LIMITS,
+    MEMORY_CONTENT_LIMITS as MEMORY_CONTENT_LIMITS,
+    MemoryOperation,
     create_memory,
     recall_archival,
 )
@@ -71,14 +72,6 @@ async def update_memory(
         kind: Either 'core' (durable, always visible) or 'archival' (specific, searchable).
         scope: Either 'user' (cross-agent, default) or 'agent' (per-(user, agent), only this agent).
     """
-    if kind not in MEMORY_CONTENT_LIMITS:
-        return f"Invalid kind '{kind}'. Use 'core' or 'archival'."
-    if scope not in {"user", "agent"}:
-        return f"Invalid scope '{scope}'. Use 'user' or 'agent'."
-    if not isinstance(content, str) or not content.strip():
-        return "Memory rejected: content is required."
-    if len(content) > MEMORY_CONTENT_LIMITS[kind]:
-        return f"Memory rejected: {kind} memory cannot exceed {MEMORY_CONTENT_LIMITS[kind]} characters."
     user_id = get_user_id()
     if not user_id:
         return "Cannot save memory: no active user in context."
@@ -86,9 +79,18 @@ async def update_memory(
     if scope == "agent" and not agent_id:
         return "Cannot save agent-scope memory: no active agent in context."
     try:
-        await create_memory(user_id, content, kind, scope=scope, agent_id=agent_id)
+        operation = MemoryOperation(action="add", content=content, kind=kind, scope=scope, agent_id=agent_id)
+        if operation.content is None or operation.kind is None:
+            raise ValueError("add memory operation requires content and kind")
+        await create_memory(
+            user_id,
+            operation.content,
+            operation.kind,
+            scope=operation.scope,
+            agent_id=operation.agent_id,
+        )
     except ValueError as e:
-        return f"Memory rejected: {e}. Be more concise."
+        return f"Memory rejected: {e}."
     conversation_id = kwargs.get("conversation_id")
     if conversation_id:
         suppress_memory_creation(conversation_id)

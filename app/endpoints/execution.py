@@ -16,7 +16,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -3053,9 +3053,17 @@ async def _load_sub_agent_child_ids() -> set[str]:
                 text("SELECT DISTINCT child_id::text FROM agent_subagents WHERE is_active = true")
             )
             return {str(row[0]) for row in rows if row and row[0]}
-    except (RuntimeError, ValueError, OSError) as exc:
-        logger.warning(f"Failed to load sub-agent IDs for eval listing: {exc}")
-        return set()
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError) as exc:
+        error_id = f"eval-subagent-filter-{uuid.uuid4().hex[:12]}"
+        logger.error(
+            "Failed to load sub-agent IDs for eval listing",
+            event="eval_agents.subagent_filter_failed",
+            data={"error_id": error_id, "error": str(exc)},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Unable to apply eval sub-agent filter. error_id={error_id}",
+        ) from exc
 
 
 @internal_router.get("/agents")
@@ -3764,9 +3772,10 @@ async def compress_conversation_history(
         user_id=current_user.auth0_user_id,
         conversation_id=conversation_id,
     )
+    compression_call_id = build_call_id("compress")
 
     async def compress_stream():
-        call_id = f"compress_{conversation_id}"
+        call_id = compression_call_id
         ctx = ExecutionContext(call_id=call_id)
         compaction_task: asyncio.Task[dict[str, Any]] | None = None
         pre_compaction_failure_recorded = False

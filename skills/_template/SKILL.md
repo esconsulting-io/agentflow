@@ -11,6 +11,8 @@
 # matters — most skills don't need one).
 agents: [MainAgent]          # str or list of agent names; omit for "all agents"
 description: One-line summary shown in the available_skills block so the LLM knows when to invoke load_skill for this playbook.
+tags:
+  - example-skill
 ---
 
 # Replace Me

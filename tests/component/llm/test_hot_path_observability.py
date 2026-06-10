@@ -277,7 +277,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
 
     with (
         patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
-        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
@@ -309,7 +309,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     assert serialized["function"]["arguments"] == expected_arguments
 
     # The LLMObs output annotation received the correct final tool call.
-    assert captured_output, "annotate_llm_span was never called with output_data"
+    assert captured_output, "annotate_llmobs_span was never called with output_data"
     final_output = captured_output[-1]
     tool_calls = final_output[0]["tool_calls"]
     assert len(tool_calls) == 1
@@ -367,7 +367,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
@@ -427,7 +427,7 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch.object(litellm_service, "annotate_llm_span", side_effect=recording_annotate),
+        patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),

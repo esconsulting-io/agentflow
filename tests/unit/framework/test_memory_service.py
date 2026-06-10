@@ -32,7 +32,7 @@ def _make_memory(
 
 
 async def test_create_memory_validates_kind():
-    with pytest.raises(ValueError, match="unknown memory kind"):
+    with pytest.raises(ValueError, match="invalid kind 'scratch'"):
         await memory_service.create_memory("u1", "x", "scratch")  # type: ignore[arg-type]
 
 
@@ -48,7 +48,7 @@ async def test_create_memory_validates_scope_agent_id():
 
 
 async def test_create_memory_rejects_oversized_content():
-    with pytest.raises(ValueError, match="exceeds maximum size"):
+    with pytest.raises(ValueError, match="core memory cannot exceed 4000 characters"):
         await memory_service.create_memory("u1", "x" * 4001, "core")
 
 
@@ -113,7 +113,7 @@ async def test_update_memory_kind_only_validates_existing_content_against_new_ki
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        pytest.raises(ValueError, match="exceeds maximum size"),
+        pytest.raises(ValueError, match="core memory cannot exceed 4000 characters"),
     ):
         await memory_service.update_memory("u1", TEST_MEMORY_ID, kind="core")
 
@@ -259,7 +259,7 @@ async def test_apply_memory_operations_preflights_before_first_write():
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        pytest.raises(ValueError, match="exceeds maximum size"),
+        pytest.raises(ValueError, match="core memory cannot exceed 4000 characters"),
     ):
         await memory_service.apply_memory_operations(
             "u1",

@@ -13,6 +13,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.slow, pytest.mark.streaming]
@@ -89,7 +90,7 @@ class TestRetrievalStreamingFix:
         error_events = []
 
         try:
-            async for event in agent.call_tool("retrieval", arguments):
+            async for event in execute_agent_tool(agent, "retrieval", arguments):
                 events_received.append(event)
                 logger.info(f"Received event: {event.type.value}")
 
@@ -133,7 +134,7 @@ class TestRetrievalStreamingFix:
         timeout_detected = False
 
         try:
-            async for event in agent.call_tool("retrieval", arguments):
+            async for event in execute_agent_tool(agent, "retrieval", arguments):
                 events_received.append(event)
 
                 # Check if we got a timeout error

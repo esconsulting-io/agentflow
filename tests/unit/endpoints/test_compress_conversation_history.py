@@ -181,6 +181,11 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     )
     terminal = events[-1]
     assert terminal.type == EventType.END
+    event_call_ids = {event.call_id for event in events if getattr(event, "call_id", None)}
+    assert len(event_call_ids) == 1
+    compression_call_id = event_call_ids.pop()
+    assert compression_call_id.startswith("compress_")
+    assert compression_call_id != "compress_conv-manual"
     assert terminal.content["result"]["status"] == "running_background"
     assert "running in the background" in terminal.content["result"]["message"]
     assert terminal.content["result"]["background_job_id"].startswith("manual_conversation_compression:")

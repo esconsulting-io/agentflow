@@ -9,6 +9,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
+from app.endpoints import skills as skills_endpoint
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
 from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
 from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
@@ -50,6 +51,34 @@ def test_skill_name_accepts_kebab_case(name: str) -> None:
 def test_skill_name_rejects_invalid(name: str) -> None:
     with pytest.raises(ValidationError):
         SkillCreateRequest(name=name, description="ok")
+
+
+def test_skill_create_rejects_whitespace_only_description() -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description="   ")
+
+
+def test_skill_update_rejects_whitespace_only_description() -> None:
+    with pytest.raises(ValidationError):
+        SkillUpdateRequest(description="   ")
+
+
+def test_skill_body_size_is_bounded() -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(
+            name="my-skill",
+            description="ok",
+            body="x" * (skills_endpoint._MAX_SKILL_BODY_LENGTH + 1),
+        )
+
+
+def test_skill_support_file_content_size_is_bounded() -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(
+            name="my-skill",
+            description="ok",
+            files={"references/huge.md": "x" * (skills_endpoint._MAX_SKILL_FILE_CONTENT_LENGTH + 1)},
+        )
 
 
 # ---- Artifact type name (snake-case: ^[a-z0-9_]+$) ---------------------------
@@ -153,3 +182,13 @@ def test_skill_update_tags_empty_list_means_clear() -> None:
 def test_skill_update_tags_validate_same_as_create() -> None:
     with pytest.raises(ValidationError):
         SkillUpdateRequest(tags=["Bad-Case"])
+
+
+def test_skill_update_delete_files_dedupes_valid_paths() -> None:
+    body = SkillUpdateRequest(delete_files=["references/old.md", "references/old.md"])
+    assert body.delete_files == ["references/old.md"]
+
+
+def test_skill_update_rejects_same_file_upsert_and_delete() -> None:
+    with pytest.raises(ValidationError):
+        SkillUpdateRequest(files={"references/guide.md": "new"}, delete_files=["references/guide.md"])

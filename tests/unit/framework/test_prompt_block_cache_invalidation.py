@@ -19,6 +19,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
 from framework.prompts.block_registry import (
+    PromptBlockCacheKey,
     PromptBlockRegistration,
     PromptBlockRegistry,
     SkipPromptBlockCache,
@@ -41,14 +42,31 @@ def _seed(registry: PromptBlockRegistry, key: str, content: str = "x") -> None:
     """Insert an entry into the private LRU cache directly.
 
     We never build a full registration cycle here because the invariants
-    under test are purely about cache-key prefix matching on
-    ``PromptBlockRegistry._cache`` — the write side is exercised elsewhere.
+    under test are purely about structured cache-key matching on
+    ``PromptBlockRegistry._cache``; the write side is exercised elsewhere.
     """
-    registry._cache[key] = (content, 0.0, 0.0)
+    registry._cache[_cache_key(key)] = (content, 0.0, 0.0)
+
+
+def _cache_key(raw: str) -> PromptBlockCacheKey:
+    tenant_id, user_id, agent_name, block_name = raw.split(":", 3)
+    return PromptBlockCacheKey(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        agent_name=agent_name,
+        block_name=block_name,
+    )
 
 
 def _fresh_registry() -> PromptBlockRegistry:
     return PromptBlockRegistry()
+
+
+def _disable_distributed_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _get_shared_redis() -> None:
+        return None
+
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _get_shared_redis)
 
 
 def test_invalidate_tenant_cache_drops_all_users_in_that_tenant():
@@ -61,10 +79,10 @@ def test_invalidate_tenant_cache_drops_all_users_in_that_tenant():
 
     reg.invalidate_tenant_cache("tenant-a")
 
-    assert "tenant-a:alice:MainAgent:available_skills" not in reg._cache
-    assert "tenant-a:alice:MainAgent:available_artifacts" not in reg._cache
-    assert "tenant-a:bob:MainAgent:available_skills" not in reg._cache
-    assert "tenant-b:carol:MainAgent:available_skills" in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:available_skills") not in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:available_artifacts") not in reg._cache
+    assert _cache_key("tenant-a:bob:MainAgent:available_skills") not in reg._cache
+    assert _cache_key("tenant-b:carol:MainAgent:available_skills") in reg._cache
 
 
 def test_invalidate_tenant_cache_is_not_a_no_op_when_tenant_id_is_explicit():
@@ -89,10 +107,9 @@ def test_invalidate_tenant_cache_prefix_is_exact():
 
     reg.invalidate_tenant_cache("acme")
 
-    # The `:` separator on the prefix prevents "acme" from matching
-    # "acme-corp".
-    assert "acme:alice:MainAgent:available_skills" not in reg._cache
-    assert "acme-corp:alice:MainAgent:available_skills" in reg._cache
+    # Structured tenant fields prevent "acme" from matching "acme-corp".
+    assert _cache_key("acme:alice:MainAgent:available_skills") not in reg._cache
+    assert _cache_key("acme-corp:alice:MainAgent:available_skills") in reg._cache
 
 
 def test_invalidate_user_cache_accepts_explicit_tenant_and_user():
@@ -104,10 +121,10 @@ def test_invalidate_user_cache_accepts_explicit_tenant_and_user():
 
     reg.invalidate_user_cache(tenant_id="tenant-a", user_id="alice")
 
-    assert "tenant-a:alice:MainAgent:user_memory" not in reg._cache
-    assert "tenant-a:alice:MainAgent:personalization" not in reg._cache
-    assert "tenant-a:bob:MainAgent:user_memory" in reg._cache
-    assert "tenant-b:alice:MainAgent:user_memory" in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:user_memory") not in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:personalization") not in reg._cache
+    assert _cache_key("tenant-a:bob:MainAgent:user_memory") in reg._cache
+    assert _cache_key("tenant-b:alice:MainAgent:user_memory") in reg._cache
 
 
 def test_invalidate_user_cache_prefix_is_exact():
@@ -117,33 +134,38 @@ def test_invalidate_user_cache_prefix_is_exact():
 
     reg.invalidate_user_cache(tenant_id="tenant-a", user_id="user")
 
-    assert "tenant-a:user:MainAgent:user_memory" not in reg._cache
-    assert "tenant-a:user-extra:MainAgent:user_memory" in reg._cache
+    assert _cache_key("tenant-a:user:MainAgent:user_memory") not in reg._cache
+    assert _cache_key("tenant-a:user-extra:MainAgent:user_memory") in reg._cache
 
 
 def test_module_level_wrapper_threads_tenant_id_through():
     """The public wrapper must forward its argument; a bug here would
     reintroduce the no-op path."""
     # Seed through the module-level singleton the wrapper writes to.
-    prompt_block_registry._cache["probe-tenant:probe-user:Agent:block"] = ("x", 0.0, 0.0)
+    key = _cache_key("probe-tenant:probe-user:Agent:block")
+    prompt_block_registry._cache[key] = ("x", 0.0, 0.0)
     try:
         invalidate_tenant_prompt_block_cache("probe-tenant")
-        assert "probe-tenant:probe-user:Agent:block" not in prompt_block_registry._cache
+        assert key not in prompt_block_registry._cache
     finally:
-        prompt_block_registry._cache.pop("probe-tenant:probe-user:Agent:block", None)
+        prompt_block_registry._cache.pop(key, None)
 
 
 def test_module_level_user_wrapper_threads_explicit_ids_through():
-    prompt_block_registry._cache["probe-tenant:probe-user:Agent:block"] = ("x", 0.0, 0.0)
+    key = _cache_key("probe-tenant:probe-user:Agent:block")
+    prompt_block_registry._cache[key] = ("x", 0.0, 0.0)
     try:
         invalidate_user_prompt_block_cache(tenant_id="probe-tenant", user_id="probe-user")
-        assert "probe-tenant:probe-user:Agent:block" not in prompt_block_registry._cache
+        assert key not in prompt_block_registry._cache
     finally:
-        prompt_block_registry._cache.pop("probe-tenant:probe-user:Agent:block", None)
+        prompt_block_registry._cache.pop(key, None)
 
 
 @pytest.mark.asyncio
-async def test_build_blocks_preserves_registration_order_across_cached_and_built_results():
+async def test_build_blocks_preserves_registration_order_across_cached_and_built_results(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
 
@@ -160,7 +182,7 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
     reg._register(PromptBlockRegistration(name="second", agents=["Agent"], builder=second_builder, ttl=300))
     reg._register(PromptBlockRegistration(name="third", agents=["Agent"], builder=third_builder, ttl=300))
     now = time.monotonic()
-    reg._cache["tenant-a:user-1:Agent:second"] = ("<second>\nsecond-cached\n</second>", now, now)
+    reg._cache[_cache_key("tenant-a:user-1:Agent:second")] = ("<second>\nsecond-cached\n</second>", now, now)
 
     result = await reg.build_blocks("Agent")
 
@@ -191,7 +213,7 @@ async def test_skip_prompt_block_cache_signal_returns_content_without_writing_ca
     assert first == {"transient": "<transient>\ndegraded content\n</transient>"}
     assert second == {"transient": "<transient>\ndegraded content\n</transient>"}
     assert calls == 2
-    assert "tenant-a:user-1:Agent:transient" not in reg._cache
+    assert _cache_key("tenant-a:user-1:Agent:transient") not in reg._cache
 
 
 @pytest.mark.asyncio
@@ -219,7 +241,7 @@ async def test_real_time_blocks_are_not_cached():
 
     assert first == {"turn_context": "<turn_context>\nvalue-1\n</turn_context>"}
     assert second == {"turn_context": "<turn_context>\nvalue-2\n</turn_context>"}
-    assert "tenant-a:user-1:Agent:turn_context" not in reg._cache
+    assert _cache_key("tenant-a:user-1:Agent:turn_context") not in reg._cache
 
 
 def test_invalidate_block_cache_drops_only_named_block():
@@ -232,10 +254,10 @@ def test_invalidate_block_cache_drops_only_named_block():
     evicted = reg.invalidate_block_cache("crm_context", tenant_id="tenant-a")
 
     assert evicted == 2
-    assert "tenant-a:alice:MainAgent:crm_context" not in reg._cache
-    assert "tenant-a:bob:MainAgent:crm_context" not in reg._cache
-    assert "tenant-a:alice:MainAgent:tasks_overview" in reg._cache
-    assert "tenant-b:alice:MainAgent:crm_context" in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:crm_context") not in reg._cache
+    assert _cache_key("tenant-a:bob:MainAgent:crm_context") not in reg._cache
+    assert _cache_key("tenant-a:alice:MainAgent:tasks_overview") in reg._cache
+    assert _cache_key("tenant-b:alice:MainAgent:crm_context") in reg._cache
 
 
 def test_invalidate_block_cache_bumps_tenant_block_generation(monkeypatch):
@@ -266,6 +288,40 @@ def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(mon
     reg.invalidate_block_cache("crm_context")
 
     assert calls == ["agentflow:prompt_block_cache:block_global:crm_context"]
+
+
+@pytest.mark.asyncio
+async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
+    class _Redis:
+        async def mget(self, keys: list[str]) -> list[object]:
+            assert keys == [
+                "agentflow:prompt_block_cache:tenant:tenant:a",
+                "agentflow:prompt_block_cache:user:tenant:a:auth0|user:1",
+                "agentflow:prompt_block_cache:block:tenant:a:crm_context",
+                "agentflow:prompt_block_cache:block_global:crm_context",
+            ]
+            return [b"1", "2", None, 4]
+
+    async def _get_shared_redis() -> _Redis:
+        return _Redis()
+
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _get_shared_redis)
+
+    key = PromptBlockCacheKey(
+        tenant_id="tenant:a",
+        user_id="auth0|user:1",
+        agent_name="Agent",
+        block_name="crm_context",
+        scope_key="kb:scope",
+    )
+
+    distributed = await PromptBlockRegistry._distributed_cache_key(key)
+
+    assert distributed.tenant_id == "tenant:a"
+    assert distributed.user_id == "auth0|user:1"
+    assert distributed.agent_name == "Agent"
+    assert distributed.block_name == "crm_context"
+    assert distributed.scope_key == "kb:scope|distributed=v1.2.0.4"
 
 
 @pytest.mark.asyncio
@@ -311,11 +367,14 @@ async def test_metadata_overrides_control_dynamic_cache_and_targeting():
 
     assert first == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
     assert second == {"shared_context": "<shared_context>\nvalue-2\n</shared_context>"}
-    assert "tenant-a:user-1:Agent:shared_context" not in reg._cache
+    assert _cache_key("tenant-a:user-1:Agent:shared_context") not in reg._cache
 
 
 @pytest.mark.asyncio
-async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides():
+async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
 
@@ -328,7 +387,11 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
     reg._register(PromptBlockRegistration(name="cached_context", agents=["Agent"], builder=cached_builder, ttl=300))
     reg._register(PromptBlockRegistration(name="built_context", agents=["Agent"], builder=built_builder, ttl=300))
     now = time.monotonic()
-    reg._cache["tenant-a:user-1:Agent:cached_context"] = ("<cached_context>\ncached\n</cached_context>", now, now)
+    reg._cache[_cache_key("tenant-a:user-1:Agent:cached_context")] = (
+        "<cached_context>\ncached\n</cached_context>",
+        now,
+        now,
+    )
 
     result = await reg.build_blocks(
         "Agent",
@@ -373,28 +436,28 @@ def test_oversized_eviction_is_per_tenant_fair_share():
 
     # Quiet tenant with 2 hot entries. Use the smallest (oldest) timestamps
     # so that, under the old global-LRU policy, these would be evicted first.
-    reg._cache["quiet:u:A:block_old_1"] = ("v", 0.0, 1.0)
-    reg._cache["quiet:u:A:block_old_2"] = ("v", 0.0, 2.0)
+    reg._cache[_cache_key("quiet:u:A:block_old_1")] = ("v", 0.0, 1.0)
+    reg._cache[_cache_key("quiet:u:A:block_old_2")] = ("v", 0.0, 2.0)
 
     # Noisy tenant with 20 entries, all with larger timestamps than the
     # quiet tenant's entries.
     for i in range(20):
-        reg._cache[f"noisy:u:A:block_{i}"] = ("v", 0.0, float(100 + i))
+        reg._cache[_cache_key(f"noisy:u:A:block_{i}")] = ("v", 0.0, float(100 + i))
 
     reg._evict_if_oversized()
 
     # Quiet tenant's entries must survive even though they are globally
     # oldest — they're within the quiet tenant's fair share.
-    assert "quiet:u:A:block_old_1" in reg._cache
-    assert "quiet:u:A:block_old_2" in reg._cache
+    assert _cache_key("quiet:u:A:block_old_1") in reg._cache
+    assert _cache_key("quiet:u:A:block_old_2") in reg._cache
 
     # Noisy tenant must be trimmed. With MAX_CACHE_SIZE=10 and 2 tenants,
     # fair share = 5; excess = 15. The 15 oldest noisy entries (indices 0-14)
     # must be gone, and the 5 newest (indices 15-19) must remain.
     for i in range(15):
-        assert f"noisy:u:A:block_{i}" not in reg._cache, f"noisy block_{i} should have been evicted"
+        assert _cache_key(f"noisy:u:A:block_{i}") not in reg._cache, f"noisy block_{i} should have been evicted"
     for i in range(15, 20):
-        assert f"noisy:u:A:block_{i}" in reg._cache, f"noisy block_{i} should have survived"
+        assert _cache_key(f"noisy:u:A:block_{i}") in reg._cache, f"noisy block_{i} should have survived"
 
 
 def test_oversized_eviction_bounds_cache_when_tenants_outnumber_cap():
@@ -410,7 +473,7 @@ def test_oversized_eviction_bounds_cache_when_tenants_outnumber_cap():
     # floor of 1, so per-tenant eviction leaves every entry in place.
     # The global LRU overflow pass must drop 5 oldest to bring cache to cap.
     for i in range(10):
-        reg._cache[f"tenant_{i}:u:A:block"] = ("v", 0.0, float(i))
+        reg._cache[_cache_key(f"tenant_{i}:u:A:block")] = ("v", 0.0, float(i))
 
     reg._evict_if_oversized()
 
@@ -420,6 +483,6 @@ def test_oversized_eviction_bounds_cache_when_tenants_outnumber_cap():
     )
     # The 5 oldest tenants (0-4) were evicted; the 5 newest (5-9) survive.
     for i in range(5):
-        assert f"tenant_{i}:u:A:block" not in reg._cache, f"tenant_{i} should have been evicted"
+        assert _cache_key(f"tenant_{i}:u:A:block") not in reg._cache, f"tenant_{i} should have been evicted"
     for i in range(5, 10):
-        assert f"tenant_{i}:u:A:block" in reg._cache, f"tenant_{i} should have survived"
+        assert _cache_key(f"tenant_{i}:u:A:block") in reg._cache, f"tenant_{i} should have survived"

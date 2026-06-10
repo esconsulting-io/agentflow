@@ -23,6 +23,7 @@ from framework.registry import tool_registry  # Fix: Import instance, not class
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
+from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -748,7 +749,7 @@ class TestAgentToolRegistration:
         @pytest.mark.asyncio
         async def test_agent_execution():
             events = []
-            async for event in agent.call_tool("executable_agent_tool", {"input_value": "test"}):
+            async for event in execute_agent_tool(agent, "executable_agent_tool", {"input_value": "test"}):
                 events.append(event)
             return events
 
@@ -831,14 +832,14 @@ class TestToolIntegration:
         @pytest.mark.asyncio
         async def test_double():
             events = []
-            async for event in agent.call_tool("integration_tool", {"operation": "double", "value": 5}):
+            async for event in execute_agent_tool(agent, "integration_tool", {"operation": "double", "value": 5}):
                 events.append(event)
             return events
 
         @pytest.mark.asyncio
         async def test_square():
             events = []
-            async for event in agent.call_tool("integration_tool", {"operation": "square", "value": 4}):
+            async for event in execute_agent_tool(agent, "integration_tool", {"operation": "square", "value": 4}):
                 events.append(event)
             return events
 
@@ -868,7 +869,8 @@ class TestToolIntegration:
         @pytest.mark.asyncio
         async def test_valid():
             events = []
-            async for event in agent.call_tool(
+            async for event in execute_agent_tool(
+                agent,
                 "validated_tool",
                 {"required_string": "test", "required_int": 42, "optional_bool": False},
             ):
@@ -880,7 +882,8 @@ class TestToolIntegration:
         async def test_missing():
             events = []
             try:
-                async for event in agent.call_tool(
+                async for event in execute_agent_tool(
+                    agent,
                     "validated_tool",
                     {
                         "required_string": "test"

@@ -3,6 +3,7 @@ Artifact Endpoints for managing interactive UI component artifacts.
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 from typing import Any, Literal, Self
@@ -13,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
@@ -76,6 +78,74 @@ def _is_stale_in_progress(timestamp: Any) -> bool:
     except (ValueError, TypeError):
         return True
     return elapsed >= _CREATING_STALE_SECONDS
+
+
+async def _claim_backend_artifact_action(
+    artifact_id: str,
+    *,
+    completed_key: str,
+    in_progress_key: str,
+    in_progress_at_key: str,
+    completed_response: Callable[[dict[str, Any]], Any],
+    in_progress_response: Callable[[dict[str, Any]], Any],
+) -> tuple[ArtifactData | None, Any | None]:
+    artifact = await _require_artifact(artifact_id)
+    artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
+    if artifact_state.get(completed_key):
+        return None, completed_response(artifact_state)
+
+    expected_state: dict[str, Any] = {
+        completed_key: artifact_state.get(completed_key),
+        in_progress_key: artifact_state.get(in_progress_key),
+    }
+    if artifact_state.get(in_progress_key):
+        in_progress_at = artifact_state.get(in_progress_at_key)
+        if not _is_stale_in_progress(in_progress_at):
+            return None, in_progress_response(artifact_state)
+        logger.warning(
+            f"Stale {in_progress_key} state for artifact_id={artifact_id} "
+            f"({in_progress_at_key}={in_progress_at}), allowing retry"
+        )
+        expected_state[in_progress_at_key] = in_progress_at
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    claimed_artifact, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
+        artifact_id,
+        {
+            in_progress_key: True,
+            in_progress_at_key: now_iso,
+        },
+        expected_state,
+    )
+    if claimed_artifact is None:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    if not claimed:
+        if latest_state.get(completed_key):
+            return None, completed_response(latest_state)
+        return None, in_progress_response(latest_state)
+
+    return claimed_artifact, None
+
+
+async def _clear_backend_artifact_action_flag(
+    artifact_id: str,
+    *,
+    in_progress_key: str,
+    failed_at_key: str,
+) -> None:
+    try:
+        await ArtifactService.update_artifact_state(
+            artifact_id,
+            {
+                in_progress_key: False,
+                failed_at_key: datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    except (RuntimeError, OSError, SQLAlchemyError):
+        logger.warning(
+            f"Failed to clear {in_progress_key} state for artifact_id={artifact_id}",
+            exc_info=True,
+        )
 
 
 # Upper bound on the serialized JSON body of an artifact-action summary.
@@ -840,71 +910,38 @@ async def create_task_from_artifact(
     )
     try:
         async with creation_lock:
-            artifact = await _require_artifact(artifact_id)
 
-            artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
-            if artifact_state.get("created"):
+            def _created_response(state: dict[str, Any]) -> CreateTaskFromArtifactResponse:
+                task_uuid = state.get("task_uuid")
+                if not isinstance(task_uuid, str) or not task_uuid:
+                    raise HTTPException(status_code=500, detail="task_uuid not set in created state")
                 return CreateTaskFromArtifactResponse(
                     success=False,
                     error="Task has already been created from this draft",
-                    task_uuid=artifact_state.get("task_uuid"),
-                )
-            expected_state: dict[str, Any] = {
-                "created": artifact_state.get("created"),
-                "creating": artifact_state.get("creating"),
-            }
-            if artifact_state.get("creating"):
-                creating_at = artifact_state.get("creating_at")
-                if not _is_stale_in_progress(creating_at):
-                    return CreateTaskFromArtifactResponse(
-                        success=False,
-                        error="Task creation is already in progress for this draft",
-                        task_uuid=artifact_state.get("task_uuid"),
-                    )
-                logger.warning(
-                    f"Stale creating state for artifact_id={artifact_id} "
-                    f"(creating_at={creating_at}), allowing re-creation"
-                )
-                expected_state["creating_at"] = creating_at
-
-            now_iso = datetime.now(timezone.utc).isoformat()
-            creating_state, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
-                artifact_id,
-                {
-                    "creating": True,
-                    "creating_at": now_iso,
-                },
-                expected_state,
-            )
-            if creating_state is None:
-                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-            if not claimed:
-                if latest_state.get("created"):
-                    return CreateTaskFromArtifactResponse(
-                        success=False,
-                        error="Task has already been created from this draft",
-                        task_uuid=latest_state.get("task_uuid"),
-                    )
-                return CreateTaskFromArtifactResponse(
-                    success=False,
-                    error="Task creation is already in progress for this draft",
-                    task_uuid=latest_state.get("task_uuid"),
+                    task_uuid=task_uuid,
                 )
 
             async def _clear_creating_flag() -> None:
-                try:
-                    await ArtifactService.update_artifact_state(
-                        artifact_id,
-                        {
-                            "creating": False,
-                            "create_failed_at": datetime.now(timezone.utc).isoformat(),
-                        },
-                    )
-                except (RuntimeError, OSError):
-                    logger.warning(
-                        f"Failed to clear creating state for artifact_id={artifact_id}",
-                        exc_info=True,
-                    )
+                await _clear_backend_artifact_action_flag(
+                    artifact_id,
+                    in_progress_key="creating",
+                    failed_at_key="create_failed_at",
+                )
+
+            _artifact, early_response = await _claim_backend_artifact_action(
+                artifact_id,
+                completed_key="created",
+                in_progress_key="creating",
+                in_progress_at_key="creating_at",
+                completed_response=_created_response,
+                in_progress_response=lambda state: CreateTaskFromArtifactResponse(
+                    success=False,
+                    error="Task creation is already in progress for this draft",
+                    task_uuid=state.get("task_uuid"),
+                ),
+            )
+            if early_response is not None:
+                return early_response
 
             created_task_uuid: str | None = None
             try:
@@ -1020,75 +1057,41 @@ async def schedule_meeting_from_artifact(
     )
     try:
         async with scheduling_lock:
-            artifact = await _require_artifact(artifact_id)
 
-            artifact_state = artifact.state if isinstance(artifact.state, dict) else {}
-            if artifact_state.get("scheduled"):
+            def _scheduled_response(state: dict[str, Any]) -> ScheduleMeetingFromArtifactResponse:
+                meeting_uuid = state.get("meeting_uuid")
+                if not isinstance(meeting_uuid, str) or not meeting_uuid:
+                    raise HTTPException(status_code=500, detail="meeting_uuid not set in scheduled state")
                 return ScheduleMeetingFromArtifactResponse(
                     success=False,
                     error="Meeting has already been scheduled from this draft",
-                    meeting_uuid=artifact_state.get("meeting_uuid"),
-                    meeting_link=artifact_state.get("meeting_link"),
-                )
-            expected_state: dict[str, Any] = {
-                "scheduled": artifact_state.get("scheduled"),
-                "scheduling": artifact_state.get("scheduling"),
-            }
-            if artifact_state.get("scheduling"):
-                scheduling_at = artifact_state.get("scheduling_at")
-                if not _is_stale_in_progress(scheduling_at):
-                    return ScheduleMeetingFromArtifactResponse(
-                        success=False,
-                        error="Meeting scheduling is already in progress for this draft",
-                        meeting_uuid=artifact_state.get("meeting_uuid"),
-                        meeting_link=artifact_state.get("meeting_link"),
-                    )
-                logger.warning(
-                    f"Stale scheduling state for artifact_id={artifact_id} "
-                    f"(scheduling_at={scheduling_at}), allowing re-scheduling"
-                )
-                expected_state["scheduling_at"] = scheduling_at
-
-            now_iso = datetime.now(timezone.utc).isoformat()
-            scheduling_state, latest_state, claimed = await ArtifactService.update_artifact_state_if_matches(
-                artifact_id,
-                {
-                    "scheduling": True,
-                    "scheduling_at": now_iso,
-                },
-                expected_state,
-            )
-            if scheduling_state is None:
-                raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-            if not claimed:
-                if latest_state.get("scheduled"):
-                    return ScheduleMeetingFromArtifactResponse(
-                        success=False,
-                        error="Meeting has already been scheduled from this draft",
-                        meeting_uuid=latest_state.get("meeting_uuid"),
-                        meeting_link=latest_state.get("meeting_link"),
-                    )
-                return ScheduleMeetingFromArtifactResponse(
-                    success=False,
-                    error="Meeting scheduling is already in progress for this draft",
-                    meeting_uuid=latest_state.get("meeting_uuid"),
-                    meeting_link=latest_state.get("meeting_link"),
+                    meeting_uuid=meeting_uuid,
+                    meeting_link=state.get("meeting_link"),
                 )
 
             async def _clear_scheduling_flag() -> None:
-                try:
-                    await ArtifactService.update_artifact_state(
-                        artifact_id,
-                        {
-                            "scheduling": False,
-                            "schedule_failed_at": datetime.now(timezone.utc).isoformat(),
-                        },
-                    )
-                except (RuntimeError, OSError):
-                    logger.warning(
-                        f"Failed to clear scheduling state for artifact_id={artifact_id}",
-                        exc_info=True,
-                    )
+                await _clear_backend_artifact_action_flag(
+                    artifact_id,
+                    in_progress_key="scheduling",
+                    failed_at_key="schedule_failed_at",
+                )
+
+            artifact, early_response = await _claim_backend_artifact_action(
+                artifact_id,
+                completed_key="scheduled",
+                in_progress_key="scheduling",
+                in_progress_at_key="scheduling_at",
+                completed_response=_scheduled_response,
+                in_progress_response=lambda state: ScheduleMeetingFromArtifactResponse(
+                    success=False,
+                    error="Meeting scheduling is already in progress for this draft",
+                    meeting_uuid=state.get("meeting_uuid"),
+                    meeting_link=state.get("meeting_link"),
+                ),
+            )
+            if early_response is not None:
+                return early_response
+            assert artifact is not None
 
             scheduled_meeting_uuid: str | None = None
             try:

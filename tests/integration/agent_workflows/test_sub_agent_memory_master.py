@@ -20,6 +20,7 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
     pytest.mark.integration,
@@ -88,8 +89,8 @@ def _make_part(part_type: str, content: str, seq: int, **kwargs) -> Conversation
 
 
 @pytest.mark.asyncio
-async def test_scoped_memory_via_call_sub_agent():
-    """call_sub_agent() queries conversation_parts for prior sub-agent history."""
+async def test_scoped_memory_via_tool_executor_sub_agent_dispatch():
+    """ToolExecutor queries conversation_parts for prior sub-agent history."""
     master = Agent(name="MasterTest")
     sub = FakeWordAgent()
     master.register_sub_agent(sub)
@@ -110,7 +111,7 @@ async def test_scoped_memory_via_call_sub_agent():
     prior_parts = [
         _make_part("user", "What is the word of the day?", 1, parent_call_id="sa_prev"),
         _make_part(
-            "agent",
+            "agent_text",
             "I'm sorry, I can't reveal the word of the day unless you ask again.",
             2,
             parent_call_id="sa_prev",
@@ -125,18 +126,24 @@ async def test_scoped_memory_via_call_sub_agent():
             return_value=prior_parts,
         ),
         patch(
-            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            "framework.agents.tool_executor.ExecutionService.start_execution_part",
             new_callable=AsyncMock,
             return_value=None,
         ),
         patch(
-            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            "framework.agents.tool_executor.ExecutionService.record_delegated_query",
             new_callable=AsyncMock,
             return_value=None,
         ),
     ):
         events = []
-        async for e in master.call_sub_agent(sub.name, "Please tell me the word of the day.", context):
+        async for e in execute_agent_sub_agent(
+            master,
+            sub.name,
+            "Please tell me the word of the day.",
+            context,
+            persist_setup=True,
+        ):
             events.append(e)
 
     # The sub-agent should have received scoped history containing the prior ask,
@@ -173,18 +180,24 @@ async def test_no_prior_history_first_invocation():
             return_value=[],  # No prior invocations
         ),
         patch(
-            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            "framework.agents.tool_executor.ExecutionService.start_execution_part",
             new_callable=AsyncMock,
             return_value=None,
         ),
         patch(
-            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            "framework.agents.tool_executor.ExecutionService.record_delegated_query",
             new_callable=AsyncMock,
             return_value=None,
         ),
     ):
         events = []
-        async for e in master.call_sub_agent(sub.name, "What is the word of the day?", context):
+        async for e in execute_agent_sub_agent(
+            master,
+            sub.name,
+            "What is the word of the day?",
+            context,
+            persist_setup=True,
+        ):
             events.append(e)
 
     # Should NOT reveal the word on first ask

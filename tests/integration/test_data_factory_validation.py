@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from tests.utils.agent_dispatch import execute_agent_tool
 from tests.utils.real_data_factory import RealTestDataFactory, TestDataValidator
 
 #!/usr/bin/env python3
@@ -173,7 +174,7 @@ class TestRealDataFactoryValidation:
 
         # ✅ Test calculator tool works for real
         events = []
-        async for event in agent.call_tool("test_calculator", {"a": 5, "b": 3, "operation": "add"}):
+        async for event in execute_agent_tool(agent, "test_calculator", {"a": 5, "b": 3, "operation": "add"}):
             events.append(event)
 
         # Should get real calculation result
@@ -182,7 +183,7 @@ class TestRealDataFactoryValidation:
 
         # ✅ Test with multiplication
         events = []
-        async for event in agent.call_tool("test_calculator", {"a": 4, "b": 7, "operation": "multiply"}):
+        async for event in execute_agent_tool(agent, "test_calculator", {"a": 4, "b": 7, "operation": "multiply"}):
             events.append(event)
 
         assert len(events) > 0
@@ -194,7 +195,7 @@ class TestRealDataFactoryValidation:
 
         try:
             events = []
-            async for event in agent.call_tool("test_file_reader", {"file_path": test_file}):
+            async for event in execute_agent_tool(agent, "test_file_reader", {"file_path": test_file}):
                 events.append(event)
 
             # Should read actual file content

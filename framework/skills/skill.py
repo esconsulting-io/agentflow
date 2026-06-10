@@ -188,16 +188,17 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
     """Look up a skill by id (UUID) or name. Tries name first, then id."""
     async with db.async_session_factory() as session:
         disabled_filter = "" if include_disabled else "AND enabled = true"
-        row = await session.execute(
-            sa_text(
-                "SELECT id, name, description, body, tags, enabled AS is_available_in_catalog, "
-                "NULL AS is_registered_to_agent, "
-                "created_by_user_id, is_system_skill, created_at, updated_at FROM skills "
-                "WHERE (name = :v OR id::text = :v) AND is_active = true "
-                f"{disabled_filter} "
-                "LIMIT 1"
-            ),
-            {"v": id_or_name},
+        select_sql = (
+            "SELECT id, name, description, body, tags, enabled AS is_available_in_catalog, "
+            "NULL AS is_registered_to_agent, "
+            "created_by_user_id, is_system_skill, created_at, updated_at FROM skills "
+            "WHERE {predicate} AND is_active = true "
+            f"{disabled_filter} "
+            "LIMIT 1"
         )
-        result = row.first()
-    return _row_to_skill(result) if result else None
+        for predicate in ("name = :v", "id::text = :v"):
+            row = await session.execute(sa_text(select_sql.format(predicate=predicate)), {"v": id_or_name})
+            result = row.first()
+            if result:
+                return _row_to_skill(result)
+    return None

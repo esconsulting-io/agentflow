@@ -245,6 +245,64 @@ async def test_system_skill_update_is_rejected(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
+async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = _skill(
+        id="99999999-aaaa-bbbb-cccc-dddddddddddd",
+        name="custom-skill",
+        created_by_user_id="auth0|owner",
+    )
+    update_calls: list[dict] = []
+
+    class _FakeDB:
+        async def update_db_skill(self, skill_id: str, **kwargs):
+            update_calls.append({"skill_id": skill_id, **kwargs})
+            return {"id": skill_id}
+
+        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+            return {sid: [] for sid in skill_ids}
+
+    async def _require_skill_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_skill(_db, _id_or_name: str, *, include_disabled: bool = False) -> Skill:
+        assert include_disabled is True
+        return skill
+
+    async def _list_file_entries(self: Skill, _db) -> list[dict]:
+        return []
+
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
+    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
+    monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
+
+    response = await skills_endpoint.update_skill(
+        skills_endpoint.SkillUpdateRequest(
+            files={"references/new.md": "new content"},
+            delete_files=["references/old.md"],
+        ),
+        id_or_name="custom-skill",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert update_calls == [
+        {
+            "skill_id": skill.id,
+            "description": None,
+            "body": None,
+            "tags": None,
+            "upsert_files": {"references/new.md": "new content"},
+            "delete_file_paths": ["references/old.md"],
+        }
+    ]
+    assert response["name"] == "custom-skill"
+
+
+@pytest.mark.asyncio
 async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

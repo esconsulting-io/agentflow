@@ -514,9 +514,9 @@ class ArtifactMiddleware:
         Returns an empty string when no partial tag is currently buffered.
         """
         if not self.in_tag:
-            # Nothing mid-tag to rescue; still return any buffered text so it
-            # isn't lost on the way out.
-            output = self.buffer
+            # Nothing mid-tag to rescue. Plain buffered text should drain, but
+            # an unresolved partial tag was intentionally held back from the UI.
+            output = "" if self._buffer_is_partial_tag_holdback() else self.buffer
             self.buffer = ""
             self._clear_pending_partial_tag_scan()
             self._advance_markdown_code_context(output)
@@ -1190,6 +1190,14 @@ class ArtifactMiddleware:
 
         self._clear_pending_partial_tag_scan()
         return False
+
+    def _buffer_is_partial_tag_holdback(self) -> bool:
+        if not self.buffer:
+            return False
+        if self._pending_partial_tag_is_waiting():
+            return True
+        partial_match = PARTIAL_TAG_PATTERN.fullmatch(self.buffer)
+        return partial_match is not None and self._should_buffer_partial_tag(partial_match.group(0))
 
     def _find_closing_tag(self, closing_tag: str) -> int:
         """Locate ``closing_tag`` in the buffer without rescanning from 0.

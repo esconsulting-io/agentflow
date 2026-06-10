@@ -38,7 +38,6 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.history_rebuilder import (
-    get_sub_agent_scoped_history_cached,
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
 )
@@ -48,8 +47,6 @@ from framework.agents.tool_executor import ToolExecutor, _record_context_error, 
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
-    get_agent_id,
-    get_agent_name,
     get_tenant_id,
     set_agent_id,
     set_agent_name,
@@ -105,7 +102,7 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
-    from framework.agents.sub_agent import SubAgent
+    pass
 
 logger = get_logger()
 
@@ -653,72 +650,6 @@ class Agent(PromptMixin, Executable):
             "planning": self.config.enable_planning,
             "reflection": self.config.enable_reflection,
         }
-
-    async def call_sub_agent(
-        self,
-        agent_name: str,
-        message: str,
-        context: ExecutionContext,
-        conversation_history: list[dict[str, Any]] | None = None,
-        request_context: RuntimeContext | None = None,
-    ) -> AsyncIterator[Event]:
-        """Call a registered sub-agent and stream its events."""
-        entry = self.tool_manager.get_tool(agent_name)
-        if entry is None or entry.role != ExecutionType.SUB_AGENT:
-            raise ValueError(f"Sub-agent '{agent_name}' not found")
-        sub_agent = cast("SubAgent", entry)
-
-        # Build scoped sub-agent memory if no explicit history provided
-        conversation_history_seq_map: list[int | None] | None = None
-        if conversation_history is None and context.conversation_id:
-            try:
-                scoped_history_result = await get_sub_agent_scoped_history_cached(
-                    conversation_id=context.conversation_id,
-                    tool_name=agent_name,
-                    before_seq=context.seq_counter,
-                    include_seq_map=True,
-                )
-                conversation_history, conversation_history_seq_map = scoped_history_result
-            except (ConnectionError, RuntimeError, OSError) as e:
-                logger.warning(
-                    f"Failed to load scoped sub-agent history for conversation "
-                    f"'{context.conversation_id}' and sub-agent '{agent_name}': {e}"
-                )
-                conversation_history = []
-
-        # Save the parent's agent_id + agent_name contextvars so we can
-        # restore them after the sub-agent's _do() overwrites both. Without
-        # the id restore, the parent's tools called AFTER this sub-agent
-        # returns see the sub-agent's id and resolve the wrong KB / skill /
-        # artifact junctions. Without the name restore, post-sub-agent LLM
-        # calls in the parent are mis-attributed in the cost dashboard.
-        parent_agent_id = get_agent_id()
-        parent_agent_name = get_agent_name()
-        max_child_seq = context.seq_counter - 1
-        try:
-            async for event in sub_agent.execute_as_tool(
-                message=message,
-                call_id=build_call_id("subagent"),
-                parent_call_id=context.call_id,
-                root_call_id=context.root_call_id,
-                stream=context.stream,
-                verbose=context.verbose,
-                conversation_id=context.conversation_id,
-                message_id=context.message_id,
-                conversation_history=conversation_history or [],
-                conversation_history_seq_map=conversation_history_seq_map,
-                initial_seq=context.seq_counter,
-                request_context=request_context,
-                cancellation_token=context.cancellation_token,
-                depth=context.depth + 1,
-            ):
-                if event.seq is not None:
-                    max_child_seq = max(max_child_seq, event.seq)
-                yield event
-        finally:
-            context.seq_counter = max(context.seq_counter, max_child_seq + 1)
-            set_agent_name(parent_agent_name)
-            set_agent_id(parent_agent_id)
 
     def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
         """
@@ -1665,7 +1596,7 @@ class Agent(PromptMixin, Executable):
         if injected:
             context.add_custom_metric("context_blocks_injected", injected)
 
-        # Root-only DB rebuild; sub-agents receive scoped history from call_sub_agent().
+        # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
         history_seq_map = conversation_history_seq_map
         if not isinstance(history_seq_map, list):
             existing_seq_map = context.conversation_history_seq_map
@@ -2988,7 +2919,7 @@ class Agent(PromptMixin, Executable):
             )
 
     # =========================================================================
-    # Capabilities — plan / retrieve / reflect / call_tool / KB registration
+    # Capabilities — plan / retrieve / reflect / KB registration
     # =========================================================================
 
     async def register_knowledge_base(self, knowledge_base) -> None:
@@ -3180,49 +3111,6 @@ class Agent(PromptMixin, Executable):
         else:
             annotate_llmobs_span(span=_reflect_handle.span, tags={"capability": "reflection", "status": "completed"})
             _reflect_handle.close()
-
-    async def call_tool(
-        self,
-        tool_or_name: str | Tool,
-        arguments: dict[str, Any],
-        context: ExecutionContext | None = None,
-        *,
-        mcp_use_user_credential: bool = False,
-    ) -> AsyncIterator[Event]:
-        """Call a tool and stream its events."""
-        self._ensure_initialized()
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
-        if isinstance(tool_or_name, str):
-            tool = self.tool_manager.get_tool(tool_or_name)
-            if tool is None:
-                raise ValueError(f"Tool '{tool_or_name}' not found. Available tools: {self.list_tools()}")
-        else:
-            tool = tool_or_name
-        tool_name = tool.name
-        if context is None:
-            context = ExecutionContext(
-                call_id=build_call_id(f"tool_{tool_name}"),
-                stream=True,
-                verbose=False,
-                conversation_history=[],
-            )
-
-        run_kwargs = {
-            "input": json.dumps(arguments),
-            "call_id": context.call_id,
-            "parent_call_id": context.parent_call_id,
-            "root_call_id": context.root_call_id,
-            "stream": context.stream,
-            "verbose": context.verbose,
-            "conversation_id": context.conversation_id,
-            "message_id": context.message_id,
-            "conversation_history": getattr(context, "conversation_history", []),
-        }
-        if mcp_use_user_credential:
-            run_kwargs["mcp_use_user_credential"] = True
-        async for event in tool.run(**run_kwargs):
-            yield event
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

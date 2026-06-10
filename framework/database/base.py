@@ -1559,7 +1559,8 @@ class DatabaseInterface(ABC):
         description: str | None = None,
         body: str | None = None,
         tags: list[str] | None = None,
-        files: dict[str, str] | None = None,
+        upsert_files: dict[str, str] | None = None,
+        delete_file_paths: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Update a skill catalog row."""
         pass

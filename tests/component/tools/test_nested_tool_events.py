@@ -13,6 +13,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.agent_dispatch import execute_agent_sub_agent
 from tests.utils.mock_services import MockLLMService
 
 # Mark all tests in this module as core tests
@@ -85,23 +86,23 @@ class TestNestedToolEventStreaming:
             conversation_history=[],
         )
 
-        # Sub-agent dispatch goes through Agent.call_sub_agent; the registered
-        # sub_agent_tool wrapper only exists so the LLM sees a tool schema and
-        # blows up if invoked directly.
+        # Sub-agent dispatch goes through ToolExecutor; the registered
+        # sub-agent surface only exists so the LLM sees a tool schema.
         assert main_agent.tool_manager.get_tool("MathSubAgent") is not None, (
             "Sub-agent should be registered as a tool schema"
         )
 
         main_call_id = build_call_id("sub_agent_call")
-        async for event in main_agent.call_sub_agent(
+        async for event in execute_agent_sub_agent(
+            main_agent,
             agent_name="MathSubAgent",
             message="Please add 5 and 3 using the simple_math tool.",
             context=context,
             conversation_history=[],
         ):
             # Normalise call_id on the first START so downstream ordering checks
-            # in the test use a stable reference. call_sub_agent builds its own
-            # call_id; we capture it from the first START event below.
+            # in the test use a stable reference. ToolExecutor builds the
+            # sub-agent call id; we capture it from the first START event below.
             events.append(event)
         # Pick up the sub-agent's actual call_id for ordering assertions.
         first_start = next((e for e in events if e.type == EventType.START), None)

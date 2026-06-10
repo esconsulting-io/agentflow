@@ -100,7 +100,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
-    annotate_llm_span,
+    annotate_llmobs_span,
     annotation_context,
     build_input_data,
     build_metrics,
@@ -3213,7 +3213,7 @@ class LiteLLMService:
                         slot["function"]["name"] = "".join(slot.pop("_name_parts", []))
                         slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
                     collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
-                    annotate_llm_span(
+                    annotate_llmobs_span(
                         span=llmobs_span.span,
                         input_data=llmobs_input_data,
                         output_data=build_output_data(
@@ -3362,9 +3362,6 @@ class LiteLLMService:
             "timeout": effective_request_timeout,
         }
         if stream:
-            # Keep litellm's own stream read bounded too; AgentFlow also wraps
-            # yielded chunks with LLM_STREAM_IDLE_TIMEOUT below.
-            litellm_params["stream_timeout"] = LLM_STREAM_IDLE_TIMEOUT
             litellm_params["stream_options"] = {"include_usage": True}
 
         # Add optional parameters. Tool definitions get Anthropic cache_control
@@ -3493,7 +3490,7 @@ class LiteLLMService:
                         },
                         tags=_cc_llmobs_tags,
                     )
-                    annotate_llm_span(
+                    annotate_llmobs_span(
                         span=_cc_llmobs_span_handle.span,
                         input_data=_cc_llmobs_input_data,
                         metadata={
@@ -3611,7 +3608,7 @@ class LiteLLMService:
                             },
                             tags=_cc_llmobs_tags,
                         )
-                        annotate_llm_span(
+                        annotate_llmobs_span(
                             span=_cc_llmobs_span_handle.span,
                             input_data=_cc_llmobs_input_data,
                             metadata={
@@ -3768,7 +3765,7 @@ class LiteLLMService:
                                     _raw_tc = getattr(_msg, "tool_calls", None)
                                     if isinstance(_raw_tc, list) and _raw_tc:
                                         _result_tool_calls = [_serialize_tool_call(tc) for tc in _raw_tc]
-                            annotate_llm_span(
+                            annotate_llmobs_span(
                                 span=_cc_llmobs_span_handle.span,
                                 output_data=build_output_data(
                                     content=_result_content,
@@ -4708,7 +4705,7 @@ class LiteLLMService:
                             },
                             tags=llmobs_tags,
                         )
-                        annotate_llm_span(
+                        annotate_llmobs_span(
                             span=llmobs_span_handle.span,
                             input_data=llmobs_input_data,
                             metadata={
@@ -4879,7 +4876,7 @@ class LiteLLMService:
 
                     if llmobs_span_handle is not None:
                         try:
-                            annotate_llm_span(
+                            annotate_llmobs_span(
                                 span=llmobs_span_handle.span,
                                 input_data=llmobs_input_data,
                                 output_data=build_output_data(
@@ -4977,7 +4974,7 @@ class LiteLLMService:
                     },
                     tags=llmobs_tags,
                 )
-                annotate_llm_span(
+                annotate_llmobs_span(
                     span=llmobs_span_handle.span,
                     input_data=llmobs_input_data,
                     metadata={

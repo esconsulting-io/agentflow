@@ -2,7 +2,6 @@
 
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
-    annotate_llm_span,
     annotate_llmobs_span,
     annotation_context,
     build_input_data,
@@ -26,7 +25,6 @@ from framework.observability.tracing import (
 __all__ = [
     "LLMObsSpanHandle",
     "MetricsClient",
-    "annotate_llm_span",
     "annotate_llmobs_span",
     "annotation_context",
     "build_input_data",

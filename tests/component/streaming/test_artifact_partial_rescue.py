@@ -199,6 +199,22 @@ class TestRescueOnException:
         assert captured["state_updates"] == []
         assert captured["content_updates"] == []
 
+    @pytest.mark.asyncio
+    async def test_rescue_on_exception_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
+        captured = _install_artifact_fakes(monkeypatch, artifact_id="art_rescue_exc_003")
+
+        visible = await middleware.process_chunk('Visible prose <artifact ref="art_')
+        assert visible == "Visible prose "
+        assert middleware.in_tag is False
+        assert middleware.buffer == '<artifact ref="art_'
+
+        rescued = await middleware.rescue_on_exception(RuntimeError("boom"))
+
+        assert rescued == ""
+        assert middleware.buffer == ""
+        assert captured["state_updates"] == []
+        assert captured["content_updates"] == []
+
 
 class TestRescueOnStreamEnd:
     """``flush()`` must rescue partial artifacts when the upstream stream ends

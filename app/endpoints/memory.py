@@ -50,14 +50,6 @@ class MemoryCreateRequest(BaseModel):
             raise ValueError("content is required")
         return value
 
-    @model_validator(mode="after")
-    def _validate_scope_agent(self) -> "MemoryCreateRequest":
-        if self.scope == "agent" and not self.agent_id:
-            raise ValueError("scope='agent' requires agent_id")
-        if self.scope == "user" and self.agent_id is not None:
-            raise ValueError("agent_id is only valid with scope='agent'")
-        return self
-
 
 class MemoryUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")

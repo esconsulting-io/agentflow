@@ -10,6 +10,7 @@ import time
 import pytest
 
 from framework.logging.enhanced_logger import get_logger
+from tests.utils.agent_dispatch import execute_agent_tool
 
 pytestmark = [
     pytest.mark.e2e,
@@ -37,7 +38,7 @@ async def test_retrieval_through_agent_framework():
     events_received: list[Event] = []
     error_occurred = False
 
-    async for event in agent.call_tool("retrieval", arguments):
+    async for event in execute_agent_tool(agent, "retrieval", arguments):
         events_received.append(event)
         if event.type == EventType.ERROR:
             error_occurred = True

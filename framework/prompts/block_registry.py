@@ -26,7 +26,7 @@ import asyncio
 from collections.abc import Callable, Coroutine, Mapping
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import inspect
 import re
 import time
@@ -335,6 +335,15 @@ class PromptBlockRegistration:
         return self.content
 
 
+@dataclass(frozen=True, slots=True)
+class PromptBlockCacheKey:
+    tenant_id: str
+    user_id: str
+    agent_name: str
+    block_name: str
+    scope_key: str | None = None
+
+
 class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
@@ -357,7 +366,7 @@ class PromptBlockRegistry:
 
     def __init__(self) -> None:
         self._blocks: dict[str, PromptBlockRegistration] = {}
-        self._cache: dict[str, tuple[str, float, float]] = {}
+        self._cache: dict[PromptBlockCacheKey, tuple[str, float, float]] = {}
 
     def _register(self, registration: PromptBlockRegistration) -> None:
         existing = self._blocks.get(registration.name)
@@ -483,8 +492,7 @@ class PromptBlockRegistry:
         if not resolved_user_id:
             return
         resolved_tenant_id = self._normalize_cache_context_value(tenant_id, "tenant_id") or get_tenant_id() or "_"
-        prefix = f"{resolved_tenant_id}:{resolved_user_id}:"
-        stale = [k for k in self._cache if k.startswith(prefix)]
+        stale = [k for k in self._cache if k.tenant_id == resolved_tenant_id and k.user_id == resolved_user_id]
         for k in stale:
             self._cache.pop(k, None)
         self._schedule_distributed_invalidation(
@@ -504,8 +512,7 @@ class PromptBlockRegistry:
         (that's only populated on the chat / tool-execution path), so
         reading it from context would silently miss every cached entry.
         """
-        prefix = f"{tenant_id}:"
-        stale = [k for k in self._cache if k.startswith(prefix)]
+        stale = [k for k in self._cache if k.tenant_id == tenant_id]
         for k in stale:
             self._cache.pop(k, None)
         self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
@@ -513,14 +520,11 @@ class PromptBlockRegistry:
     def invalidate_block_cache(self, name: str, *, tenant_id: str | None = None) -> int:
         """Evict cached entries for a single prompt block and return the count."""
         block_name = _validate_prompt_block_tag_name(name)
-        stale: list[str] = []
+        stale: list[PromptBlockCacheKey] = []
         for key in self._cache:
-            parts = key.split(":")
-            if len(parts) < 4:
+            if tenant_id is not None and key.tenant_id != tenant_id:
                 continue
-            if tenant_id is not None and parts[0] != tenant_id:
-                continue
-            if parts[3] == block_name:
+            if key.block_name == block_name:
                 stale.append(key)
         for key in stale:
             self._cache.pop(key, None)
@@ -558,13 +562,10 @@ class PromptBlockRegistry:
             logger.debug("No running loop for distributed prompt block cache invalidation")
 
     @staticmethod
-    async def _distributed_cache_key(cache_key: str) -> str:
-        parts = cache_key.split(":")
-        if len(parts) < 4:
-            return cache_key
-        tenant_id = parts[0]
-        user_id = parts[1]
-        block_name = parts[3]
+    async def _distributed_cache_key(cache_key: PromptBlockCacheKey) -> PromptBlockCacheKey:
+        tenant_id = cache_key.tenant_id
+        user_id = cache_key.user_id
+        block_name = cache_key.block_name
         try:
             from framework.utils.redis_pool import get_shared_redis
 
@@ -589,10 +590,12 @@ class PromptBlockRegistry:
                 return value.decode("utf-8", errors="replace")
             return str(value)
 
-        return (
-            f"{cache_key}:v{_decode(tenant_version)}.{_decode(user_version)}."
+        generation = (
+            f"distributed=v{_decode(tenant_version)}.{_decode(user_version)}."
             f"{_decode(block_version)}.{_decode(global_block_version)}"
         )
+        scope_key = f"{cache_key.scope_key}|{generation}" if cache_key.scope_key is not None else generation
+        return replace(cache_key, scope_key=scope_key)
 
     def _evict_expired(self) -> None:
         now = time.monotonic()
@@ -612,10 +615,9 @@ class PromptBlockRegistry:
         if len(self._cache) <= self.MAX_CACHE_SIZE:
             return
 
-        by_tenant: dict[str, list[tuple[str, tuple[str, float, float]]]] = {}
+        by_tenant: dict[str, list[tuple[PromptBlockCacheKey, tuple[str, float, float]]]] = {}
         for key, value in self._cache.items():
-            tenant_id = key.split(":", 1)[0]
-            by_tenant.setdefault(tenant_id, []).append((key, value))
+            by_tenant.setdefault(key.tenant_id, []).append((key, value))
 
         # Floor of 1 keeps the degenerate case (num_tenants >= MAX_CACHE_SIZE)
         # from collapsing fair_share to 0 and wiping the cache entirely. Every
@@ -641,24 +643,32 @@ class PromptBlockRegistry:
                 self._cache.pop(key, None)
 
     @staticmethod
-    def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> str | None:
+    def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> PromptBlockCacheKey | None:
         from framework.context.tool_context import get_tenant_id, get_user_id
 
         user_id = get_user_id()
         if not user_id:
             return None
         tenant_id = get_tenant_id() or "_"
-        base = f"{tenant_id}:{user_id}:{agent_name}:{reg.name}"
         if reg.scope_key is None:
-            return base
+            return PromptBlockCacheKey(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                agent_name=agent_name,
+                block_name=reg.name,
+            )
         try:
             extra = reg.scope_key()
         except Exception as e:  # noqa: BLE001 — scope_key must not break cache reads
             logger.warning(f"Prompt block '{reg.name}' scope_key raised {e!r}; treating as no-cache for this call")
             return None
-        if not extra:
-            return base
-        return f"{base}:{extra}"
+        return PromptBlockCacheKey(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            agent_name=agent_name,
+            block_name=reg.name,
+            scope_key=extra or None,
+        )
 
     @staticmethod
     def _emit_cache_metric(event: str, block_name: str) -> None:
@@ -725,7 +735,7 @@ class PromptBlockRegistry:
         candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
 
         content_by_name: dict[str, str] = {}
-        cache_keys: dict[str, str | None] = {}
+        cache_keys: dict[str, PromptBlockCacheKey | None] = {}
         to_build: list[tuple[PromptBlockRegistration, Mapping[str, Any] | None]] = []
         now = time.monotonic()
 

@@ -33,22 +33,20 @@ from framework.content_frontmatter import parse_frontmatter
 from framework.content_layout import normalize_agents, split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
 from framework.logging.enhanced_logger import get_logger
+from framework.skills.validation import (
+    MAX_DESCRIPTION_LENGTH,
+    MAX_SKILL_NAME_LENGTH,
+    MAX_TAG_LENGTH,
+    MAX_TAGS_PER_SKILL,
+    SKILL_NAME_PATTERN,
+    normalize_skill_tags,
+)
 
 logger = get_logger()
 
-MAX_SKILL_NAME_LENGTH = 64
-MAX_DESCRIPTION_LENGTH = 1024
-MAX_TAG_LENGTH = 64
-MAX_TAGS_PER_SKILL = 10
 ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags", "enabled_env"}
 GZIP_SUPPORT_FILE_SUFFIX = ".gz"
 BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
-
-# Tags follow the same kebab-case shape as the folder-derived skill name
-# (see ``_NAME_PATTERN`` in app/endpoints/skills.py) so a tag and a skill
-# name share one display + URL convention. This is the only validation
-# anchor — keep the two regexes in sync.
-_TAG_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 # Stable namespace so the same skill name always maps to the same UUID
@@ -295,10 +293,10 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
                 stripped = tag.strip()
                 if len(stripped) > MAX_TAG_LENGTH:
                     errors.append(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
-                if not _TAG_PATTERN.match(stripped):
+                if not SKILL_NAME_PATTERN.match(stripped):
                     errors.append(
                         f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens "
-                        f"(matches {_TAG_PATTERN.pattern})"
+                        f"(matches {SKILL_NAME_PATTERN.pattern})"
                     )
             # Count unique-after-strip so a payload with one duplicate of an
             # otherwise-valid tag isn't rejected for being one over the cap —
@@ -329,16 +327,7 @@ def _normalize_tags(raw: object) -> list[str]:
     Only invoked after ``_validate`` accepts the metadata, so this just
     collapses whitespace and duplicates while preserving declaration order.
     """
-    if not isinstance(raw, list):
-        return []
-    seen: list[str] = []
-    for item in raw:
-        if not isinstance(item, str):
-            continue
-        stripped = item.strip()
-        if stripped and stripped not in seen:
-            seen.append(stripped)
-    return seen
+    return normalize_skill_tags(raw if isinstance(raw, list) else None) or []
 
 
 def _normalize_enabled_env(raw: object) -> str | None:

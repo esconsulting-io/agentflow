@@ -440,7 +440,7 @@ async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_
     await registry.build_blocks("Agent")
     assert call_count == 1
 
-    cache_keys = [k for k in registry._cache if k.endswith(":empty_cached_block")]
+    cache_keys = [k for k in registry._cache if k.block_name == "empty_cached_block"]
     assert len(cache_keys) == 1
     cached_content, _, _ = registry._cache[cache_keys[0]]
     assert cached_content == ""

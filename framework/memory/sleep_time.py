@@ -7,7 +7,6 @@ from datetime import datetime
 import json
 import logging
 from typing import Any
-from uuid import UUID
 
 import redis.exceptions
 
@@ -560,70 +559,27 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
     for index, raw_operation in enumerate(raw_operations):
         if not isinstance(raw_operation, dict):
             raise ValueError(f"operation {index} must be an object")
-        action = raw_operation.get("action")
-        if action not in {"add", "update", "delete"}:
-            raise ValueError(f"operation {index} has invalid action")
-        memory_id = raw_operation.get("id")
-        if memory_id is not None and (not isinstance(memory_id, str) or not memory_id):
-            raise ValueError(f"operation {index} has invalid id")
-        if memory_id is not None:
-            try:
-                UUID(memory_id)
-            except ValueError as exc:
-                raise ValueError(f"operation {index} has invalid id") from exc
         scope = raw_operation.get("scope")
-        if scope not in {"user", "agent"}:
-            raise ValueError(f"operation {index} has invalid scope")
         agent_id = raw_operation.get("agent_id")
-        if agent_id is not None and (not isinstance(agent_id, str) or not agent_id):
-            raise ValueError(f"operation {index} has invalid agent_id")
-        if scope == "user":
-            if agent_id is not None:
-                raise ValueError(f"operation {index} user scope must not include agent_id")
-        else:
+        if scope == "agent":
             if active_agent_id is None:
                 raise ValueError(f"operation {index} cannot use agent scope without an active agent")
             if agent_id != active_agent_id:
                 raise ValueError(f"operation {index} agent_id must match the active agent")
-        raw_kind = raw_operation.get("kind")
-        if raw_kind is not None and raw_kind not in {"core", "archival"}:
-            raise ValueError(f"operation {index} has invalid kind")
-        content = raw_operation.get("content")
-        if content is not None and not isinstance(content, str):
-            raise ValueError(f"operation {index} has invalid content")
 
-        if action == "add":
-            if memory_id is not None:
-                raise ValueError(f"operation {index} add must not include id")
-            if raw_kind is None:
-                raise ValueError(f"operation {index} add requires kind")
-            if content is None or not content.strip():
-                raise ValueError(f"operation {index} add requires content")
-        elif action == "update":
-            if memory_id is None:
-                raise ValueError(f"operation {index} update requires id")
-            if raw_kind is None and content is None:
-                raise ValueError(f"operation {index} update requires kind or content")
-            if content is not None and not content.strip():
-                raise ValueError(f"operation {index} update content cannot be empty")
-        else:
-            if memory_id is None:
-                raise ValueError(f"operation {index} delete requires id")
-            if content is not None:
-                raise ValueError(f"operation {index} delete content must be null")
-            if raw_kind is not None:
-                raise ValueError(f"operation {index} delete kind must be null")
-
-        operations.append(
-            MemoryOperation(
-                action=action,
-                id=memory_id,
-                content=content,
-                kind=raw_kind,
-                scope=scope,
-                agent_id=agent_id,
+        try:
+            operations.append(
+                MemoryOperation(
+                    action=raw_operation.get("action"),
+                    id=raw_operation.get("id"),
+                    content=raw_operation.get("content"),
+                    kind=raw_operation.get("kind"),
+                    scope=scope,
+                    agent_id=agent_id,
+                )
             )
-        )
+        except ValueError as exc:
+            raise ValueError(f"operation {index} {exc}") from exc
     return operations
 
 

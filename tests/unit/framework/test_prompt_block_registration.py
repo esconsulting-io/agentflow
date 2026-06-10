@@ -11,8 +11,10 @@ from __future__ import annotations
 import pytest
 
 from framework.prompts.block_registry import (
+    PromptBlockCacheKey,
     PromptBlockEmpty,
     PromptBlockRegistration,
+    PromptBlockRegistry,
     SkipPromptBlockCache,
     wrap_prompt_block,
 )
@@ -159,3 +161,37 @@ class TestControlFlowSignals:
             raised_through = True
         assert not caught_as_exception
         assert raised_through
+
+
+class TestPromptBlockCacheKeys:
+    def test_block_invalidation_uses_structured_fields_not_colon_positions(self):
+        registry = PromptBlockRegistry()
+        now = 123.0
+        target = PromptBlockCacheKey(
+            tenant_id="tenant:a",
+            user_id="auth0|user:with:colons",
+            agent_name="MainAgent",
+            block_name="available_skills",
+        )
+        other_block = PromptBlockCacheKey(
+            tenant_id="tenant:a",
+            user_id="auth0|user:with:colons",
+            agent_name="MainAgent",
+            block_name="available_tools",
+        )
+        other_tenant = PromptBlockCacheKey(
+            tenant_id="tenant:b",
+            user_id="auth0|user:with:colons",
+            agent_name="MainAgent",
+            block_name="available_skills",
+        )
+        registry._cache[target] = ("skills", now, now)
+        registry._cache[other_block] = ("tools", now, now)
+        registry._cache[other_tenant] = ("other", now, now)
+
+        evicted = registry.invalidate_block_cache("available_skills", tenant_id="tenant:a")
+
+        assert evicted == 1
+        assert target not in registry._cache
+        assert other_block in registry._cache
+        assert other_tenant in registry._cache

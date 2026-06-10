@@ -9,11 +9,10 @@ agent junction helpers).
 
 from __future__ import annotations
 
-import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field, StrictStr, field_validator
+from pydantic import BaseModel, Field, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
@@ -24,7 +23,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.skills import Skill, get_skill, list_skills
-from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
+from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, normalize_skill_tags
 
 router = APIRouter(tags=["skills"])
 
@@ -35,15 +34,16 @@ async def _require_skill_admin(current_user: Auth0User) -> None:
 
 # Kebab-case, matching the Anthropic Claude Skills convention. Skill names
 # are used as filenames (skills/<name>/SKILL.md) and in URL paths, never as
-# XML tags or Python identifiers — so hyphens are fine. Tags share this
-# pattern (see framework/skills/defaults._TAG_PATTERN).
-_NAME_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+# XML tags or Python identifiers, so hyphens are fine.
+_NAME_PATTERN = SKILL_NAME_PATTERN_TEXT
 
 # The brand skill is rendered from brand_profile + tenant_config assets at
 # bootstrap and on profile writes. Direct edits via /skills would be
 # silently overwritten on the next render — block them and route admins
 # to the brand-profile endpoints instead.
 _MANAGED_SKILL_NAMES = frozenset({"brand"})
+_MAX_SKILL_BODY_LENGTH = 200_000
+_MAX_SKILL_FILE_CONTENT_LENGTH = 200_000
 _MAX_SKILL_FILE_PATH_LENGTH = 500
 
 
@@ -68,9 +68,6 @@ def _guard_editable_skill(skill: Skill) -> None:
         )
 
 
-_TAG_PATTERN = re.compile(_NAME_PATTERN)
-
-
 def _validate_tag_list(value: list[str] | None) -> list[str] | None:
     """Strip + dedupe tags and enforce the kebab-case shape used for skill names.
 
@@ -80,26 +77,28 @@ def _validate_tag_list(value: list[str] | None) -> list[str] | None:
     cleaned (stripped + deduped) result so a payload with one duplicate of
     an otherwise-valid tag isn't rejected for being one over the limit.
     """
+    return normalize_skill_tags(value, allow_none=True)
+
+
+def _validate_description(value: str | None) -> str | None:
     if value is None:
         return None
-    cleaned: list[str] = []
-    for tag in value:
-        if not isinstance(tag, str):
-            raise ValueError("tags must be strings")
-        stripped = tag.strip()
-        if not stripped:
-            continue
-        if len(stripped) > MAX_TAG_LENGTH:
-            raise ValueError(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
-        if not _TAG_PATTERN.match(stripped):
-            raise ValueError(
-                f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens (matches {_NAME_PATTERN})"
-            )
-        if stripped not in cleaned:
-            cleaned.append(stripped)
-    if len(cleaned) > MAX_TAGS_PER_SKILL:
-        raise ValueError(f"At most {MAX_TAGS_PER_SKILL} tags allowed (got {len(cleaned)})")
-    return cleaned
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("description must be a non-empty string")
+    return stripped
+
+
+def _validate_skill_file_path(path: str) -> str:
+    if not path:
+        raise ValueError("skill support file paths must be non-empty")
+    if len(path) > _MAX_SKILL_FILE_PATH_LENGTH:
+        raise ValueError(f"skill support file path '{path}' exceeds {_MAX_SKILL_FILE_PATH_LENGTH} chars")
+    if path.startswith("/") or "\\" in path or "SKILL.md" in path.split("/"):
+        raise ValueError(f"skill support file path '{path}' must be a relative POSIX support-file path")
+    if any(part in {"", ".", ".."} for part in path.split("/")):
+        raise ValueError(f"skill support file path '{path}' must not contain empty, '.', or '..' segments")
+    return path
 
 
 def _validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
@@ -109,24 +108,36 @@ def _validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None
     for path, content in value.items():
         if not isinstance(path, str) or not isinstance(content, str):
             raise ValueError("files must map string paths to string contents")
-        if not path:
-            raise ValueError("skill support file paths must be non-empty")
-        if len(path) > _MAX_SKILL_FILE_PATH_LENGTH:
-            raise ValueError(f"skill support file path '{path}' exceeds {_MAX_SKILL_FILE_PATH_LENGTH} chars")
-        if path.startswith("/") or "\\" in path or "SKILL.md" in path.split("/"):
-            raise ValueError(f"skill support file path '{path}' must be a relative POSIX support-file path")
-        if any(part in {"", ".", ".."} for part in path.split("/")):
-            raise ValueError(f"skill support file path '{path}' must not contain empty, '.', or '..' segments")
-        cleaned[path] = content
+        if len(content) > _MAX_SKILL_FILE_CONTENT_LENGTH:
+            raise ValueError(f"skill support file '{path}' exceeds {_MAX_SKILL_FILE_CONTENT_LENGTH} chars")
+        cleaned[_validate_skill_file_path(path)] = content
+    return cleaned
+
+
+def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    for path in value:
+        if not isinstance(path, str):
+            raise ValueError("delete_files must be strings")
+        normalized = _validate_skill_file_path(path)
+        if normalized not in cleaned:
+            cleaned.append(normalized)
     return cleaned
 
 
 class SkillCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
     description: str = Field(min_length=1, max_length=1024)
-    body: str = ""
+    body: str = Field(default="", max_length=_MAX_SKILL_BODY_LENGTH)
     tags: list[str] = Field(default_factory=list)
     files: dict[str, StrictStr] = Field(default_factory=dict)
+
+    @field_validator("description")
+    @classmethod
+    def _validate_description(cls, value: str) -> str:
+        return _validate_description(value) or ""
 
     @field_validator("tags")
     @classmethod
@@ -143,9 +154,15 @@ class SkillCreateRequest(BaseModel):
 
 class SkillUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=1024)
-    body: str | None = None
+    body: str | None = Field(default=None, max_length=_MAX_SKILL_BODY_LENGTH)
     tags: list[str] | None = None
     files: dict[str, StrictStr] | None = None
+    delete_files: list[StrictStr] | None = None
+
+    @field_validator("description")
+    @classmethod
+    def _validate_description(cls, value: str | None) -> str | None:
+        return _validate_description(value)
 
     @field_validator("tags")
     @classmethod
@@ -156,6 +173,21 @@ class SkillUpdateRequest(BaseModel):
     @classmethod
     def _validate_files(cls, value: dict[str, str] | None) -> dict[str, str] | None:
         return _validate_skill_files(value)
+
+    @field_validator("delete_files")
+    @classmethod
+    def _validate_delete_files(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_delete_file_paths(value)
+
+    @model_validator(mode="after")
+    def _validate_file_patch_conflicts(self) -> SkillUpdateRequest:
+        if self.files and self.delete_files:
+            upsert_paths = set(self.files)
+            delete_paths = set(self.delete_files)
+            overlap = sorted(upsert_paths & delete_paths)
+            if overlap:
+                raise ValueError(f"Cannot upsert and delete the same skill support file(s): {overlap}")
+        return self
 
 
 class SkillAvailabilityUpdate(ResourceAvailabilityUpdate):
@@ -342,7 +374,8 @@ async def update_skill(
         description=request.description,
         body=request.body,
         tags=request.tags,
-        files=request.files,
+        upsert_files=request.files,
+        delete_file_paths=request.delete_files,
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)

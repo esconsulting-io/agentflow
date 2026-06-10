@@ -3883,7 +3883,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         description: str | None = None,
         body: str | None = None,
         tags: list[str] | None = None,
-        files: dict[str, str] | None = None,
+        upsert_files: dict[str, str] | None = None,
+        delete_file_paths: list[str] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": skill_id}
@@ -3897,7 +3898,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             sets.append("tags = CAST(:tags AS jsonb)")
             params["tags"] = json.dumps(list(tags))
 
-        if not sets and files is None:
+        if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)
 
         try:
@@ -3908,19 +3909,34 @@ class PostgreSQLDatabase(DatabaseInterface):
                         text(f"UPDATE skills SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
                         params,
                     )
-                if files is not None:
-                    await session.execute(
-                        text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid)"),
-                        {"id": skill_id},
-                    )
-                    for path, content in files.items():
+                files_changed = False
+                if upsert_files is not None:
+                    for path, content in upsert_files.items():
                         await session.execute(
                             text(
                                 "INSERT INTO skill_files (skill_id, path, content) "
-                                "VALUES (CAST(:id AS uuid), :path, :content)"
+                                "VALUES (CAST(:id AS uuid), :path, :content) "
+                                "ON CONFLICT (skill_id, path) DO UPDATE SET "
+                                "content = EXCLUDED.content, updated_at = CURRENT_TIMESTAMP"
                             ),
                             {"id": skill_id, "path": path, "content": content},
                         )
+                    files_changed = True
+                if delete_file_paths is not None:
+                    for path in delete_file_paths:
+                        await session.execute(
+                            text("DELETE FROM skill_files WHERE skill_id = CAST(:id AS uuid) AND path = :path"),
+                            {"id": skill_id, "path": path},
+                        )
+                    files_changed = True
+                if files_changed and not sets:
+                    await session.execute(
+                        text(
+                            "UPDATE skills SET updated_at = CURRENT_TIMESTAMP "
+                            "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                        ),
+                        {"id": skill_id},
+                    )
                 await session.commit()
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")

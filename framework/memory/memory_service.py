@@ -44,16 +44,48 @@ class MemoryOperation:
     scope: Scope = "user"
     agent_id: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.action not in {"add", "update", "delete"}:
+            raise ValueError(f"unknown memory operation action {self.action!r}")
+        if self.id is not None:
+            self.id = _validate_memory_id(self.id)
+        if self.kind is not None:
+            self.kind = _validate_kind(self.kind)
+        self.scope = _validate_scope(self.scope, self.agent_id)
+        if self.content is not None and (not isinstance(self.content, str) or not self.content.strip()):
+            raise ValueError("memory content is required")
+
+        if self.action == "add":
+            if self.id is not None:
+                raise ValueError("add memory operation must not include id")
+            if self.kind is None:
+                raise ValueError("add memory operation requires kind")
+            if self.content is None:
+                raise ValueError("add memory operation requires content")
+            _validate_content(self.content, self.kind)
+        elif self.action == "update":
+            if self.id is None:
+                raise ValueError("update memory operation requires id")
+            if self.content is None and self.kind is None:
+                raise ValueError("update memory operation requires content or kind")
+        elif self.action == "delete":
+            if self.id is None:
+                raise ValueError("delete memory operation requires id")
+            if self.content is not None:
+                raise ValueError("delete content must be null")
+            if self.kind is not None:
+                raise ValueError("delete kind must be null")
+
 
 def _validate_kind(kind: str) -> MemoryKind:
     if kind not in MEMORY_KINDS:
-        raise ValueError(f"unknown memory kind {kind!r}; expected one of {sorted(MEMORY_KINDS)}")
+        raise ValueError(f"invalid kind {kind!r}; expected one of {sorted(MEMORY_KINDS)}")
     return kind  # type: ignore[return-value]
 
 
 def _validate_scope(scope: str, agent_id: str | None) -> Scope:
     if scope not in MEMORY_SCOPES:
-        raise ValueError(f"unknown memory scope {scope!r}; expected one of {sorted(MEMORY_SCOPES)}")
+        raise ValueError(f"invalid scope {scope!r}; expected one of {sorted(MEMORY_SCOPES)}")
     if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
         raise ValueError("scope='agent' requires agent_id")
     if scope == "user" and agent_id is not None:
@@ -66,7 +98,7 @@ def _validate_content(content: str, kind: MemoryKind) -> None:
         raise ValueError("memory content is required")
     limit = MEMORY_CONTENT_LIMITS[kind]
     if len(content) > limit:
-        raise ValueError(f"memory content exceeds maximum size ({limit} chars)")
+        raise ValueError(f"{kind} memory cannot exceed {limit} characters")
 
 
 def _validate_memory_id(memory_id: str) -> str:
@@ -219,25 +251,18 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
     for operation in operations:
         checked_operation_id: str | None = None
         if operation.action == "add":
-            if operation.kind is None:
-                raise ValueError("add memory operation requires kind")
-            if operation.content is None:
-                raise ValueError("add memory operation requires content")
-            checked_kind = _validate_kind(operation.kind)
-            _validate_scope(operation.scope, operation.agent_id)
-            _validate_content(operation.content, checked_kind)
+            assert operation.kind is not None
+            assert operation.content is not None
+            _validate_content(operation.content, operation.kind)
         elif operation.action == "update":
-            if operation.id is None:
-                raise ValueError("update memory operation requires id")
-            checked_memory_id = _validate_memory_id(operation.id)
+            assert operation.id is not None
+            checked_memory_id = operation.id
             checked_operation_id = checked_memory_id
             if checked_memory_id in touched_ids:
                 raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
             touched_ids.add(checked_memory_id)
-            checked_kind = _validate_kind(operation.kind) if operation.kind is not None else None
+            checked_kind = operation.kind
             existing = await _validate_existing_scope(operation, checked_memory_id)
-            if operation.content is None and checked_kind is None:
-                raise ValueError("update memory operation requires content or kind")
             if operation.content is not None and checked_kind is not None:
                 _validate_content(operation.content, checked_kind)
             elif operation.content is not None:
@@ -245,9 +270,8 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
             elif checked_kind is not None:
                 _validate_content(existing.content, checked_kind)
         elif operation.action == "delete":
-            if operation.id is None:
-                raise ValueError("delete memory operation requires id")
-            checked_memory_id = _validate_memory_id(operation.id)
+            assert operation.id is not None
+            checked_memory_id = operation.id
             checked_operation_id = checked_memory_id
             if checked_memory_id in touched_ids:
                 raise ValueError(f"duplicate memory operation for id {checked_memory_id}")

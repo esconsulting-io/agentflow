@@ -30,6 +30,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
+from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 logger = get_logger()
 
@@ -132,7 +133,8 @@ class TestSubAgentJSONStreaming:
 
         # Call the sub-agent
         events = []
-        async for event in main_agent.call_sub_agent(
+        async for event in execute_agent_sub_agent(
+            main_agent,
             agent_name="MockRecordsAgent",
             message="Get the first account",
             context=context,
@@ -191,10 +193,8 @@ class TestSubAgentJSONStreaming:
 
         # Collect all events
         events = []
-        async for event in main_agent.call_sub_agent(
-            agent_name="MockRecordsAgent",
-            message="SELECT Id, Name FROM Account LIMIT 1",
-            context=context,
+        async for event in execute_agent_sub_agent(
+            main_agent, agent_name="MockRecordsAgent", message="SELECT Id, Name FROM Account LIMIT 1", context=context
         ):
             events.append(event)
 
@@ -237,10 +237,8 @@ class TestSubAgentJSONStreaming:
         )
 
         events = []
-        async for event in main_agent.call_sub_agent(
-            agent_name="MockRecordsAgent",
-            message="Get account data",
-            context=context,
+        async for event in execute_agent_sub_agent(
+            main_agent, agent_name="MockRecordsAgent", message="Get account data", context=context
         ):
             events.append(event)
 
@@ -292,8 +290,8 @@ class TestSubAgentJSONStreaming:
         )
 
         events = []
-        async for event in main_agent.call_sub_agent(
-            agent_name="TextOnlyAgent", message="Get text response", context=context
+        async for event in execute_agent_sub_agent(
+            main_agent, agent_name="TextOnlyAgent", message="Get text response", context=context
         ):
             events.append(event)
 

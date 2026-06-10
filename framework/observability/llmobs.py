@@ -358,12 +358,6 @@ def annotate_llmobs_span(
             span.set_metric(key, float(value))
 
 
-# Legacy name for callers in litellm_service.py that pre-date the
-# subsystem consolidation. Same function under two names — keep the
-# alias to avoid touching the LLM-completion call sites.
-annotate_llm_span = annotate_llmobs_span
-
-
 def _stringify_llmobs_tag(value: Any) -> str:
     if value is None:
         return ""

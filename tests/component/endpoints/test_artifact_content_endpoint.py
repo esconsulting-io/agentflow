@@ -276,6 +276,43 @@ def test_create_task_from_artifact_is_one_shot_when_already_created():
     execute_graphql_mock.assert_not_awaited()
 
 
+def test_create_task_from_artifact_rejects_created_state_without_task_uuid():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    existing = _artifact(
+        artifact_id="art_task_done_missing_uuid",
+        artifact_type="draft_task",
+        content={"name": "Follow up"},
+        state={"created": True},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=existing),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            artifacts,
+            "execute_graphql",
+            new=AsyncMock(),
+        ) as execute_graphql_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_task_done_missing_uuid/create-task",
+            json={"name": "Follow up"},
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "task_uuid not set in created state"
+    execute_graphql_mock.assert_not_awaited()
+
+
 def test_create_task_from_artifact_returns_in_progress_when_creating():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -1276,6 +1313,46 @@ def test_schedule_meeting_from_artifact_is_idempotent_when_already_scheduled():
     assert payload["error"] == "Meeting has already been scheduled from this draft"
     assert payload["meeting_uuid"] == "meeting_existing"
     assert payload["meeting_link"] == "https://meet.example.com/existing"
+    create_meeting_mock.assert_not_awaited()
+
+
+def test_schedule_meeting_from_artifact_rejects_scheduled_state_without_meeting_uuid():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    already_scheduled = _artifact(
+        artifact_id="art_meeting_done_missing_uuid",
+        artifact_type="draft_meeting_invite",
+        content={"name": "Sync"},
+        state={"scheduled": True},
+    )
+
+    with (
+        patch.object(
+            artifacts.ArtifactService,
+            "get_artifact",
+            new=AsyncMock(return_value=already_scheduled),
+        ),
+        patch.object(
+            artifacts,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "tools.meetings.meetings_tools.create_meeting",
+            new=AsyncMock(),
+        ) as create_meeting_mock,
+    ):
+        response = client.post(
+            "/artifacts/art_meeting_done_missing_uuid/schedule-meeting",
+            json={
+                "name": "Sync",
+                "startDateTime": "2026-05-04T15:00:00Z",
+                "endDateTime": "2026-05-04T15:30:00Z",
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "meeting_uuid not set in scheduled state"
     create_meeting_mock.assert_not_awaited()
 
 
