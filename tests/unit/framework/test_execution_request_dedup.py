@@ -1926,6 +1926,52 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_start_detached_sse_response_cleans_watchdog_and_generator_on_setup_failure(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    class _ClosableStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    stream = _ClosableStream()
+    finish_watchdog = AsyncMock()
+
+    def _raise_create_sse_response(_event_generator, **_kwargs):
+        raise RuntimeError("sse setup failed")
+
+    monkeypatch.setattr(exec_mod, "_register_detached_run_watchdog", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "_finish_detached_run_watchdog", finish_watchdog)
+    monkeypatch.setattr(exec_mod, "create_sse_response", _raise_create_sse_response)
+
+    with pytest.raises(RuntimeError, match="sse setup failed"):
+        await exec_mod._start_detached_sse_response(
+            event_generator=stream,
+            conversation_id="conv_detached_fail",
+            user_id="auth0|user",
+            tenant_name="syncly",
+            agent_id="agent_1",
+            root_call_id="root_detached_fail",
+            request_lock_acquired=False,
+            request_lock_key=None,
+            request_lock_owner_token=None,
+            conversation_run_id="run_detached_fail",
+            description="detached setup failure",
+        )
+
+    finish_watchdog.assert_awaited_once_with("root_detached_fail")
+    assert stream.closed is True
+
+
+@pytest.mark.asyncio
 async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(monkeypatch):
     from app.endpoints import execution as exec_mod
 

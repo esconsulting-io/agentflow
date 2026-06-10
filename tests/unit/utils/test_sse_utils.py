@@ -1,6 +1,7 @@
 """Unit tests for SSE slot acquisition helpers."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -467,3 +468,24 @@ async def test_create_sse_response_emits_heartbeat_while_generator_is_silent(mon
     assert await anext(iterator) == "retry: 5000\n\n"
     assert await asyncio.wait_for(anext(iterator), timeout=0.2) == ": heartbeat\n\n"
     await iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_error_seq_follows_last_event_seq(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+
+    async def event_generator():
+        yield Event.start(call_id="root_call", name="Agent", role="agent", input={}, seq=2048)
+        raise RuntimeError("stream failed")
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator(), cancel_on_disconnect=False)
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    error_payload = json.loads(chunks[2].split("data: ", 1)[1])
+    assert chunks[1].startswith("id: 2048\ndata: ")
+    assert chunks[2].startswith("id: 2049\ndata: ")
+    assert error_payload["seq"] == 2049
+    assert error_payload["root_call_id"] == "root_call"

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import copy
-from functools import cached_property
 from typing import Any
 
 from jsonschema import ValidationError
@@ -21,7 +19,12 @@ from framework.mcp.models import (
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
-from framework.tools.tool import FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES, Tool
+from framework.tools.tool import (
+    FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
+    RESERVED_TOOL_EXECUTION_PARAM_NAMES,
+    Tool,
+    _strip_framework_injected_params_from_schema,
+)
 
 
 async def _mcp_runtime_placeholder() -> None:
@@ -77,6 +80,7 @@ class McpTool(Tool):
             if require_approval
             else None
         )
+        self._mcp_input_schema = _strip_framework_injected_params_from_schema(self.mcp_config.input_schema)
         super().__init__(
             name=name,
             description=description or "",
@@ -99,24 +103,21 @@ class McpTool(Tool):
             evictable=evictable,
             auth=auth,
             supports_async=supports_async,
-            args_schema=self.mcp_config.input_schema,
+            args_schema=self._mcp_input_schema,
             timeout=float(execution_timeout),
         )
         self.persistent_tool_type = "mcp"
-
-    @cached_property
-    def _openai_parameters_schema(self) -> dict[str, Any]:
-        return copy.deepcopy(self.mcp_config.input_schema)
 
     def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
         for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
             args.pop(param_name, None)
-        schema = self.mcp_config.input_schema
+        validated_args = super()._parse_and_validate_input(args)
+        schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
         validator_cls.check_schema(schema)
         validator = validator_cls(schema)
-        errors = sorted(validator.iter_errors(args), key=lambda error: list(error.path))
+        errors = sorted(validator.iter_errors(validated_args), key=lambda error: list(error.path))
         if errors:
             first = errors[0]
             path = ".".join(str(part) for part in first.path)
@@ -125,10 +126,12 @@ class McpTool(Tool):
             raise ToolValidationError(
                 message=redact_text(message),
                 tool_name=self.name,
-                details={"inputs": redact_value(args)},
+                details={"inputs": redact_value(validated_args)},
                 execution_id=f"validate_{self.name}",
             )
-        return args
+        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+            validated_args.pop(param_name, None)
+        return validated_args
 
     async def _resolve_server(self) -> McpServerRecord:
         from framework.mcp.service import McpService

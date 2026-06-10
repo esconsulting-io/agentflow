@@ -532,7 +532,9 @@ def create_sse_response(
 
         connection_start = time.monotonic()
         seq = 0  # fallback sequencing for non-Event payloads only
+        last_emitted_seq: int | None = None
         last_root_call_id: str | None = None  # track for error event attribution
+        pump_task: asyncio.Task[None] | None = None
 
         # Guard against slot leaks: CancelledError/GeneratorExit re-raises can
         # prevent the finally block from executing in async generators.  Release
@@ -572,10 +574,13 @@ def create_sse_response(
                 with contextlib.suppress(Exception):
                     await event_generator.aclose()
 
-        next_event_task: asyncio.Task[Any] | None = None
+        def _record_emitted_seq(value: Any) -> None:
+            nonlocal last_emitted_seq
+            if isinstance(value, int) and not isinstance(value, bool):
+                last_emitted_seq = value if last_emitted_seq is None else max(last_emitted_seq, value)
 
-        async def _next_event_task() -> asyncio.Task[Any]:
-            return asyncio.create_task(event_generator.__anext__())
+        def _next_terminal_seq() -> int:
+            return (last_emitted_seq + 1) if last_emitted_seq is not None else seq
 
         try:
             # Lazy imports avoid circular import at module import time:
@@ -594,7 +599,19 @@ def create_sse_response(
             # knows how long to wait before reconnecting on disconnect.
             yield f"retry: {retry_timeout}\n\n"
 
-            next_event_task = await _next_event_task()
+            queue: asyncio.Queue[Any] = asyncio.Queue()
+            end_of_stream = object()
+
+            async def _pump_events() -> None:
+                try:
+                    async for event in event_generator:
+                        await queue.put(event)
+                except BaseException as exc:  # noqa: BLE001 — surface producer failures through the stream
+                    await queue.put(exc)
+                finally:
+                    await queue.put(end_of_stream)
+
+            pump_task = asyncio.create_task(_pump_events())
             while True:
                 elapsed = time.monotonic() - connection_start
                 remaining = connection_timeout - elapsed
@@ -608,27 +625,27 @@ def create_sse_response(
                     )
                     if last_root_call_id:
                         error_event["root_call_id"] = last_root_call_id
-                    error_event.setdefault("seq", seq)
+                    error_event["seq"] = _next_terminal_seq()
                     yield _encode_sse_frame(error_event)
-                    if next_event_task and not next_event_task.done():
-                        next_event_task.cancel()
+                    if not pump_task.done():
+                        pump_task.cancel()
                         with contextlib.suppress(BaseException):
-                            await next_event_task
+                            await pump_task
                     await _handle_stream_disconnect()
                     return
 
                 wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
-                done, _pending = await asyncio.wait({next_event_task}, timeout=wait_timeout)
-                if not done:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
+                except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
 
-                try:
-                    event = next_event_task.result()
-                except StopAsyncIteration:
+                if item is end_of_stream:
                     break
-
-                next_event_task = await _next_event_task()
+                if isinstance(item, BaseException):
+                    raise item
+                event = item
 
                 # Handle Event objects
                 if isinstance(event, Event):
@@ -646,6 +663,7 @@ def create_sse_response(
                         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
                     event_data = event_to_public_dict(event)
+                    _record_emitted_seq(event.seq)
 
                     # Send as SSE data event
                     yield _encode_sse_frame(event_data)
@@ -656,6 +674,7 @@ def create_sse_response(
                     if isinstance(safe_event, dict):
                         safe_event = dict(safe_event)
                         safe_event.setdefault("seq", seq)
+                        _record_emitted_seq(safe_event.get("seq"))
                     seq += 1
                     yield _encode_sse_frame(safe_event)
 
@@ -695,13 +714,13 @@ def create_sse_response(
             error_event = create_error_event(e, call_id=last_root_call_id)
             if last_root_call_id:
                 error_event["root_call_id"] = last_root_call_id
-            error_event.setdefault("seq", seq)
+            error_event["seq"] = _next_terminal_seq()
             yield _encode_sse_frame(error_event)
         finally:
-            if next_event_task is not None and not next_event_task.done():
-                next_event_task.cancel()
+            if pump_task is not None and not pump_task.done():
+                pump_task.cancel()
                 with contextlib.suppress(BaseException):
-                    await next_event_task
+                    await pump_task
             _release_slot_once()
             _sse_duration = time.perf_counter() - _sse_start
             _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)

@@ -506,6 +506,36 @@ def test_mcp_tool_configuration_rejects_non_uuid_server_id() -> None:
         _config(server_id="not-a-uuid")
 
 
+def test_mcp_tool_public_schema_strips_framework_params_and_injects_blocking() -> None:
+    tool = McpTool(
+        name="mcp_catalog_lookup",
+        description="Lookup catalog",
+        auth="service",
+        supports_async=True,
+        mcp_config=_config(
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "conversation_history": {"type": "string"},
+                    "credentials": {"type": "object"},
+                },
+                "required": ["query", "conversation_history"],
+                "additionalProperties": False,
+            }
+        ),
+        client=_FakeMcpClient({"content": [], "structuredContent": None, "isError": False}),
+    )
+
+    schema = tool.input_schema_openai
+
+    assert set(schema["properties"]) == {"query", "blocking"}
+    assert schema["required"] == ["query"]
+    assert tool._parse_and_validate_input(
+        {"query": "return policy", "conversation_history": "hidden", "credentials": {}, "blocking": False}
+    ) == {"query": "return policy"}
+
+
 def test_mcp_user_credential_requires_background_safe_for_async(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()

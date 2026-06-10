@@ -412,6 +412,7 @@ async def _persist_user_message(
     seq: int,
     log_label: str,
     enrichment_data: dict[str, Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> None:
@@ -425,6 +426,8 @@ async def _persist_user_message(
         }
         if enrichment_data is not None:
             add_message_kwargs["enrichment_data"] = enrichment_data
+        if extra_metadata is not None:
+            add_message_kwargs["extra_metadata"] = extra_metadata
         if turn_input is not None:
             add_message_kwargs["turn_input"] = turn_input
         if attachment_ids:
@@ -487,6 +490,7 @@ async def _reserve_seq_and_persist_user_message(
     content: str,
     log_label: str,
     enrichment_data: dict[str, Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
 ) -> int:
@@ -510,6 +514,7 @@ async def _reserve_seq_and_persist_user_message(
                     seq=seq_to_persist,
                     log_label=log_label,
                     enrichment_data=enrichment_data,
+                    extra_metadata=extra_metadata,
                     turn_input=turn_input,
                     attachment_ids=attachment_ids,
                 )
@@ -2463,27 +2468,34 @@ async def _start_detached_sse_response(
     # Register the idle watchdog before creating the relay so the relay's attach
     # path can find it and the never-attached fast path cannot arm early.
     await _register_detached_run_watchdog(root_call_id)
-    relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
+    try:
+        relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
 
-    async def _consume_detached_stream() -> None:
-        await _consume_detached_chat_stream(
-            event_generator=event_generator,
-            relay=relay,
-            conversation_id=conversation_id,
-            user_id=user_id,
-            tenant_name=tenant_name,
-            agent_id=agent_id,
-            root_call_id=root_call_id,
-            request_lock_acquired=request_lock_acquired,
-            request_lock_key=request_lock_key,
-            request_lock_owner_token=request_lock_owner_token,
-            conversation_run_id=conversation_run_id,
-            schedule_memory=schedule_memory,
-        )
+        async def _consume_detached_stream() -> None:
+            await _consume_detached_chat_stream(
+                event_generator=event_generator,
+                relay=relay,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                tenant_name=tenant_name,
+                agent_id=agent_id,
+                root_call_id=root_call_id,
+                request_lock_acquired=request_lock_acquired,
+                request_lock_key=request_lock_key,
+                request_lock_owner_token=request_lock_owner_token,
+                conversation_run_id=conversation_run_id,
+                schedule_memory=schedule_memory,
+            )
 
-    response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
-    fire_and_forget(_consume_detached_stream(), description=description)
-    return response
+        response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+        fire_and_forget(_consume_detached_stream(), description=description)
+        return response
+    except Exception:
+        await _finish_detached_run_watchdog(root_call_id)
+        if hasattr(event_generator, "aclose"):
+            with contextlib.suppress(Exception):
+                await event_generator.aclose()
+        raise
 
 
 # --- Context preload ---
@@ -3116,6 +3128,7 @@ async def run_tool_directly(
     _sse_slot_handed_off = False
     _conversation_run_id: str | None = None
     _conversation_run_finalized = False
+    runtime_call_id: str | None = None
     try:
         await _set_request_tool_context(
             current_user=current_user,
@@ -3389,13 +3402,14 @@ async def run_tool_directly(
             error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
         )
         raise
-    except HTTPException:
+    except HTTPException as http_exc:
         _sse_slot_acquired = _release_unhanded_sse_slot(_sse_slot_acquired, _sse_slot_handed_off)
+        http_error_info = _http_exception_error_info(http_exc, runtime_call_id)
         _conversation_run_finalized = await _finish_conversation_run_if_pending(
             run_id=_conversation_run_id,
             finalized=_conversation_run_finalized,
             status="failed",
-            error_info={"error_type": "HTTPException", "error_message": "Direct tool request failed."},
+            error_info=http_error_info,
         )
         raise
     except Exception as e:

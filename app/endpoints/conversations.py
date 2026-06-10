@@ -83,6 +83,7 @@ from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
 
 logger = get_logger()
@@ -1653,14 +1654,18 @@ async def add_conversation_message(
         required_access_level="editor",
     )
     tag_span("conversation_id", conversation_id)
-    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
-    part = await ConversationService.add_user_message_part(
+
+    from app.endpoints.execution import _reserve_seq_and_persist_user_message
+
+    message_id = payload.message_id or build_call_id("msg")
+    await _reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         content=payload.content,
-        seq=seq,
-        part_id=payload.message_id,
+        message_id=message_id,
         extra_metadata=payload.metadata,
+        log_label="manual conversation",
     )
+    part = await ConversationService.get_conversation_part(message_id)
     response = _conversation_part_message_response(part)
     if response is None:
         raise HTTPException(status_code=500, detail="Failed to create conversation message")

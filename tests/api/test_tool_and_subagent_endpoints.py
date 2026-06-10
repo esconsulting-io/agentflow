@@ -3,6 +3,7 @@ import types
 from typing import Any
 from unittest.mock import ANY, AsyncMock, Mock
 
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
@@ -1919,6 +1920,48 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
         status="failed",
         error_info={"error_type": "RuntimeError", "error_message": "sse construction failed"},
     )
+
+
+@pytest.mark.asyncio
+async def test_tool_run_http_exception_finalizes_conversation_run_with_real_detail(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    def http_error_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct HTTP failure")
+    master.register_tool(Tool(name="http_error_tool", description="d", func=http_error_tool))
+    agent_id = test_registry.register(master)
+
+    finish_run = AsyncMock(return_value=None)
+
+    async def _raise_http_exception(_conversation_id: str, block_size: int = 1):  # noqa: ARG001
+        raise HTTPException(status_code=409, detail="seq unavailable")
+
+    monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _raise_http_exception,
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/http_error_tool/run",
+            json={"arguments": {}, "conversation_id": "c_tool_http_fail", "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    finish_run.assert_awaited_once()
+    assert finish_run.await_args.kwargs["run_id"] == "run-api-test"
+    assert finish_run.await_args.kwargs["status"] == "failed"
+    error_info = finish_run.await_args.kwargs["error_info"]
+    assert error_info["error_type"] == "HTTPException"
+    assert error_info["error_message"] == "seq unavailable"
+    assert error_info["error_category"] == "internal_error"
+    assert error_info["request_id"].startswith("tool_")
 
 
 @pytest.mark.asyncio

@@ -1195,36 +1195,36 @@ def test_list_conversation_messages_returns_flat_user_assistant_page():
     list_mock.assert_awaited_once_with("conv_1", limit=10, offset=20)
 
 
-def test_add_conversation_message_reserves_seq_and_persists_user_part():
+def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
     part = _make_part(part_id="msg_123", part_type="user", seq=7, content="Manual note")
-    reserve_mock = AsyncMock(return_value=7)
-    add_mock = AsyncMock(return_value=part)
+    persist_mock = AsyncMock(return_value=8)
+    get_part_mock = AsyncMock(return_value=part)
 
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(conversations.ConversationService, "reserve_conversation_part_seq_block", new=reserve_mock),
-        patch.object(conversations.ConversationService, "add_user_message_part", new=add_mock),
+        patch("app.endpoints.execution._reserve_seq_and_persist_user_message", new=persist_mock),
+        patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
         response = client.post(
             "/conversations/conv_1/messages",
-            json={"role": "user", "content": "Manual note", "message_id": "msg_123"},
+            json={"role": "user", "content": "Manual note", "message_id": "msg_123", "metadata": {"source": "sdk"}},
         )
 
     assert response.status_code == 200
     body = response.json()
     assert body["id"] == "msg_123"
     assert body["role"] == "user"
-    reserve_mock.assert_awaited_once_with("conv_1", block_size=1)
-    add_mock.assert_awaited_once_with(
+    persist_mock.assert_awaited_once_with(
         conversation_id="conv_1",
         content="Manual note",
-        seq=7,
-        part_id="msg_123",
-        extra_metadata=None,
+        message_id="msg_123",
+        extra_metadata={"source": "sdk"},
+        log_label="manual conversation",
     )
+    get_part_mock.assert_awaited_once_with("msg_123")
 
 
 def test_get_conversation_timeline_returns_correct_structure():

@@ -528,6 +528,43 @@ class Tool(Executable):
         if changed:
             self._invalidate_openai_schema_cache()
 
+    def refresh_function_contract(
+        self,
+        *,
+        func: Callable,
+        description: str,
+        param_descriptions: dict[str, str],
+    ) -> None:
+        """Refresh hot-reloaded function metadata and public schema."""
+        self.func = func
+        self.description = description
+        self.param_descriptions = dict(param_descriptions)
+        self._is_async = inspect.iscoroutinefunction(self.func)
+        self._has_params = False
+        self._param_names = []
+        self._has_public_params = False
+        self._accepts_var_kwargs = False
+        try:
+            sig = inspect.signature(self.func)
+            self._accepts_var_kwargs = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
+            params = [
+                p
+                for p in sig.parameters.values()
+                if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+            ]
+            self._param_names = [p.name for p in params]
+            self._has_public_params = any(p.name not in FRAMEWORK_INJECTED_PARAM_NAMES for p in params)
+            self._has_params = len(self._param_names) > 0
+        except (TypeError, ValueError):
+            self._has_params = True
+            self._has_public_params = True
+        for param_name in self._param_names:
+            if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+                raise _reserved_param_error(self.name, param_name)
+        self.args_schema = self._generate_schema()
+        self.inferred_content_type = self._infer_content_type()
+        self._invalidate_openai_schema_cache()
+
     def _generate_schema(self) -> type | None:
         """Generate parameter schema from function signature."""
         if not self.func:

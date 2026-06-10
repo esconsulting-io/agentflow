@@ -144,6 +144,31 @@ class TestToolDecorator:
 
         assert tool_registry.get_tool(unique_name) is first_tool.get()
 
+    def test_redecorating_same_tool_identity_refreshes_schema_cache(self, isolated_service_registry):  # noqa: ARG002
+        unique_name = "redecorated_contract_tool"
+
+        @tool(name=unique_name, description="Old description")
+        async def reloadable_contract_tool(old_value: int) -> int:
+            return old_value
+
+        instance = reloadable_contract_tool.get()
+        old_schema = instance.input_schema_openai
+        assert old_schema["properties"]["old_value"]["type"] == "integer"
+
+        async def replacement(new_value: str, limit: int = 1) -> str:
+            return f"{new_value}:{limit}"
+
+        replacement.__module__ = instance.func.__module__
+        replacement.__qualname__ = instance.func.__qualname__
+
+        redecorated = tool(name=unique_name, description="New description")(replacement)
+
+        assert redecorated.get() is instance
+        assert instance.description.startswith("New description")
+        assert set(instance.input_schema_openai["properties"]) == {"new_value", "limit"}
+        assert instance.input_schema_openai is not old_schema
+        assert instance.get_tool_definition()["function"]["description"].startswith("New description")
+
     def test_tool_with_complex_types(self, isolated_service_registry):  # noqa: ARG002
         """Test tool with complex parameter types."""
 

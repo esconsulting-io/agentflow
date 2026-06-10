@@ -479,38 +479,41 @@ def tool(
             # Use existing shared tool instance
             tool_instance = existing_tool
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
+            tool_instance.refresh_function_contract(
+                func=func,
+                description=func_description,
+                param_descriptions=param_descriptions,
+            )
             # Ensure approval configuration is updated when redecorating with require_approval
             # Only overwrite if a new approval_config is provided
-            try:
-                if approval_config is not None:
-                    tool_instance.approval_config = approval_config
-                    logger.debug(f"Updated approval_config for existing tool '{func_name}'")
-                if source_type is not None:
-                    tool_instance.source_type = source_type
-                    logger.debug(f"Updated source_type for existing tool '{func_name}'")
-                if show_prompt_to_user is not None:
-                    tool_instance.show_prompt_to_user = show_prompt_to_user
-                if show_in_timeline is not None:
-                    tool_instance.show_in_timeline = show_in_timeline
-                if show_in_panel is not None:
-                    tool_instance.show_in_panel = show_in_panel
-                if evictable is not None:
-                    tool_instance.evictable = evictable
-                if label is not None:
-                    tool_instance.label = label
-                    logger.debug(f"Updated label for existing tool '{func_name}'")
-                if timeout is not None:
-                    tool_instance.timeout = timeout
-                    logger.debug(f"Updated timeout for existing tool '{func_name}'")
-                if retry_kwargs:
+            if approval_config is not None:
+                tool_instance.approval_config = approval_config
+                logger.debug(f"Updated approval_config for existing tool '{func_name}'")
+            if source_type is not None:
+                tool_instance.source_type = source_type
+                logger.debug(f"Updated source_type for existing tool '{func_name}'")
+            if show_prompt_to_user is not None:
+                tool_instance.show_prompt_to_user = show_prompt_to_user
+            if show_in_timeline is not None:
+                tool_instance.show_in_timeline = show_in_timeline
+            if show_in_panel is not None:
+                tool_instance.show_in_panel = show_in_panel
+            if evictable is not None:
+                tool_instance.evictable = evictable
+            if label is not None:
+                tool_instance.label = label
+                logger.debug(f"Updated label for existing tool '{func_name}'")
+            if timeout is not None:
+                tool_instance.timeout = timeout
+                logger.debug(f"Updated timeout for existing tool '{func_name}'")
+            if retry_kwargs:
+                try:
                     _apply_retry_kwargs(tool_instance, retry_kwargs)
                     logger.debug(f"Updated retry_config for existing tool '{func_name}'")
-                if declared_client_dependencies:
-                    set_client_dependencies(tool_instance, declared_client_dependencies)
-            except (AttributeError, ValueError, TypeError, RuntimeError):
-                # Be resilient if the existing instance doesn't expose an expected
-                # attribute during a re-import.
-                pass
+                except (ValueError, TypeError, RuntimeError) as e:
+                    logger.warning(f"Failed to refresh retry_config for existing tool '{func_name}': {e}")
+            if declared_client_dependencies:
+                set_client_dependencies(tool_instance, declared_client_dependencies)
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
