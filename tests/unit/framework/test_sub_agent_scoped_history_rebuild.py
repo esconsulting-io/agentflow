@@ -86,6 +86,7 @@ def _tool_request_part(
     call_id: str,
     tool_name: str,
     args: dict,
+    extra_metadata: dict | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
         id=call_id,
@@ -98,6 +99,7 @@ def _tool_request_part(
         tool_name=tool_name,
         input_data=args,
         status="completed",
+        extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
 
@@ -329,3 +331,114 @@ def test_rebuild_assistant_without_thinking_blocks_omits_field():
     history = build_sub_agent_scoped_history(parts)
     asst = history[1]
     assert "thinking_blocks" not in asst
+
+
+# ---------------------------------------------------------------------------
+# OpenAI encrypted reasoning payload round-trip (reasoning_items)
+# ---------------------------------------------------------------------------
+
+
+_REASONING_ITEMS_PAYLOAD = {
+    "model": "openai/gpt-5.4",
+    "items": [
+        {
+            "id": "rs_1",
+            "encrypted_content": "ENCRYPTED_BLOB",
+            "summary": [{"type": "summary_text", "text": "deciding which tool to call"}],
+            "next_call_id": "tc_1",
+        }
+    ],
+}
+
+
+def test_rebuild_restores_reasoning_items_from_tool_request_extra_metadata():
+    """The OpenAI encrypted reasoning payload persisted on the iteration's
+    first tool_request row re-attaches to the rebuilt assistant tool turn so
+    a non-chained Responses request can replay it."""
+    parts = [
+        _user_part(1, "look this up"),
+        _agent_text_part(2, ""),
+        _tool_request_part(
+            3,
+            call_id="tc_1",
+            tool_name="search",
+            args={"q": "x"},
+            extra_metadata={"reasoning_items": _REASONING_ITEMS_PAYLOAD},
+        ),
+        _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": 1}),
+        _agent_text_part(5, "found it", final=True),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
+    tool_turn = history[1]
+    assert tool_turn["tool_calls"][0]["id"] == "tc_1"
+    assert tool_turn["reasoning_items"] == _REASONING_ITEMS_PAYLOAD
+    # The final text turn carries no payload (its reasoning is never replayed).
+    assert "reasoning_items" not in history[3]
+
+
+def test_rebuild_assistant_without_reasoning_items_omits_field():
+    parts = [
+        _user_part(1, "look this up"),
+        _agent_text_part(2, ""),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"q": "x"}),
+        _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": 1}),
+        _agent_text_part(5, "found it", final=True),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    assert "reasoning_items" not in history[1]
+
+
+def test_main_rebuilder_restores_reasoning_items_from_tool_request_extra_metadata():
+    """Same round-trip through the root-scope ``_HistoryRebuilder``: the
+    payload on the turn's first tool_request row lands on the rebuilt
+    assistant message ahead of its tool results."""
+    from types import SimpleNamespace
+
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    tool_part = SimpleNamespace(
+        id="tc_1",
+        part_id="tc_1",
+        part_type="tool_request",
+        seq=3,
+        call_id="tc_1",
+        parent_call_id=None,
+        tool_name="search",
+        input_data={"q": "x"},
+        output_data={"hits": 1},
+        error_info=None,
+        status="completed",
+        extra_metadata={"reasoning_items": _REASONING_ITEMS_PAYLOAD},
+    )
+    rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
+    rb._append_assistant_tool_turn([tool_part], None, force_empty_content=True)
+    assistant_msg = rb._history[0]
+    assert assistant_msg["tool_calls"][0]["id"] == "tc_1"
+    assert assistant_msg["reasoning_items"] == _REASONING_ITEMS_PAYLOAD
+    tool_msg = rb._history[1]
+    assert tool_msg["tool_call_id"] == "tc_1"
+
+
+def test_main_rebuilder_without_reasoning_items_omits_field():
+    from types import SimpleNamespace
+
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    tool_part = SimpleNamespace(
+        id="tc_1",
+        part_id="tc_1",
+        part_type="tool_request",
+        seq=3,
+        call_id="tc_1",
+        parent_call_id=None,
+        tool_name="search",
+        input_data={"q": "x"},
+        output_data={"hits": 1},
+        error_info=None,
+        status="completed",
+        extra_metadata={},
+    )
+    rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
+    rb._append_assistant_tool_turn([tool_part], None, force_empty_content=True)
+    assert "reasoning_items" not in rb._history[0]

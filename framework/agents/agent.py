@@ -1046,6 +1046,7 @@ class Agent(PromptMixin, Executable):
                 "tool_calls": tool_calls_list,
                 "reasoning_summary": reasoning_summary,
                 "thinking_blocks": thinking_blocks_buffer or None,
+                "reasoning_items": response_metadata.get("reasoning_items"),
             }
             if context.parent_call_id is not None and artifact_passthrough_markers:
                 final_payload["artifact_markers"] = artifact_passthrough_markers
@@ -1197,6 +1198,7 @@ class Agent(PromptMixin, Executable):
         # it) — without this, streamed reasoning would be persisted as empty.
         reasoning_buffer = ""
         turn_thinking_blocks: list[dict[str, Any]] | None = None
+        turn_reasoning_items: dict[str, Any] | None = None
         turn_streamed_artifact_ids: list[str] = []
         durable_text_part_id: str | None = None
         durable_finalized = False
@@ -1330,6 +1332,12 @@ class Agent(PromptMixin, Executable):
                         turn_reasoning = event.content.get("reasoning_summary") or reasoning_buffer
                         raw_blocks = event.content.get("thinking_blocks")
                         turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
+                        raw_reasoning_items = event.content.get("reasoning_items")
+                        turn_reasoning_items = (
+                            raw_reasoning_items
+                            if isinstance(raw_reasoning_items, dict) and raw_reasoning_items
+                            else None
+                        )
                         raw_artifact_ids = event.content.get("streamed_artifact_ids")
                         if isinstance(raw_artifact_ids, list):
                             turn_streamed_artifact_ids = [a for a in raw_artifact_ids if isinstance(a, str)]
@@ -1416,6 +1424,7 @@ class Agent(PromptMixin, Executable):
                 reasoning_completed_at=reasoning_completed_at,
                 durable_text_part_id=durable_text_part_id,
                 thinking_blocks=turn_thinking_blocks,
+                reasoning_items=turn_reasoning_items,
                 streamed_artifact_ids=turn_streamed_artifact_ids,
             ),
         )
@@ -2209,6 +2218,7 @@ class Agent(PromptMixin, Executable):
             content=turn_result.content,
             reasoning_content=turn_result.reasoning,
             thinking_blocks=turn_result.thinking_blocks,
+            reasoning_items=turn_result.reasoning_items,
             model=kw.get("model"),
             temperature=kw.get("temperature"),
             max_tokens=kw.get("max_tokens"),

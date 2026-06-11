@@ -4,6 +4,7 @@ stream adapter, and reasoning capture.
 """
 
 from contextlib import contextmanager
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -155,6 +156,7 @@ class TestMessagesToResponsesInput:
                         }
                     ],
                 },
+                {"role": "tool", "tool_call_id": "call_weather_1", "content": '{"temp": 72}'},
             ]
         )
         assert result == [
@@ -165,6 +167,7 @@ class TestMessagesToResponsesInput:
                 "name": "get_weather",
                 "arguments": '{"city":"Paris"}',
             },
+            {"type": "function_call_output", "call_id": "call_weather_1", "output": '{"temp": 72}'},
         ]
 
     def test_tool_message_to_function_call_output(self):
@@ -210,12 +213,15 @@ class TestMessagesToResponsesInput:
                             },
                         }
                     ],
-                }
+                },
+                {"role": "tool", "tool_call_id": "call_salesforce_1", "content": '{"records": []}'},
             ],
             model="openai/gpt-5.4",
         )
-        # Empty content → only the function_call item is emitted; reasoning
-        # is dropped (no <thinking> wrap, no text round-trip).
+        # Empty content → only the function_call item is emitted; plain-text
+        # reasoning is dropped (no <thinking> wrap, no text round-trip).
+        # Encrypted reasoning replay uses the structured ``reasoning_items``
+        # payload instead — see TestEncryptedReasoningReplay.
         assert result == [
             {
                 "type": "function_call",
@@ -223,6 +229,7 @@ class TestMessagesToResponsesInput:
                 "name": "query_salesforce",
                 "arguments": '{"soql":"SELECT Id FROM Account LIMIT 1"}',
             },
+            {"type": "function_call_output", "call_id": "call_salesforce_1", "output": '{"records": []}'},
         ]
 
 
@@ -2700,3 +2707,373 @@ class TestCreateResponseLLMObs:
         assert isinstance(exc_value, RedactedProviderDiagnosticError)
         assert secret not in str(exc_value)
         assert "api_key=[REDACTED]" in str(exc_value)
+
+
+# ---------------------------------------------------------------------------
+# Encrypted reasoning capture + replay (OpenAI reasoning.encrypted_content)
+# ---------------------------------------------------------------------------
+
+
+def _reasoning_payload(
+    *,
+    model: str = "openai/gpt-5.4",
+    item_id: str = "rs_1",
+    encrypted_content: str = "ENCRYPTED_BLOB",
+    next_call_id: str | None = "call_1",
+    summary: list | None = None,
+) -> dict:
+    return {
+        "model": model,
+        "items": [
+            {
+                "id": item_id,
+                "encrypted_content": encrypted_content,
+                "summary": summary or [],
+                "next_call_id": next_call_id,
+            }
+        ],
+    }
+
+
+def _tool_call(call_id: str = "call_1", name: str = "get_weather") -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": "{}"},
+    }
+
+
+class TestEncryptedReasoningCapture:
+    def test_capture_records_items_with_anchors(self):
+        service = LiteLLMService.__new__(LiteLLMService)
+        output = [
+            SimpleNamespace(
+                type="reasoning",
+                id="rs_msg",
+                encrypted_content="ENC_MSG",
+                summary=[SimpleNamespace(text="planning the answer")],
+            ),
+            SimpleNamespace(type="message", content=[]),
+            SimpleNamespace(type="reasoning", id="rs_fc", encrypted_content="ENC_FC", summary=[]),
+            SimpleNamespace(type="function_call", call_id="call_9", name="t", arguments="{}"),
+        ]
+        metadata: dict = {}
+        service._capture_responses_terminal_metadata(
+            SimpleNamespace(id="resp_1", output=output, usage=None),
+            metadata,
+            model="openai/gpt-5.4",
+        )
+        assert metadata["response_id"] == "resp_1"
+        assert metadata["reasoning_items"] == {
+            "model": "openai/gpt-5.4",
+            "items": [
+                {
+                    "id": "rs_msg",
+                    "encrypted_content": "ENC_MSG",
+                    "summary": [{"type": "summary_text", "text": "planning the answer"}],
+                    "next_call_id": None,
+                },
+                {
+                    "id": "rs_fc",
+                    "encrypted_content": "ENC_FC",
+                    "summary": [],
+                    "next_call_id": "call_9",
+                },
+            ],
+        }
+
+    def test_capture_skips_items_without_encrypted_content(self):
+        # Reasoning items arrive without encrypted_content when ``include``
+        # was not honored — nothing replayable, so no payload is emitted.
+        service = LiteLLMService.__new__(LiteLLMService)
+        output = [
+            SimpleNamespace(type="reasoning", id="rs_1", encrypted_content=None, summary=[]),
+            SimpleNamespace(type="function_call", call_id="call_9", name="t", arguments="{}"),
+        ]
+        metadata: dict = {}
+        service._capture_responses_terminal_metadata(
+            SimpleNamespace(id="resp_1", output=output, usage=None),
+            metadata,
+            model="openai/gpt-5.4",
+        )
+        assert "reasoning_items" not in metadata
+
+
+class TestEncryptedReasoningReplay:
+    def test_replays_reasoning_before_anchored_function_call(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check the weather"},
+                {
+                    "role": "assistant",
+                    "content": "Checking...",
+                    "reasoning_items": _reasoning_payload(),
+                    "tool_calls": [_tool_call("call_1")],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": '{"temp": 72}'},
+            ],
+            model="openai/gpt-5.4",
+        )
+        assert result == [
+            {"role": "user", "content": "check the weather"},
+            {"role": "assistant", "content": "Checking..."},
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "encrypted_content": "ENCRYPTED_BLOB",
+            },
+            {"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": '{"temp": 72}'},
+        ]
+
+    def test_message_anchored_reasoning_precedes_assistant_message(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "Looking now",
+                    "reasoning_items": _reasoning_payload(next_call_id=None),
+                    "tool_calls": [_tool_call("call_1")],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            ],
+            model="openai/gpt-5.4",
+        )
+        assert [item.get("type") or item.get("role") for item in result] == [
+            "user",
+            "reasoning",
+            "assistant",
+            "function_call",
+            "function_call_output",
+        ]
+
+    def test_not_replayed_for_turns_before_last_user_message(self):
+        # Server-side chaining discards prior-turn reasoning between user
+        # turns; the full rebuild mirrors that (and bounds blob token cost)
+        # by replaying only the in-flight tool loop.
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_items": _reasoning_payload(),
+                    "tool_calls": [_tool_call("call_1")],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+                {"role": "user", "content": "next question"},
+            ],
+            model="openai/gpt-5.4",
+        )
+        assert all(item.get("type") != "reasoning" for item in result)
+
+    def test_not_replayed_on_model_mismatch(self):
+        # Encrypted blobs only decrypt on the model that produced them; a
+        # mid-conversation model switch must skip replay rather than 400.
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_items": _reasoning_payload(model="openai/gpt-5.4"),
+                    "tool_calls": [_tool_call("call_1")],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            ],
+            model="openai/gpt-5.5",
+        )
+        assert all(item.get("type") != "reasoning" for item in result)
+
+    def test_dangling_anchor_dropped(self):
+        # The anchor function_call no longer exists in the turn — replaying
+        # the reasoning item would trip the Responses API "required
+        # following item" validation, so it is dropped instead.
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_items": _reasoning_payload(next_call_id="call_gone"),
+                    "tool_calls": [_tool_call("call_1")],
+                },
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            ],
+            model="openai/gpt-5.4",
+        )
+        assert all(item.get("type") != "reasoning" for item in result)
+
+    @pytest.mark.asyncio
+    async def test_full_rebuild_replays_reasoning_and_requests_include(self):
+        """Non-chained OpenAI request: include is set and the in-flight tool
+        loop's reasoning items are replayed in the converted input."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_new", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "check the weather"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_items": _reasoning_payload(),
+                        "tool_calls": [_tool_call("call_1")],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": '{"temp": 72}'},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            assert call_kwargs["include"] == ["reasoning.encrypted_content"]
+            assert "previous_response_id" not in call_kwargs
+            reasoning_items = [item for item in call_kwargs["input"] if item.get("type") == "reasoning"]
+            assert reasoning_items == [
+                {
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [],
+                    "encrypted_content": "ENCRYPTED_BLOB",
+                }
+            ]
+            item_types = [item.get("type") or item.get("role") for item in call_kwargs["input"]]
+            assert item_types.index("reasoning") + 1 == item_types.index("function_call")
+
+    @pytest.mark.asyncio
+    async def test_chained_request_does_not_replay_reasoning(self):
+        """Chained continuation: the server already holds reasoning state, so
+        the minimal input carries no reasoning items even when the history
+        messages have payloads attached."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "check the weather"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_items": _reasoning_payload(),
+                        "tool_calls": [_tool_call("call_1")],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": '{"temp": 72}'},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args.kwargs
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["include"] == ["reasoning.encrypted_content"]
+            assert call_kwargs["input"] == [
+                {"type": "function_call_output", "call_id": "call_1", "output": '{"temp": 72}'},
+            ]
+
+    @pytest.mark.asyncio
+    async def test_include_not_requested_for_xai(self):
+        service = LiteLLMService()
+        fake_result = SimpleNamespace(
+            id="resp_xai",
+            output=[],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+        )
+
+        with mocked_non_stream_responses(fake_result) as mock_litellm:
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+            )
+
+        assert "include" not in mock_litellm.aresponses.call_args.kwargs
+
+
+# ---------------------------------------------------------------------------
+# Unpaired function_call repair on full rebuild
+# ---------------------------------------------------------------------------
+
+
+class TestUnpairedFunctionCallRepair:
+    def test_synthesizes_cancelled_output_for_unpaired_call(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [_tool_call("call_orphan")],
+                },
+            ],
+            model="openai/gpt-5.4",
+        )
+        assert result[1] == {
+            "type": "function_call",
+            "call_id": "call_orphan",
+            "name": "get_weather",
+            "arguments": "{}",
+        }
+        synthesized = result[2]
+        assert synthesized["type"] == "function_call_output"
+        assert synthesized["call_id"] == "call_orphan"
+        output = json.loads(synthesized["output"])
+        assert output["status"] == "cancelled"
+        assert output["tool_call_id"] == "call_orphan"
+
+    def test_partially_paired_turn_repairs_only_missing_call(self):
+        result = LiteLLMService._messages_to_responses_input(
+            [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [_tool_call("call_done"), _tool_call("call_missing", name="other_tool")],
+                },
+                {"role": "tool", "tool_call_id": "call_done", "content": "ok"},
+            ],
+            model="openai/gpt-5.4",
+        )
+        outputs_by_call_id = {
+            item["call_id"]: item["output"] for item in result if item.get("type") == "function_call_output"
+        }
+        assert outputs_by_call_id["call_done"] == "ok"
+        assert json.loads(outputs_by_call_id["call_missing"])["status"] == "cancelled"
+        # The real tool output is untouched and arrives exactly once.
+        assert sum(1 for item in result if item.get("type") == "function_call_output") == 2

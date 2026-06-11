@@ -24,6 +24,10 @@ _LAST_RESPONSE_ID_METRIC = "last_response_id"
 _LAST_RESPONSE_PROVIDER_METRIC = "last_response_provider"
 _SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX = "scoped_last_response_id"
 _SCOPED_LAST_RESPONSE_PROVIDER_METRIC_PREFIX = "scoped_last_response_provider"
+# Chained→full-rebuild fallbacks are degradation events: the next request
+# replays the whole history instead of continuing server-side state.
+_CHAIN_FALLBACK_COUNT_METRIC = "response_chain_fallback_count"
+_CHAIN_FALLBACK_REASON_METRIC = "response_chain_fallback_reason"
 
 
 def _resolve_provider(model: str | None) -> str | None:
@@ -89,6 +93,15 @@ class ResponseChainManager:
         id_key, provider_key = self._response_metric_keys
         self._context.custom_metrics.pop(id_key, None)
         self._context.custom_metrics.pop(provider_key, None)
+
+    def _record_chain_fallback(self, reason: str) -> None:
+        ctx = self._context
+        prior_count = ctx.custom_metrics.get(_CHAIN_FALLBACK_COUNT_METRIC)
+        ctx.add_custom_metric(
+            _CHAIN_FALLBACK_COUNT_METRIC,
+            (prior_count if isinstance(prior_count, int) else 0) + 1,
+        )
+        ctx.add_custom_metric(_CHAIN_FALLBACK_REASON_METRIC, reason)
 
     @staticmethod
     def _response_id_from_metadata(value: Any) -> str | None:
@@ -190,11 +203,12 @@ class ResponseChainManager:
                 )
 
         if has_match and history_has_interrupted_turn:
-            logger.info(
-                "Clearing previous_response_id before starting a new user turn because history contains an "
-                "interrupted tool turn",
-                data=self._log_data(),
+            logger.warning(
+                "Response chain fallback: clearing previous_response_id before starting a new user turn because "
+                "history contains an interrupted tool turn — next request rebuilds full history",
+                data={**self._log_data(), "reason": "interrupted_turn"},
             )
+            self._record_chain_fallback("interrupted_turn")
             self._clear_response_metrics()
             try:
                 await self._clear_persisted_id()
@@ -261,14 +275,16 @@ class ResponseChainManager:
         """Clear stale response_id after an InvalidPreviousResponseIdError."""
         ctx = self._context
         logger.warning(
-            "Clearing stale previous_response_id before retrying with full history",
+            "Response chain fallback: clearing stale previous_response_id before retrying with full history",
             data={
                 "previous_response_id": getattr(error, "previous_response_id", "?"),
                 "conversation_id": ctx.conversation_id,
                 "response_chain_scope": self._scope_key,
                 "model": getattr(error, "model", "?"),
+                "reason": "stale_previous_response_id",
             },
         )
+        self._record_chain_fallback("stale_previous_response_id")
         self._clear_response_metrics()
         if self._can_persist:
             try:

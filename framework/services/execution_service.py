@@ -176,6 +176,7 @@ class ExecutionService:
         seq: int,
         display_metadata: dict[str, Any] | None = None,
         status: str = "running",
+        extra_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
         """Write an execution request row to conversation_parts with the supplied status."""
         if not is_execution_request_part_type(part_type):
@@ -197,6 +198,7 @@ class ExecutionService:
                 input_data=input_data,
                 status=status,
                 display_metadata=json_object_arg(display_metadata, "display_metadata"),
+                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
                 started_at=utc_now_naive(),
             )
         )

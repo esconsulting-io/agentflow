@@ -362,6 +362,7 @@ class ToolExecutor:
         content: str = "",
         reasoning_content: str = "",
         thinking_blocks: list[dict[str, Any]] | None = None,
+        reasoning_items: dict[str, Any] | None = None,
         model: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
@@ -454,6 +455,15 @@ class ToolExecutor:
             assistant_msg["reasoning_content"] = reasoning_content
         if thinking_blocks:
             assistant_msg["thinking_blocks"] = thinking_blocks
+        # OpenAI encrypted reasoning payload for this turn. Carried on the
+        # in-memory assistant message so a mid-run non-chained Responses
+        # request (stale previous_response_id fallback) replays reasoning
+        # items next to this turn's function_call items, and persisted on the
+        # turn's first tool_request row so DB rebuilds round-trip it.
+        self._turn_reasoning_items = reasoning_items or None
+        self._turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items else None
+        if reasoning_items:
+            assistant_msg["reasoning_items"] = reasoning_items
         assistant_tool_turn_index = len(context.conversation_history)
         self._append_history_message(context, assistant_msg)
 
@@ -1033,6 +1043,12 @@ class ToolExecutor:
                     tool_request_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
                     part_type = request_part_type_for_kind("sub_agent" if is_sub_agent else "tool")
+                    # The turn's encrypted reasoning payload rides on the first
+                    # tool_request row so history rebuilds can re-attach it to
+                    # the reconstructed assistant tool turn.
+                    request_extra_metadata: dict[str, Any] | None = None
+                    if self._turn_reasoning_items is not None and tool_call_id == self._turn_reasoning_anchor_call_id:
+                        request_extra_metadata = {"reasoning_items": self._turn_reasoning_items}
                     _start_part_coro = ExecutionService.start_execution_part(
                         call_id=tool_call_id,
                         conversation_id=context.conversation_id,
@@ -1044,6 +1060,7 @@ class ToolExecutor:
                         display_metadata=display_metadata,
                         seq=tool_request_seq,
                         status="queued" if not tool_blocking else "running",
+                        extra_metadata=request_extra_metadata,
                     )
                     if not is_sub_agent:
                         # Persistence-before-execution: synthetic conversation

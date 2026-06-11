@@ -45,6 +45,7 @@ import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
+import json
 import math
 import os
 import re
@@ -187,6 +188,13 @@ class ResponseMetadata(TypedDict, total=False):
       providers that manage Responses-API state (OpenAI, xAI).
     - ``response_id`` (output): provider-assigned id of the completed response.
     - ``reasoning_summary`` (output): provider reasoning summary text, if any.
+    - ``reasoning_items`` (output): encrypted reasoning payload captured from
+      ``response.completed`` output items when the request asked for
+      ``include=["reasoning.encrypted_content"]`` (OpenAI only). Shape:
+      ``{"model": <target_model>, "items": [{"id", "encrypted_content",
+      "summary", "next_call_id"}]}``. The agent persists this alongside the
+      turn so a later non-chained rebuild can replay reasoning items next to
+      their function_call items (see ``_messages_to_responses_input``).
     - ``_usage`` (output): provider-reported token usage forwarded from
       ``response.completed``; underscore-prefixed so it is treated as an
       internal channel between ``create_response`` and the streaming-metrics
@@ -196,6 +204,7 @@ class ResponseMetadata(TypedDict, total=False):
     previous_response_id: str
     response_id: str
     reasoning_summary: str
+    reasoning_items: dict[str, Any]
     _usage: dict[str, int]
 
 
@@ -3350,6 +3359,11 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
+            # Responses-API-only replay payload (OpenAI encrypted reasoning).
+            # History rebuilt from a conversation that previously ran on an
+            # OpenAI model can carry it into this path after a model switch;
+            # chat-completions providers must never see it.
+            nm.pop("reasoning_items", None)
             normalized_messages.append(nm)
 
         # Anthropic prompt caching: tag the system message with an ephemeral
@@ -4083,14 +4097,80 @@ class LiteLLMService:
         return converted
 
     @staticmethod
+    def _replayable_reasoning_by_anchor(msg: dict, model: str | None) -> dict[str | None, list[dict[str, Any]]]:
+        """Group an assistant message's persisted reasoning items by anchor.
+
+        Returns ``next_call_id -> [reasoning input items]`` (``None`` anchor
+        = the assistant message itself / start of turn). Empty when the
+        message carries no payload or the payload was produced by a
+        different model — encrypted blobs only decrypt on the model that
+        generated them, so a mid-conversation model switch must skip replay
+        (valid input; mild quality degradation, same as today).
+        """
+        payload = msg.get("reasoning_items")
+        if not isinstance(payload, dict) or payload.get("model") != model:
+            return {}
+        grouped: dict[str | None, list[dict[str, Any]]] = {}
+        for entry in payload.get("items") or []:
+            if not isinstance(entry, dict):
+                logger.warning("Skipping malformed persisted reasoning item (not a dict)")
+                continue
+            item_id = entry.get("id")
+            encrypted_content = entry.get("encrypted_content")
+            if not isinstance(item_id, str) or not item_id or not isinstance(encrypted_content, str):
+                logger.warning("Skipping malformed persisted reasoning item (missing id/encrypted_content)")
+                continue
+            summary = entry.get("summary")
+            anchor = entry.get("next_call_id")
+            grouped.setdefault(anchor if isinstance(anchor, str) else None, []).append(
+                {
+                    "type": "reasoning",
+                    "id": item_id,
+                    "summary": summary if isinstance(summary, list) else [],
+                    "encrypted_content": encrypted_content,
+                }
+            )
+        return grouped
+
+    @staticmethod
     def _messages_to_responses_input(
         messages: list[dict],
         *,
         model: str | None = None,
     ) -> list[dict]:
-        """Convert chat-completions messages to Responses API input items."""
+        """Convert chat-completions messages to Responses API input items.
+
+        Reasoning replay: assistant turns carry an optional
+        ``reasoning_items`` payload (captured via
+        ``include=["reasoning.encrypted_content"]`` and persisted per tool
+        turn). It is replayed only for turns AFTER the last user message —
+        the in-flight tool loop — matching what server-side
+        ``previous_response_id`` chaining keeps in context (OpenAI discards
+        prior-turn reasoning between user turns), and bounding the token
+        cost of the blobs. Each reasoning item is inserted immediately
+        before its original following item (anchor), which the Responses
+        API enforces.
+
+        Orphan repair: a ``function_call`` item with no matching
+        ``function_call_output`` anywhere in the history is a provider 400.
+        The persisted-history rebuilders already pair or strip these, so an
+        unpaired call here means an in-memory history reached this function
+        mid-interruption — synthesize a cancelled output rather than failing
+        the whole conversation.
+        """
+        last_user_index = -1
+        tool_output_call_ids: set[str] = set()
+        for index, msg in enumerate(messages):
+            msg_role = LiteLLMService._normalize_message_role(msg.get("role"))
+            if msg_role == "user":
+                last_user_index = index
+            elif msg_role == "tool":
+                tool_call_id = msg.get("tool_call_id")
+                if isinstance(tool_call_id, str) and tool_call_id.strip():
+                    tool_output_call_ids.add(tool_call_id)
+
         items: list[Any] = []
-        for msg in messages:
+        for index, msg in enumerate(messages):
             role = LiteLLMService._normalize_message_role(msg.get("role"))
             content = msg.get("content", "")
 
@@ -4109,14 +4189,16 @@ class LiteLLMService:
                     }
                 )
             elif role == "assistant":
-                # Reasoning payloads are not round-tripped on this path.
-                # OpenAI and xAI (the only providers reaching this function)
-                # manage reasoning state server-side via ``previous_response_id``
-                # — passing the text back here would double-count tokens and
-                # invalidate the Responses cache. Providers that need message
-                # history (Anthropic, Gemini, DeepSeek, …) bypass this entirely
-                # via the ``_supports_previous_response_id`` dispatch in
-                # ``create_response``.
+                # Replay only when the turn emits at least one item of its
+                # own — a reasoning item with nothing of its turn after it
+                # trips the Responses API "required following item" check.
+                replay_reasoning = index > last_user_index and bool(
+                    (content is not None and content != "") or msg.get("tool_calls")
+                )
+                reasoning_by_anchor: dict[str | None, list[dict[str, Any]]] = (
+                    LiteLLMService._replayable_reasoning_by_anchor(msg, model) if replay_reasoning else {}
+                )
+                items.extend(reasoning_by_anchor.pop(None, []))
                 if content is not None and content != "":
                     items.append(
                         {
@@ -4138,6 +4220,7 @@ class LiteLLMService:
                         if not isinstance(name, str) or not name.strip():
                             raise ValueError("Assistant tool_call missing required function.name")
                         arguments = function.get("arguments", "")
+                        items.extend(reasoning_by_anchor.pop(call_id, []))
                         items.append(
                             {
                                 "type": "function_call",
@@ -4146,6 +4229,29 @@ class LiteLLMService:
                                 "arguments": arguments,
                             }
                         )
+                        if call_id not in tool_output_call_ids:
+                            logger.warning(
+                                f"Repairing unpaired function_call in Responses input: synthesizing cancelled "
+                                f"output (call_id={call_id!r}, tool={name!r})"
+                            )
+                            items.append(
+                                {
+                                    "type": "function_call_output",
+                                    "call_id": call_id,
+                                    "output": json.dumps(
+                                        {
+                                            "status": "cancelled",
+                                            "tool_call_id": call_id,
+                                            "detail": "Tool execution was interrupted before producing output.",
+                                        }
+                                    ),
+                                }
+                            )
+                if reasoning_by_anchor:
+                    dropped = [r["id"] for anchored in reasoning_by_anchor.values() for r in anchored]
+                    logger.warning(
+                        f"Dropping persisted reasoning items with no matching function_call anchor: {dropped}"
+                    )
             elif role == "tool":
                 tool_call_id = msg.get("tool_call_id")
                 if not isinstance(tool_call_id, str) or not tool_call_id.strip():
@@ -4178,9 +4284,65 @@ class LiteLLMService:
         )
         return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
 
-    def _capture_responses_terminal_metadata(self, response: Any, response_metadata: ResponseMetadata) -> None:
+    @staticmethod
+    def _encrypted_reasoning_items(output_items: list) -> list[dict[str, Any]]:
+        """Extract replayable encrypted reasoning items from response output.
+
+        Only present when the request included ``reasoning.encrypted_content``
+        (OpenAI). Each entry records ``next_call_id`` — the ``call_id`` of the
+        first function_call item following the reasoning item in the output —
+        so the replay path can restore the original adjacency. The Responses
+        API rejects a replayed reasoning item that is not immediately followed
+        by its original next item ("provided without its required following
+        item"); ``next_call_id=None`` means the next item was the assistant
+        message.
+        """
+        captured: list[dict[str, Any]] = []
+        for index, item in enumerate(output_items):
+            if getattr(item, "type", "") != "reasoning":
+                continue
+            item_id = getattr(item, "id", None)
+            encrypted_content = getattr(item, "encrypted_content", None)
+            if not isinstance(item_id, str) or not item_id or not isinstance(encrypted_content, str):
+                continue
+            next_call_id: str | None = None
+            for following in output_items[index + 1 :]:
+                following_type = getattr(following, "type", "")
+                if following_type == "reasoning":
+                    continue
+                if following_type == _RESPONSES_FUNCTION_ITEM_TYPE:
+                    raw_call_id = getattr(following, "call_id", None)
+                    next_call_id = raw_call_id if isinstance(raw_call_id, str) and raw_call_id else None
+                break
+            summary: list[dict[str, Any]] = []
+            for summary_part in getattr(item, "summary", None) or []:
+                text = getattr(summary_part, "text", None)
+                if isinstance(summary_part, dict):
+                    text = summary_part.get("text")
+                if isinstance(text, str):
+                    summary.append({"type": "summary_text", "text": text})
+            captured.append(
+                {
+                    "id": item_id,
+                    "encrypted_content": encrypted_content,
+                    "summary": summary,
+                    "next_call_id": next_call_id,
+                }
+            )
+        return captured
+
+    def _capture_responses_terminal_metadata(
+        self,
+        response: Any,
+        response_metadata: ResponseMetadata,
+        *,
+        model: str,
+    ) -> None:
         response_metadata["response_id"] = response.id
         self._extract_reasoning_from_output(response.output or [], response_metadata)
+        reasoning_items = self._encrypted_reasoning_items(response.output or [])
+        if reasoning_items:
+            response_metadata["reasoning_items"] = {"model": model, "items": reasoning_items}
         # Surface provider-reported usage so _wrap_stream_with_metrics can use
         # it instead of manually counting tokens. Cache counters come from the
         # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
@@ -4328,11 +4490,11 @@ class LiteLLMService:
             elif et == _RESPONSES_COMPLETED:
                 resp = getattr(event, "response", None)
                 if resp:
-                    self._capture_responses_terminal_metadata(resp, response_metadata)
+                    self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
             elif et == _RESPONSES_INCOMPLETE:
                 resp = getattr(event, "response", None)
                 if resp:
-                    self._capture_responses_terminal_metadata(resp, response_metadata)
+                    self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
                 flushed_text = public_text_gate.flush()
                 if flushed_text:
                     yield self._make_stream_chunk(content=flushed_text)
@@ -4646,6 +4808,16 @@ class LiteLLMService:
             params["store"] = store
         elif (env_store := os.getenv("LLM_RESPONSES_STORE")) is not None and env_store.strip():
             params["store"] = env_store.strip().lower() in {"1", "true", "yes", "on"}
+
+        # Ask OpenAI for the opaque encrypted reasoning blob on every
+        # response so the agent can persist it per turn and replay it on a
+        # later non-chained rebuild (stale previous_response_id, interrupted
+        # turn). Chained continuations never replay — the server already
+        # holds the reasoning state. xAI also chains via
+        # previous_response_id but does not document encrypted reasoning
+        # round-trip, so it is gated out.
+        if extract_provider(target_model) == "openai":
+            params["include"] = ["reasoning.encrypted_content"]
 
         # Only send reasoning params when explicitly requested by the caller.
         # Each model has its own default

@@ -888,6 +888,9 @@ class _HistoryRebuilder:
             msg["content"] = content
         elif force_empty_content:
             msg["content"] = ""
+        reasoning_items = _reasoning_items_from_tool_parts(tool_parts)
+        if reasoning_items is not None:
+            msg["reasoning_items"] = reasoning_items
         self._append(msg, seq_hint)
         self._append_tool_results(tool_parts)
 
@@ -895,6 +898,25 @@ class _HistoryRebuilder:
 # ---------------------------------------------------------------------------
 # Sub-agent scoped history rebuild (pure, no I/O).
 # ---------------------------------------------------------------------------
+
+
+def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
+    """Read the turn's persisted OpenAI encrypted reasoning payload.
+
+    ``ToolExecutor`` writes it on the turn's first tool_request row
+    (``extra_metadata["reasoning_items"]``); re-attach it to the rebuilt
+    assistant message so ``_messages_to_responses_input`` can replay
+    reasoning items when the in-flight tool loop is rebuilt without
+    ``previous_response_id``.
+    """
+    for part in tool_parts:
+        extra = getattr(part, "extra_metadata", None)
+        if not isinstance(extra, dict):
+            continue
+        payload = extra.get("reasoning_items")
+        if isinstance(payload, dict) and payload:
+            return payload
+    return None
 
 
 def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
@@ -993,10 +1015,11 @@ def build_sub_agent_scoped_history_with_seq_map(
     pending_assistant: dict[str, Any] | None = None
     pending_assistant_seq: int | None = None
     pending_tool_calls: list[tuple[dict[str, Any], int | None]] = []
+    pending_tool_parts: list[Any] = []
     pending_reasoning: str | None = None
 
     def _flush_assistant() -> None:
-        nonlocal pending_assistant, pending_assistant_seq, pending_tool_calls
+        nonlocal pending_assistant, pending_assistant_seq, pending_tool_calls, pending_tool_parts
         if pending_assistant is None and not pending_tool_calls:
             return
         assistant_msg: dict[str, Any] = (
@@ -1004,6 +1027,11 @@ def build_sub_agent_scoped_history_with_seq_map(
         )
         if pending_tool_calls:
             assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
+            # OpenAI encrypted reasoning payload persisted on the iteration's
+            # first tool_request row — round-trips like ``thinking_blocks``.
+            reasoning_items = _reasoning_items_from_tool_parts(pending_tool_parts)
+            if reasoning_items is not None:
+                assistant_msg["reasoning_items"] = reasoning_items
         history.append(assistant_msg)
         seq_map.append(
             pending_assistant_seq
@@ -1043,6 +1071,7 @@ def build_sub_agent_scoped_history_with_seq_map(
         pending_assistant = None
         pending_assistant_seq = None
         pending_tool_calls = []
+        pending_tool_parts = []
 
     for part in parts:
         if part.part_type == "user":
@@ -1083,6 +1112,7 @@ def build_sub_agent_scoped_history_with_seq_map(
             if tool_call is not None:
                 part_seq = getattr(part, "seq", None)
                 pending_tool_calls.append((tool_call, part_seq if isinstance(part_seq, int) else None))
+                pending_tool_parts.append(part)
             continue
         # tool_response is consumed during ``_flush_assistant``; other part
         # types (system_event, sub_agent_request, etc.) aren't meaningful
