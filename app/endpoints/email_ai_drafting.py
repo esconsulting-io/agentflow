@@ -31,6 +31,7 @@ from framework.personalization import extract_personalization
 from framework.prompts import build_prompt
 from framework.security.redaction import redact_text
 from framework.services.graphql_client import get_graphql_client
+from framework.utils.validation import EMAIL_RE
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,6 @@ router = APIRouter(
     tags=["emails"],
 )
 
-EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
-EMAIL_RE = re.compile(EMAIL_PATTERN)
 DRAFT_AGENT_SELECTED_TOOLS = [
     "EmailsAgent",
     "RecordsAgent",

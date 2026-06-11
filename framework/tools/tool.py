@@ -53,6 +53,7 @@ from framework.models.executable import (
     EventType,
     Executable,
     ExecutionContext,
+    progress_delta_event,
 )
 from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
@@ -66,7 +67,6 @@ from framework.tools.clean_validation import (
 )
 from framework.tools.progress import (
     DeclarativeProgressEmitter,
-    ToolProgress,
     get_live_stream_content_type,
     persist_live_stream_delta,
 )
@@ -1815,7 +1815,7 @@ class Tool(Executable):
 
                 if queue_task in done:
                     payload = queue_task.result()
-                    progress_event = self._build_progress_event(payload, context)
+                    progress_event = progress_delta_event(payload, context)
                     await self._persist_live_output_delta(progress_event, context)
                     yield progress_event
                 else:
@@ -1832,7 +1832,7 @@ class Tool(Executable):
                         # work finished so the final rotation reaches the user.
                         while not emitter.queue.empty():
                             payload = emitter.queue.get_nowait()
-                            drain_event = self._build_progress_event(payload, context)
+                            drain_event = progress_delta_event(payload, context)
                             await self._persist_live_output_delta(drain_event, context)
                             yield drain_event
                         break
@@ -1888,20 +1888,6 @@ class Tool(Executable):
                 execute_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await execute_task
-
-    def _build_progress_event(self, payload: ToolProgress, context: ExecutionContext) -> Event:
-        """Wrap a ``ToolProgress`` payload as a live-stream ``Event.delta``."""
-        live_metadata = (context.metadata or EventMetadata()).with_live_output(
-            payload.type,
-        )
-        return Event.delta(
-            call_id=context.call_id,
-            content=payload.model_dump(),
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=live_metadata,
-            seq=context.next_seq(),
-        )
 
     def to_dict(self) -> dict[str, Any]:
         """

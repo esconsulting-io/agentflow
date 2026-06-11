@@ -32,7 +32,7 @@ from framework.knowledge.kb_lookup import list_knowledge_bases as list_registere
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
-from framework.utils.validation import require_int_range
+from framework.utils.validation import require_int_range_tool
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -110,13 +110,6 @@ def _validate_text_field(
     if len(validated) > max_chars:
         raise ToolError(tool_name=tool_name, message=f"{field_name} cannot exceed {max_chars} characters")
     return validated
-
-
-def _validate_int_range(value: Any, *, field_name: str, tool_name: str, min_value: int, max_value: int) -> int:
-    try:
-        return require_int_range(value, minimum=min_value, maximum=max_value, field_name=field_name)
-    except ValueError as exc:
-        raise ToolError(tool_name=tool_name, message=str(exc)) from exc
 
 
 def _validate_directory_pattern(value: Any) -> DirectoryPattern:
@@ -431,12 +424,12 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             required=True,
             reject_surrounding_whitespace=True,
         )
-        max_lines = _validate_int_range(
+        max_lines = require_int_range_tool(
             max_lines,
             field_name="max_lines",
             tool_name="read_file",
-            min_value=0,
-            max_value=MAX_FILE_MAX_LINES,
+            minimum=0,
+            maximum=MAX_FILE_MAX_LINES,
         )
         kb_match = _KB_RE.match(path)
         if kb_match:
@@ -875,12 +868,12 @@ async def search_attachments(
             max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
             reject_surrounding_whitespace=True,
         )
-        limit = _validate_int_range(
+        limit = require_int_range_tool(
             limit,
             field_name="limit",
             tool_name="search_attachments",
-            min_value=1,
-            max_value=MAX_ATTACHMENT_SEARCH_LIMIT,
+            minimum=1,
+            maximum=MAX_ATTACHMENT_SEARCH_LIMIT,
         )
         tenant_id = get_tenant_id()
         if not tenant_id:

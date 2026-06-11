@@ -401,6 +401,19 @@ class Event:
         )
 
 
+def progress_delta_event(payload: Any, context: ExecutionContext) -> Event:
+    """Wrap a live progress payload as an ``Event.delta``."""
+    live_metadata = (context.metadata or EventMetadata()).with_live_output(payload.type)
+    return Event.delta(
+        call_id=context.call_id,
+        content=payload.model_dump(),
+        parent_call_id=context.parent_call_id,
+        root_call_id=context.root_call_id,
+        metadata=live_metadata,
+        seq=context.next_seq(),
+    )
+
+
 class Executable(ABC):
     """
     Base class for executable components (agents, tools, sub-agents).

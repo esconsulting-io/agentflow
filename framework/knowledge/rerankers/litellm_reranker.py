@@ -18,7 +18,7 @@ import litellm
 
 from framework.billing.pricing import PRICING_VERSION
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import BaseReranker, Document
+from framework.knowledge.base import Document
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
@@ -34,7 +34,7 @@ from framework.services.tenant_llm_service import resolve_tenant_api_key, resolv
 logger = get_logger()
 
 
-class LiteLLMReranker(BaseReranker):
+class LiteLLMReranker:
     """
     Reranker using LiteLLM's multi-provider rerank API.
 

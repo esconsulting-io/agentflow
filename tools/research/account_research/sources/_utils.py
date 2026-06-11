@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from framework.security.redaction import redact_text, redact_value
+from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
 
 def duration_seconds(start_time: datetime) -> float:
@@ -103,6 +104,24 @@ def source_failure(source: str, error: str, start_time: datetime | None = None, 
     return payload
 
 
+async def resolve_required_source_key(
+    provider: str,
+    source_label: str,
+    start_time: datetime | None = None,
+    missing_message: str | None = None,
+    **extra: Any,
+) -> tuple[str | None, dict[str, Any] | None]:
+    key = await resolve_external_api_key(provider)
+    if not key:
+        return None, source_failure(
+            source_label,
+            missing_message or f"{source_label} key is not configured",
+            start_time,
+            **extra,
+        )
+    return key, None
+
+
 def redact_transport_error(exc: BaseException, redact_text_fn: Callable[[str], str]) -> str:
     """Format a non-status httpx/JSON error message without leaking secrets."""
     return redact_text_fn(f"{type(exc).__name__}: {exc}")
@@ -180,3 +199,15 @@ def redacted_http_error_message(
                 return f"{default}: {redact_text(message, max_chars=500)}"
 
     return default
+
+
+def format_source_http_error(
+    exc: Any,
+    *,
+    status_messages: dict[int, str],
+    default: str | None = None,
+    message_keys: tuple[str, ...] = ("detail", "message", "error"),
+) -> str:
+    status_code = exc.response.status_code
+    base = status_messages.get(status_code) or default or f"HTTP {status_code}: {exc.response.reason_phrase}"
+    return redacted_http_error_message(exc.response, default=base, message_keys=message_keys)

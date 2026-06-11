@@ -16,12 +16,12 @@ from pydantic import Field
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
     domain_from_url,
+    format_source_http_error,
     preview_text,
     redact_transport_error,
-    redacted_http_error_message,
+    resolve_required_source_key,
     source_failure,
 )
 from tools.research.validation import ResearchDomain, require_domain, require_int_range
@@ -31,6 +31,11 @@ logger = get_logger()
 THEIRSTACK_BASE_URL = "https://api.theirstack.com"
 MAX_JOB_RESULTS = 100
 MAX_POSTED_WITHIN_DAYS = 365
+_THEIRSTACK_STATUS_MESSAGES = {
+    401: "TheirStack authentication failed - check THEIRSTACK_API_KEY",
+    402: "TheirStack payment or credit limit issue",
+    429: "TheirStack rate limit exceeded",
+}
 TheirStackPostedWithinDays = Annotated[int, Field(ge=1, le=MAX_POSTED_WITHIN_DAYS)]
 TheirStackJobLimit = Annotated[int, Field(ge=1, le=MAX_JOB_RESULTS)]
 
@@ -76,9 +81,11 @@ async def search_company_job_postings(
     posted_within_days = _require_posted_within_days(posted_within_days)
     limit = _require_limit(limit)
 
-    api_key = await resolve_external_api_key("theirstack")
-    if not api_key:
-        return source_failure("TheirStack", "TheirStack key is not configured")
+    api_key, failure = await resolve_required_source_key("theirstack", "TheirStack")
+    if failure is not None:
+        return failure
+    if api_key is None:
+        raise RuntimeError("resolve_required_source_key returned no TheirStack key without a failure payload")
 
     try:
         domain = require_domain(domain) if domain else None
@@ -117,7 +124,7 @@ async def search_company_job_postings(
                 if response_payload.get("data"):
                     break
     except httpx.HTTPStatusError as exc:
-        error_msg = _format_theirstack_http_error(exc)
+        error_msg = format_source_http_error(exc, status_messages=_THEIRSTACK_STATUS_MESSAGES)
         logger.warning(f"TheirStack API HTTP error: {error_msg}")
         return source_failure(
             "TheirStack",
@@ -355,19 +362,6 @@ def _require_limit(limit: int) -> int:
 
 def _require_posted_within_days(value: Any) -> int:
     return require_int_range(value, minimum=1, maximum=MAX_POSTED_WITHIN_DAYS, field_name="posted_within_days")
-
-
-def _format_theirstack_http_error(exc: httpx.HTTPStatusError) -> str:
-    status_code = exc.response.status_code
-    default = f"HTTP {status_code}: {exc.response.reason_phrase}"
-    if status_code == 401:
-        default = "TheirStack authentication failed - check THEIRSTACK_API_KEY"
-    elif status_code == 402:
-        default = "TheirStack payment or credit limit issue"
-    elif status_code == 429:
-        default = "TheirStack rate limit exceeded"
-
-    return redacted_http_error_message(exc.response, default=default)
 
 
 def _redact_theirstack_diagnostic(value: str) -> str:

@@ -100,6 +100,7 @@ from framework.tools.progress import get_live_stream_content_type
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import iso_or_none
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 
 if TYPE_CHECKING:
@@ -109,10 +110,6 @@ logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
-
-
-def _datetime_payload(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
 
 
 class AgentStreamEventError(RuntimeError):
@@ -2202,8 +2199,8 @@ class Agent(PromptMixin, Executable):
                         "content": turn_result.reasoning,
                         "seq": turn_result.reasoning_start_seq,
                         "fallback_content_seq": turn_result.content_start_seq,
-                        "started_at": _datetime_payload(turn_result.reasoning_started_at),
-                        "completed_at": _datetime_payload(turn_result.reasoning_completed_at),
+                        "started_at": iso_or_none(turn_result.reasoning_started_at),
+                        "completed_at": iso_or_none(turn_result.reasoning_completed_at),
                         "part_id": f"seg_{uuid.uuid4().hex[:12]}",
                     },
                 )
@@ -2926,8 +2923,8 @@ class Agent(PromptMixin, Executable):
                         "root_call_id": context.root_call_id,
                         "content": turn_result.content,
                         "seq": turn_result.content_start_seq,
-                        "started_at": _datetime_payload(turn_result.content_started_at),
-                        "completed_at": _datetime_payload(turn_result.content_completed_at),
+                        "started_at": iso_or_none(turn_result.content_started_at),
+                        "completed_at": iso_or_none(turn_result.content_completed_at),
                         "part_id": f"seg_{uuid.uuid4().hex[:12]}",
                         "extra_metadata": extra_metadata,
                     },

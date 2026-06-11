@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import HTTPException, status
@@ -56,6 +57,8 @@ CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
+CALL_ID_MAX_LENGTH = 200
+CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 CONTEXT_REFS_MAX_ITEMS = 25
 CONTEXT_REF_MAX_FIELDS = 12
 CONTEXT_REF_SHORT_FIELD_MAX_CHARS = 64
@@ -184,6 +187,17 @@ def _validate_exact_non_empty_string(value: str | None, field_name: str, *, requ
         raise ValueError(f"'{field_name}' cannot be empty")
     if value != value.strip():
         raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
+    return value
+
+
+def _validate_optional_call_id(value: str | None) -> str | None:
+    value = _validate_exact_non_empty_string(value, "call_id", required=False)
+    if value is None:
+        return None
+    if len(value) > CALL_ID_MAX_LENGTH:
+        raise ValueError(f"'call_id' cannot exceed {CALL_ID_MAX_LENGTH} characters")
+    if not CALL_ID_PATTERN.fullmatch(value):
+        raise ValueError("'call_id' may only contain letters, numbers, underscores, hyphens, periods, and colons")
     return value
 
 
@@ -964,7 +978,7 @@ class BaseAgentRequest(BaseModel):
     @field_validator("call_id")
     @classmethod
     def validate_optional_call_id(cls, v: str | None):
-        return _validate_exact_non_empty_string(v, "call_id", required=False)
+        return _validate_optional_call_id(v)
 
     @field_validator("regenerate_after_user_part_id")
     @classmethod
@@ -1140,7 +1154,7 @@ class CapabilityRequest(BaseModel):
     @field_validator("call_id")
     @classmethod
     def validate_optional_call_id(cls, v: str | None):
-        return _validate_exact_non_empty_string(v, "call_id", required=False)
+        return _validate_optional_call_id(v)
 
     @field_validator("knowledge_bases")
     @classmethod

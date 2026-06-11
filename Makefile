@@ -102,13 +102,13 @@ shell-root: ## Access shell as root user
 	@echo -e "$(BLUE)Accessing AgentFlow container shell as root...$(NC)"
 	@$(DOCKER_COMPOSE) exec --user root agentflow bash || $(DOCKER_COMPOSE) exec --user root agentflow-dev bash
 
-test: ## Run core tests using unified runner
+test: ## Run core tests
 	@echo -e "$(BLUE)Running core tests...$(NC)"
-	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile core
+	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov
 
 test-quick: ## Run quick tests for development feedback
 	@echo -e "$(BLUE)Running quick tests...$(NC)"
-	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile quick
+	@$(UV_RUN) pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 
 test-ci: ## Run CI-safe comprehensive tests
 	@echo -e "$(BLUE)Running CI tests...$(NC)"
@@ -124,7 +124,7 @@ test-skip-policy: ## Enforce unconditional pytest skip decorator allowlist
 
 test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
-	@$(UV_RUN) python tests/runners/unified_test_runner.py --profile core --verbose
+	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov -vv
 
 format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"

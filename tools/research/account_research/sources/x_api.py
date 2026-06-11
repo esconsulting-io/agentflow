@@ -19,11 +19,11 @@ from pydantic import Field
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
     duration_seconds,
+    format_source_http_error,
     redact_transport_error,
-    redacted_http_error_message,
+    resolve_required_source_key,
     source_failure,
 )
 from tools.research.validation import require_int_range
@@ -32,6 +32,11 @@ logger = get_logger()
 
 X_API_BASE_URL = "https://api.x.com/2"
 X_MAX_RESULTS = 100
+_X_STATUS_MESSAGES = {
+    401: "X API authentication failed - check X_BEARER_TOKEN",
+    403: "X API access denied - check project access and endpoint permissions",
+    429: "X API rate limit or credit limit exceeded",
+}
 XResultLimit = Annotated[int, Field(ge=1, le=X_MAX_RESULTS)]
 
 
@@ -64,9 +69,16 @@ async def search_company_x_mentions(
         Structured X profile and recent post data.
     """
     start_time = datetime.now(timezone.utc)
-    bearer_token = await resolve_external_api_key("x_bearer_token")
-    if not bearer_token:
-        return source_failure("X", "X bearer token is not configured", start_time)
+    bearer_token, failure = await resolve_required_source_key(
+        "x_bearer_token",
+        "X",
+        start_time,
+        missing_message="X bearer token is not configured",
+    )
+    if failure is not None:
+        return failure
+    if bearer_token is None:
+        raise RuntimeError("resolve_required_source_key returned no X bearer token without a failure payload")
 
     company = company_name.strip() if company_name else ""
     x_username = _x_username_from_handle_or_url(username)
@@ -105,7 +117,7 @@ async def search_company_x_mentions(
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as exc:
-        error_msg = _format_x_http_error(exc)
+        error_msg = format_source_http_error(exc, status_messages=_X_STATUS_MESSAGES)
         logger.warning(f"X API HTTP error: {error_msg}")
         return source_failure("X", error_msg, start_time, status_code=exc.response.status_code)
     except httpx.RequestError as exc:
@@ -165,7 +177,7 @@ async def _fetch_x_profile(client: httpx.AsyncClient, username: str) -> tuple[di
             "created_at": user.get("created_at"),
         }, None
     except httpx.HTTPStatusError as exc:
-        return None, _format_x_http_error(exc)
+        return None, format_source_http_error(exc, status_messages=_X_STATUS_MESSAGES)
 
 
 def _parse_x_posts(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -255,19 +267,6 @@ def _x_username_from_handle_or_url(username: str | None) -> str | None:
     # X usernames contain up to 15 letters, numbers, and underscores.
     match = re.match(r"^[A-Za-z0-9_]{1,15}$", value)
     return value if match else None
-
-
-def _format_x_http_error(exc: httpx.HTTPStatusError) -> str:
-    status_code = exc.response.status_code
-    default = f"HTTP {status_code}: {exc.response.reason_phrase}"
-    if status_code == 401:
-        default = "X API authentication failed - check X_BEARER_TOKEN"
-    elif status_code == 403:
-        default = "X API access denied - check project access and endpoint permissions"
-    elif status_code == 429:
-        default = "X API rate limit or credit limit exceeded"
-
-    return redacted_http_error_message(exc.response, default=default)
 
 
 def _redact_x_diagnostic(value: str) -> str:

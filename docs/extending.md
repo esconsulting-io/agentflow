@@ -293,7 +293,7 @@ uv run python scripts/inspect_agent.py MainAgent
 uv run python scripts/inspect_agent.py MainAgent --json
 
 # Full test + snapshot suite
-uv run python tests/runners/unified_test_runner.py --profile quick
+uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 ```
 
 Startup emits a one-line summary log:

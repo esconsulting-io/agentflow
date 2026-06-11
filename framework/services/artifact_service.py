@@ -28,6 +28,7 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 
@@ -274,14 +275,6 @@ def _build_artifact_action_event_builder(spec: Any | None, summarizer: Any | Non
         return _build_artifact_action_events_from_spec(spec, summarizer, artifact, previous_state, new_state)
 
     return _build_locked_action_events
-
-
-def _serialize_datetime(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).isoformat()
 
 
 def _new_artifact_data(
@@ -680,13 +673,13 @@ class ArtifactService:
                 "agent_name": request.agent_name,
                 "call_id": request.call_id,
                 "session_id": request.session_id,
-                "timestamp": _serialize_datetime(request.timestamp),
+                "timestamp": iso_or_none(request.timestamp, assume_utc=True),
                 "timeout_seconds": request.timeout_seconds,
-                "expires_at": _serialize_datetime(request.expires_at),
+                "expires_at": iso_or_none(request.expires_at, assume_utc=True),
             },
             state={
                 "status": request.status.value,
-                "updated_at": _serialize_datetime(datetime.now(timezone.utc)),
+                "updated_at": iso_or_none(datetime.now(timezone.utc), assume_utc=True),
             },
         )
 
@@ -744,7 +737,7 @@ class ArtifactService:
             approval_id,
             {
                 **state,
-                "updated_at": _serialize_datetime(datetime.now(timezone.utc)),
+                "updated_at": iso_or_none(datetime.now(timezone.utc), assume_utc=True),
             },
         )
 

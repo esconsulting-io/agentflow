@@ -5,7 +5,7 @@ The codebase has a mix of TIMESTAMP WITHOUT TIME ZONE and TIMESTAMPTZ columns.
 Use utc_now_naive() for naive columns and utc_now_aware() for TIMESTAMPTZ.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 from zoneinfo import ZoneInfo
 
@@ -28,6 +28,17 @@ def utc_now_aware() -> datetime:
     with other rows populated via server_default=func.now().
     """
     return datetime.now(timezone.utc)
+
+
+def iso_or_none(value: datetime | date | None, *, assume_utc: bool = False) -> str | None:
+    """Return an ISO-8601 string for date-like values, or ``None``."""
+    if value is None:
+        return None
+    if assume_utc and isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        value = value.astimezone(timezone.utc)
+    return value.isoformat()
 
 
 def format_datetime_block(moment: datetime, user_tz: str | None = None) -> str:

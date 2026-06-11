@@ -102,9 +102,9 @@ block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 uv run ruff check . --fix && uv run ruff format .
 
 # Test
-uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 uv run bash scripts/run_ci_tests.sh                                  # CI gate
-uv run python tests/runners/unified_test_runner.py --profile quick   # Legacy shim
+uv run pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov
 
 # Database
 make db-migrate                    # Run migrations

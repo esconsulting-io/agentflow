@@ -33,8 +33,6 @@ import sqlalchemy as sa
 from framework.knowledge.base import (
     BaseEmbedder,
     BaseKnowledgeSource,
-    BaseReranker,
-    BaseVectorDB,
     Document as BaseDocument,
 )
 
@@ -53,6 +51,7 @@ from framework.knowledge.kb_config import KBConfig
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
+import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import SearchOrchestrator
 
@@ -369,7 +368,7 @@ class KnowledgeBase:
             if isinstance(document.metadata, dict):
                 document.metadata["kb_cache_fingerprint"] = cache_fingerprint
 
-    def _create_vector_db(self) -> BaseVectorDB:
+    def _create_vector_db(self) -> PGVectorDB:
         """Factory method to create the appropriate vector DB."""
         if self.vector_db_type != "pgvector":
             raise ValueError(f"Unsupported vector DB type: {self.vector_db_type}. Only 'pgvector' is supported.")
@@ -499,22 +498,20 @@ class KnowledgeBase:
         return self._source
 
     @property
-    def vector_db(self) -> BaseVectorDB:
+    def vector_db(self) -> PGVectorDB:
         """Get the vector database, creating if needed."""
         if self._vector_db is None:
             self._vector_db = self._create_vector_db()
         return self._vector_db
 
     @property
-    def reranker(self) -> BaseReranker | None:
+    def reranker(self) -> litellm_reranker.LiteLLMReranker | None:
         """Get the reranker, creating if needed."""
         if not self.reranker_model:
             return None
 
         if self._reranker is None:
-            from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-
-            self._reranker = LiteLLMReranker(
+            self._reranker = litellm_reranker.LiteLLMReranker(
                 model=self.reranker_model,
                 top_n=self.reranker_top_n,
             )

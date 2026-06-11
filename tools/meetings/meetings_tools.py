@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +12,14 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.validation import (
+    EMAIL_PATTERN as _EMAIL_PATTERN,
+    EMAIL_RE,
+    EmailAddress,
+    require_int_range_tool,
+    require_iso_datetime_tz,
+    require_unpadded_str_tool,
+)
 from tools._record_metadata import load_field_mappings
 from tools.meetings.transcript_summary import extract_transcript_text
 from tools.users.user_tools import fetch_users, match_users_by_name
@@ -32,10 +39,8 @@ MEETING_ATTACHMENT_FIELDS = frozenset({"file_id", "name"})
 MAX_AVAILABILITY_RANGE_DAYS = 62
 MAX_ATTENDEE_FILTER_SCAN = 500
 MEETING_SEARCH_PAGE_SIZE = 100
-EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 MAX_TRANSCRIPT_TEXT_CHARS = 40_000
-EMAIL_RE = re.compile(EMAIL_PATTERN)
-EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
+EMAIL_PATTERN = _EMAIL_PATTERN
 MeetingSearchLimit = Annotated[int, Field(ge=1, le=100)]
 AvailabilityDurationMinutes = Annotated[int, Field(ge=1, le=480)]
 TranscriptSearchLimit = Annotated[int, Field(ge=1, le=50)]
@@ -69,87 +74,6 @@ def _current_user_id_for_calendar(*, tool_name: str) -> str:
     return user_id.strip()
 
 
-def _required_text(value: str, *, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ToolError(
-            f"{field_name} is required.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    return value.strip()
-
-
-def _validate_required_id(value: str, *, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ToolError(
-            f"{field_name} is required.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if value != value.strip():
-        raise ToolError(
-            f"{field_name} cannot contain surrounding whitespace.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    return value
-
-
-def _validate_int_range(value: int, *, field_name: str, min_value: int, max_value: int, tool_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(
-            f"{field_name} must be an integer between {min_value} and {max_value}.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if value < min_value or value > max_value:
-        raise ToolError(
-            f"{field_name} must be between {min_value} and {max_value}.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    return value
-
-
-def _parse_iso_datetime(value: str, *, field_name: str, tool_name: str) -> datetime:
-    if not isinstance(value, str) or not value:
-        raise ToolError(
-            f"{field_name} is required.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if value != value.strip():
-        raise ToolError(
-            f"{field_name} cannot contain surrounding whitespace.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ToolError(
-            f"{field_name} must be a valid ISO 8601 datetime.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        ) from exc
-    if parsed.tzinfo is None:
-        raise ToolError(
-            f"{field_name} must include a timezone offset or Z.",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    return parsed
-
-
 def _parse_optional_iso_datetime(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -169,8 +93,8 @@ def _validate_time_range(
     tool_name: str,
     max_days: int | None = None,
 ) -> tuple[datetime, datetime]:
-    start = _parse_iso_datetime(start_datetime, field_name="startDateTime", tool_name=tool_name)
-    end = _parse_iso_datetime(end_datetime, field_name="endDateTime", tool_name=tool_name)
+    start = require_iso_datetime_tz(start_datetime, field_name="startDateTime", tool_name=tool_name)
+    end = require_iso_datetime_tz(end_datetime, field_name="endDateTime", tool_name=tool_name)
     if end <= start:
         raise ToolError(
             "endDateTime must be after startDateTime.",
@@ -236,7 +160,11 @@ def _validate_meeting_uuid_list(meeting_uuids: list[str], *, tool_name: str) -> 
     validated: list[str] = []
     seen: set[str] = set()
     for meeting_uuid in meeting_uuids:
-        candidate = _validate_required_id(meeting_uuid, field_name="meetingUuids[]", tool_name=tool_name)
+        candidate = require_unpadded_str_tool(
+            meeting_uuid,
+            field_name="meetingUuids[]",
+            tool_name=tool_name,
+        )
         if candidate in seen:
             raise ToolError(f"meetingUuids contains duplicate id `{candidate}`", tool_name=tool_name)
         seen.add(candidate)
@@ -658,7 +586,11 @@ def _calendar_attachments_payload(
         else:
             raise ToolError(f"attachments[{index}] must be an object.", tool_name=tool_name)
 
-        file_id = _validate_required_id(file_id, field_name=f"attachments[{index}].file_id", tool_name=tool_name)
+        file_id = require_unpadded_str_tool(
+            file_id,
+            field_name=f"attachments[{index}].file_id",
+            tool_name=tool_name,
+        )
         if name is not None and not isinstance(name, str):
             raise ToolError(f"attachments[{index}].name must be a string when provided.", tool_name=tool_name)
         if isinstance(name, str) and (not name or name != name.strip()):
@@ -858,15 +790,15 @@ async def search_meetings(
         limit: Max meetings to return.
     """
     tool_name = "search_meetings"
-    limit = _validate_int_range(limit, field_name="limit", min_value=1, max_value=100, tool_name=tool_name)
+    limit = require_int_range_tool(limit, field_name="limit", minimum=1, maximum=100, tool_name=tool_name)
 
     if externalOnly and internalOnly:
         raise ToolError("externalOnly and internalOnly cannot both be true.", tool_name=tool_name)
 
     if startDateTime is not None:
-        _parse_iso_datetime(startDateTime, field_name="startDateTime", tool_name=tool_name)
+        require_iso_datetime_tz(startDateTime, field_name="startDateTime", tool_name=tool_name)
     if endDateTime is not None:
-        _parse_iso_datetime(endDateTime, field_name="endDateTime", tool_name=tool_name)
+        require_iso_datetime_tz(endDateTime, field_name="endDateTime", tool_name=tool_name)
     if startDateTime is not None and endDateTime is not None:
         _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
 
@@ -877,9 +809,9 @@ async def search_meetings(
     )
 
     if name is not None:
-        name = _required_text(name, field_name="name", tool_name=tool_name)
+        name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
     if recordId is not None:
-        recordId = _validate_required_id(recordId, field_name="recordId", tool_name=tool_name)
+        recordId = require_unpadded_str_tool(recordId, field_name="recordId", tool_name=tool_name)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
     if meetingUuids:
@@ -990,11 +922,11 @@ async def check_availability(
         tool_name=tool_name,
         max_days=MAX_AVAILABILITY_RANGE_DAYS,
     )
-    minDurationMinutes = _validate_int_range(
+    minDurationMinutes = require_int_range_tool(
         minDurationMinutes,
         field_name="minDurationMinutes",
-        min_value=1,
-        max_value=480,
+        minimum=1,
+        maximum=480,
         tool_name=tool_name,
     )
 
@@ -1134,7 +1066,7 @@ async def create_meeting(
             links for Google Calendar; inline attachments for Outlook).
     """
     tool_name = "create_meeting"
-    name = _required_text(name, field_name="name", tool_name=tool_name)
+    name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
     _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
     attendeeEmails = _validate_email_list(attendeeEmails, field_name="attendeeEmails", tool_name=tool_name)
 
@@ -1225,13 +1157,13 @@ async def update_meeting(
         removeAttendeeEmails: Email addresses to remove from the existing attendee list.
     """
     tool_name = "update_meeting"
-    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    meetingUuid = require_unpadded_str_tool(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
     if name is not None:
-        name = _required_text(name, field_name="name", tool_name=tool_name)
+        name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
     if startDateTime is not None:
-        _parse_iso_datetime(startDateTime, field_name="startDateTime", tool_name=tool_name)
+        require_iso_datetime_tz(startDateTime, field_name="startDateTime", tool_name=tool_name)
     if endDateTime is not None:
-        _parse_iso_datetime(endDateTime, field_name="endDateTime", tool_name=tool_name)
+        require_iso_datetime_tz(endDateTime, field_name="endDateTime", tool_name=tool_name)
     if startDateTime is not None and endDateTime is not None:
         _validate_time_range(startDateTime, endDateTime, tool_name=tool_name)
 
@@ -1326,7 +1258,7 @@ async def delete_meeting(
         sendUpdates: Email notification mode.
     """
     tool_name = "delete_meeting"
-    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    meetingUuid = require_unpadded_str_tool(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
     input_payload: dict[str, Any] = {"meetingUuid": meetingUuid}
     if scope is not None:
         input_payload["scope"] = scope
@@ -1369,7 +1301,7 @@ async def get_transcript(meetingId: str) -> dict[str, Any]:
         meetingId: UUID of the meeting.
     """
     tool_name = "get_transcript"
-    meetingId = _validate_required_id(meetingId, field_name="meetingId", tool_name=tool_name)
+    meetingId = require_unpadded_str_tool(meetingId, field_name="meetingId", tool_name=tool_name)
 
     data = await execute_graphql(
         "MeetingTranscript",
@@ -1457,7 +1389,7 @@ async def manage_recording_bot(
         forAllFutureInstances: Apply to future recurring instances too (default: false).
     """
     tool_name = "manage_recording_bot"
-    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    meetingUuid = require_unpadded_str_tool(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
     if action not in ("schedule", "remove"):
         raise ToolError(
             "action must be 'schedule' or 'remove'.",
@@ -1533,7 +1465,7 @@ async def edit_meeting_purpose(
         purposeUuid: Purpose UUID. Provide purposeName or purposeUuid.
     """
     tool_name = "edit_meeting_purpose"
-    meeting_uuid = _validate_required_id(uuid, field_name="uuid", tool_name=tool_name)
+    meeting_uuid = require_unpadded_str_tool(uuid, field_name="uuid", tool_name=tool_name)
     if purposeName is not None and purposeUuid is not None:
         raise ToolError("Provide purposeName or purposeUuid, not both.", tool_name=tool_name)
 
@@ -1623,7 +1555,7 @@ async def get_meeting_note(meetingUuid: str) -> dict[str, Any]:
         meetingUuid: UUID of the meeting to get the note for.
     """
     tool_name = "get_meeting_note"
-    meetingUuid = _validate_required_id(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
+    meetingUuid = require_unpadded_str_tool(meetingUuid, field_name="meetingUuid", tool_name=tool_name)
 
     data = await execute_graphql(
         "GetMeetingNote",
@@ -1694,7 +1626,7 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
         force: Regenerate the summary from the transcript even if a cached summary exists.
     """
     tool_name = "get_transcript_summary"
-    meeting_id = _validate_required_id(meetingId, field_name="meetingId", tool_name=tool_name)
+    meeting_id = require_unpadded_str_tool(meetingId, field_name="meetingId", tool_name=tool_name)
 
     from tools.meetings.transcript_summary import (
         NoTranscriptError,
@@ -1775,9 +1707,9 @@ async def search_transcripts(
         days: Only search transcripts from the last N days (default 90).
     """
     tool_name = "search_transcripts"
-    query = _required_text(query, field_name="query", tool_name=tool_name)
-    limit = _validate_int_range(limit, field_name="limit", min_value=1, max_value=50, tool_name=tool_name)
-    days = _validate_int_range(days, field_name="days", min_value=1, max_value=365, tool_name=tool_name)
+    query = require_unpadded_str_tool(query, field_name="query", tool_name=tool_name)
+    limit = require_int_range_tool(limit, field_name="limit", minimum=1, maximum=50, tool_name=tool_name)
+    days = require_int_range_tool(days, field_name="days", minimum=1, maximum=365, tool_name=tool_name)
 
     variables = {
         "input": {

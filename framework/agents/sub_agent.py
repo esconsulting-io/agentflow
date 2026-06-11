@@ -30,7 +30,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.models.executable import Event, ExecutionContext, progress_delta_event
 from framework.personalization import (
     STYLE_OPTIONS,
     VERBOSITY_OPTIONS,
@@ -59,19 +59,6 @@ def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
 _VOICE_OPTION_TYPE = _string_option_enum("SubAgentVoiceOption", VOICE_OPTIONS)
 _STYLE_OPTION_TYPE = _string_option_enum("SubAgentStyleOption", STYLE_OPTIONS)
 _VERBOSITY_OPTION_TYPE = _string_option_enum("SubAgentVerbosityOption", VERBOSITY_OPTIONS)
-
-
-def _sub_agent_progress_event(payload: Any, context: ExecutionContext) -> Event:
-    """Wrap a ``ToolProgress`` payload as a live-stream ``Event.delta``."""
-    live_metadata = (context.metadata or EventMetadata()).with_live_output(payload.type)
-    return Event.delta(
-        call_id=context.call_id,
-        content=payload.model_dump(),
-        parent_call_id=context.parent_call_id,
-        root_call_id=context.root_call_id,
-        metadata=live_metadata,
-        seq=context.next_seq(),
-    )
 
 
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
@@ -488,7 +475,7 @@ class SubAgent(Agent):
 
                 if queue_task in done:
                     payload = queue_task.result()
-                    yield _sub_agent_progress_event(payload, context)
+                    yield progress_delta_event(payload, context)
                 else:
                     queue_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -504,7 +491,7 @@ class SubAgent(Agent):
                         # consumer instead of being dropped on teardown.
                         while not emitter.queue.empty():
                             payload = emitter.queue.get_nowait()
-                            yield _sub_agent_progress_event(payload, context)
+                            yield progress_delta_event(payload, context)
                         break
                     yield event
                     next_event_task = asyncio.create_task(inner_iter.__anext__())

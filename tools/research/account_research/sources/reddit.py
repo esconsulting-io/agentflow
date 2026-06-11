@@ -24,6 +24,7 @@ from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
     finite_json_number,
+    format_source_http_error,
     json_int,
     redact_transport_error,
     source_failure,
@@ -35,6 +36,10 @@ logger = get_logger()
 REDDIT_OAUTH_URL = "https://oauth.reddit.com"
 REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
 REDDIT_MAX_RESULTS = 100
+_REDDIT_STATUS_MESSAGES = {
+    401: "Reddit API authentication failed - check credentials",
+    429: "Reddit rate limit exceeded (100/min with OAuth, 10/min without)",
+}
 RedditTimeFilter = Literal["hour", "day", "week", "month", "year", "all"]
 RedditSort = Literal["relevance", "hot", "top", "new", "comments"]
 RedditResultLimit = Annotated[int, Field(ge=1, le=REDDIT_MAX_RESULTS)]
@@ -104,12 +109,7 @@ async def search_company_reddit(
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as e:
-        error_msg = _redact_reddit_diagnostic(f"HTTP {e.response.status_code}: {e}")
-        if e.response.status_code == 401:
-            error_msg = "Reddit API authentication failed - check credentials"
-        elif e.response.status_code == 429:
-            error_msg = "Reddit rate limit exceeded (100/min with OAuth, 10/min without)"
-
+        error_msg = format_source_http_error(e, status_messages=_REDDIT_STATUS_MESSAGES)
         logger.warning(f"Reddit API HTTP error: {error_msg}")
         return source_failure("Reddit", error_msg)
     except httpx.RequestError as e:

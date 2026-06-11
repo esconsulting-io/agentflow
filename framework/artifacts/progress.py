@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import ArtifactProgress, ArtifactResultDelta
+from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 
@@ -96,10 +96,6 @@ def _artifact_state(artifact: Any | None) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _serialize_artifact_timestamp(value: Any) -> str | None:
-    return value.isoformat() if isinstance(value, (datetime, date)) else None
-
-
 def artifact_result_delta_payload(
     *,
     content: dict[str, Any],
@@ -152,7 +148,7 @@ def artifact_result_delta_payload(
         content=content,
         created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),
         updated_by_part_id=_artifact_string_attr(artifact, "updated_by_part_id"),
-        created_at=_serialize_artifact_timestamp(getattr(artifact, "created_at", None)),
-        updated_at=_serialize_artifact_timestamp(getattr(artifact, "updated_at", None)),
+        created_at=iso_or_none(getattr(artifact, "created_at", None)),
+        updated_at=iso_or_none(getattr(artifact, "updated_at", None)),
         **payload_extra,
     ).model_dump(exclude_none=True)

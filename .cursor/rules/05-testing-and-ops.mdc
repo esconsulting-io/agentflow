@@ -8,7 +8,6 @@ alwaysApply: true
 ```
 tests/
   unit/              # Fast, isolated tests (framework/, tools/, utils/, context/)
-  contract/          # API schema and data contract tests
   component/         # Component tests with minimal deps (agents/, knowledge/, tools/, streaming/)
   integration/       # Multi-component integration tests
   security/          # Auth, tenant isolation, permissions, and vulnerability checks
@@ -23,11 +22,11 @@ tests/
 ```
 
 ## Pytest Gates
-Pytest collection is the source of truth. `tests/runners/unified_test_runner.py` is a compatibility wrapper that maps legacy profiles to pytest commands and delegates its `ci` profile to `scripts/run_ci_tests.sh`; do not add a second discovery list there.
+Pytest collection is the source of truth. Use direct pytest paths and markers for local gates; `scripts/run_ci_tests.sh` remains the CI gate.
 
 ```bash
-# Fast local feedback: isolated unit and schema/contract checks.
-uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+# Fast local feedback: isolated unit checks, including schema/contract tests.
+uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 
 # Component checks: subsystem behavior with controlled dependencies.
 uv run pytest tests/component -m "not slow and not real_api and not live" --no-cov
@@ -40,9 +39,6 @@ uv run pytest tests/e2e tests/api -m "e2e or live or real_api" --no-cov
 
 # CI gate: skip-policy check plus the repository CI pytest expression.
 uv run bash scripts/run_ci_tests.sh
-
-# Legacy shim still works for profile names.
-uv run python tests/runners/unified_test_runner.py --profile quick
 ```
 
 ### Pytest Markers (from pyproject.toml)

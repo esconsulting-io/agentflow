@@ -52,7 +52,7 @@ _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
 _TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
 _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
 
-# Backward-compatible individual constant exports (used by external modules)
+# Scalar exports for callers that need one field; dict exports below are the full config shape.
 DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
 DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
 # Output caps for direct LLM endpoints, batch jobs, and tools that call the
@@ -202,7 +202,6 @@ LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
-DEFAULT_RERANKER_MODEL = None
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True
 REDIS_URL: str | None = os.getenv("REDIS_URL")

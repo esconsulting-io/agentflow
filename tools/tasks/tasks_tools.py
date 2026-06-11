@@ -9,6 +9,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
+from framework.utils.validation import require_int_range_tool
 
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
@@ -101,20 +102,6 @@ def _optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
     if value is None:
         return None
     return _require_id(value, field_name=field_name, tool_name=tool_name)
-
-
-def _validate_int_range(
-    value: Any, *, field_name: str, tool_name: str, min_value: int, max_value: int | None = None
-) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(f"{field_name} must be an integer", tool_name=tool_name, error_type="VALIDATION_ERROR")
-    if value < min_value or (max_value is not None and value > max_value):
-        if max_value is None:
-            message = f"{field_name} must be at least {min_value}"
-        else:
-            message = f"{field_name} must be between {min_value} and {max_value}"
-        raise ToolError(message, tool_name=tool_name, error_type="VALIDATION_ERROR")
-    return value
 
 
 def _validate_optional_bool(value: Any, *, field_name: str, tool_name: str) -> bool | None:
@@ -484,7 +471,13 @@ async def create_task(
     """
     tool_name = "create_task"
     name = _require_text(name, field_name="name", tool_name=tool_name, max_chars=MAX_TASK_NAME_CHARS)
-    order = _validate_int_range(order, field_name="order", tool_name=tool_name, min_value=0, max_value=MAX_TASK_ORDER)
+    order = require_int_range_tool(
+        order,
+        field_name="order",
+        tool_name=tool_name,
+        minimum=0,
+        maximum=MAX_TASK_ORDER,
+    )
     source = _validate_choice(
         source,
         field_name="source",
@@ -825,8 +818,17 @@ async def list_tasks(
     """
     tool_name = "list_tasks"
     completed = _validate_optional_bool(completed, field_name="completed", tool_name=tool_name)
-    offset = _validate_int_range(offset, field_name="offset", tool_name=tool_name, min_value=0)
-    limit = _validate_int_range(limit, field_name="limit", tool_name=tool_name, min_value=1, max_value=MAX_TASK_LIMIT)
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        raise ToolError("offset must be an integer", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    if offset < 0:
+        raise ToolError("offset must be at least 0", tool_name=tool_name, error_type="VALIDATION_ERROR")
+    limit = require_int_range_tool(
+        limit,
+        field_name="limit",
+        tool_name=tool_name,
+        minimum=1,
+        maximum=MAX_TASK_LIMIT,
+    )
     assignee_user_ids = _validate_id_list(
         assignee_user_ids,
         field_name="assignee_user_ids",

@@ -14,10 +14,10 @@ import httpx
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
+    format_source_http_error,
     redact_transport_error,
-    redacted_http_error_message,
+    resolve_required_source_key,
     source_failure,
 )
 from tools.research.validation import ResearchDomain, require_domain
@@ -25,6 +25,11 @@ from tools.research.validation import ResearchDomain, require_domain
 logger = get_logger()
 
 TECHNOLOGYCHECKER_BASE_URL = "https://api.technologychecker.io"
+_TECHNOLOGYCHECKER_STATUS_MESSAGES = {
+    401: "TechnologyChecker authentication failed - check TECHNOLOGYCHECKER_API_KEY",
+    404: "TechnologyChecker record not found",
+    429: "TechnologyChecker rate limit or credit limit exceeded",
+}
 TechnologyLiveMode = Literal["fetch", "browser"]
 
 
@@ -61,9 +66,11 @@ async def get_company_technology_stack(
     Returns:
         Structured technology and company enrichment payload.
     """
-    api_key = await resolve_external_api_key("technologychecker")
-    if not api_key:
-        return source_failure("TechnologyChecker", "TechnologyChecker key is not configured")
+    api_key, failure = await resolve_required_source_key("technologychecker", "TechnologyChecker")
+    if failure is not None:
+        return failure
+    if api_key is None:
+        raise RuntimeError("resolve_required_source_key returned no TechnologyChecker key without a failure payload")
 
     try:
         domain = require_domain(domain)
@@ -137,7 +144,14 @@ async def _fetch_domain_technologies(
         payload = response.json()
         return payload.get("data") if isinstance(payload, dict) else None, None
     except httpx.HTTPStatusError as exc:
-        return None, {"status_code": exc.response.status_code, "error": _format_technologychecker_http_error(exc)}
+        return None, {
+            "status_code": exc.response.status_code,
+            "error": format_source_http_error(
+                exc,
+                status_messages=_TECHNOLOGYCHECKER_STATUS_MESSAGES,
+                message_keys=("message", "error", "detail"),
+            ),
+        }
 
 
 async def _fetch_company_data(
@@ -152,7 +166,14 @@ async def _fetch_company_data(
     except httpx.HTTPStatusError as exc:
         # Company data can legitimately miss for smaller/newer companies; keep
         # stack lookup successful and surface this as a sidecar warning.
-        return None, {"status_code": exc.response.status_code, "error": _format_technologychecker_http_error(exc)}
+        return None, {
+            "status_code": exc.response.status_code,
+            "error": format_source_http_error(
+                exc,
+                status_messages=_TECHNOLOGYCHECKER_STATUS_MESSAGES,
+                message_keys=("message", "error", "detail"),
+            ),
+        }
 
 
 async def _fetch_live_technologies(
@@ -170,7 +191,14 @@ async def _fetch_live_technologies(
         payload = response.json()
         return payload.get("data") if isinstance(payload, dict) else None, None
     except httpx.HTTPStatusError as exc:
-        return None, {"status_code": exc.response.status_code, "error": _format_technologychecker_http_error(exc)}
+        return None, {
+            "status_code": exc.response.status_code,
+            "error": format_source_http_error(
+                exc,
+                status_messages=_TECHNOLOGYCHECKER_STATUS_MESSAGES,
+                message_keys=("message", "error", "detail"),
+            ),
+        }
 
 
 def _extract_technologies(data: dict[str, Any]) -> dict[str, Any]:
@@ -233,19 +261,6 @@ def _credit_estimate(*, include_company_data: bool, used_live_detection: bool) -
     if include_company_data:
         credits += 1
     return credits
-
-
-def _format_technologychecker_http_error(exc: httpx.HTTPStatusError) -> str:
-    status_code = exc.response.status_code
-    default = f"HTTP {status_code}: {exc.response.reason_phrase}"
-    if status_code == 401:
-        default = "TechnologyChecker authentication failed - check TECHNOLOGYCHECKER_API_KEY"
-    elif status_code == 404:
-        default = "TechnologyChecker record not found"
-    elif status_code == 429:
-        default = "TechnologyChecker rate limit or credit limit exceeded"
-
-    return redacted_http_error_message(exc.response, default=default, message_keys=("message", "error", "detail"))
 
 
 def _redact_technologychecker_diagnostic(value: str) -> str:

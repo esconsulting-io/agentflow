@@ -156,7 +156,7 @@ tenant/user context through the existing internal headers.
 ```bash
 uv sync --locked
 uv run ruff check . --fix && uv run ruff format .
-uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python scripts/db_migrate.py
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow TENANT=agentflow uv run python scripts/migrate_tenants.py
 make doctor

@@ -24,6 +24,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.validation import require_int_range_tool
 from tools._record_metadata import (
     find_field_mapping_or_none,
     find_in_list_by_name,
@@ -455,16 +456,8 @@ DETAIL_ID_VARIABLE_BY_OBJECT = {
 }
 
 
-def _require_pagination_int(value: Any, *, field_name: str, tool_name: str, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(f"{field_name} must be an integer", tool_name=tool_name)
-    if not minimum <= value <= maximum:
-        raise ToolError(f"{field_name} must be between {minimum} and {maximum}", tool_name=tool_name)
-    return value
-
-
 def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
-    return _require_pagination_int(
+    return require_int_range_tool(
         limit,
         field_name="limit",
         tool_name=tool_name,
@@ -474,7 +467,7 @@ def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
 
 
 def _require_offset(offset: int, *, tool_name: str) -> int:
-    return _require_pagination_int(
+    return require_int_range_tool(
         offset,
         field_name="offset",
         tool_name=tool_name,
@@ -1817,64 +1810,6 @@ def _normalize_update_value(value: Any, field_reference: dict[str, Any], *, tool
     return normalized_value
 
 
-async def _search_records_impl(
-    *,
-    query: str,
-    objects: list[RecordObjectType],
-    rep_ids: list[str] | None,
-    limit: int,
-    tool_name: str,
-) -> dict[str, Any]:
-    normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
-    normalized_limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
-    object_types = _validate_object_types(objects, tool_name=tool_name)
-    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
-
-    results = await asyncio.gather(
-        *[
-            _search_object(
-                object_type,
-                query=normalized_query,
-                rep_ids=normalized_rep_ids,
-                field_filters=None,
-                sort_field=None,
-                sort_field_kind=None,
-                sort_order=None,
-                limit=normalized_limit,
-                offset=0,
-                tool_name=tool_name,
-            )
-            for object_type in object_types
-        ]
-    )
-
-    truncated = _balanced_merge_search_records(results, limit=normalized_limit)
-
-    counts_by_object: dict[str, int] = {}
-    for record in truncated:
-        obj_type = record.get("object_type", "unknown")
-        counts_by_object[obj_type] = counts_by_object.get(obj_type, 0) + 1
-
-    totals_by_object = {
-        result["object_type"]: total
-        for result in results
-        if isinstance(total := result.get("pagination", {}).get("total"), int)
-    }
-
-    response: dict[str, Any] = {
-        "records": truncated,
-        "count": len(truncated),
-        "counts_by_object": counts_by_object,
-        "totals_by_object": totals_by_object,
-        "object_types": object_types,
-        "applied_limit": normalized_limit,
-    }
-    inferred_object_type = _infer_unambiguous_record_object_type(object_types, truncated)
-    if inferred_object_type is not None:
-        response["object_type"] = inferred_object_type
-    return response
-
-
 async def _list_records_impl(
     object_type: RecordObjectType,
     *,
@@ -2364,13 +2299,55 @@ async def search_records(
             Pass ["self"] for the current user.
         limit: Max records to return across all requested object types (1-50).
     """
-    return await _search_records_impl(
-        query=query,
-        objects=objects,
-        rep_ids=rep_ids,
-        limit=limit,
-        tool_name="search_records",
+    tool_name = "search_records"
+    normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
+    normalized_limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
+    object_types = _validate_object_types(objects, tool_name=tool_name)
+    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
+
+    results = await asyncio.gather(
+        *[
+            _search_object(
+                object_type,
+                query=normalized_query,
+                rep_ids=normalized_rep_ids,
+                field_filters=None,
+                sort_field=None,
+                sort_field_kind=None,
+                sort_order=None,
+                limit=normalized_limit,
+                offset=0,
+                tool_name=tool_name,
+            )
+            for object_type in object_types
+        ]
     )
+
+    truncated = _balanced_merge_search_records(results, limit=normalized_limit)
+
+    counts_by_object: dict[str, int] = {}
+    for record in truncated:
+        obj_type = record.get("object_type", "unknown")
+        counts_by_object[obj_type] = counts_by_object.get(obj_type, 0) + 1
+
+    totals_by_object = {
+        result["object_type"]: total
+        for result in results
+        if isinstance(total := result.get("pagination", {}).get("total"), int)
+    }
+
+    response: dict[str, Any] = {
+        "records": truncated,
+        "count": len(truncated),
+        "counts_by_object": counts_by_object,
+        "totals_by_object": totals_by_object,
+        "object_types": object_types,
+        "applied_limit": normalized_limit,
+    }
+    inferred_object_type = _infer_unambiguous_record_object_type(object_types, truncated)
+    if inferred_object_type is not None:
+        response["object_type"] = inferred_object_type
+    return response
 
 
 @depends_on_client("graphql")

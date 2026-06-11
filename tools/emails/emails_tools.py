@@ -6,7 +6,6 @@ GraphQL-based tools for email search, detail, threads, inbox management, and sen
 
 import base64
 import binascii
-from datetime import datetime
 import logging
 from pathlib import Path
 import re
@@ -22,6 +21,14 @@ from framework.base_client import depends_on_client
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.validation import (
+    EMAIL_PATTERN as _EMAIL_PATTERN,
+    EMAIL_RE,
+    EmailAddress,
+    require_int_range_tool,
+    require_iso_datetime_tz,
+    require_unpadded_str_tool,
+)
 
 EMAILS_AGENT_NAME = "EmailsAgent"
 
@@ -29,8 +36,7 @@ logger = logging.getLogger(__name__)
 
 MessageDirection = Literal["INBOUND", "OUTBOUND"]
 EmailAction = Literal["mark_read", "mark_unread", "star", "unstar", "trash", "restore"]
-EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
-EMAIL_RE = re.compile(EMAIL_PATTERN)
+EMAIL_PATTERN = _EMAIL_PATTERN
 MAX_EMAIL_SEARCH_LIMIT = 100
 MAX_EMAIL_THREAD_LIMIT = 50
 MAX_EMAIL_LOOKBACK_DAYS = 365
@@ -42,7 +48,6 @@ MAX_EMAIL_ID_CHARS = 512
 MAX_EMAIL_THREAD_SCAN = 500
 MAX_EMAIL_ATTACHMENT_BYTES = 2 * 1024 * 1024
 MAX_EMAIL_ATTACHMENT_TEXT_CHARS = 12_000
-EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
 EmailSearchLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_SEARCH_LIMIT)]
 EmailThreadLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_THREAD_LIMIT)]
 EmailLookbackDays = Annotated[int, Field(ge=1, le=MAX_EMAIL_LOOKBACK_DAYS)]
@@ -206,53 +211,15 @@ def _recipient_emails(value: Any) -> list[str]:
     return emails
 
 
-def _required_text(value: Any, *, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ToolError(f"{field_name} is required", tool_name=tool_name)
-    return value.strip()
-
-
-def _optional_text(value: Any, *, field_name: str, tool_name: str) -> str | None:
-    if value is None:
-        return None
-    return _required_text(value, field_name=field_name, tool_name=tool_name)
-
-
-def _validate_required_id(value: Any, *, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ToolError(f"{field_name} is required", tool_name=tool_name)
-    if value != value.strip():
-        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
-    if len(value) > MAX_EMAIL_ID_CHARS:
-        raise ToolError(f"{field_name} cannot exceed {MAX_EMAIL_ID_CHARS} characters", tool_name=tool_name)
-    return value
-
-
 def _validate_optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
     if value is None:
         return None
-    return _validate_required_id(value, field_name=field_name, tool_name=tool_name)
-
-
-def _validate_optional_structured_text(value: Any, *, field_name: str, tool_name: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value:
-        raise ToolError(f"{field_name} is required", tool_name=tool_name)
-    if value != value.strip():
-        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
-    return value
-
-
-def _validate_int_range(value: Any, *, field_name: str, min_value: int, max_value: int, tool_name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ToolError(
-            f"{field_name} must be an integer between {min_value} and {max_value}",
-            tool_name=tool_name,
-        )
-    if value < min_value or value > max_value:
-        raise ToolError(f"{field_name} must be between {min_value} and {max_value}", tool_name=tool_name)
-    return value
+    return require_unpadded_str_tool(
+        value,
+        field_name=field_name,
+        tool_name=tool_name,
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
 
 
 def _validate_email_address(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -310,26 +277,17 @@ def _validate_string_list(
     validated: list[str] = []
     seen: set[str] = set()
     for value in values:
-        candidate = _validate_required_id(value, field_name=f"{field_name}[]", tool_name=tool_name)
+        candidate = require_unpadded_str_tool(
+            value,
+            field_name=f"{field_name}[]",
+            tool_name=tool_name,
+            max_length=MAX_EMAIL_ID_CHARS,
+        )
         if candidate in seen:
             raise ToolError(f"{field_name} contains duplicate value `{candidate}`", tool_name=tool_name)
         seen.add(candidate)
         validated.append(candidate)
     return validated
-
-
-def _parse_iso_datetime(value: str, *, field_name: str, tool_name: str) -> datetime:
-    if not isinstance(value, str) or not value:
-        raise ToolError(f"{field_name} is required", tool_name=tool_name)
-    if value != value.strip():
-        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ToolError(f"{field_name} must be a valid ISO 8601 datetime", tool_name=tool_name) from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ToolError(f"{field_name} must include a timezone", tool_name=tool_name)
-    return parsed
 
 
 def _validate_attachment_ids(attachments: list[str] | None, *, tool_name: str) -> list[str]:
@@ -345,7 +303,12 @@ def _validate_attachment_ids(attachments: list[str] | None, *, tool_name: str) -
     validated: list[str] = []
     seen: set[str] = set()
     for attachment in attachments:
-        file_id = _validate_required_id(attachment, field_name="attachments[]", tool_name=tool_name)
+        file_id = require_unpadded_str_tool(
+            attachment,
+            field_name="attachments[]",
+            tool_name=tool_name,
+            max_length=MAX_EMAIL_ID_CHARS,
+        )
         if file_id in seen:
             raise ToolError(f"attachments contains duplicate file ID `{file_id}`", tool_name=tool_name)
         seen.add(file_id)
@@ -483,7 +446,12 @@ async def _fetch_email_detail(
     include_body: bool = True,
     tool_name: str = "get_email",
 ) -> dict[str, Any]:
-    email_id = _validate_required_id(email_id, field_name="email_id", tool_name=tool_name)
+    email_id = require_unpadded_str_tool(
+        email_id,
+        field_name="email_id",
+        tool_name=tool_name,
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
     data = await execute_graphql(
         "SearchEmailById",
         SEARCH_EMAIL_BY_ID_QUERY,
@@ -673,13 +641,22 @@ async def get_email_attachment(
         max_chars: Maximum text preview characters to return.
     """
     tool_name = "get_email_attachment"
-    attachment_id = _validate_required_id(attachment_id, field_name="attachment_id", tool_name=tool_name)
-    filename = _validate_optional_structured_text(filename, field_name="filename", tool_name=tool_name)
-    max_chars = _validate_int_range(
+    attachment_id = require_unpadded_str_tool(
+        attachment_id,
+        field_name="attachment_id",
+        tool_name=tool_name,
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
+    filename = (
+        require_unpadded_str_tool(filename, field_name="filename", tool_name=tool_name)
+        if filename is not None
+        else None
+    )
+    max_chars = require_int_range_tool(
         max_chars,
         field_name="max_chars",
-        min_value=1,
-        max_value=MAX_EMAIL_ATTACHMENT_TEXT_CHARS,
+        minimum=1,
+        maximum=MAX_EMAIL_ATTACHMENT_TEXT_CHARS,
         tool_name=tool_name,
     )
 
@@ -773,7 +750,7 @@ async def emails(
         offset: Pagination offset.
     """
     tool_name = "emails"
-    query = _optional_text(query, field_name="query", tool_name=tool_name)
+    query = require_unpadded_str_tool(query, field_name="query", tool_name=tool_name) if query is not None else None
     rep_ids = _validate_string_list(rep_ids, field_name="rep_ids", tool_name=tool_name)
     account_ids = _validate_string_list(account_ids, field_name="account_ids", tool_name=tool_name)
     account_id = _validate_optional_id(account_id, field_name="account_id", tool_name=tool_name)
@@ -788,11 +765,11 @@ async def emails(
         else None
     )
     days = (
-        _validate_int_range(
+        require_int_range_tool(
             days,
             field_name="days",
-            min_value=1,
-            max_value=MAX_EMAIL_LOOKBACK_DAYS,
+            minimum=1,
+            maximum=MAX_EMAIL_LOOKBACK_DAYS,
             tool_name=tool_name,
         )
         if days is not None
@@ -801,29 +778,29 @@ async def emails(
     if days is not None and (start_date_time is not None or end_date_time is not None):
         raise ToolError("Use either days or start_date_time/end_date_time, not both", tool_name=tool_name)
     if start_date_time is not None:
-        start = _parse_iso_datetime(start_date_time, field_name="start_date_time", tool_name=tool_name)
+        start = require_iso_datetime_tz(start_date_time, field_name="start_date_time", tool_name=tool_name)
     else:
         start = None
     if end_date_time is not None:
-        end = _parse_iso_datetime(end_date_time, field_name="end_date_time", tool_name=tool_name)
+        end = require_iso_datetime_tz(end_date_time, field_name="end_date_time", tool_name=tool_name)
     else:
         end = None
     if start is not None and end is not None and end <= start:
         raise ToolError("end_date_time must be after start_date_time", tool_name=tool_name)
     if account_id is not None and account_ids:
         raise ToolError("Provide either account_id or account_ids, not both", tool_name=tool_name)
-    limit = _validate_int_range(
+    limit = require_int_range_tool(
         limit,
         field_name="limit",
-        min_value=1,
-        max_value=MAX_EMAIL_SEARCH_LIMIT,
+        minimum=1,
+        maximum=MAX_EMAIL_SEARCH_LIMIT,
         tool_name=tool_name,
     )
-    offset = _validate_int_range(
+    offset = require_int_range_tool(
         offset,
         field_name="offset",
-        min_value=0,
-        max_value=MAX_EMAIL_OFFSET,
+        minimum=0,
+        maximum=MAX_EMAIL_OFFSET,
         tool_name=tool_name,
     )
 
@@ -906,19 +883,24 @@ async def email_threads(
         offset: Pagination offset over the grouped threads.
         limit: Maximum threads to return per call.
     """
-    account_id = _validate_required_id(account_id, field_name="account_id", tool_name="email_threads")
-    offset = _validate_int_range(
+    account_id = require_unpadded_str_tool(
+        account_id,
+        field_name="account_id",
+        tool_name="email_threads",
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
+    offset = require_int_range_tool(
         offset,
         field_name="offset",
-        min_value=0,
-        max_value=MAX_EMAIL_THREAD_OFFSET,
+        minimum=0,
+        maximum=MAX_EMAIL_THREAD_OFFSET,
         tool_name="email_threads",
     )
-    limit = _validate_int_range(
+    limit = require_int_range_tool(
         limit,
         field_name="limit",
-        min_value=1,
-        max_value=MAX_EMAIL_THREAD_LIMIT,
+        minimum=1,
+        maximum=MAX_EMAIL_THREAD_LIMIT,
         tool_name="email_threads",
     )
 
@@ -1001,7 +983,12 @@ async def manage_email(
         message_id: Provider message ID (message_id field from email/thread tool results).
         record_id: Record ID, needed for trash/restore actions.
     """
-    validated_message_id = _validate_required_id(message_id, field_name="message_id", tool_name="manage_email")
+    validated_message_id = require_unpadded_str_tool(
+        message_id,
+        field_name="message_id",
+        tool_name="manage_email",
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
 
     operation_name: str
     query: str
@@ -1119,7 +1106,11 @@ async def send_email(
         field_name="forwarded_message_id",
         tool_name="send_email",
     )
-    references = _validate_optional_structured_text(references, field_name="references", tool_name="send_email")
+    references = (
+        require_unpadded_str_tool(references, field_name="references", tool_name="send_email")
+        if references is not None
+        else None
+    )
     is_forward = forwarded_message_id is not None
     has_reply_field = any(value is not None for value in (in_reply_to, references, thread_id))
     if is_forward and has_reply_field:
@@ -1315,7 +1306,12 @@ async def get_thread_participants(
         sender_email: Sender's email to exclude from results.
         primary_recipient_email: Primary recipient's email to exclude from results.
     """
-    thread_id = _validate_required_id(thread_id, field_name="thread_id", tool_name="get_thread_participants")
+    thread_id = require_unpadded_str_tool(
+        thread_id,
+        field_name="thread_id",
+        tool_name="get_thread_participants",
+        max_length=MAX_EMAIL_ID_CHARS,
+    )
     sender_email = _validate_optional_email_address(
         sender_email,
         field_name="sender_email",

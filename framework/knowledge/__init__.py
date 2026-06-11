@@ -8,9 +8,6 @@ __all__ = [
     "Document",
     "BaseKnowledgeSource",
     "BaseEmbedder",
-    "BaseVectorDB",
-    "BaseReranker",
-    "BaseQueryRewriter",
     "BaseQueryProcessor",
     "QueryProcessorResult",
     "QueryProcessorConfig",
@@ -29,9 +26,6 @@ def __getattr__(name: str):
     if name in {
         "BaseEmbedder",
         "BaseKnowledgeSource",
-        "BaseQueryRewriter",
-        "BaseReranker",
-        "BaseVectorDB",
         "Document",
     }:
         from framework.knowledge import base

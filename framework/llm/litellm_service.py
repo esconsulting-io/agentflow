@@ -97,6 +97,7 @@ from framework.llm.model_registry import (
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
+from framework.llm.usage_helpers import usage_field
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -177,6 +178,59 @@ _TOOL_CALL_PROTOCOL_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _TOOL_CALL_TARGET_EXTRA_CHARS = frozenset({".", "-"})
+
+
+def _optional_generation_params(
+    *,
+    max_tokens: int | None,
+    top_p: float | None,
+    frequency_penalty: float | None,
+    presence_penalty: float | None,
+    stop: str | list[str] | None,
+    seed: int | None,
+    max_tokens_key: str = "max_tokens",
+) -> dict[str, Any]:
+    params = {
+        max_tokens_key: max_tokens,
+        "top_p": top_p,
+        "frequency_penalty": frequency_penalty,
+        "presence_penalty": presence_penalty,
+        "stop": stop,
+        "seed": seed,
+    }
+    return {key: value for key, value in params.items() if value is not None}
+
+
+def _llmobs_setup(
+    *,
+    target_model: str,
+    normalized_messages: list[dict[str, Any]],
+    stream: bool,
+    tool_choice: str | None,
+    tools: list[dict[str, Any]] | None,
+    reasoning_effort: str | None,
+    reasoning_summary: str | None,
+    tag_operation: str,
+    prompt_operation: str = "create_response",
+) -> tuple[str | None, dict[str, Any], list[dict[str, Any]], dict[str, str]]:
+    model_provider = get_model_provider(target_model)
+    prompt = build_prompt_metadata(
+        messages=normalized_messages,
+        model=target_model,
+        stream=stream,
+        tool_choice=tool_choice,
+        tool_count=len(tools or []),
+        reasoning_effort=reasoning_effort,
+        reasoning_summary=reasoning_summary,
+        operation=prompt_operation,
+    )
+    input_data = build_input_data(normalized_messages)
+    tags = {
+        "llm.model": target_model,
+        "llm.stream": str(stream),
+        "llm.operation": tag_operation,
+    }
+    return model_provider, prompt, input_data, tags
 
 
 class ResponseMetadata(TypedDict, total=False):
@@ -2428,12 +2482,6 @@ def _apply_anthropic_tool_cache(
     return updated
 
 
-def _get_usage_field(obj: Any, name: str) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(name)
-    return getattr(obj, name, None)
-
-
 def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     """Extract ``(cache_read_tokens, cache_creation_tokens)`` from a provider
     usage payload, handling both Anthropic and OpenAI naming conventions.
@@ -2463,16 +2511,16 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     if usage is None:
         return 0, 0
 
-    cache_read = _get_usage_field(usage, "cache_read_input_tokens")
-    cache_create = _get_usage_field(usage, "cache_creation_input_tokens")
+    cache_read = usage_field(usage, "cache_read_input_tokens")
+    cache_create = usage_field(usage, "cache_creation_input_tokens")
 
     if cache_read is None or cache_create is None:
-        details = _get_usage_field(usage, "prompt_tokens_details") or _get_usage_field(usage, "input_tokens_details")
+        details = usage_field(usage, "prompt_tokens_details") or usage_field(usage, "input_tokens_details")
         if details is not None:
             if cache_read is None:
-                cache_read = _get_usage_field(details, "cached_tokens")
+                cache_read = usage_field(details, "cached_tokens")
             if cache_create is None:
-                cache_create = _get_usage_field(details, "cache_creation_tokens")
+                cache_create = usage_field(details, "cache_creation_tokens")
 
     try:
         return int(cache_read or 0), int(cache_create or 0)
@@ -2485,13 +2533,13 @@ def _extract_reasoning_tokens(usage: Any) -> int:
     if usage is None:
         return 0
 
-    reasoning_tokens = _get_usage_field(usage, "reasoning_tokens")
+    reasoning_tokens = usage_field(usage, "reasoning_tokens")
     if reasoning_tokens is None:
         for details_name in ("completion_tokens_details", "output_tokens_details"):
-            details = _get_usage_field(usage, details_name)
+            details = usage_field(usage, details_name)
             if details is None:
                 continue
-            reasoning_tokens = _get_usage_field(details, "reasoning_tokens")
+            reasoning_tokens = usage_field(details, "reasoning_tokens")
             if reasoning_tokens is not None:
                 break
 
@@ -3192,10 +3240,6 @@ class LiteLLMService:
                         logger.warning(f"Fallback token counting failed: {e}")
 
             total_tokens = input_tokens + output_tokens
-            context_window = get_model_context_window(model) if self.enable_token_counting else None
-            context_usage_percentage = (
-                (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-            )
 
             total_cost: float | None = None
             input_cost: float | None = None
@@ -3279,23 +3323,13 @@ class LiteLLMService:
             )
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
-                context.add_llm_metrics(
-                    input_tokens,
-                    output_tokens,
-                    total_cost or 0.0,
-                    model,
-                    context_window,
-                    context_usage_percentage,
-                )
-
-                self._record_primary_metrics(
+                self._record_context_metrics(
                     context,
+                    model=model,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     total_tokens=total_tokens,
-                    model=model,
-                    context_window_size=context_window,
-                    context_usage_percentage=context_usage_percentage,
+                    cost=total_cost or 0.0,
                     reasoning_effort=reasoning_effort,
                     label="streaming",
                     cache_read_tokens=cache_read_tokens,
@@ -3442,9 +3476,8 @@ class LiteLLMService:
         # Resolve + price BEFORE reserving capacity. If the BYO policy remaps
         # to an unpriced model (or `resolve_tenant_model` raises), we'd
         # otherwise increment the shared RPM counter and never decrement it.
-        # `_resolved_model` is used only by `_create_chat_completion_resolved`
-        # when create_response already paid this DB/pricing cost for fallback
-        # providers.
+        # create_response passes `_resolved_model` when it already paid this
+        # DB/pricing cost for fallback providers.
         resolved_model = _resolved_model
         if resolved_model is None:
             resolved_model = await resolve_tenant_model(
@@ -3542,19 +3575,16 @@ class LiteLLMService:
         if mapped_verbosity is not None:
             litellm_params["verbosity"] = mapped_verbosity
 
-        # Generation controls (only include if provided)
-        if max_tokens is not None:
-            litellm_params["max_tokens"] = max_tokens
-        if top_p is not None:
-            litellm_params["top_p"] = top_p
-        if frequency_penalty is not None:
-            litellm_params["frequency_penalty"] = frequency_penalty
-        if presence_penalty is not None:
-            litellm_params["presence_penalty"] = presence_penalty
-        if stop is not None:
-            litellm_params["stop"] = stop
-        if seed is not None:
-            litellm_params["seed"] = seed
+        litellm_params.update(
+            _optional_generation_params(
+                max_tokens=max_tokens,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
+                stop=stop,
+                seed=seed,
+            )
+        )
 
         effective_service_tier = service_tier_for_model(service_tier, target_model)
         if effective_service_tier is not None:
@@ -3611,24 +3641,17 @@ class LiteLLMService:
             "llm.operation": operation_type,
         }
 
-        # --- LLMObs instrumentation (mirrors create_response pattern) ---
-        _cc_model_provider = get_model_provider(target_model)
-        _cc_llmobs_prompt = build_prompt_metadata(
-            messages=normalized_messages,
-            model=target_model,
+        _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
+            target_model=target_model,
+            normalized_messages=normalized_messages,
             stream=stream,
             tool_choice=tool_choice if tools else None,
-            tool_count=len(tools or []),
+            tools=tools,
             reasoning_effort=effective_reasoning_effort,
             reasoning_summary=None,
-            operation="create_chat_completion",
+            tag_operation="chat_completion",
+            prompt_operation="create_chat_completion",
         )
-        _cc_llmobs_input_data = build_input_data(normalized_messages)
-        _cc_llmobs_tags = {
-            "llm.model": target_model,
-            "llm.stream": str(stream),
-            "llm.operation": "chat_completion",
-        }
         _cc_llmobs_span_handle: LLMObsSpanHandle | None = None
 
         if stream:
@@ -3857,6 +3880,8 @@ class LiteLLMService:
                             cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
                             pricing_basis = breakdown["pricing_basis"]
+                        elif cost_accounting_failed:
+                            raise ModelPricingMissingError(cost_model)
 
                     await _record_llm_usage_event(
                         tenant_id=tenant_id,
@@ -3892,22 +3917,13 @@ class LiteLLMService:
                     )
 
                     if context and hasattr(context, "add_llm_metrics"):
-                        context_window = get_model_context_window(target_model) if self.enable_token_counting else None
-                        context_usage_pct = (
-                            (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-                        )
-
-                        context.add_llm_metrics(
-                            input_tokens, output_tokens, cost, target_model, context_window, context_usage_pct
-                        )
-                        self._record_primary_metrics(
+                        self._record_context_metrics(
                             context,
+                            model=target_model,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
                             total_tokens=total_tokens,
-                            model=target_model,
-                            context_window_size=context_window,
-                            context_usage_percentage=context_usage_pct,
+                            cost=cost,
                             reasoning_effort=litellm_params.get("reasoning_effort"),
                             label="non-stream",
                             cache_read_tokens=cache_read_tokens,
@@ -4016,55 +4032,35 @@ class LiteLLMService:
                     )
                     raise
 
-    async def _create_chat_completion_resolved(
+    def _record_context_metrics(
         self,
+        context: Any,
         *,
-        messages: list[dict],
-        resolved_model: ResolvedTenantModel,
-        temperature: float,
-        stream: bool = True,
-        tools: list[dict] | None = None,
-        tool_choice: str = "auto",
-        response_format: dict[str, Any] | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
-        verbosity: str | None = None,
-        stop: list[str] | None = None,
-        seed: int | None = None,
-        context: Any | None = None,
-        reasoning_effort: str | None = None,
-        tenant_id: str | None = None,
-        service_tier: str | None = None,
-        model_use_case: str = "chat",
-        request_timeout: int | float | None = None,
-    ) -> Any:
-        """Create a chat completion after tenant model policy has already resolved."""
-        return await self.create_chat_completion(
-            messages=messages,
-            model=resolved_model.model,
-            temperature=temperature,
-            stream=stream,
-            tools=tools,
-            tool_choice=tool_choice,
-            response_format=response_format,
-            max_tokens=max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            verbosity=verbosity,
-            stop=stop,
-            seed=seed,
-            context=context,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        total_tokens: int,
+        cost: float,
+        reasoning_effort: str | None,
+        label: str,
+        cache_read_tokens: int,
+        cache_creation_tokens: int,
+    ) -> None:
+        context_window = get_model_context_window(model) if self.enable_token_counting else None
+        context_usage_pct = (total_tokens / context_window * 100.0) if context_window and total_tokens else None
+        context.add_llm_metrics(input_tokens, output_tokens, cost, model, context_window, context_usage_pct)
+        self._record_primary_metrics(
+            context,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            model=model,
+            context_window_size=context_window,
+            context_usage_percentage=context_usage_pct,
             reasoning_effort=reasoning_effort,
-            tenant_id=tenant_id,
-            service_tier=service_tier,
-            model_use_case=model_use_case,
-            allow_model_policy_fallback=False,
-            require_vision_model=False,
-            request_timeout=request_timeout,
-            _resolved_model=resolved_model,
+            label=label,
+            cache_read_tokens=cache_read_tokens,
+            cache_creation_tokens=cache_creation_tokens,
         )
 
     def _record_primary_metrics(
@@ -4804,9 +4800,9 @@ class LiteLLMService:
         # tenant/budget so create_chat_completion's own gate runs once.
         if not self._supports_previous_response_id(target_model):
             self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
-            return await self._create_chat_completion_resolved(
+            return await self.create_chat_completion(
                 messages=messages,
-                resolved_model=resolved_model,
+                model=resolved_model.model,
                 temperature=temperature,
                 stream=stream,
                 tools=tools,
@@ -4824,7 +4820,10 @@ class LiteLLMService:
                 tenant_id=tenant_id,
                 service_tier=service_tier,
                 model_use_case=model_use_case,
+                allow_model_policy_fallback=False,
+                require_vision_model=False,
                 request_timeout=effective_request_timeout,
+                _resolved_model=resolved_model,
             )
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
@@ -4923,18 +4922,17 @@ class LiteLLMService:
             if tool_choice:
                 params["tool_choice"] = tool_choice
 
-        if max_tokens is not None:
-            params["max_output_tokens"] = max_tokens
-        if top_p is not None:
-            params["top_p"] = top_p
-        if frequency_penalty is not None:
-            params["frequency_penalty"] = frequency_penalty
-        if presence_penalty is not None:
-            params["presence_penalty"] = presence_penalty
-        if stop is not None:
-            params["stop"] = stop
-        if seed is not None:
-            params["seed"] = seed
+        params.update(
+            _optional_generation_params(
+                max_tokens=max_tokens,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
+                stop=stop,
+                seed=seed,
+                max_tokens_key="max_output_tokens",
+            )
+        )
 
         text_params: dict[str, Any] = {}
         if response_format is not None:
@@ -4990,22 +4988,16 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
-        llmobs_model_provider = get_model_provider(target_model)
-        llmobs_prompt = build_prompt_metadata(
-            messages=normalized_messages,
-            model=target_model,
+        llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
+            target_model=target_model,
+            normalized_messages=normalized_messages,
             stream=stream,
             tool_choice=tool_choice,
-            tool_count=len(tools or []),
+            tools=tools,
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
+            tag_operation="responses_api",
         )
-        llmobs_input_data = build_input_data(normalized_messages)
-        llmobs_tags = {
-            "llm.model": target_model,
-            "llm.stream": str(stream),
-            "llm.operation": "responses_api",
-        }
         llmobs_span_handle: LLMObsSpanHandle | None = None
         _resp_span_cm = None
         logger.info(
@@ -5116,6 +5108,8 @@ class LiteLLMService:
                             total_cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
                             pricing_basis = breakdown["pricing_basis"]
+                        elif cost_accounting_failed:
+                            raise ModelPricingMissingError(cost_model)
 
                     await _record_llm_usage_event(
                         tenant_id=tenant_id,
@@ -5151,26 +5145,13 @@ class LiteLLMService:
                     )
 
                     if context is not None and hasattr(context, "add_llm_metrics"):
-                        context_window = get_model_context_window(target_model) if self.enable_token_counting else None
-                        context_usage_pct = (
-                            (total_tokens / context_window * 100.0) if context_window and total_tokens else None
-                        )
-                        context.add_llm_metrics(
-                            input_tokens,
-                            output_tokens,
-                            total_cost or 0.0,
-                            target_model,
-                            context_window,
-                            context_usage_pct,
-                        )
-                        self._record_primary_metrics(
+                        self._record_context_metrics(
                             context,
+                            model=target_model,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
                             total_tokens=total_tokens,
-                            model=target_model,
-                            context_window_size=context_window,
-                            context_usage_percentage=context_usage_pct,
+                            cost=total_cost or 0.0,
                             reasoning_effort=reasoning_effort,
                             label="non-stream-responses",
                             cache_read_tokens=cache_read_tokens,

@@ -254,10 +254,6 @@ class DecoratedToolFunction(Generic[P, R]):
         """Get the Tool instance from this function."""
         return self.tool_instance
 
-    def register_with_agent(self, agent) -> None:
-        """Register this tool with an agent."""
-        self.tool_instance.register_with_agent(agent)
-
     def __getattr__(self, name: str) -> Any:
         """Delegate attribute access to tool instance first, then original function."""
         tool_inst = self.__dict__.get("tool_instance")

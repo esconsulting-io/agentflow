@@ -18,10 +18,10 @@ from pydantic import Field
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
+    format_source_http_error,
     redact_transport_error,
-    redacted_http_error,
+    resolve_required_source_key,
     source_failure,
 )
 from tools.research.validation import require_int_range
@@ -32,6 +32,10 @@ NEWSAPI_BASE_URL = "https://newsapi.org/v2"
 NEWSAPI_MAX_LOOKBACK_DAYS = 30
 NEWSAPI_MAX_RESULTS = 100
 _NEWSAPI_KEY_RE = re.compile(r"(apiKey=)[^&\s'\"}]+", re.IGNORECASE)
+_NEWSAPI_STATUS_MESSAGES = {
+    401: "Invalid NewsAPI key or unauthorized",
+    429: "NewsAPI rate limit exceeded (100 requests/day on free tier)",
+}
 NewsAPISortBy = Literal["relevancy", "popularity", "publishedAt"]
 NewsAPILookbackDays = Annotated[int, Field(ge=1, le=NEWSAPI_MAX_LOOKBACK_DAYS)]
 NewsAPIResultLimit = Annotated[int, Field(ge=1, le=NEWSAPI_MAX_RESULTS)]
@@ -83,9 +87,11 @@ async def fetch_company_news_newsapi(
         field_name="max_results",
     )
 
-    api_key = await resolve_external_api_key("newsapi")
-    if not api_key:
-        return source_failure("NewsAPI", "NewsAPI key is not configured")
+    api_key, failure = await resolve_required_source_key("newsapi", "NewsAPI")
+    if failure is not None:
+        return failure
+    if api_key is None:
+        raise RuntimeError("resolve_required_source_key returned no NewsAPI key without a failure payload")
 
     logger.info(f"Fetching news for company: {company_name} (lookback: {lookback_days} days)")
 
@@ -108,11 +114,7 @@ async def fetch_company_news_newsapi(
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as e:
-        error_msg = redacted_http_error(e.response, _redact_newsapi_text)
-        if e.response.status_code == 401:
-            error_msg = "Invalid NewsAPI key or unauthorized"
-        elif e.response.status_code == 429:
-            error_msg = "NewsAPI rate limit exceeded (100 requests/day on free tier)"
+        error_msg = format_source_http_error(e, status_messages=_NEWSAPI_STATUS_MESSAGES)
 
         logger.warning(f"NewsAPI HTTP error: {error_msg}")
         return source_failure("NewsAPI", error_msg)

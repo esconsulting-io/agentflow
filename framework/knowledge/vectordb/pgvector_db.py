@@ -24,7 +24,7 @@ import asyncpg
 
 from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
-from framework.knowledge.base import BaseVectorDB, Document
+from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.mixins import HybridSearchMixin
 from framework.logging.enhanced_logger import get_logger
@@ -101,7 +101,7 @@ def _document_uuid_for_source(
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{kb_id}/{canonical_source}").hex
 
 
-class PGVectorDB(BaseVectorDB, HybridSearchMixin):
+class PGVectorDB(HybridSearchMixin):
     """
     PostgreSQL + pgvector implementation with shared hybrid search behavior.
     """

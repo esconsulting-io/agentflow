@@ -1,14 +1,13 @@
 # AgentFlow Tests
 
-Pytest collection is the source of truth. The compatibility runner in
-`tests/runners/unified_test_runner.py` only maps legacy profile names to the
-pytest commands below; do not add a second discovery list there.
+Pytest collection is the source of truth. `pyproject.toml` defines markers;
+broad gates should use direct pytest paths.
 
 ## Test Gates
 
 ```bash
-# Fast local feedback: isolated unit and schema/contract checks.
-uv run pytest tests/unit tests/contract -m "not slow and not real_api and not live" --no-cov
+# Fast local feedback: isolated unit checks, including schema/contract tests.
+uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 
 # Component checks: subsystem behavior with controlled dependencies.
 uv run pytest tests/component -m "not slow and not real_api and not live" --no-cov
@@ -26,16 +25,9 @@ uv run pytest tests/unit/scripts/eval tests/unit/scripts/test_eval_run.py tests/
 uv run bash scripts/run_ci_tests.sh
 ```
 
-The older command still works as a shim:
-
-```bash
-uv run python tests/runners/unified_test_runner.py --profile quick
-```
-
 ## Directory Guide
 
 - `tests/unit/` - pure Python behavior, no external services.
-- `tests/contract/` - request/response schemas and event shapes.
 - `tests/component/` - one subsystem with controlled dependencies.
 - `tests/integration/` - multiple AgentFlow components, often with Postgres/Redis.
 - `tests/security/` - auth, tenant isolation, permissions, and vulnerability checks.

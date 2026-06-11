@@ -9,7 +9,6 @@ import asyncio
 from collections.abc import AsyncIterator
 import contextlib
 from datetime import datetime, timezone
-import re
 from typing import Any, Literal, NamedTuple, Protocol
 import uuid
 
@@ -207,8 +206,6 @@ _FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
 _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
-_CALL_ID_MAX_LENGTH = 200
-_CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 # Non-stream callers abandon the request at their HTTP client timeout (the
 # api journey engine waits 300s). The dedup lock must cover that whole window
 # so duplicate submissions are rejected while the caller is still waiting,
@@ -628,31 +625,6 @@ def _build_runtime_kwargs(
             kwargs[field] = value
 
     return kwargs
-
-
-def _runtime_call_id(request: Any, prefix: str) -> str:
-    """Generate a server-side runtime call id for cancellation tracking.
-
-    Client-supplied ``request.call_id`` values are validated for shape but
-    never used as the runtime cancellation handle — they are treated as
-    informational ``client_call_id`` only. This keeps the cancellation
-    namespace under server control so a malicious client cannot collide
-    with another in-flight execution's handle.
-    """
-    requested_call_id = getattr(request, "call_id", None)
-    if requested_call_id is not None:
-        if not isinstance(requested_call_id, str):
-            raise HTTPException(status_code=422, detail="call_id must be a string")
-        if not requested_call_id:
-            raise HTTPException(status_code=422, detail="call_id must be a non-empty string")
-        if len(requested_call_id) > _CALL_ID_MAX_LENGTH:
-            raise HTTPException(status_code=422, detail=f"call_id must be {_CALL_ID_MAX_LENGTH} characters or fewer")
-        if not _CALL_ID_PATTERN.fullmatch(requested_call_id):
-            raise HTTPException(
-                status_code=422,
-                detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
-            )
-    return build_call_id(prefix)
 
 
 async def _ensure_runtime_call_id_available(call_id: str) -> None:
@@ -2956,7 +2928,8 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        runtime_call_id = _runtime_call_id(request, "agent")
+        # Client call_id is validated by the request model but never used as the cancellation handle.
+        runtime_call_id = build_call_id("agent")
         await _ensure_runtime_call_id_available(runtime_call_id)
         if request.stream:
             _conversation_run_id = await agent_chat_runtime.start_conversation_run(
@@ -3776,7 +3749,8 @@ async def run_sub_agent_directly(
         )
         _persisted_conversation_id = conversation_id
 
-        runtime_call_id = _runtime_call_id(request, "subagent")
+        # Client call_id is validated by the request model but never used as the cancellation handle.
+        runtime_call_id = build_call_id("subagent")
         await _ensure_runtime_call_id_available(runtime_call_id)
         if request.stream:
             _conversation_run_id = await agent_chat_runtime.start_conversation_run(

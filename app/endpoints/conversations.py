@@ -2258,26 +2258,6 @@ class FullConversationResponse(BaseModel):
     messages: list[MessageSummary]
 
 
-def _to_conversation_summary(conv: Any) -> ConversationSummary:
-    return ConversationSummary(
-        id=conv.id,
-        title=conv.title or "New Conversation",
-        agent_id=conv.agent_id,
-        created_at=conv.created_at.isoformat(),
-        updated_at=conv.updated_at.isoformat(),
-        is_active=conv.is_active,
-        origin_type=getattr(conv, "origin_type", None),
-        origin_id=getattr(conv, "origin_id", None),
-        origin_metadata=getattr(conv, "origin_metadata", None),
-        last_read_at=_to_iso(getattr(conv, "last_read_at", None)),
-        last_message_at=_to_iso(getattr(conv, "last_message_at", None)),
-        has_active_generation=bool(getattr(conv, "has_active_generation", False)),
-        message_count=getattr(conv, "message_count", None),
-        attention_status=getattr(conv, "attention_status", None),
-        access_level=getattr(conv, "access_level", None),
-    )
-
-
 async def _generate_title_background(conversation_id: str, user_message: str):
     """Background task to generate conversation title from first user message."""
     title = await title_service.generate_title(user_message, conversation_id, max_length=60)
@@ -2375,7 +2355,7 @@ async def list_conversations(
         has_more = sentinel_has_more
 
     # Convert to response format
-    conversation_summaries = [_to_conversation_summary(conv) for conv in conversations]
+    conversation_summaries = [ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations]
 
     return ConversationListResponse(
         conversations=conversation_summaries,
@@ -2407,7 +2387,7 @@ async def get_full_conversation(
 
     parts = await ConversationService.get_conversation_parts(conversation_id)
 
-    conversation_summary = _to_conversation_summary(conversation).model_copy(
+    conversation_summary = ConversationSummary(**_conversation_summary_payload(conversation)).model_copy(
         update={
             "attention_status": await ConversationService.get_attention_status(
                 conversation_id,

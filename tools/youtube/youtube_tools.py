@@ -23,7 +23,7 @@ from framework.base_client import depends_on_client
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
-from framework.utils.validation import require_int_range
+from framework.utils.validation import require_int_range_tool
 from tools.youtube.client_singleton import (
     MAX_YOUTUBE_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
@@ -267,7 +267,7 @@ def _extract_video_id(value: Any) -> str:
 
 
 def _validate_max_results(value: Any) -> int:
-    return _validate_int_range(
+    return require_int_range_tool(
         value,
         field_name="max_results",
         tool_name="search_youtube_videos",
@@ -277,24 +277,13 @@ def _validate_max_results(value: Any) -> int:
 
 
 def _validate_transcript_max_chars(value: Any) -> int:
-    return _validate_int_range(
+    return require_int_range_tool(
         value,
         field_name="max_chars",
         tool_name="get_youtube_transcript",
         minimum=1000,
         maximum=MAX_YOUTUBE_TRANSCRIPT_CHARS,
     )
-
-
-def _validate_int_range(value: Any, *, field_name: str, tool_name: str, minimum: int, maximum: int) -> int:
-    try:
-        return require_int_range(value, minimum=minimum, maximum=maximum, field_name=field_name)
-    except ValueError as exc:
-        raise ToolError(
-            str(exc),
-            tool_name=tool_name,
-            error_type="VALIDATION_ERROR",
-        ) from exc
 
 
 def _validate_languages(value: Any) -> list[str]:

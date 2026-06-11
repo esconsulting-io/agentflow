@@ -3749,6 +3749,33 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to delete {label} {row_id}: {e}")
             raise
 
+    async def _upsert_catalog_row(
+        self,
+        session: AsyncSession,
+        *,
+        table: str,
+        row_id: str,
+        fields: dict[str, Any],
+        jsonb_fields: frozenset[str] = frozenset(),
+        update_fields: frozenset[str] | None = None,
+    ) -> None:
+        update_columns = update_fields if update_fields is not None else frozenset(fields)
+        columns = ["id", *fields.keys()]
+        values = [
+            "CAST(:id AS uuid)",
+            *[f"CAST(:{column} AS jsonb)" if column in jsonb_fields else f":{column}" for column in fields],
+        ]
+        updates = [f"{column} = EXCLUDED.{column}" for column in fields if column in update_columns]
+        updates.append("updated_at = CURRENT_TIMESTAMP")
+        await session.execute(
+            text(
+                f"INSERT INTO {table} ({', '.join(columns)}) "
+                f"VALUES ({', '.join(values)}) "
+                f"ON CONFLICT (id) DO UPDATE SET {', '.join(updates)}"
+            ),
+            {"id": row_id, **fields},
+        )
+
     # ==========================================================================
     # Skill catalog CRUD (skills + skill_files tables).
     # ==========================================================================
@@ -3771,30 +3798,22 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO skills "
-                        "(id, name, description, body, tags, created_by_user_id, is_system_skill, enabled, is_active) "
-                        "VALUES (CAST(:id AS uuid), :name, :description, :body, CAST(:tags AS jsonb), "
-                        ":created_by, :is_system_skill, true, true) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "name = EXCLUDED.name, "
-                        "description = EXCLUDED.description, "
-                        "body = EXCLUDED.body, "
-                        "tags = EXCLUDED.tags, "
-                        "is_system_skill = EXCLUDED.is_system_skill, "
-                        "is_active = true, "
-                        "updated_at = CURRENT_TIMESTAMP"
-                    ),
-                    {
-                        "id": id,
+                await self._upsert_catalog_row(
+                    session,
+                    table="skills",
+                    row_id=id,
+                    fields={
                         "name": name,
                         "description": description,
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
-                        "created_by": created_by_user_id,
+                        "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
+                        "enabled": True,
+                        "is_active": True,
                     },
+                    jsonb_fields=frozenset({"tags"}),
+                    update_fields=frozenset({"name", "description", "body", "tags", "is_system_skill", "is_active"}),
                 )
 
                 if files is not None:
@@ -4015,35 +4034,11 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Idempotent upsert of an artifact catalog row."""
         try:
             async with self.async_session_factory() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO artifacts (id, name, description, body, label, icon, "
-                        "default_status, in_progress_status, actions, requires_review, review_resolves_on, "
-                        "supports_streaming, "
-                        "display_mode, summarizer_name, created_by_user_id, enabled, is_active) "
-                        "VALUES (CAST(:id AS uuid), :name, :description, :body, :label, :icon, "
-                        ":default_status, :in_progress_status, CAST(:actions AS jsonb), "
-                        ":requires_review, CAST(:review_resolves_on AS jsonb), "
-                        ":supports_streaming, :display_mode, :summarizer_name, :created_by, true, true) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "name = EXCLUDED.name, "
-                        "description = EXCLUDED.description, "
-                        "body = EXCLUDED.body, "
-                        "label = EXCLUDED.label, "
-                        "icon = EXCLUDED.icon, "
-                        "default_status = EXCLUDED.default_status, "
-                        "in_progress_status = EXCLUDED.in_progress_status, "
-                        "actions = EXCLUDED.actions, "
-                        "requires_review = EXCLUDED.requires_review, "
-                        "review_resolves_on = EXCLUDED.review_resolves_on, "
-                        "supports_streaming = EXCLUDED.supports_streaming, "
-                        "display_mode = EXCLUDED.display_mode, "
-                        "summarizer_name = EXCLUDED.summarizer_name, "
-                        "is_active = true, "
-                        "updated_at = CURRENT_TIMESTAMP"
-                    ),
-                    {
-                        "id": id,
+                await self._upsert_catalog_row(
+                    session,
+                    table="artifacts",
+                    row_id=id,
+                    fields={
                         "name": name,
                         "description": description,
                         "body": body,
@@ -4057,8 +4052,29 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "supports_streaming": supports_streaming,
                         "display_mode": display_mode,
                         "summarizer_name": summarizer_name,
-                        "created_by": created_by_user_id,
+                        "created_by_user_id": created_by_user_id,
+                        "enabled": True,
+                        "is_active": True,
                     },
+                    jsonb_fields=frozenset({"actions", "review_resolves_on"}),
+                    update_fields=frozenset(
+                        {
+                            "name",
+                            "description",
+                            "body",
+                            "label",
+                            "icon",
+                            "default_status",
+                            "in_progress_status",
+                            "actions",
+                            "requires_review",
+                            "review_resolves_on",
+                            "supports_streaming",
+                            "display_mode",
+                            "summarizer_name",
+                            "is_active",
+                        }
+                    ),
                 )
                 await session.commit()
             return await self.get_db_artifact(id=id, include_disabled=True) or {}
@@ -4434,25 +4450,11 @@ class PostgreSQLDatabase(DatabaseInterface):
     ) -> dict[str, Any]:
         try:
             async with self.async_session_factory() as session:
-                await session.execute(
-                    text(
-                        "INSERT INTO mention_types (id, key, label, description, trigger, icon, icon_color, "
-                        "provider_key, source_config, display_config, drawer_config, enrichment_config, "
-                        "is_enabled, created_by_user_id, is_active) "
-                        "VALUES (CAST(:id AS uuid), :key, :label, :description, :trigger, :icon, :icon_color, "
-                        ":provider_key, CAST(:source_config AS jsonb), CAST(:display_config AS jsonb), "
-                        "CAST(:drawer_config AS jsonb), CAST(:enrichment_config AS jsonb), "
-                        ":is_enabled, :created_by, true) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "key = EXCLUDED.key, label = EXCLUDED.label, description = EXCLUDED.description, "
-                        "trigger = EXCLUDED.trigger, icon = EXCLUDED.icon, icon_color = EXCLUDED.icon_color, "
-                        "provider_key = EXCLUDED.provider_key, source_config = EXCLUDED.source_config, "
-                        "display_config = EXCLUDED.display_config, drawer_config = EXCLUDED.drawer_config, "
-                        "enrichment_config = EXCLUDED.enrichment_config, is_enabled = EXCLUDED.is_enabled, "
-                        "is_active = true, updated_at = CURRENT_TIMESTAMP"
-                    ),
-                    {
-                        "id": id,
+                await self._upsert_catalog_row(
+                    session,
+                    table="mention_types",
+                    row_id=id,
+                    fields={
                         "key": key,
                         "label": label,
                         "description": description,
@@ -4465,8 +4467,27 @@ class PostgreSQLDatabase(DatabaseInterface):
                         "drawer_config": json.dumps(drawer_config or {}),
                         "enrichment_config": json.dumps(enrichment_config or {}),
                         "is_enabled": is_enabled,
-                        "created_by": created_by_user_id,
+                        "created_by_user_id": created_by_user_id,
+                        "is_active": True,
                     },
+                    jsonb_fields=frozenset({"source_config", "display_config", "drawer_config", "enrichment_config"}),
+                    update_fields=frozenset(
+                        {
+                            "key",
+                            "label",
+                            "description",
+                            "trigger",
+                            "icon",
+                            "icon_color",
+                            "provider_key",
+                            "source_config",
+                            "display_config",
+                            "drawer_config",
+                            "enrichment_config",
+                            "is_enabled",
+                            "is_active",
+                        }
+                    ),
                 )
                 await session.commit()
             return await self.get_db_mention_type(id=id) or {}

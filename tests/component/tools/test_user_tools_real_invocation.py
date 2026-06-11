@@ -498,8 +498,7 @@ class TestResolveUsersTransportFailures:
         assert len(error_events) == 1
         err_content = error_events[0].content
         assert isinstance(err_content, dict)
-        # ToolError from graphql_client → wrapped into ToolExecutionError by Tool._execute_with_retry.
-        assert err_content.get("error_type") in {"ToolError", "ToolExecutionError"}
+        assert err_content.get("error_type") == "GRAPHQL_HTTP_ERROR"
         message = err_content.get("error_message", "")
         assert "500" in message or "internal server explosion" in message
 
@@ -525,5 +524,5 @@ class TestResolveUsersTransportFailures:
         assert len(error_events) == 1
         err_content = error_events[0].content
         assert isinstance(err_content, dict)
-        assert err_content.get("error_type") in {"ToolError", "ToolExecutionError"}
+        assert err_content.get("error_type") == "GRAPHQL_ERRORS"
         assert "field `users` is not accessible" in err_content.get("error_message", "")

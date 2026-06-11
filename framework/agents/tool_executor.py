@@ -9,7 +9,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
@@ -250,14 +250,6 @@ def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
     except (TypeError, ValueError):
         return default_timeout
     return max(timeout, default_timeout)
-
-
-def _model_dump_json_preserving_explicit_none(model: BaseModel) -> dict[str, Any]:
-    dumped = model.model_dump(mode="json", exclude_none=True)
-    for field_name in model.model_fields_set:
-        if getattr(model, field_name, None) is None:
-            dumped[field_name] = None
-    return dumped
 
 
 async def _emit_non_blocking_start(
@@ -975,7 +967,11 @@ class ToolExecutor:
                     validated_sub_agent_args = tool_obj.args_schema.model_validate(tool_args)
                 except ValidationError as exc:
                     raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
-                tool_args = _model_dump_json_preserving_explicit_none(validated_sub_agent_args)
+                # Preserve explicit nulls while keeping omitted optional fields absent.
+                tool_args = validated_sub_agent_args.model_dump(mode="json", exclude_none=True)
+                for field_name in validated_sub_agent_args.model_fields_set:
+                    if getattr(validated_sub_agent_args, field_name, None) is None:
+                        tool_args[field_name] = None
                 raw_args = json.dumps(tool_args, ensure_ascii=False)
             tool_blocking = (
                 tool_args.get("blocking", True)

@@ -909,6 +909,11 @@ def test_add_conversation_message_persists_user_part():
             "add_user_message_part",
             new=AsyncMock(return_value=part),
         ) as add_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_part",
+            new=AsyncMock(return_value=part),
+        ),
     ):
         response = client.post(
             "/conversations/conv_msgs/messages",
@@ -917,7 +922,7 @@ def test_add_conversation_message_persists_user_part():
 
     assert response.status_code == 200
     assert response.json()["id"] == "msg_123"
-    reserve_mock.assert_awaited_once_with("conv_msgs", block_size=1)
+    reserve_mock.assert_awaited_once_with("conv_msgs")
     add_mock.assert_awaited_once()
     assert add_mock.await_args.kwargs["part_id"] == "msg_123"
 

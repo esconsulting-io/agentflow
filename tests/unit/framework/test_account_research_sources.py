@@ -91,7 +91,7 @@ async def test_x_mentions_accepts_query_without_company_name(monkeypatch) -> Non
     async def fake_resolve_external_api_key(_provider: str) -> None:
         return None
 
-    monkeypatch.setattr(x_api, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(_utils, "resolve_external_api_key", fake_resolve_external_api_key)
 
     result = await x_api.search_company_x_mentions(query="from:acme product launch")
 
@@ -126,12 +126,18 @@ def test_newsapi_redacts_http_error_body() -> None:
 
 
 def test_source_http_error_formatters_redact_provider_messages() -> None:
-    x_message = x_api._format_x_http_error(_http_status_error(400, {"detail": "bad request api_key=secret-value"}))
-    theirstack_message = theirstack._format_theirstack_http_error(
-        _http_status_error(400, {"detail": "bad request token=secret-value"})
+    x_message = _utils.format_source_http_error(
+        _http_status_error(400, {"detail": "bad request api_key=secret-value"}),
+        status_messages=x_api._X_STATUS_MESSAGES,
     )
-    technology_message = technology_checker._format_technologychecker_http_error(
-        _http_status_error(400, {"message": "bad request secret=secret-value"})
+    theirstack_message = _utils.format_source_http_error(
+        _http_status_error(400, {"detail": "bad request token=secret-value"}),
+        status_messages=theirstack._THEIRSTACK_STATUS_MESSAGES,
+    )
+    technology_message = _utils.format_source_http_error(
+        _http_status_error(400, {"message": "bad request secret=secret-value"}),
+        status_messages=technology_checker._TECHNOLOGYCHECKER_STATUS_MESSAGES,
+        message_keys=("message", "error", "detail"),
     )
 
     for message in (x_message, theirstack_message, technology_message):
@@ -167,7 +173,7 @@ async def test_newsapi_ignores_malformed_articles_and_sources(monkeypatch) -> No
         }
     )
 
-    monkeypatch.setattr(news_api, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(_utils, "resolve_external_api_key", fake_resolve_external_api_key)
     monkeypatch.setattr(
         news_api.httpx,
         "AsyncClient",
@@ -533,7 +539,10 @@ async def test_sources_return_structured_failure_on_transport_error(
     async def fake_resolve_external_api_key(_provider: str) -> str:
         return fake_resolve_value
 
-    monkeypatch.setattr(module, "resolve_external_api_key", fake_resolve_external_api_key)
+    if module in {news_api, x_api}:
+        monkeypatch.setattr(_utils, "resolve_external_api_key", fake_resolve_external_api_key)
+    else:
+        monkeypatch.setattr(module, "resolve_external_api_key", fake_resolve_external_api_key)
     transport_exc = httpx.ConnectError("connection refused token=secret-value")
     monkeypatch.setattr(
         module.httpx,
@@ -567,7 +576,7 @@ async def test_sources_return_structured_failure_on_json_decode_error(monkeypatc
 
     response = _BadJsonResponse({})
 
-    monkeypatch.setattr(news_api, "resolve_external_api_key", fake_resolve_external_api_key)
+    monkeypatch.setattr(_utils, "resolve_external_api_key", fake_resolve_external_api_key)
     monkeypatch.setattr(
         news_api.httpx,
         "AsyncClient",

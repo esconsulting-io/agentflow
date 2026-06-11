@@ -6,7 +6,6 @@ Verified: Works with LiteLLM multi-provider interface
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import BaseQueryRewriter
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -41,7 +40,7 @@ def _format_history(history: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-class LLMQueryRewriter(BaseQueryRewriter):
+class LLMQueryRewriter:
     """Rewrites queries using LLM to incorporate conversation history.
 
     Safe defaults: if no history, no llm_service, or a transient failure,
