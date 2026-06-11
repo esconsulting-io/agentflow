@@ -593,6 +593,14 @@ class TestModelOverrideValidation:
         with pytest.raises(ValueError, match="llm_config.model is required"):
             AgentConfigUpdate(llm_config={"model": None})
 
+    def test_agent_config_llm_config_max_tokens_round_trips_and_rejects_invalid(self):
+        request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048})
+        assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}
+
+        for invalid in (0, -1, True, "2048"):
+            with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
+                AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "max_tokens": invalid})
+
     def test_sub_agent_llm_config_model_is_supported_model(self):
         create_request = SubAgentCreateRequest(
             name="Research helper",

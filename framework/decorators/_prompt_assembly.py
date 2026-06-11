@@ -52,7 +52,6 @@ def build_agent_config_kwargs(
     additional_context_for_prompt: dict[str, Any] | None,
     llm_config: dict[str, Any] | None,
     reasoning_effort: str | None,
-    max_tokens: int | None,
     top_p: float | None,
     frequency_penalty: float | None,
     presence_penalty: float | None,
@@ -83,7 +82,6 @@ def build_agent_config_kwargs(
     optional_values: dict[str, Any] = {
         "llm_config": llm_config,
         "reasoning_effort": reasoning_effort,
-        "max_tokens": max_tokens,
         "top_p": top_p,
         "frequency_penalty": frequency_penalty,
         "presence_penalty": presence_penalty,

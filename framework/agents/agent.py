@@ -225,7 +225,6 @@ class Agent(PromptMixin, Executable):
         llm_service: Any | None = None,
         llm_config: dict[str, Any] | None = None,
         reasoning_effort: str | None = None,
-        max_tokens: int | None = None,
         top_p: float | None = None,
         frequency_penalty: float | None = None,
         presence_penalty: float | None = None,
@@ -254,9 +253,8 @@ class Agent(PromptMixin, Executable):
             description: Agent description
             icon: Optional icon for UI
             llm_service: LLM service for conversation
-            llm_config: LLM configuration (model, temperature, etc.)
+            llm_config: LLM configuration (model, temperature, max_tokens, etc.)
             reasoning_effort: Default reasoning effort for this agent (none, low, medium, high, xhigh)
-            max_tokens: Maximum output tokens for this agent
             top_p: Nucleus sampling parameter (0.0 to 1.0)
             frequency_penalty: Repetition penalty (-2.0 to 2.0)
             presence_penalty: Topic diversity penalty (-2.0 to 2.0)
@@ -281,7 +279,6 @@ class Agent(PromptMixin, Executable):
             "icon": icon,
             "llm_config": llm_config,
             "reasoning_effort": reasoning_effort,
-            "max_tokens": max_tokens,
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,
@@ -726,6 +723,8 @@ class Agent(PromptMixin, Executable):
             llm_config["model"] = normalize_supported_model_id(model, field_name="model override")
         if temperature is not None:
             llm_config["temperature"] = temperature
+        if max_tokens is not None:
+            llm_config["max_tokens"] = max_tokens
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")
         if not isinstance(target_model, str) or not target_model:
@@ -751,7 +750,8 @@ class Agent(PromptMixin, Executable):
             "tools": tools,
             "tool_choice": tool_choice,
             "context": context,
-            "max_tokens": max_tokens,
+            # Per-call override > agent llm_config > None (no cap param sent).
+            "max_tokens": llm_config.get("max_tokens"),
             "top_p": top_p,
             "frequency_penalty": frequency_penalty,
             "presence_penalty": presence_penalty,

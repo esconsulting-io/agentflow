@@ -294,6 +294,18 @@ def test_normalize_llm_config_validates_model_ids() -> None:
         normalize_llm_config({"model": None})
 
 
+def test_normalize_llm_config_validates_max_tokens() -> None:
+    assert normalize_llm_config({"max_tokens": 2048}) == {"max_tokens": 2048}
+
+    for invalid in (0, -1, True, False, 2.5, "2048"):
+        with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
+            normalize_llm_config({"max_tokens": invalid})
+
+    # max_tokens supplied via defaults is validated too.
+    with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
+        normalize_llm_config({}, defaults={"max_tokens": 0})
+
+
 def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
     class Request(BaseModel):
         model: SupportedModelId | None = None

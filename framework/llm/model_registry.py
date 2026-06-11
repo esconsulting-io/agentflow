@@ -744,7 +744,14 @@ def normalize_llm_config(
             allow_none=False,
         )
 
-    return {**dict(defaults or {}), **normalized}
+    merged = {**dict(defaults or {}), **normalized}
+    if "max_tokens" in merged:
+        max_tokens = merged["max_tokens"]
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
+            raise ValueError(f"{field_name}.max_tokens must be an integer")
+        if max_tokens < 1:
+            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
+    return merged
 
 
 def supports_vision(model: str) -> bool:

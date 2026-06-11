@@ -1517,6 +1517,52 @@ class TestCreateResponse:
             )
 
     @pytest.mark.asyncio
+    async def test_max_tokens_maps_to_max_output_tokens_on_responses_path(self):
+        """max_tokens becomes max_output_tokens on the aresponses() path; None sends no cap."""
+        service = LiteLLMService()
+
+        def fake_stream():
+            async def _stream():
+                yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="ok")
+                yield SimpleNamespace(
+                    type="response.completed",
+                    response=SimpleNamespace(id="resp_test", output=[]),
+                )
+
+            return _stream()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(side_effect=lambda **_kw: fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                max_tokens=2048,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            assert mock_litellm.aresponses.call_args.kwargs["max_output_tokens"] == 2048
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                max_tokens=None,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            assert "max_output_tokens" not in mock_litellm.aresponses.call_args.kwargs
+
+    @pytest.mark.asyncio
     async def test_previous_response_id_with_user_follow_up_sends_latest_user(self):
         """User follow-up with previous_response_id sends only the latest user content."""
         service = LiteLLMService()

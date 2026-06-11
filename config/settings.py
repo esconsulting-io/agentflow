@@ -38,8 +38,11 @@ class LLMConfig:
 
 
 # ============ LLM CONFIGURATIONS ============
-_AGENT_LLM = LLMConfig("openai/gpt-5.4", 1.0, 16384)
-_TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 20480)
+# Agent and sub-agent default configs carry no max_tokens: an output cap is a
+# per-agent-instance llm_config setting, and an unset cap means no cap param
+# is sent to the provider.
+_AGENT_LLM = LLMConfig("openai/gpt-5.4", 1.0)
+_TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
 _ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
 _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
@@ -52,10 +55,12 @@ _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
 # Backward-compatible individual constant exports (used by external modules)
 DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
 DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
-DEFAULT_AGENT_MAX_TOKENS = _AGENT_LLM.max_tokens
+# Output caps for direct LLM endpoints, batch jobs, and tools that call the
+# LLM service directly — NOT defaults for agent chat (see _AGENT_LLM/_TOOL_LLM).
+DEFAULT_AGENT_MAX_TOKENS = 16384
 DEFAULT_TOOL_LLM_MODEL = _TOOL_LLM.model
 DEFAULT_TOOL_LLM_TEMPERATURE = _TOOL_LLM.temperature
-DEFAULT_TOOL_MAX_TOKENS = _TOOL_LLM.max_tokens
+DEFAULT_TOOL_MAX_TOKENS = 20480
 DEFAULT_ENRICHMENT_LLM_MODEL = _ENRICHMENT_LLM.model
 DEFAULT_ENRICHMENT_LLM_TEMPERATURE = _ENRICHMENT_LLM.temperature
 DEFAULT_ENRICHMENT_MAX_TOKENS = _ENRICHMENT_LLM.max_tokens

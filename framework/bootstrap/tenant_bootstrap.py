@@ -63,8 +63,6 @@ def _build_llm_config(config: dict[str, Any]) -> dict[str, Any]:
     llm_config = config.get("llm_config") or {}
     if config.get("reasoning_effort"):
         llm_config["reasoning_effort"] = config["reasoning_effort"]
-    if config.get("max_tokens"):
-        llm_config["max_tokens"] = config["max_tokens"]
     if config.get("top_p") is not None:
         llm_config["top_p"] = config["top_p"]
     if config.get("frequency_penalty") is not None:

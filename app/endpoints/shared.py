@@ -886,7 +886,7 @@ class BaseAgentRequest(BaseModel):
     temperature: float | None = None
 
     # Fine-grained generation overrides
-    max_tokens: int | None = None
+    max_tokens: int | None = Field(default=None, ge=1)
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
     frequency_penalty: float | None = None
     presence_penalty: float | None = None

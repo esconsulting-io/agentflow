@@ -343,7 +343,7 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        llm_config={**DEFAULT_TOOL_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2},
+        llm_config={**DEFAULT_TOOL_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2, "max_tokens": 9000},
     )
 
     await SubAgentService.update_sub_agent("user_child", {"llm_config": {"temperature": 0.8}})
@@ -351,7 +351,34 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
     _, updates = fake_database.updates[0]
     assert updates["llm_config"]["model"] == "xai/grok-4"
     assert updates["llm_config"]["temperature"] == 0.8
-    assert updates["llm_config"]["max_tokens"] == DEFAULT_TOOL_LLM_CONFIG["max_tokens"]
+    assert updates["llm_config"]["max_tokens"] == 9000
+
+
+async def test_update_sub_agent_persists_llm_config_max_tokens(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+    )
+
+    await SubAgentService.update_sub_agent("user_child", {"llm_config": {"max_tokens": 4096}})
+
+    _, updates = fake_database.updates[0]
+    assert updates["llm_config"]["max_tokens"] == 4096
+
+
+async def test_update_sub_agent_rejects_invalid_llm_config_max_tokens(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+    )
+
+    for invalid in (0, -5, True, "lots"):
+        with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
+            await SubAgentService.update_sub_agent("user_child", {"llm_config": {"max_tokens": invalid}})
+
+    assert fake_database.updates == []
 
 
 async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database):

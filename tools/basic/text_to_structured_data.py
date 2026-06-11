@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG
+from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
@@ -98,7 +98,7 @@ async def convert_text_to_structured_data(
         temperature_override if temperature_override is not None else DEFAULT_TOOL_LLM_CONFIG["temperature"]
     )
     max_tokens_override = kwargs.get("max_tokens")
-    target_max_tokens = max_tokens_override if max_tokens_override else DEFAULT_TOOL_LLM_CONFIG["max_tokens"]
+    target_max_tokens = max_tokens_override if max_tokens_override else DEFAULT_TOOL_MAX_TOKENS
 
     completion = await llm_service.create_chat_completion(
         messages=messages,

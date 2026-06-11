@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, LLM_LONG_TOOL_REQUEST_TIMEOUT
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_AGENT_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
@@ -141,7 +141,7 @@ def _require_aspect_ratio(value: str | None, *, tool_name: str) -> AspectRatio:
 
 
 def _base_llm_config(**kwargs: Any) -> dict[str, Any]:
-    llm_config = DEFAULT_AGENT_LLM_CONFIG.copy()
+    llm_config = {**DEFAULT_AGENT_LLM_CONFIG, "max_tokens": DEFAULT_AGENT_MAX_TOKENS}
     context = kwargs.get("_context") or {}
     override = context.get("llm_config_override")
     if override:
