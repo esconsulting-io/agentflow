@@ -70,7 +70,7 @@ async def _execute_discovered_tool_through_imported_runtime(
             server_id=server.id,
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload=None,
             status="active",
         )
@@ -176,7 +176,7 @@ async def test_live_mcpdemo_return_policy_executes_through_registered_agentflow_
                 server_id=server.id,
                 credential_scope="tenant",
                 user_id=None,
-                auth_strategy="none",
+                auth_type="none",
                 payload=None,
             )
             headers = headers_for_credential(

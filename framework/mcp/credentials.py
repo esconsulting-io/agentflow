@@ -8,10 +8,10 @@ import re
 from typing import Any, cast
 
 from framework.mcp.models import (
-    AUTH_STRATEGIES,
+    AUTH_TYPES,
     CREDENTIAL_SCOPES,
     MCP_CREDENTIAL_STATUSES,
-    AuthStrategy,
+    AuthType,
     CredentialScope,
     CredentialScopePolicy,
     McpCredentialStatus,
@@ -77,7 +77,7 @@ class McpCredentialRecord:
     server_id: str
     credential_scope: CredentialScope
     user_id: str | None
-    auth_strategy: AuthStrategy
+    auth_type: AuthType
     encrypted_payload: dict[str, Any] | None
     status: McpCredentialStatus
     background_safe: bool = False
@@ -94,15 +94,15 @@ class McpCredentialRecord:
             not isinstance(self.user_id, str) or self.user_id != self.user_id.strip() or not self.user_id
         ):
             raise McpCredentialError("User MCP credentials require a non-empty unpadded user_id")
-        if not isinstance(self.auth_strategy, str) or self.auth_strategy not in AUTH_STRATEGIES:
-            raise McpCredentialError(f"Invalid MCP auth_strategy: {self.auth_strategy!r}")
+        if not isinstance(self.auth_type, str) or self.auth_type not in AUTH_TYPES:
+            raise McpCredentialError(f"Invalid MCP auth_type: {self.auth_type!r}")
         if not isinstance(self.status, str) or self.status not in MCP_CREDENTIAL_STATUSES:
             raise McpCredentialError(f"Invalid MCP credential status: {self.status!r}")
-        if self.auth_strategy == "none":
+        if self.auth_type == "none":
             if self.encrypted_payload is not None:
-                raise McpCredentialError("MCP auth_strategy none must not include payload")
+                raise McpCredentialError("MCP auth_type none must not include payload")
         elif self.encrypted_payload is None:
-            raise McpCredentialError(f"MCP auth_strategy {self.auth_strategy} requires encrypted_payload")
+            raise McpCredentialError(f"MCP auth_type {self.auth_type} requires encrypted_payload")
         if not isinstance(self.background_safe, bool):
             raise McpCredentialError("MCP background_safe must be a boolean")
         if not isinstance(self.refreshable, bool):
@@ -142,20 +142,20 @@ def _headers_from_static_payload(payload: dict[str, Any] | None) -> dict[str, st
 
 def validate_mcp_credential_payload(
     *,
-    auth_strategy: AuthStrategy,
+    auth_type: AuthType,
     payload: dict[str, Any] | None,
 ) -> None:
-    if not isinstance(auth_strategy, str) or auth_strategy not in AUTH_STRATEGIES:
-        raise McpCredentialError(f"Unsupported MCP auth strategy: {auth_strategy!r}")
+    if not isinstance(auth_type, str) or auth_type not in AUTH_TYPES:
+        raise McpCredentialError(f"Unsupported MCP auth type: {auth_type!r}")
 
-    if auth_strategy == "none":
+    if auth_type == "none":
         if payload is not None:
-            raise McpCredentialError("MCP auth_strategy none must not include payload")
+            raise McpCredentialError("MCP auth_type none must not include payload")
         return
-    if auth_strategy == "static_headers":
+    if auth_type == "static_headers":
         _headers_from_static_payload(payload)
         return
-    raise McpCredentialError(f"Unsupported MCP auth strategy: {auth_strategy}")
+    raise McpCredentialError(f"Unsupported MCP auth type: {auth_type}")
 
 
 def headers_for_credential(
@@ -168,9 +168,9 @@ def headers_for_credential(
 ) -> dict[str, str]:
     if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
         raise McpCredentialError(f"Invalid MCP credential_scope: {credential_scope!r}")
-    strategy = cast(AuthStrategy, credential.auth_strategy)
-    if not isinstance(strategy, str) or strategy not in AUTH_STRATEGIES:
-        raise McpCredentialError(f"Unsupported MCP auth strategy: {strategy!r}")
+    strategy = cast(AuthType, credential.auth_type)
+    if not isinstance(strategy, str) or strategy not in AUTH_TYPES:
+        raise McpCredentialError(f"Unsupported MCP auth type: {strategy!r}")
     if credential.status != "active":
         raise McpCredentialError(f"MCP credential is not active: {credential.status}")
     if credential.credential_scope != credential_scope:
@@ -191,7 +191,7 @@ def headers_for_credential(
         if strategy == "static_headers":
             headers = _headers_from_static_payload(payload)
         else:
-            raise McpCredentialError(f"Unsupported MCP auth strategy: {strategy}")
+            raise McpCredentialError(f"Unsupported MCP auth type: {strategy}")
 
     if tenant_context_header is not None:
         header_name = validate_header_name(tenant_context_header, field_name="tenant_context_header")

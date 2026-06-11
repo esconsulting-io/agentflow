@@ -21,14 +21,14 @@ MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"
 
 CredentialScope: TypeAlias = Literal["tenant", "user"]
-AuthStrategy: TypeAlias = Literal["none", "static_headers"]
+AuthType: TypeAlias = Literal["none", "static_headers"]
 CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
 CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
 McpServerStatus: TypeAlias = Literal["active", "disabled"]
 McpCredentialStatus: TypeAlias = Literal["active", "disabled"]
 
 CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
-AUTH_STRATEGIES: frozenset[str] = frozenset(("none", "static_headers"))
+AUTH_TYPES: frozenset[str] = frozenset(("none", "static_headers"))
 CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
     ("tenant_required", "user_required", "tenant_default_user_override")
 )

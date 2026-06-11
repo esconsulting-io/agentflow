@@ -15,7 +15,7 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.models import (
-    AuthStrategy,
+    AuthType,
     CatalogStatus,
     CredentialScope,
     CredentialScopePolicy,
@@ -108,7 +108,7 @@ class McpServerUpdateRequest(BaseModel):
 class McpCredentialSummaryResponse(BaseModel):
     credential_scope: CredentialScope
     user_id: str | None
-    auth_strategy: AuthStrategy
+    auth_type: AuthType
     status: McpCredentialStatus
     background_safe: bool
     refreshable: bool
@@ -142,7 +142,7 @@ class McpCredentialUpsertRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     credential_scope: CredentialScope
-    auth_strategy: AuthStrategy
+    auth_type: AuthType
     payload: dict[str, Any] | None = Field(default=None, repr=False)
     background_safe: StrictBool = False
     refreshable: StrictBool = False
@@ -153,7 +153,7 @@ class McpCredentialResponse(BaseModel):
     server_id: str
     credential_scope: CredentialScope
     user_id: str | None
-    auth_strategy: AuthStrategy
+    auth_type: AuthType
     status: McpCredentialStatus
     background_safe: bool
     refreshable: bool
@@ -225,7 +225,7 @@ def _credential_summary_response(credential: McpCredentialRecord) -> McpCredenti
     return McpCredentialSummaryResponse(
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
-        auth_strategy=credential.auth_strategy,
+        auth_type=credential.auth_type,
         status=credential.status,
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
@@ -399,7 +399,7 @@ async def upsert_mcp_credential(
             server_id=server_id,
             credential_scope=request.credential_scope,
             user_id=user_id,
-            auth_strategy=request.auth_strategy,
+            auth_type=request.auth_type,
             payload=request.payload,
             background_safe=request.background_safe,
             refreshable=request.refreshable,
@@ -411,7 +411,7 @@ async def upsert_mcp_credential(
         server_id=credential.server_id,
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
-        auth_strategy=credential.auth_strategy,
+        auth_type=credential.auth_type,
         status=credential.status,
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,

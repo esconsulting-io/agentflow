@@ -75,7 +75,7 @@ def _none_credential(server_id: str) -> McpCredentialRecord:
         server_id=server_id,
         credential_scope="tenant",
         user_id=None,
-        auth_strategy="none",
+        auth_type="none",
         encrypted_payload=None,
         status="active",
     )
@@ -259,7 +259,7 @@ async def test_user_mcp_credential_requires_user_principal() -> None:
     async with _client(_principal(principal_type="machine")) as client:
         response = await client.post(
             f"/api/v1/mcp/servers/{uuid.uuid4()}/credentials",
-            json={"credential_scope": "user", "auth_strategy": "none"},
+            json={"credential_scope": "user", "auth_type": "none"},
         )
 
     assert response.status_code == 403

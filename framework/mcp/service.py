@@ -17,7 +17,7 @@ from framework.mcp.credentials import (
     validate_mcp_credential_payload,
 )
 from framework.mcp.models import (
-    AUTH_STRATEGIES,
+    AUTH_TYPES,
     CATALOG_STATUSES,
     CREDENTIAL_SCOPE_POLICIES,
     CREDENTIAL_SCOPES,
@@ -74,7 +74,7 @@ def _row_to_credential(row: Any) -> McpCredentialRecord:
         server_id=str(row.server_id),
         credential_scope=row.credential_scope,
         user_id=row.user_id,
-        auth_strategy=row.auth_strategy,
+        auth_type=row.auth_type,
         encrypted_payload=row.encrypted_payload,
         status=row.status,
         background_safe=row.background_safe,
@@ -464,7 +464,7 @@ class McpService:
         server_id: str,
         credential_scope: str,
         user_id: str | None,
-        auth_strategy: str,
+        auth_type: str,
         payload: dict[str, Any] | None,
         background_safe: bool = False,
         refreshable: bool = False,
@@ -478,8 +478,8 @@ class McpService:
             raise McpServiceError("Tenant MCP credentials must not include user_id")
         if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
             raise McpServiceError("User MCP credentials require a non-empty unpadded user_id")
-        if not isinstance(auth_strategy, str) or auth_strategy not in AUTH_STRATEGIES:
-            raise McpServiceError("auth_strategy is not supported")
+        if not isinstance(auth_type, str) or auth_type not in AUTH_TYPES:
+            raise McpServiceError("auth_type is not supported")
         server = await McpService.get_server(server_uuid, session=session)
         if server is None:
             raise McpServiceError(f"MCP server '{server_id}' was not found")
@@ -497,25 +497,25 @@ class McpService:
         if not isinstance(refreshable, bool):
             raise McpServiceError("refreshable must be a boolean")
         validate_mcp_credential_payload(
-            auth_strategy=cast(Any, auth_strategy),
+            auth_type=cast(Any, auth_type),
             payload=payload,
         )
-        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_strategy != "none" else None
+        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
         credential_id = str(uuid.uuid4())
 
         async def write(write_session: AsyncSession) -> McpCredentialRecord:
             result = await write_session.execute(
                 sa.text("""
                     INSERT INTO mcp_credentials (
-                        id, server_id, credential_scope, user_id, auth_strategy, encrypted_payload,
+                        id, server_id, credential_scope, user_id, auth_type, encrypted_payload,
                         status, background_safe, refreshable, created_at, updated_at
                     )
                     VALUES (
-                        :id, :server_id, :credential_scope, :user_id, :auth_strategy, CAST(:encrypted_payload AS jsonb),
+                        :id, :server_id, :credential_scope, :user_id, :auth_type, CAST(:encrypted_payload AS jsonb),
                         :status, :background_safe, :refreshable, :created_at, :updated_at
                     )
                     ON CONFLICT (server_id, credential_scope, (COALESCE(user_id, ''))) DO UPDATE SET
-                        auth_strategy = EXCLUDED.auth_strategy,
+                        auth_type = EXCLUDED.auth_type,
                         encrypted_payload = EXCLUDED.encrypted_payload,
                         status = EXCLUDED.status,
                         background_safe = EXCLUDED.background_safe,
@@ -528,7 +528,7 @@ class McpService:
                     "server_id": server_uuid,
                     "credential_scope": credential_scope,
                     "user_id": user_id,
-                    "auth_strategy": auth_strategy,
+                    "auth_type": auth_type,
                     "encrypted_payload": json.dumps(encrypted_payload) if encrypted_payload is not None else None,
                     "status": status,
                     "background_safe": background_safe,

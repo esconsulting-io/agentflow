@@ -1185,7 +1185,7 @@ class McpCredential(Base):
     server_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False)
     credential_scope = Column(String(16), nullable=False)
     user_id = Column(String(255), nullable=True)
-    auth_strategy = Column(String(64), nullable=False)
+    auth_type = Column(String(64), nullable=False)
     encrypted_payload = Column(JSONB, nullable=True)
     status = Column(String(32), nullable=False, server_default="active")
     background_safe = Column(Boolean, nullable=False, server_default=sa.text("false"))
@@ -1201,8 +1201,8 @@ class McpCredential(Base):
             name="check_mcp_credentials_user_scope",
         ),
         CheckConstraint(
-            "auth_strategy IN ('none', 'static_headers')",
-            name="check_mcp_credentials_auth_strategy",
+            "auth_type IN ('none', 'static_headers')",
+            name="check_mcp_credentials_auth_type",
         ),
         CheckConstraint("status IN ('active', 'disabled')", name="check_mcp_credentials_status"),
         Index("idx_mcp_credentials_server", "server_id"),

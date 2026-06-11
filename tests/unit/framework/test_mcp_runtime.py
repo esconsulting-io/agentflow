@@ -5,13 +5,14 @@ from types import SimpleNamespace
 from typing import Any, cast
 import uuid
 
+import httpx
 from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.exceptions import ToolValidationError
 from framework.knowledge.sources.url_safety import UnsafeUrlError
-from framework.mcp.client import McpClientError, StreamableHttpMcpClient
+from framework.mcp.client import McpClientError, StreamableHttpMcpClient, _client_error
 from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
@@ -265,7 +266,7 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
             server_id=server.id,
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload=None,
             status="active",
         )
@@ -334,7 +335,7 @@ async def test_mcp_tool_user_override_uses_user_credential_without_remote_arg_le
                 server_id=server.id,
                 credential_scope="user",
                 user_id="auth0|user",
-                auth_strategy="static_headers",
+                auth_type="static_headers",
                 encrypted_payload=encrypt_mcp_credential_payload(
                     {"headers": {"Authorization": "Bearer personal-token"}}
                 ),
@@ -545,7 +546,7 @@ def test_mcp_user_credential_requires_background_safe_for_async(monkeypatch: pyt
             server_id=str(uuid.uuid4()),
             credential_scope="user",
             user_id="auth0|user",
-            auth_strategy="static_headers",
+            auth_type="static_headers",
             encrypted_payload=encrypt_mcp_credential_payload({"headers": {"Authorization": "Bearer secret"}}),
             status="active",
             background_safe=False,
@@ -569,7 +570,7 @@ def test_mcp_user_credential_rejects_padded_user_id() -> None:
             server_id=str(uuid.uuid4()),
             credential_scope="user",
             user_id=" auth0|user ",
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload=None,
             status="active",
         )
@@ -581,7 +582,7 @@ def test_mcp_none_credential_rejects_disabled_status() -> None:
         server_id=str(uuid.uuid4()),
         credential_scope="tenant",
         user_id=None,
-        auth_strategy="none",
+        auth_type="none",
         encrypted_payload=None,
         status="disabled",
     )
@@ -601,7 +602,7 @@ def test_mcp_credential_record_rejects_retired_status_vocabulary() -> None:
             server_id=str(uuid.uuid4()),
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload=None,
             status="expired",  # type: ignore[arg-type]
         )
@@ -614,7 +615,7 @@ def test_mcp_credential_record_rejects_none_strategy_payload() -> None:
             server_id=str(uuid.uuid4()),
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload={"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "not-decrypted"},
             status="active",
         )
@@ -627,7 +628,7 @@ def test_mcp_credential_record_rejects_non_boolean_background_flags() -> None:
             server_id=str(uuid.uuid4()),
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             encrypted_payload=None,
             status="active",
             background_safe="true",  # type: ignore[arg-type]
@@ -637,7 +638,7 @@ def test_mcp_credential_record_rejects_non_boolean_background_flags() -> None:
 def test_mcp_none_credential_rejects_payload() -> None:
     with pytest.raises(ValueError, match="none must not include payload"):
         validate_mcp_credential_payload(
-            auth_strategy="none",
+            auth_type="none",
             payload={"headers": {"Authorization": "Bearer secret"}},
         )
 
@@ -645,14 +646,45 @@ def test_mcp_none_credential_rejects_payload() -> None:
 def test_mcp_static_headers_reject_control_characters_and_case_duplicate_names() -> None:
     with pytest.raises(ValueError, match="control characters"):
         validate_mcp_credential_payload(
-            auth_strategy="static_headers",
+            auth_type="static_headers",
             payload={"headers": {"Authorization": "Bearer token\nInjected: x"}},
         )
     with pytest.raises(ValueError, match="names must be unique"):
         validate_mcp_credential_payload(
-            auth_strategy="static_headers",
+            auth_type="static_headers",
             payload={"headers": {"Authorization": "Bearer one", "authorization": "Bearer two"}},
         )
+
+
+def test_mcp_static_headers_accepts_datadog_api_and_application_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        credential = McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=str(uuid.uuid4()),
+            credential_scope="tenant",
+            user_id=None,
+            auth_type="static_headers",
+            encrypted_payload=encrypt_mcp_credential_payload(
+                {
+                    "headers": {
+                        "DD_API_KEY": "test-api-key",
+                        "DD_APPLICATION_KEY": "test-application-key",
+                    }
+                }
+            ),
+            status="active",
+        )
+
+        assert headers_for_credential(credential, credential_scope="tenant", supports_async=False) == {
+            "DD_API_KEY": "test-api-key",
+            "DD_APPLICATION_KEY": "test-application-key",
+        }
+    finally:
+        get_encryption_service.cache_clear()
 
 
 def test_mcp_runtime_headers_reject_case_insensitive_tenant_header_collision(
@@ -666,7 +698,7 @@ def test_mcp_runtime_headers_reject_case_insensitive_tenant_header_collision(
             server_id=str(uuid.uuid4()),
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="static_headers",
+            auth_type="static_headers",
             encrypted_payload=encrypt_mcp_credential_payload({"headers": {"X-Tenant-ID": "tenant-from-credential"}}),
             status="active",
         )
@@ -688,15 +720,33 @@ def test_validate_mcp_header_map_rejects_raw_sdk_header_controls() -> None:
         validate_mcp_header_map({"Authorization": "Bearer token\r\nInjected: x"})
 
 
-def test_mcp_rejects_unimplemented_auth_strategies() -> None:
-    with pytest.raises(ValueError, match="Unsupported MCP auth strategy"):
+def test_mcp_client_error_unwraps_task_group_http_status() -> None:
+    request = httpx.Request("POST", "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp")
+    response = httpx.Response(401, request=request)
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        grouped_error = ExceptionGroup("unhandled errors in a TaskGroup", [exc])
+    else:
+        raise AssertionError("Expected HTTPX to raise for 401")
+    error = _client_error(
+        "MCP discovery failed for https://mcp.datadoghq.com/api/unstable/mcp-server/mcp", grouped_error
+    )
+
+    assert "HTTP 401 Unauthorized" in str(error)
+    assert "MCP server rejected the configured credentials" in str(error)
+    assert "TaskGroup" not in str(error)
+
+
+def test_mcp_rejects_unimplemented_auth_types() -> None:
+    with pytest.raises(ValueError, match="Unsupported MCP auth type"):
         validate_mcp_credential_payload(
-            auth_strategy="oauth",
+            auth_type="oauth",
             payload={"access_token": "token"},
         )
-    with pytest.raises(ValueError, match="Unsupported MCP auth strategy"):
+    with pytest.raises(ValueError, match="Unsupported MCP auth type"):
         validate_mcp_credential_payload(
-            auth_strategy="syncly_auth_service",
+            auth_type="syncly_auth_service",
             payload={"headers": {"Authorization": "Bearer secret"}},
         )
 
@@ -774,7 +824,7 @@ async def test_mcp_service_rejects_credentials_for_disallowed_server_scope(monke
             server_id=str(uuid.uuid4()),
             credential_scope="user",
             user_id="auth0|user",
-            auth_strategy="none",
+            auth_type="none",
             payload=None,
         )
 
@@ -794,7 +844,7 @@ async def test_mcp_service_upsert_credential_uses_atomic_conflict_update(monkeyp
                 server_id=server.id,
                 credential_scope="tenant",
                 user_id=None,
-                auth_strategy="none",
+                auth_type="none",
                 encrypted_payload=None,
                 status="active",
                 background_safe=False,
@@ -816,7 +866,7 @@ async def test_mcp_service_upsert_credential_uses_atomic_conflict_update(monkeyp
         server_id=server.id,
         credential_scope="tenant",
         user_id=None,
-        auth_strategy="none",
+        auth_type="none",
         payload=None,
         session=cast(Any, session),
     )
@@ -849,7 +899,7 @@ async def test_mcp_service_rejects_padded_user_credential_owner(monkeypatch: pyt
             server_id=str(uuid.uuid4()),
             credential_scope="user",
             user_id=" auth0|user ",
-            auth_strategy="none",
+            auth_type="none",
             payload=None,
         )
 
@@ -866,7 +916,7 @@ async def test_mcp_service_rejects_non_boolean_background_flags(monkeypatch: pyt
             server_id=str(uuid.uuid4()),
             credential_scope="tenant",
             user_id=None,
-            auth_strategy="none",
+            auth_type="none",
             payload=None,
             background_safe="true",  # type: ignore[arg-type]
         )

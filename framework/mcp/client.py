@@ -81,6 +81,27 @@ def _headers_for_sdk(headers: dict[str, str] | None) -> dict[str, str] | None:
     return validate_mcp_header_map(headers)
 
 
+def _exception_detail(exc: BaseException) -> str:
+    if isinstance(exc, BaseExceptionGroup):
+        details: list[str] = []
+        for sub_exception in exc.exceptions:
+            detail = _exception_detail(sub_exception)
+            if detail not in details:
+                details.append(detail)
+        return "; ".join(details)
+    if isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        phrase = response.reason_phrase or "HTTP error"
+        if response.status_code in (401, 403):
+            return f"HTTP {response.status_code} {phrase}; MCP server rejected the configured credentials"
+        return f"HTTP {response.status_code} {phrase}"
+    return str(exc) or type(exc).__name__
+
+
+def _client_error(message: str, exc: BaseException) -> McpClientError:
+    return McpClientError(redact_text(f"{message}: {_exception_detail(exc)}"))
+
+
 async def _resolve_public_mcp_endpoint(endpoint_url: str) -> str:
     endpoint = validate_streamable_http_endpoint(endpoint_url)
     try:
@@ -126,7 +147,7 @@ class StreamableHttpMcpClient:
                 initialized = await session.initialize()
                 listed = await session.list_tools()
         except Exception as exc:
-            raise McpClientError(redact_text(f"MCP discovery failed for {endpoint}: {exc}")) from exc
+            raise _client_error(f"MCP discovery failed for {endpoint}", exc) from exc
 
         tools: list[DiscoveredMcpTool] = []
         for tool in listed.tools:
@@ -200,9 +221,7 @@ class StreamableHttpMcpClient:
                 result = await session.call_tool(remote_tool_name, arguments)
         except Exception as exc:
             safe_args = redact_value(arguments)
-            raise McpClientError(
-                redact_text(f"MCP tools/call failed for {remote_tool_name!r} with args {safe_args}: {exc}")
-            ) from exc
+            raise _client_error(f"MCP tools/call failed for {remote_tool_name!r} with args {safe_args}", exc) from exc
 
         payload = _model_to_jsonable(result)
         if not isinstance(payload, dict):
