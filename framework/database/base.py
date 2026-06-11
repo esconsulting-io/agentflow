@@ -67,6 +67,18 @@ ConversationOriginType: TypeAlias = Literal[
     "direct_sub_agent_chat",
     "slack_thread",
 ]
+# Origin types whose conversations are surfaced to a human in the chat UI and
+# must therefore carry a human-readable title. ``workflow_chat`` belongs here:
+# a workflow-node chat is openable and continuable by the delegated user.
+# Excludes the headless kinds — ``system_chat`` (background jobs) and the raw
+# API surfaces (``direct_tool_chat``, ``direct_sub_agent_chat``).
+USER_VISIBLE_CHAT_ORIGIN_TYPES = frozenset(
+    {
+        "user_chat",
+        "embedded_chat",
+        "workflow_chat",
+    }
+)
 
 
 def split_conversation_origin_type_filter(value: str | None) -> tuple[str, ...]:

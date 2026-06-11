@@ -845,6 +845,14 @@ class BaseAgentRequest(BaseModel):
     origin_metadata: dict[str, Any] | None = None
     conversation_access: ConversationAccessPolicy | None = None
 
+    # Per-turn provenance: True when this turn was machine-initiated (an
+    # autonomous workflow-node kickoff or a scheduled task) rather than typed
+    # by a human. Drives sleep-time memory-write suppression for this turn
+    # only; it does not affect auto-titling or conversation visibility, which
+    # key off the conversation's origin type. When unset, the server falls
+    # back to inferring it from the origin type (see execution.py).
+    automated: bool | None = None
+
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 

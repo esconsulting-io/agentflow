@@ -295,6 +295,28 @@ def test_error_info_from_event_preserves_error_classification_fields() -> None:
     assert info["request_id"] == "req_123"
 
 
+def test_derive_run_status_redacts_secrets_in_root_error_message() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "error",
+                "call_id": "root_call",
+                "root_call_id": "root_call",
+                "content": {
+                    "error_type": "HTTPError",
+                    "error_message": "401 from upstream with Authorization: Bearer sk-live-abc123def456",
+                },
+            }
+        ],
+        root_call_id="root_call",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert "sk-live-abc123def456" not in error_info["error_message"]
+    assert "[REDACTED]" in error_info["error_message"]
+
+
 def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> None:
     assert agent_chat_runtime.error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
         "error_type": "ToolError",
@@ -674,3 +696,34 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
     assert sink.finished is True
     assert finalized["status"] == "completed"
     assert finalized["run_id"] == "run_123"
+
+
+@pytest.mark.asyncio
+async def test_conversation_run_freshness_heartbeats_and_stops(monkeypatch) -> None:
+    touch_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", touch_run)
+    monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
+
+    async def _wait_for_first_heartbeat() -> None:
+        while touch_run.await_count == 0:
+            await asyncio.sleep(0.005)
+
+    async with agent_chat_runtime.conversation_run_freshness("run_123"):
+        await asyncio.wait_for(_wait_for_first_heartbeat(), timeout=2)
+
+    touch_run.assert_awaited_with("run_123")
+    count_after_exit = touch_run.await_count
+    await asyncio.sleep(0.02)
+    assert touch_run.await_count == count_after_exit
+
+
+@pytest.mark.asyncio
+async def test_conversation_run_freshness_noop_without_run_id(monkeypatch) -> None:
+    touch_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", touch_run)
+    monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
+
+    async with agent_chat_runtime.conversation_run_freshness(None):
+        await asyncio.sleep(0.01)
+
+    touch_run.assert_not_awaited()

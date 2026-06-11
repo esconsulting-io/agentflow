@@ -95,10 +95,20 @@ def _noop_schedule_memory_creation(
     return None
 
 
-def _assert_non_stream_response(response: dict[str, Any], *, conversation_id: str, message_id: str) -> None:
+def _assert_non_stream_response(
+    response: dict[str, Any],
+    *,
+    conversation_id: str,
+    message_id: str,
+    run_status: str = "completed",
+) -> None:
     assert response["events"] == []
     assert response["conversation_id"] == conversation_id
     assert response["message_id"] == message_id
+    assert response["success"] is True
+    assert response["run_status"] == run_status
+    if run_status == "completed":
+        assert response["error"] is None
 
 
 @pytest.mark.asyncio
@@ -932,6 +942,251 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
 
 
+def _root_error_event_collect(fake_agent: _FakeAgent, *, error_type: str, error_message: str):
+    """Build a collect stub that emits a root-level error event for the run."""
+
+    async def _collect(gen):
+        async for _ in gen:
+            pass
+        call_id = fake_agent.call_ids[-1]
+        return [
+            {
+                "type": "error",
+                "call_id": call_id,
+                "root_call_id": call_id,
+                "content": {"error_type": error_type, "error_message": error_message},
+                "seq": 0,
+            }
+        ]
+
+    return _collect
+
+
+@pytest.mark.asyncio
+async def test_chat_non_stream_payload_reports_failed_run(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    fake_agent = _patch_common_chat_dependencies.last_agent
+    finish_run_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(
+        exec_mod,
+        "collect_events_to_json",
+        _root_error_event_collect(fake_agent, error_type="ToolError", error_message="tool blew up"),
+    )
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response["success"] is True
+    assert response["run_status"] == "failed"
+    assert response["error"]["error_type"] == "ToolError"
+    assert response["error"]["error_message"] == "tool blew up"
+    assert finish_run_mock.await_args.kwargs["status"] == "failed"
+    assert finish_run_mock.await_args.kwargs["error_info"]["error_type"] == "ToolError"
+
+
+@pytest.mark.asyncio
+async def test_chat_non_stream_payload_reports_cancelled_run(monkeypatch):
+    """Explicit cancellation (cooperative token) surfaces as a root
+    OperationCancelled error event and must report run_status=cancelled."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    fake_agent = _patch_common_chat_dependencies.last_agent
+    finish_run_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(
+        exec_mod,
+        "collect_events_to_json",
+        _root_error_event_collect(fake_agent, error_type="OperationCancelled", error_message="cancelled by user"),
+    )
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response["success"] is True
+    assert response["run_status"] == "cancelled"
+    assert response["error"]["error_type"] == "OperationCancelled"
+    assert finish_run_mock.await_args.kwargs["status"] == "cancelled"
+
+
+def _patch_disconnect_seams(monkeypatch, exec_mod):
+    """Replace fire-and-forget with real task adoption so disconnect tests
+    can deterministically await the orphaned execution task."""
+    adopted: list[tuple[str, asyncio.Task[Any]]] = []
+
+    def _adopting_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ARG001
+        task = asyncio.ensure_future(coro)
+        adopted.append((description, task))
+        return task
+
+    async def _noop_title(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _adopting_fire_and_forget)
+    monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title)
+    return adopted
+
+
+@pytest.mark.asyncio
+async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
+    """A client disconnect (caller HTTP timeout) cancels only the request
+    handler; the shielded run completes, persists its terminal status, and
+    releases the dedup lock so a retry replays the terminal payload."""
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    finish_run_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    adopted = _patch_disconnect_seams(monkeypatch, exec_mod)
+
+    collect_started = asyncio.Event()
+    release_collect = asyncio.Event()
+
+    async def _gated_collect(gen):
+        async for _ in gen:
+            pass
+        collect_started.set()
+        await release_collect.wait()
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _gated_collect)
+
+    request_task = asyncio.create_task(
+        exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    )
+    await asyncio.wait_for(collect_started.wait(), timeout=2)
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+
+    # The run is still in flight: the disconnect must not finalize it as
+    # cancelled or release the lock out from under the executing task.
+    finish_run_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+
+    release_collect.set()
+    orphaned = [task for description, task in adopted if description.startswith("client-disconnected")]
+    assert len(orphaned) == 1
+    await asyncio.wait_for(orphaned[0], timeout=2)
+
+    finish_run_mock.assert_awaited_once_with(run_id="run-chat-test", status="completed", error_info=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
+    """If the run fails after the client disconnected, the orphaned task
+    still finalizes the run as failed, persists the error message, and
+    releases the dedup lock."""
+    from app.endpoints import execution as exec_mod
+
+    _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    finish_run_mock = AsyncMock(return_value=None)
+    persist_error_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(exec_mod, "_persist_error_assistant_message", persist_error_mock)
+    adopted = _patch_disconnect_seams(monkeypatch, exec_mod)
+
+    collect_started = asyncio.Event()
+    release_collect = asyncio.Event()
+
+    async def _gated_failing_collect(gen):
+        async for _ in gen:
+            pass
+        collect_started.set()
+        await release_collect.wait()
+        raise RuntimeError("post-disconnect failure")
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _gated_failing_collect)
+
+    request_task = asyncio.create_task(
+        exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    )
+    await asyncio.wait_for(collect_started.wait(), timeout=2)
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+
+    release_collect.set()
+    orphaned = [task for description, task in adopted if description.startswith("client-disconnected")]
+    assert len(orphaned) == 1
+    with pytest.raises(RuntimeError, match="post-disconnect failure"):
+        await asyncio.wait_for(orphaned[0], timeout=2)
+
+    finish_run_mock.assert_awaited_once()
+    assert finish_run_mock.await_args.kwargs["status"] == "failed"
+    assert finish_run_mock.await_args.kwargs["error_info"]["error_type"] == "RuntimeError"
+    persist_error_mock.assert_awaited_once()
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_response_payload_terminal_and_running_shapes(monkeypatch):
+    """The dedup replay payload carries the run's terminal status and error
+    so a retrying caller can distinguish success, failure, and in-flight."""
+    from app.endpoints import execution as exec_mod
+
+    monkeypatch.setattr(
+        exec_mod,
+        "_agent_text_response_payload",
+        AsyncMock(return_value={"assistant_message": "done", "assistant_part_id": "part-9"}),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=SimpleNamespace(conversation_id="conv-1")),
+    )
+    failed_run = SimpleNamespace(
+        status="failed",
+        root_call_id="rc-1",
+        error_info={"error_type": "ToolError", "error_message": "boom"},
+    )
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[failed_run]))
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    assert payload == {
+        "success": True,
+        "events": [],
+        "conversation_id": "conv-1",
+        "message_id": "msg-1",
+        "already_processed": True,
+        "in_progress": False,
+        "run_status": "failed",
+        "error": {"error_type": "ToolError", "error_message": "boom"},
+        "assistant_message": "done",
+        "assistant_part_id": "part-9",
+    }
+
+    running_run = SimpleNamespace(status="running", root_call_id="rc-1", error_info=None)
+    monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[running_run]))
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+    assert payload["in_progress"] is True
+    assert payload["run_status"] == "running"
+    assert payload["error"] is None
+
+
 @pytest.mark.asyncio
 async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
     from app.endpoints import execution as exec_mod
@@ -1200,6 +1455,87 @@ async def test_day_at_a_glance_chat_skips_title_and_memory_side_effects(monkeypa
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     fire_and_forget_mock.assert_not_called()
+    schedule_memory_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypatch):
+    """Workflow-node chats (origin_type=workflow_chat) are user-visible: the
+    delegated user can open and continue them, so they must get a title to be
+    findable in the sidebar. The autonomous kickoff turn still must not seed
+    the user's sleep-time memory — with no explicit ``automated`` flag the
+    origin-based fallback suppresses the memory write."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, origin_type="workflow_chat"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert scheduled == ["generate conversation title"]
+    schedule_memory_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_workflow_chat_automated_false_schedules_memory(monkeypatch):
+    """A user-typed follow-up in an opened workflow chat sends automated=False:
+    the turn was authored by a human, so its memory write must be scheduled
+    even though the conversation origin is workflow_chat."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, origin_type="workflow_chat", automated=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    schedule_memory_mock.assert_called_once_with(
+        "conv-lock",
+        "test-user",
+        "syncly",
+        agent_id=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_user_chat_automated_true_suppresses_memory(monkeypatch):
+    """An explicit automated=True override suppresses the memory write even on
+    a user-visible origin — the api sends this on autonomous kickoffs."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    schedule_memory_mock = Mock()
+    monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False, origin_type="user_chat", automated=True),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     schedule_memory_mock.assert_not_called()
 
 

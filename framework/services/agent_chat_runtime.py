@@ -9,7 +9,7 @@ request-lock cleanup.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 import contextlib
 from dataclasses import dataclass
 from datetime import timedelta
@@ -351,6 +351,30 @@ async def _stop_run_freshness_task(
         return
     for completed_task in done:
         _discard_run_freshness_task_result(completed_task)
+
+
+@contextlib.asynccontextmanager
+async def conversation_run_freshness(run_id: str | None) -> AsyncIterator[None]:
+    """Refresh a root run's ``updated_at`` while the wrapped work executes.
+
+    Long-lived run consumers must heartbeat the run row or stale-run
+    recovery fails a live run mid-flight once it exceeds the staleness
+    threshold. ``consume_agent_chat_stream`` manages its freshness task
+    inline; this wrapper serves run consumers without a sink/relay, such
+    as the shielded non-stream chat execution.
+    """
+    if run_id is None:
+        yield
+        return
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(
+        _refresh_conversation_run_until_stopped(run_id=run_id, stop_event=stop_event),
+        name=f"conversation_run_freshness_{run_id}",
+    )
+    try:
+        yield
+    finally:
+        await _stop_run_freshness_task(task, stop_event=stop_event, run_id=run_id)
 
 
 async def record_conversation_run_event_markers(
