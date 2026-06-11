@@ -442,3 +442,67 @@ def test_main_rebuilder_without_reasoning_items_omits_field():
     rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
     rb._append_assistant_tool_turn([tool_part], None, force_empty_content=True)
     assert "reasoning_items" not in rb._history[0]
+
+
+# ---------------------------------------------------------------------------
+# Gemini thought-signature round-trip (extra_metadata.thought_signature)
+# ---------------------------------------------------------------------------
+
+
+def test_rebuild_restores_thought_signatures_per_tool_call():
+    """Gemini thought signatures persisted per tool_request row re-attach as
+    ``provider_specific_fields`` on the rebuilt tool_calls entries, so the
+    next Gemini request replays each signature on its functionCall part."""
+    parts = [
+        _user_part(1, "look this up"),
+        _agent_text_part(2, ""),
+        _tool_request_part(
+            3,
+            call_id="tc_1",
+            tool_name="search",
+            args={"q": "x"},
+            extra_metadata={"thought_signature": "sig_1"},
+        ),
+        _tool_request_part(4, call_id="tc_2", tool_name="fetch", args={"url": "y"}),
+        _tool_response_part(5, call_id="tc_1", tool_name="search", output={"hits": 1}),
+        _tool_response_part(6, call_id="tc_2", tool_name="fetch", output={"ok": True}),
+        _agent_text_part(7, "found it", final=True),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    tool_calls = history[1]["tool_calls"]
+    assert tool_calls[0]["provider_specific_fields"] == {"thought_signature": "sig_1"}
+    # The signature-less sibling call stays bare — LiteLLM substitutes
+    # Google's documented dummy signature for gemini-3 targets.
+    assert "provider_specific_fields" not in tool_calls[1]
+
+
+def test_main_rebuilder_restores_thought_signatures_per_tool_call():
+    from types import SimpleNamespace
+
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    def _part(call_id: str, extra_metadata: dict) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=call_id,
+            part_id=call_id,
+            part_type="tool_request",
+            seq=3,
+            call_id=call_id,
+            parent_call_id=None,
+            tool_name="search",
+            input_data={"q": "x"},
+            output_data={"hits": 1},
+            error_info=None,
+            status="completed",
+            extra_metadata=extra_metadata,
+        )
+
+    rb = _HistoryRebuilder(conversation_id="conv_main", parent_call_id=None, all_parts=[])
+    rb._append_assistant_tool_turn(
+        [_part("tc_1", {"thought_signature": "sig_1"}), _part("tc_2", {})],
+        None,
+        force_empty_content=True,
+    )
+    tool_calls = rb._history[0]["tool_calls"]
+    assert tool_calls[0]["provider_specific_fields"] == {"thought_signature": "sig_1"}
+    assert "provider_specific_fields" not in tool_calls[1]

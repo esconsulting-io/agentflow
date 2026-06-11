@@ -57,6 +57,7 @@ import uuid
 import warnings
 
 import litellm
+from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
@@ -2111,6 +2112,134 @@ def fold_thinking_delta(
                 pending_text.clear()
 
 
+def _is_gemini_model(model_name: str | None) -> bool:
+    """Return True when the model routes through LiteLLM's Gemini provider."""
+    if not isinstance(model_name, str):
+        return False
+    return extract_provider(model_name, default=None) == "gemini"
+
+
+def split_gemini_thought_signature(tool_call_id: str) -> tuple[str, str | None]:
+    """Split a Gemini thought signature out of a LiteLLM-encoded tool call id.
+
+    LiteLLM embeds Gemini ``thoughtSignature`` payloads into chat-completion
+    tool call ids (``call_<uuid>__thought__<base64>``) for OpenAI-client
+    compatibility — on both streamed deltas and non-stream messages. The
+    signatures run to multiple KB and the raw id would flow into 255-char
+    ``conversation_parts.call_id`` columns, SSE events, and job ids, so
+    callers strip the suffix at capture time and carry the signature on the
+    tool call's ``provider_specific_fields.thought_signature`` instead — the
+    input field LiteLLM reads first when folding signatures back into Gemini
+    ``functionCall`` parts (``_get_thought_signature_from_tool``).
+    """
+    if THOUGHT_SIGNATURE_SEPARATOR not in tool_call_id:
+        return tool_call_id, None
+    clean_id, signature = tool_call_id.split(THOUGHT_SIGNATURE_SEPARATOR, 1)
+    return clean_id, signature or None
+
+
+def _copy_with_updates(value: Any, updates: dict[str, Any]) -> Any:
+    """Return a shallow copy of a response object with selected fields updated."""
+    if hasattr(value, "model_copy"):
+        return value.model_copy(update=updates)
+    if isinstance(value, dict):
+        return {**value, **updates}
+    copied = copy.copy(value)
+    for key, update in updates.items():
+        setattr(copied, key, update)
+    return copied
+
+
+def _response_field(value: Any, field: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(field)
+    return getattr(value, field, None)
+
+
+def _fold_encoded_thought_signatures(result: Any) -> Any:
+    """Return a response with id-embedded Gemini thought signatures folded out.
+
+    Non-stream analogue of the delta-time split the agent stream loop does:
+    consumers of ``create_chat_completion(stream=False)`` see clean tool call
+    ids, with the signature preserved in the exact field a replay request
+    needs. Copies LiteLLM model objects only when a signature is found; no-op
+    for responses whose ids carry no signature (every non-Gemini provider).
+    """
+    choices = _response_field(result, "choices") or []
+    new_choices: list[Any] = []
+    changed_result = False
+
+    for choice in choices:
+        message = _response_field(choice, "message")
+        tool_calls = _response_field(message, "tool_calls") or []
+        new_tool_calls: list[Any] = []
+        changed_message = False
+
+        for tool_call in tool_calls:
+            tool_call_id = _response_field(tool_call, "id")
+            if not isinstance(tool_call_id, str):
+                new_tool_calls.append(tool_call)
+                continue
+            clean_id, signature = split_gemini_thought_signature(tool_call_id)
+            if signature is None:
+                new_tool_calls.append(tool_call)
+                continue
+
+            provider_fields = _response_field(tool_call, "provider_specific_fields")
+            if isinstance(provider_fields, dict):
+                updated_provider_fields = dict(provider_fields)
+                updated_provider_fields.setdefault("thought_signature", signature)
+            else:
+                updated_provider_fields = {"thought_signature": signature}
+            new_tool_calls.append(
+                _copy_with_updates(
+                    tool_call,
+                    {
+                        "id": clean_id,
+                        "provider_specific_fields": updated_provider_fields,
+                    },
+                )
+            )
+            changed_message = True
+
+        if changed_message:
+            new_message = _copy_with_updates(message, {"tool_calls": new_tool_calls})
+            new_choices.append(_copy_with_updates(choice, {"message": new_message}))
+            changed_result = True
+        else:
+            new_choices.append(choice)
+
+    if not changed_result:
+        return result
+    return _copy_with_updates(result, {"choices": new_choices})
+
+
+def _tool_calls_without_thought_signatures(tool_calls: list[Any]) -> list[Any]:
+    """Return tool_calls with Gemini ``thought_signature`` provider fields removed.
+
+    Entries that carry a signature are copied — the originals are the same
+    dicts held by the in-memory conversation history and the rebuild cache,
+    and must keep their signatures for later Gemini requests. Returns the
+    input list unchanged when nothing carries a signature.
+    """
+    cleaned: list[Any] = []
+    changed = False
+    for tool_call in tool_calls:
+        provider_fields = tool_call.get("provider_specific_fields") if isinstance(tool_call, dict) else None
+        if not isinstance(provider_fields, dict) or "thought_signature" not in provider_fields:
+            cleaned.append(tool_call)
+            continue
+        stripped_fields = {key: value for key, value in provider_fields.items() if key != "thought_signature"}
+        stripped_call = dict(tool_call)
+        if stripped_fields:
+            stripped_call["provider_specific_fields"] = stripped_fields
+        else:
+            del stripped_call["provider_specific_fields"]
+        cleaned.append(stripped_call)
+        changed = True
+    return cleaned if changed else tool_calls
+
+
 # Anthropic prompt-cache TTL: 5m default, 1h via opt-in. 1h costs ~25%
 # more on writes but offsets after ~4 hits — interactive sessions with
 # multi-minute pauses benefit. Toggle via ANTHROPIC_CACHE_TTL.
@@ -2933,6 +3062,11 @@ class LiteLLMService:
                                 # not append fragments to the wrong call.
                                 tc_index = getattr(tc_delta, "index", None)
                                 tc_id = getattr(tc_delta, "id", None)
+                                if tc_id:
+                                    # Keep multi-KB Gemini signature blobs out
+                                    # of llmobs span annotations; the agent
+                                    # stream loop owns signature capture.
+                                    tc_id, _ = split_gemini_thought_signature(tc_id)
                                 if tc_index is not None:
                                     key = tc_index
                                 elif tc_id:
@@ -3342,6 +3476,7 @@ class LiteLLMService:
                     break
             working_messages.insert(insertion_index, {"role": "system", "content": "Return ONLY valid JSON."})
 
+        target_is_gemini = _is_gemini_model(target_model)
         normalized_messages: list[dict[str, Any]] = []
         for i, msg in enumerate(working_messages):
             if not isinstance(msg, dict):
@@ -3364,6 +3499,13 @@ class LiteLLMService:
             # OpenAI model can carry it into this path after a model switch;
             # chat-completions providers must never see it.
             nm.pop("reasoning_items", None)
+            # Gemini thought signatures ride on tool_calls entries as
+            # ``provider_specific_fields.thought_signature``; LiteLLM folds
+            # them back into ``functionCall`` parts for Gemini targets. Every
+            # other provider must never see the field — after a model switch,
+            # history rebuilt from a Gemini conversation still carries it.
+            if not target_is_gemini and isinstance(nm.get("tool_calls"), list):
+                nm["tool_calls"] = _tool_calls_without_thought_signatures(nm["tool_calls"])
             normalized_messages.append(nm)
 
         # Anthropic prompt caching: tag the system message with an ephemeral
@@ -3641,6 +3783,8 @@ class LiteLLMService:
                         )
                         async with self._llm_semaphore:
                             result = await litellm.acompletion(**litellm_params)
+
+                    result = _fold_encoded_thought_signatures(result)
 
                     _nonstream_content = None
                     if hasattr(result, "choices") and result.choices:

@@ -60,6 +60,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     ResponseMetadata,
     fold_thinking_delta,
+    split_gemini_thought_signature,
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -1130,6 +1131,15 @@ class Agent(PromptMixin, Executable):
                 # most recently.
                 delta_index = getattr(delta, "index", None)
                 delta_id = getattr(delta, "id", None)
+                # LiteLLM embeds Gemini thought signatures into the tool call
+                # id (``call_<uuid>__thought__<base64>``). Split at capture:
+                # the clean id flows to persistence/events (call_id is a
+                # 255-char column), while the signature rides the tool call's
+                # ``provider_specific_fields`` so the next Gemini request can
+                # replay it on the matching functionCall part.
+                thought_signature = None
+                if delta_id:
+                    delta_id, thought_signature = split_gemini_thought_signature(delta_id)
                 if delta_index is not None:
                     buffer_key = f"index:{delta_index}"
                 elif delta_id:
@@ -1145,6 +1155,8 @@ class Agent(PromptMixin, Executable):
                     }
                 elif delta_id:
                     tool_calls_buffer[buffer_key]["id"] = delta_id
+                if thought_signature:
+                    tool_calls_buffer[buffer_key]["provider_specific_fields"] = {"thought_signature": thought_signature}
 
                 if delta.function:
                     if delta.function.name:

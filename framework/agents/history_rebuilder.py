@@ -796,16 +796,18 @@ class _HistoryRebuilder:
                     },
                 )
                 continue
-            tool_calls.append(
-                {
-                    "id": tc_id,
-                    "type": "function",
-                    "function": {
-                        "name": tp.tool_name or "",
-                        "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
-                    },
-                }
-            )
+            tool_call: dict[str, Any] = {
+                "id": tc_id,
+                "type": "function",
+                "function": {
+                    "name": tp.tool_name or "",
+                    "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                },
+            }
+            thought_signature = _thought_signature_from_part(tp)
+            if thought_signature:
+                tool_call["provider_specific_fields"] = {"thought_signature": thought_signature}
+            tool_calls.append(tool_call)
         return tool_calls
 
     def _response_part_for_request(self, tp: Any) -> Any | None:
@@ -919,6 +921,21 @@ def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | 
     return None
 
 
+def _thought_signature_from_part(part: Any) -> str | None:
+    """Read the persisted Gemini thought signature off a tool_request row.
+
+    ``ToolExecutor`` writes it per row (``extra_metadata["thought_signature"]``);
+    rebuilders re-attach it as ``provider_specific_fields`` on the rebuilt
+    tool_calls entry — the input field LiteLLM folds back into the Gemini
+    ``functionCall`` part on replay.
+    """
+    extra = getattr(part, "extra_metadata", None)
+    if not isinstance(extra, dict):
+        return None
+    signature = extra.get("thought_signature")
+    return signature if isinstance(signature, str) and signature else None
+
+
 def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
     """Reconstruct an OpenAI-format tool_call dict from a persisted tool_request part."""
     call_id = part.call_id or part.id
@@ -930,7 +947,7 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
         arguments_json = json.dumps(arguments)
     except (TypeError, ValueError):
         arguments_json = "{}"
-    return {
+    tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
         "function": {
@@ -938,6 +955,10 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
             "arguments": arguments_json,
         },
     }
+    thought_signature = _thought_signature_from_part(part)
+    if thought_signature:
+        tool_call["provider_specific_fields"] = {"thought_signature": thought_signature}
+    return tool_call
 
 
 def format_tool_response_content(part: Any) -> str:

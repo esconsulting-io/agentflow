@@ -1049,6 +1049,18 @@ class ToolExecutor:
                     request_extra_metadata: dict[str, Any] | None = None
                     if self._turn_reasoning_items is not None and tool_call_id == self._turn_reasoning_anchor_call_id:
                         request_extra_metadata = {"reasoning_items": self._turn_reasoning_items}
+                    # This call's Gemini thought signature (split out of the
+                    # LiteLLM-encoded tool call id by the agent stream loop).
+                    # Persisted per tool_request row so history rebuilds can
+                    # replay it on the reconstructed tool_calls entry.
+                    provider_fields = tool_call.get("provider_specific_fields")
+                    thought_signature = (
+                        provider_fields.get("thought_signature") if isinstance(provider_fields, dict) else None
+                    )
+                    if isinstance(thought_signature, str) and thought_signature:
+                        if request_extra_metadata is None:
+                            request_extra_metadata = {}
+                        request_extra_metadata["thought_signature"] = thought_signature
                     _start_part_coro = ExecutionService.start_execution_part(
                         call_id=tool_call_id,
                         conversation_id=context.conversation_id,
