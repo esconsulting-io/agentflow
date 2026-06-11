@@ -238,6 +238,7 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
         variables={"opportunityId": opportunity_id},
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     record = result.get("synclyOpportunity") if isinstance(result, dict) else None
     if not isinstance(record, dict):

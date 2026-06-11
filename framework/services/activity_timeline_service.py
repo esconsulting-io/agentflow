@@ -199,6 +199,7 @@ async def _fetch_meeting_attendees_batch(
         variables={"uuids": meeting_uuids},
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     payload = result.get("meetingsByUuids")
     if payload is None and isinstance(result.get("data"), dict):
@@ -242,6 +243,7 @@ async def _fetch_meeting_attendee_emails(
         variables={"uuid": meeting_uuid},
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     payload = result.get("meeting")
     if payload is None and isinstance(result.get("data"), dict):
@@ -379,6 +381,7 @@ async def _fetch_emails_for_account(
         },
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     return _parse_search_email_rows(result)
 
@@ -418,6 +421,7 @@ async def _fetch_emails_for_contact(
         },
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     return _parse_search_email_rows(result)
 
@@ -449,6 +453,7 @@ async def _fetch_meetings_for_account(
         },
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     search_payload = (result.get("searchSynclyMeetings") or {}) if isinstance(result, dict) else {}
     meeting_rows = search_payload.get("data") or []
@@ -508,6 +513,7 @@ async def _resolve_contact(
         variables={"contactId": contact_id},
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     payload = result.get("synclyContact")
     if payload is None and isinstance(result.get("data"), dict):
@@ -555,6 +561,7 @@ async def _resolve_account_id(
         },
         profile="default",
         bearer_token_override=bearer_token,
+        idempotent=True,
     )
     payload = result.get("searchSynclyAccounts")
     if payload is None and isinstance(result.get("data"), dict):

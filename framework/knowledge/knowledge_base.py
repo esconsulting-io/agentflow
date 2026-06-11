@@ -21,6 +21,7 @@ Usage:
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import json
 import os
@@ -68,6 +69,12 @@ logger = get_logger()
 
 # Use the Document class from the base module
 Document = BaseDocument
+
+
+def _document_id_for_source_identity(source_identity: str) -> str:
+    if not isinstance(source_identity, str) or not source_identity:
+        raise ValueError("source_identity must be a non-empty string")
+    return hashlib.sha256(source_identity.encode()).hexdigest()[:32]
 
 
 class KnowledgeBase:
@@ -647,17 +654,41 @@ class KnowledgeBase:
                 embed_jobs: dict[str, Any] = {"content": self.embedder.embed_documents(contents)}
 
                 title_embeddings = None
-                additional_field_embeddings: dict[str, list[list[float]]] = {}
+                additional_field_embeddings: dict[str, list[list[float] | None]] = {}
+
+                async def _embed_optional_values(values: list[Any]) -> list[list[float] | None]:
+                    indexed_values: list[tuple[int, str]] = []
+                    for value_index, value in enumerate(values):
+                        if isinstance(value, str):
+                            text = value.strip()
+                        elif value is None:
+                            text = ""
+                        else:
+                            text = str(value).strip()
+                        if text:
+                            indexed_values.append((value_index, text))
+                    optional_embeddings: list[list[float] | None] = [None] * len(values)
+                    if not indexed_values:
+                        return optional_embeddings
+                    embedded = await self.embedder.embed_documents([text for _, text in indexed_values])
+                    for (value_index, _), embedding in zip(indexed_values, embedded, strict=True):
+                        optional_embeddings[value_index] = embedding
+                    return optional_embeddings
 
                 if self.multi_vector_fields:
-                    titles = [d.metadata.get("title") or d.metadata.get("section_title") or "" for d in final_docs]
-                    embed_jobs["title"] = self.embedder.embed_documents(titles)
+                    requested_fields = set(self.multi_vector_fields)
+                    if requested_fields & {"title", "section_title"}:
+                        titles = [
+                            d.metadata.get("document_title") or d.metadata.get("section_title") or ""
+                            for d in final_docs
+                        ]
+                        embed_jobs["title"] = _embed_optional_values(titles)
 
                     for field in self.multi_vector_fields:
                         if field in ("title", "section_title"):
                             continue
                         values = [d.metadata.get(field, "") for d in final_docs]
-                        embed_jobs[field] = self.embedder.embed_documents(values)
+                        embed_jobs[field] = _embed_optional_values(values)
 
                 job_keys = list(embed_jobs.keys())
                 job_results = await asyncio.gather(*embed_jobs.values())
@@ -668,7 +699,6 @@ class KnowledgeBase:
                 additional_field_embeddings = embed_result_map
 
                 from collections import defaultdict
-                import hashlib
 
                 doc_groups = defaultdict(list)
                 for i, doc in enumerate(final_docs):
@@ -686,7 +716,7 @@ class KnowledgeBase:
                     if title_embeddings is not None:
                         doc_title_embeddings = [title_embeddings[i] for i, _ in doc_indices]
 
-                    doc_additional_field_embeddings: dict[str, list[list[float]]] | None = None
+                    doc_additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
                     if additional_field_embeddings:
                         doc_additional_field_embeddings = {}
                         for field, embs in additional_field_embeddings.items():
@@ -713,22 +743,7 @@ class KnowledgeBase:
                     canonical_key = f"{self.id}/{effective_source_file}"
                     document_uuid = _uuid.uuid5(_uuid.NAMESPACE_URL, canonical_key).hex
 
-                    if self.source_type in {"url", "website"} and effective_source_file:
-                        # Distinct URLs can share a basename (e.g. /docs/index
-                        # and /blog/index), so hash the full URL to keep
-                        # document_ids unique-per-page.
-                        document_id = hashlib.md5(effective_source_file.encode(), usedforsecurity=False).hexdigest()[
-                            :16
-                        ]
-                    else:
-                        filename = os.path.basename(effective_source_file)
-                        document_id = os.path.splitext(filename)[0]
-                        if not document_id and effective_source_file:
-                            document_id = hashlib.md5(
-                                effective_source_file.encode(),
-                                usedforsecurity=False,
-                            ).hexdigest()[:16]
-                            logger.warning(f"Generated fallback document_id for: {effective_source_file}")
+                    document_id = _document_id_for_source_identity(effective_source_file)
                     indexed_document_ids.add(document_id)
 
                     s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
@@ -881,7 +896,6 @@ class KnowledgeBase:
     ) -> dict[str, Any]:
         """Process a single file incrementally with change detection."""
         # API verified: boto3 S3 client v1.26+
-        import hashlib
         from pathlib import Path
 
         from framework.database.connection import get_current_tenant
@@ -892,7 +906,7 @@ class KnowledgeBase:
             return {"status": "error", "message": "Tenant context not available for S3 access"}
         s3_service = get_s3_service(tenant)
 
-        document_id = Path(s3_key).stem
+        document_id = _document_id_for_source_identity(s3_key)
 
         local_path = await s3_service.download_kb_file(s3_key)
 
@@ -948,11 +962,7 @@ class KnowledgeBase:
             embeddings = await self.embedder.embed_documents(contents)
 
             existing = await self.vector_db.document_exists(document_id)
-            if existing:
-                await self.vector_db.delete_document_chunks(document_id)
-                status = "updated"
-            else:
-                status = "added"
+            status = "updated" if existing else "added"
 
             source_file = chunks[0].metadata.get("source_file", Path(s3_key).name) if chunks else Path(s3_key).name
             self._stamp_cache_fingerprint(chunks)
@@ -1040,7 +1050,6 @@ class KnowledgeBase:
             return result
 
         elif path:
-            import hashlib
             from pathlib import Path
 
             file_path = Path(path)
@@ -1050,7 +1059,7 @@ class KnowledgeBase:
             with open(file_path, "rb") as f:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
 
-            document_id = file_path.stem
+            document_id = _document_id_for_source_identity(str(file_path))
             if skip_if_exists and not force_reprocess:
                 existing = await self.vector_db.get_document_info(document_id)
                 if existing and existing.get("file_hash") == file_hash:
@@ -1106,8 +1115,6 @@ class KnowledgeBase:
             return {"status": "error", "message": "URL support not yet implemented. Use create-from-files endpoint."}
 
         elif text:
-            import hashlib
-
             text_hash = hashlib.sha256(text.encode()).hexdigest()[:16]
             document_id = f"text_{text_hash}"
 
@@ -1129,9 +1136,7 @@ class KnowledgeBase:
             chunk_metadata["source_file"] = f"text_{text_hash}.txt"
             chunk_metadata["document_type"] = "text"
 
-            chunks = await chunker.chunk_text_with_metadata(
-                text=text, source_path=f"text_{text_hash}.txt", metadata=chunk_metadata
-            )
+            chunks = await chunker.chunk_text_with_metadata(text=text, file_path=None, metadata=chunk_metadata)
 
             if not chunks:
                 return {"status": "error", "message": "No chunks extracted from text"}
@@ -1191,15 +1196,10 @@ class KnowledgeBase:
         contents = [doc.content for doc in documents]
         embeddings = await self.embedder.embed_documents(contents)
 
-        import hashlib
-
         content_str = "".join(contents)
         file_hash = hashlib.sha256(content_str.encode()).hexdigest()
 
         existing = await self.vector_db.document_exists(document_id)
-
-        if existing:
-            await self.vector_db.delete_document_chunks(document_id)
 
         await self.vector_db.add_document_chunks(
             document_id=document_id,

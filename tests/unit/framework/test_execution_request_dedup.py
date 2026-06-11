@@ -202,7 +202,8 @@ def _patch_common_chat_dependencies(
             raise attachment_error
         return []
 
-    async def _fake_collect(gen):
+    async def _fake_collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
         async for _ in gen:
             pass
         return []
@@ -767,7 +768,8 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         observed["knowledge_bases"] = get_knowledge_bases()
         return {}, []
 
-    async def _fake_collect(_event_generator):  # noqa: ANN001
+    async def _fake_collect(_event_generator, *, collection_error_policy="raise"):  # noqa: ANN001
+        assert collection_error_policy == "raise"
         return []
 
     clear_context()
@@ -945,7 +947,8 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 def _root_error_event_collect(fake_agent: _FakeAgent, *, error_type: str, error_message: str):
     """Build a collect stub that emits a root-level error event for the run."""
 
-    async def _collect(gen):
+    async def _collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
         async for _ in gen:
             pass
         call_id = fake_agent.call_ids[-1]
@@ -1053,7 +1056,8 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_collect(gen):
+    async def _gated_collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
         async for _ in gen:
             pass
         collect_started.set()
@@ -1106,7 +1110,8 @@ async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_failing_collect(gen):
+    async def _gated_failing_collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
         async for _ in gen:
             pass
         collect_started.set()

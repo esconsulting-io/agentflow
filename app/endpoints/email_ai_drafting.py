@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
+from framework.exceptions import FrameworkError, ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts import build_prompt
@@ -53,6 +54,16 @@ DRAFT_AGENT_SELECTED_TOOLS = [
     "search_attachments",
     "read_file",
 ]
+
+
+def _log_tool_error(message: str, exc: ToolError) -> None:
+    logger.warning(
+        (
+            f"{message}: tool_name={exc.tool_name or 'unknown'} "
+            f"error_type={exc.error_type} message={redact_text(exc.message)}"
+        ),
+        exc_info=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +272,7 @@ async def _fetch_thread_emails(
             variables={"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
             profile="default",
             bearer_token_override=bearer,
+            idempotent=True,
         )
         search_result = extract_graphql_result(result, "searchSynclyEmails")
         emails = (search_result or {}).get("data", [])
@@ -286,6 +298,7 @@ async def _fetch_thread_emails(
         },
         profile="default",
         bearer_token_override=bearer,
+        idempotent=True,
     )
     search_result = extract_graphql_result(result, "searchSynclyEmails")
     emails = (search_result or {}).get("data", [])
@@ -327,13 +340,17 @@ async def _fetch_thread_emails(
                     variables={"input": {"filters": {"ids": {"values": [email_id]}}, "limit": 1}},
                     profile="default",
                     bearer_token_override=bearer,
+                    idempotent=True,
                 )
                 search_result = extract_graphql_result(body_data, "searchSynclyEmails")
                 body_rows = search_result.get("data") if isinstance(search_result, dict) else None
                 body_email = body_rows[0] if isinstance(body_rows, list) and body_rows else None
                 raw = body_email.get("body") if isinstance(body_email, dict) else None
                 email["body"] = _strip_html(raw, max_length=MAX_DRAFT_THREAD_BODY_CHARS) if raw else None
-            except (ConnectionError, TimeoutError, ValueError):
+            except ToolError as exc:
+                _log_tool_error(f"Failed to fetch email body for {email.get('emailId')}", exc)
+                raise
+            except (FrameworkError, ValueError):
                 logger.debug(f"Failed to fetch email body for {email.get('emailId')}", exc_info=True)
         return email
 
@@ -398,140 +415,180 @@ async def _gather_recipient_context(
         return ""
 
     bearer = credentials.credentials if credentials else None
+    recipient_hash = hashlib.sha256(recipient_email.encode()).hexdigest()[:10]
 
     try:
-        search_result = await client.execute(
-            "SearchSynclyContacts",
-            SEARCH_SYNCLY_CONTACTS_QUERY,
-            variables={"input": {"filters": [{"term": {"email.keyword": recipient_email}}], "limit": 1}},
-            profile="default",
-            bearer_token_override=bearer,
-        )
-
-        contacts = (search_result or {}).get("searchSynclyContacts", {}).get("data", [])
-        if not contacts:
-            return _prompt_json_block(
-                "recipient_context",
-                {"recipient_email": recipient_email, "contact_found": False},
+        try:
+            search_result = await client.execute(
+                "SearchSynclyContacts",
+                SEARCH_SYNCLY_CONTACTS_QUERY,
+                variables={"input": {"filters": [{"term": {"email.keyword": recipient_email}}], "limit": 1}},
+                profile="default",
+                bearer_token_override=bearer,
+                idempotent=True,
             )
 
-        contact = contacts[0]
-        contact_email = str(contact.get("email") or "").strip()
-        if contact_email.lower() != recipient_email.lower():
-            return _prompt_json_block(
-                "recipient_context",
-                {"recipient_email": recipient_email, "contact_found": False},
-            )
-        contact_id = contact.get("contactId")
-        account_id = contact.get("accountId")
-        if not contact_id:
-            return _prompt_json_block(
-                "recipient_context",
-                {"recipient_email": recipient_email, "contact_found": False},
-            )
-
-        async def _fetch_contact() -> dict[str, Any] | None:
-            try:
-                result = await client.execute(
-                    "GetSynclyContact",
-                    GET_CONTACT_QUERY,
-                    variables={"contactId": contact_id},
-                    profile="default",
-                    bearer_token_override=bearer,
+            contacts = (search_result or {}).get("searchSynclyContacts", {}).get("data", [])
+            if not contacts:
+                return _prompt_json_block(
+                    "recipient_context",
+                    {"recipient_email": recipient_email, "contact_found": False},
                 )
-                return (result or {}).get("synclyContact")
-            except (ConnectionError, TimeoutError, ValueError):
-                logger.debug(f"Failed to fetch contact for {contact_id}", exc_info=True)
-                return None
 
-        async def _fetch_account() -> dict[str, Any] | None:
-            if not account_id:
-                return None
-            try:
-                result = await client.execute(
-                    "GetSynclyAccount",
-                    GET_ACCOUNT_QUERY,
-                    variables={"accountId": account_id},
-                    profile="default",
-                    bearer_token_override=bearer,
+            contact = contacts[0]
+            contact_email = str(contact.get("email") or "").strip()
+            if contact_email.lower() != recipient_email.lower():
+                return _prompt_json_block(
+                    "recipient_context",
+                    {"recipient_email": recipient_email, "contact_found": False},
                 )
-                return (result or {}).get("synclyAccount")
-            except (ConnectionError, TimeoutError, ValueError):
-                logger.debug(f"Failed to fetch account for {account_id}", exc_info=True)
-                return None
+            contact_id = contact.get("contactId")
+            account_id = contact.get("accountId")
+            if not contact_id:
+                return _prompt_json_block(
+                    "recipient_context",
+                    {"recipient_email": recipient_email, "contact_found": False},
+                )
 
-        async def _fetch_open_opps() -> list[dict[str, Any]]:
-            if not account_id:
-                return []
-            try:
-                result = await client.execute(
-                    "SearchSynclyOpportunities",
-                    SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
-                    variables={
-                        "input": {
-                            "filters": {
-                                "bool": {
-                                    "must": [
-                                        {"term": {"accountId": account_id}},
-                                        {"term": {"isClosed": False}},
-                                    ]
-                                }
-                            },
-                            "limit": 5,
-                        }
+            async def _fetch_contact() -> dict[str, Any] | None:
+                try:
+                    result = await client.execute(
+                        "GetSynclyContact",
+                        GET_CONTACT_QUERY,
+                        variables={"contactId": contact_id},
+                        profile="default",
+                        bearer_token_override=bearer,
+                        idempotent=True,
+                    )
+                    return (result or {}).get("synclyContact")
+                except ToolError:
+                    raise
+                except (FrameworkError, ValueError):
+                    logger.debug(f"Failed to fetch contact for {contact_id}", exc_info=True)
+                    return None
+
+            async def _fetch_account() -> dict[str, Any] | None:
+                if not account_id:
+                    return None
+                try:
+                    result = await client.execute(
+                        "GetSynclyAccount",
+                        GET_ACCOUNT_QUERY,
+                        variables={"accountId": account_id},
+                        profile="default",
+                        bearer_token_override=bearer,
+                        idempotent=True,
+                    )
+                    return (result or {}).get("synclyAccount")
+                except ToolError:
+                    raise
+                except (FrameworkError, ValueError):
+                    logger.debug(f"Failed to fetch account for {account_id}", exc_info=True)
+                    return None
+
+            async def _fetch_open_opps() -> list[dict[str, Any]]:
+                if not account_id:
+                    return []
+                try:
+                    result = await client.execute(
+                        "SearchSynclyOpportunities",
+                        SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
+                        variables={
+                            "input": {
+                                "filters": {
+                                    "bool": {
+                                        "must": [
+                                            {"term": {"accountId": account_id}},
+                                            {"term": {"isClosed": False}},
+                                        ]
+                                    }
+                                },
+                                "limit": 5,
+                            }
+                        },
+                        profile="default",
+                        bearer_token_override=bearer,
+                        idempotent=True,
+                    )
+                    return ((result or {}).get("searchSynclyOpportunities") or {}).get("data") or []
+                except ToolError:
+                    raise
+                except (FrameworkError, ValueError):
+                    logger.debug(f"Failed to fetch opportunities for account {account_id}", exc_info=True)
+                    return []
+
+            async def _fetch_other_contacts() -> list[dict[str, Any]]:
+                if not account_id:
+                    return []
+                try:
+                    result = await client.execute(
+                        "SearchSynclyContacts",
+                        SEARCH_SYNCLY_CONTACTS_QUERY,
+                        variables={
+                            "input": {
+                                "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
+                                "limit": 10,
+                            }
+                        },
+                        profile="default",
+                        bearer_token_override=bearer,
+                        idempotent=True,
+                    )
+                    return ((result or {}).get("searchSynclyContacts") or {}).get("data") or []
+                except ToolError:
+                    raise
+                except (FrameworkError, ValueError):
+                    logger.debug(f"Failed to fetch contacts for account {account_id}", exc_info=True)
+                    return []
+
+            contact_result, account_result, open_opps_result, other_contacts_result = await asyncio.gather(
+                _fetch_contact(),
+                _fetch_account(),
+                _fetch_open_opps(),
+                _fetch_other_contacts(),
+                return_exceptions=True,
+            )
+
+            def _default_best_effort_result(label: str, value: Any, default: Any) -> Any:
+                if isinstance(value, (asyncio.CancelledError, ToolError)):
+                    raise value
+                if isinstance(value, (FrameworkError, ValueError, OSError)):
+                    logger.debug(f"Failed to fetch {label}", exc_info=(type(value), value, value.__traceback__))
+                    return default
+                if isinstance(value, BaseException):
+                    raise value
+                return value
+
+            contact_detail = _default_best_effort_result("contact detail", contact_result, None)
+            account_detail = _default_best_effort_result("account detail", account_result, None)
+            open_opps = _default_best_effort_result("open opportunities", open_opps_result, [])
+            other_contacts = _default_best_effort_result("account contacts", other_contacts_result, [])
+
+            contact_detail = contact_detail if isinstance(contact_detail, dict) else None
+            account_detail = account_detail if isinstance(account_detail, dict) else None
+            open_opps = open_opps if isinstance(open_opps, list) else []
+            other_contacts = other_contacts if isinstance(other_contacts, list) else []
+
+            if not contact_detail:
+                return _prompt_json_block(
+                    "recipient_context",
+                    {
+                        "recipient_email": recipient_email,
+                        "contact_found": True,
+                        "contact": _contact_payload(contact, recipient_email),
                     },
-                    profile="default",
-                    bearer_token_override=bearer,
                 )
-                return ((result or {}).get("searchSynclyOpportunities") or {}).get("data") or []
-            except (ConnectionError, TimeoutError, ValueError):
-                logger.debug(f"Failed to fetch opportunities for account {account_id}", exc_info=True)
-                return []
 
-        async def _fetch_other_contacts() -> list[dict[str, Any]]:
-            if not account_id:
-                return []
-            try:
-                result = await client.execute(
-                    "SearchSynclyContacts",
-                    SEARCH_SYNCLY_CONTACTS_QUERY,
-                    variables={
-                        "input": {
-                            "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
-                            "limit": 10,
-                        }
-                    },
-                    profile="default",
-                    bearer_token_override=bearer,
-                )
-                return ((result or {}).get("searchSynclyContacts") or {}).get("data") or []
-            except (ConnectionError, TimeoutError, ValueError):
-                logger.debug(f"Failed to fetch contacts for account {account_id}", exc_info=True)
-                return []
-
-        contact_detail, account_detail, open_opps, other_contacts = await asyncio.gather(
-            _fetch_contact(),
-            _fetch_account(),
-            _fetch_open_opps(),
-            _fetch_other_contacts(),
-        )
-
-        if not contact_detail:
-            return _prompt_json_block(
-                "recipient_context",
-                {
-                    "recipient_email": recipient_email,
-                    "contact_found": True,
-                    "contact": _contact_payload(contact, recipient_email),
-                },
-            )
-
-        return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
-    except (ConnectionError, TimeoutError, ValueError):
+            return _format_recipient_context(contact_detail, account_detail, open_opps, other_contacts, recipient_email)
+        except ToolError as exc:
+            _log_tool_error(f"Failed to gather recipient context for recipient_hash={recipient_hash}", exc)
+            raise
+    except ToolError:
+        raise
+    except (FrameworkError, ValueError):
         # Hash the recipient to preserve PII while still correlating retries.
-        _recipient_hash = hashlib.sha256(recipient_email.encode()).hexdigest()[:10]
         logger.warning(
-            f"Failed to gather recipient context for recipient_hash={_recipient_hash}",
+            f"Failed to gather recipient context for recipient_hash={recipient_hash}",
             exc_info=True,
         )
         return ""
@@ -751,7 +808,10 @@ async def _gather_thread_participants_context(
             sender_email,
             primary_recipient_email,
         )
-    except (ConnectionError, TimeoutError, ValueError, ImportError):
+    except ToolError as exc:
+        _log_tool_error("Failed to gather thread participants", exc)
+        raise
+    except (FrameworkError, ValueError, ImportError):
         logger.debug("Failed to gather thread participants", exc_info=True)
         return ""
 
@@ -882,6 +942,7 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
                 "MeProfile",
                 "query MeProfile { me { title department managedReps { userId } } }",
                 bearer_token_override=bearer,
+                idempotent=True,
             )
             me = (data or {}).get("me") if isinstance(data, dict) else None
             if not isinstance(me, dict):
@@ -895,7 +956,10 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
             if isinstance(managed_reps, list) and len(managed_reps) > 0:
                 profile["is_manager"] = True
             return profile
-        except (ConnectionError, TimeoutError, ValueError):
+        except ToolError as exc:
+            _log_tool_error("Failed to load user profile for draft-reply", exc)
+            raise
+        except (FrameworkError, ValueError):
             logger.debug("Failed to load user profile for draft-reply", exc_info=True)
             return {}
 

@@ -128,7 +128,11 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
             approver_id="auth0|test-user",
             reason="Cleanup approval",
         )
-        await approval_manager.cancel_approval(other_request.id, "Cleanup cancel")
+        await approval_manager.cancel_approval(
+            other_request.id,
+            "Cleanup cancel",
+            canceller_id="auth0|other-user",
+        )
         await own_task
         await other_task
 
@@ -153,7 +157,11 @@ async def test_get_approval_request_forbidden_for_non_owner(
         assert response.status_code == 403
         assert response.json()["detail"] == "Not authorized to view this approval"
     finally:
-        await approval_manager.cancel_approval(request.id, "Cleanup cancel")
+        await approval_manager.cancel_approval(
+            request.id,
+            "Cleanup cancel",
+            canceller_id="auth0|other-user",
+        )
         await task
 
 

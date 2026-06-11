@@ -101,6 +101,30 @@ from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
+_SETTINGS_MISSING: object = object()
+
+
+def _deep_merge_settings(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, base_value in base.items():
+        override_value = override.get(key, _SETTINGS_MISSING)
+        if isinstance(base_value, dict):
+            nested_override = override_value if isinstance(override_value, dict) else {}
+            result[key] = _deep_merge_settings(base_value, nested_override)
+        elif override_value is _SETTINGS_MISSING:
+            result[key] = list(base_value) if isinstance(base_value, list) else base_value
+        else:
+            result[key] = list(override_value) if isinstance(override_value, list) else override_value
+    for key, override_value in override.items():
+        if key in result:
+            continue
+        if isinstance(override_value, dict):
+            result[key] = _deep_merge_settings(override_value, {})
+        elif isinstance(override_value, list):
+            result[key] = list(override_value)
+        else:
+            result[key] = override_value
+    return result
 
 
 def _attachment_link_conflicts(
@@ -1137,6 +1161,35 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to reserve seq block for conversation {conversation_id}: {e}")
             raise
 
+    async def repair_conversation_part_seq_counter(self, conversation_id: str) -> int:
+        """Advance a conversation's seq counter past the persisted high-water mark."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = text(
+                    """
+                    UPDATE conversations
+                    SET next_conversation_part_seq = GREATEST(
+                        next_conversation_part_seq,
+                        (
+                            SELECT COALESCE(MAX(seq), -1) + 1
+                            FROM conversation_parts
+                            WHERE conversation_id = :conversation_id
+                        )
+                    )
+                    WHERE id = :conversation_id
+                    RETURNING next_conversation_part_seq
+                    """
+                )
+                result = await session.execute(stmt, {"conversation_id": conversation_id})
+                row = result.first()
+                if row is None:
+                    raise ValueError(f"Conversation not found: {conversation_id}")
+                await session.commit()
+                return int(row.next_conversation_part_seq)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to repair seq counter for conversation {conversation_id}: {e}")
+            raise
+
     # Conversation run operations
     async def create_conversation_run(self, run: ConversationRunData) -> ConversationRunData:
         """Create a durable root execution lifecycle row."""
@@ -1622,6 +1675,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if not db_part:
                     logger.debug(f"Conversation part {part_id} not found")
                     return None
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": db_part.conversation_id},
+                )
 
                 for key, value in updates.items():
                     column = self._FIELD_TO_COLUMN.get(key, key)
@@ -1706,6 +1763,16 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         try:
             async with self.async_session_factory() as session:
+                conversation_id_result = await session.execute(
+                    select(ConversationPart.conversation_id).where(ConversationPart.id == request_part_id)
+                )
+                request_conversation_id = conversation_id_result.scalar_one_or_none()
+                if request_conversation_id is None:
+                    return None
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": request_conversation_id},
+                )
                 request_row = await session.get(ConversationPart, request_part_id, with_for_update=True)
                 if request_row is None:
                     return None
@@ -4933,36 +5000,34 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
-        """Create or update user settings.
+        """Create or atomically deep-merge user settings.
 
         Args:
             user_id: Auth0 user ID string
-            settings: Settings dictionary
+            settings: Partial settings dictionary
         """
         try:
             async with self.async_session_factory() as session:
-                # Try to get existing settings
-                stmt = select(UserSettings).where(UserSettings.user_id == user_id)
-                result = await session.execute(stmt)
-                db_settings = result.scalar_one_or_none()
-
                 now = utc_now_naive()
-                if db_settings:
-                    # Update existing
-                    db_settings.settings = settings
-                    db_settings.updated_at = now
-                else:
-                    # Create new — set timestamps explicitly; model's default=func.now()
-                    # is not reliably fetched via eager_defaults RETURNING (SA #7438).
-                    db_settings = UserSettings(
-                        user_id=user_id,  # Auth0 user ID string
-                        settings=settings,
-                        created_at=now,
-                        updated_at=now,
+                async with session.begin():
+                    await session.execute(
+                        pg_insert(UserSettings)
+                        .values(
+                            user_id=user_id,
+                            settings={},
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
                     )
-                    session.add(db_settings)
-
-                await session.commit()
+                    stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
+                    result = await session.execute(stmt)
+                    db_settings = result.scalar_one_or_none()
+                    if db_settings is None:
+                        raise ValueError(f"User settings row not found after insert for {user_id}")
+                    existing_settings = db_settings.settings if isinstance(db_settings.settings, dict) else {}
+                    db_settings.settings = _deep_merge_settings(existing_settings, settings)
+                    db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert user settings for {user_id}: {e}")

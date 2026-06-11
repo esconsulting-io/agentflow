@@ -4,6 +4,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import email_ai_drafting
+from framework.exceptions import ToolError
 from framework.models.executable import Event
 
 pytestmark = [pytest.mark.unit]
@@ -320,8 +321,12 @@ async def test_fetch_thread_emails_fetches_explicit_reply_target_outside_thread_
         for index in range(50)
     ]
 
+    calls: list[tuple[str, bool]] = []
+
     class FakeClient:
-        async def execute(self, operation_name, _query, *, variables, **_kwargs):
+        async def execute(self, operation_name, _query, *, variables, idempotent, **_kwargs):
+            calls.append((operation_name, idempotent))
+            assert idempotent is True
             if operation_name == "SearchEmailBodyById":
                 assert variables == {"input": {"filters": {"ids": {"values": ["target-email"]}}, "limit": 1}}
                 return {
@@ -344,6 +349,153 @@ async def test_fetch_thread_emails_fetches_explicit_reply_target_outside_thread_
     assert len(emails) == 51
     assert emails[-1]["emailId"] == "target-email"
     assert emails[-1]["body"] == "Full target body"
+    assert calls == [
+        ("SearchSynclyEmails", True),
+        ("SearchSynclyEmails", True),
+        ("SearchEmailBodyById", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_thread_emails_re_raises_body_tool_errors(monkeypatch, caplog):
+    class FakeClient:
+        async def execute(self, operation_name, _query, *, variables, idempotent, **_kwargs):
+            assert idempotent is True
+            if operation_name == "SearchEmailBodyById":
+                assert variables == {"input": {"filters": {"ids": {"values": ["email-1"]}}, "limit": 1}}
+                raise ToolError(
+                    "body fetch failed",
+                    tool_name="syncly_graphql",
+                    error_type="SynclyGraphQLError",
+                )
+            assert operation_name == "SearchSynclyEmails"
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "threadId": "thread-1",
+                            "messageTimestamp": "2024-01-01T00:00:00Z",
+                            "bodyS3Key": "body-key",
+                        }
+                    ]
+                }
+            }
+
+    async def fake_get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(email_ai_drafting, "get_graphql_client", fake_get_graphql_client)
+    caplog.set_level("WARNING", logger=email_ai_drafting.__name__)
+
+    with pytest.raises(ToolError):
+        await email_ai_drafting._fetch_thread_emails("thread-1", None, None)
+
+    assert "Failed to fetch email body for email-1" in caplog.text
+    assert "tool_name=syncly_graphql" in caplog.text
+    assert "message=body fetch failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gather_recipient_context_warns_with_tool_error_fields(monkeypatch, caplog):
+    class FakeClient:
+        async def execute(self, *_args, **_kwargs):
+            raise ToolError(
+                "syncly search failed",
+                tool_name="syncly_graphql",
+                error_type="SynclyGraphQLError",
+            )
+
+    async def fake_get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(email_ai_drafting, "get_graphql_client", fake_get_graphql_client)
+    caplog.set_level("WARNING", logger=email_ai_drafting.__name__)
+
+    with pytest.raises(ToolError):
+        await email_ai_drafting._gather_recipient_context("customer@example.com", None)
+
+    assert "tool_name=syncly_graphql" in caplog.text
+    assert "error_type=SynclyGraphQLError" in caplog.text
+    assert "message=syncly search failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gather_recipient_context_defaults_best_effort_gather_exceptions(monkeypatch):
+    class FakeClient:
+        async def execute(self, operation_name, _query, *, variables, **_kwargs):
+            if operation_name == "SearchSynclyContacts" and isinstance(variables["input"]["filters"], list):
+                return {
+                    "searchSynclyContacts": {
+                        "data": [
+                            {
+                                "contactId": "contact-1",
+                                "email": "customer@example.com",
+                                "accountId": "account-1",
+                            }
+                        ]
+                    }
+                }
+            if operation_name == "GetSynclyContact":
+                return {
+                    "synclyContact": {
+                        "contactId": "contact-1",
+                        "firstName": "Casey",
+                        "lastName": "Customer",
+                        "email": "customer@example.com",
+                        "accountId": "account-1",
+                    }
+                }
+            if operation_name == "GetSynclyAccount":
+                raise TimeoutError("account lookup timed out after dispatch")
+            if operation_name == "SearchSynclyOpportunities":
+                return {"searchSynclyOpportunities": {"data": []}}
+            if operation_name == "SearchSynclyContacts":
+                return {"searchSynclyContacts": {"data": []}}
+            raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    async def fake_get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(email_ai_drafting, "get_graphql_client", fake_get_graphql_client)
+
+    context = await email_ai_drafting._gather_recipient_context("customer@example.com", None)
+    payload = json.loads(context.split("\n", 1)[1].rsplit("\n", 1)[0])
+
+    assert payload["contact_found"] is True
+    assert payload["contact"]["contact_id"] == "contact-1"
+    assert "account" not in payload
+
+
+@pytest.mark.asyncio
+async def test_gather_recipient_context_re_raises_permanent_gather_exceptions(monkeypatch):
+    class FakeClient:
+        async def execute(self, operation_name, _query, *, variables, **_kwargs):
+            if operation_name == "SearchSynclyContacts" and isinstance(variables["input"]["filters"], list):
+                return {
+                    "searchSynclyContacts": {
+                        "data": [
+                            {
+                                "contactId": "contact-1",
+                                "email": "customer@example.com",
+                                "accountId": "account-1",
+                            }
+                        ]
+                    }
+                }
+            if operation_name == "GetSynclyContact":
+                raise RuntimeError("contact payload contract changed")
+            if operation_name in ("GetSynclyAccount", "SearchSynclyOpportunities", "SearchSynclyContacts"):
+                return {"searchSynclyContacts": {"data": []}, "searchSynclyOpportunities": {"data": []}}
+            raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    async def fake_get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(email_ai_drafting, "get_graphql_client", fake_get_graphql_client)
+
+    with pytest.raises(RuntimeError, match="contact payload contract changed"):
+        await email_ai_drafting._gather_recipient_context("customer@example.com", None)
 
 
 @pytest.mark.asyncio

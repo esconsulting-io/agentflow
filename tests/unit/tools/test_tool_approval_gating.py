@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tool_approval_policies
+from framework.context.tool_context import clear_context, set_full_context, set_tool_approval_policies
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
@@ -15,6 +15,22 @@ pytestmark = [
     pytest.mark.streaming,
     pytest.mark.unit,
 ]
+
+APPROVAL_TEST_USER_ID = "tester"
+
+
+def _set_approval_context() -> None:
+    set_full_context(bearer_token=None, tenant_id="test-tenant", user_id=APPROVAL_TEST_USER_ID)
+
+
+@pytest.fixture(autouse=True)
+def approval_context():
+    clear_context()
+    _set_approval_context()
+    try:
+        yield
+    finally:
+        clear_context()
 
 
 def test_side_effecting_product_tools_require_approval():
@@ -153,6 +169,7 @@ async def test_tool_emits_approval_required_and_waits():
 @pytest.mark.asyncio
 async def test_tool_skips_approval_when_current_run_policy_is_never():
     clear_context()
+    _set_approval_context()
     set_tool_approval_policies({"never": ["approval_calc"]})
     t = _approval_calc_tool()
 
@@ -169,6 +186,7 @@ async def test_tool_skips_approval_when_current_run_policy_is_never():
 @pytest.mark.asyncio
 async def test_tool_requires_approval_when_current_run_policy_is_always():
     clear_context()
+    _set_approval_context()
     set_tool_approval_policies({"always": ["approval_optional"]})
     t = _approval_optional_tool()
 
@@ -332,7 +350,7 @@ async def test_tool_emits_approval_timeout_before_error():
     await mgr.respond_to_approval(
         req_id,
         status=ApprovalStatus.TIMEOUT,  # type: ignore[arg-type]
-        approver_id="system",
+        approver_id=APPROVAL_TEST_USER_ID,
     )
 
     events = [approval_event]

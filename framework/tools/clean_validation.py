@@ -160,6 +160,8 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
 
         if prop_name in required:
             fields[prop_name] = (py_type, Field(description=description))
+        elif "default" in prop_schema:
+            fields[prop_name] = (py_type, Field(default=prop_schema["default"], description=description))
         else:
             default_factory = _optional_container_default_factory(py_type)
             if default_factory is not None:
@@ -314,7 +316,7 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
     """
     try:
         validated_model = param_model(**args)
-        return validated_model.model_dump(by_alias=True)
+        return validated_model.model_dump(by_alias=True, exclude_unset=True)
 
     except ValidationError as e:
         # Create structured error message for LLM recovery

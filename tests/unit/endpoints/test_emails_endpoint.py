@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 import pytest
 
@@ -85,3 +86,46 @@ async def test_email_mutation_variables_preserve_valid_reply_identifiers(monkeyp
     assert variables["input"]["inReplyTo"] == "<message-id>"
     assert variables["input"]["references"] == "<root> <message-id>"
     assert variables["input"]["threadId"] == "thread-1"
+
+
+@pytest.mark.asyncio
+async def test_query_emails_uses_idempotent_retry_profile_for_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeGraphQLClient:
+        async def execute(self, operation_name: str, _query: str, **kwargs):
+            calls.append({"operation_name": operation_name, "kwargs": kwargs})
+            return {"searchSynclyEmails": {"data": []}}
+
+    async def _fake_get_graphql_client():
+        return FakeGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+
+    result = await emails.query_emails(
+        emails.EmailQueryRequest(account_ids=["account-1"]),
+        _current_user=_user(),
+        credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials="user-token"),
+    )
+
+    assert result == []
+    assert calls == [
+        {
+            "operation_name": "SearchSynclyEmails",
+            "kwargs": {
+                "variables": {
+                    "input": {
+                        "days": 60,
+                        "limit": 20,
+                        "offset": 0,
+                        "accountIds": ["account-1"],
+                    }
+                },
+                "profile": "default",
+                "bearer_token_override": "user-token",
+                "idempotent": True,
+            },
+        }
+    ]

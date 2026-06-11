@@ -137,18 +137,21 @@ class McpService:
         status: str = "active",
         session: AsyncSession | None = None,
     ) -> McpServerRecord:
-        server = McpServerRecord(
-            id=str(uuid.uuid4()),
-            name=name,
-            display_name=display_name,
-            description=description,
-            icon=icon,
-            endpoint_url=endpoint_url,
-            status=cast(Any, status),
-            allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
-            default_credential_scope=cast(Any, default_credential_scope),
-            tenant_context_header=tenant_context_header,
-        )
+        try:
+            server = McpServerRecord(
+                id=str(uuid.uuid4()),
+                name=name,
+                display_name=display_name,
+                description=description,
+                icon=icon,
+                endpoint_url=endpoint_url,
+                status=cast(Any, status),
+                allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
+                default_credential_scope=cast(Any, default_credential_scope),
+                tenant_context_header=tenant_context_header,
+            )
+        except (TypeError, ValueError) as exc:
+            raise McpServiceError(str(exc)) from exc
 
         async def insert(write_session: AsyncSession) -> None:
             await write_session.execute(
@@ -238,37 +241,40 @@ class McpService:
             if current is None:
                 return None
 
-            next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
-            next_allowed_scopes = (
-                current.allowed_credential_scopes
-                if allowed_credential_scopes is _UNSET
-                else validate_allowed_credential_scopes(allowed_credential_scopes)
-            )
-            next_default_scope = (
-                current.default_credential_scope if default_credential_scope is _UNSET else default_credential_scope
-            )
-            validate_credential_scope_allowed(
-                credential_scope=cast(CredentialScope, next_default_scope),
-                allowed_credential_scopes=next_allowed_scopes,
-                field_name="default_credential_scope",
-            )
-            next_server = McpServerRecord(
-                id=current.id,
-                name=current.name,
-                display_name=current.display_name if display_name is _UNSET else display_name,
-                description=current.description if description is _UNSET else description,
-                icon=current.icon if icon is _UNSET else icon,
-                endpoint_url=next_endpoint_url,
-                status=current.status if status is _UNSET else cast(Any, status),
-                allowed_credential_scopes=next_allowed_scopes,
-                default_credential_scope=cast(Any, next_default_scope),
-                tenant_context_header=(
-                    current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
-                ),
-                last_catalog=current.last_catalog,
-                catalog_digest=current.catalog_digest,
-                last_discovered_at=current.last_discovered_at,
-            )
+            try:
+                next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
+                next_allowed_scopes = (
+                    current.allowed_credential_scopes
+                    if allowed_credential_scopes is _UNSET
+                    else validate_allowed_credential_scopes(allowed_credential_scopes)
+                )
+                next_default_scope = (
+                    current.default_credential_scope if default_credential_scope is _UNSET else default_credential_scope
+                )
+                validate_credential_scope_allowed(
+                    credential_scope=cast(CredentialScope, next_default_scope),
+                    allowed_credential_scopes=next_allowed_scopes,
+                    field_name="default_credential_scope",
+                )
+                next_server = McpServerRecord(
+                    id=current.id,
+                    name=current.name,
+                    display_name=current.display_name if display_name is _UNSET else display_name,
+                    description=current.description if description is _UNSET else description,
+                    icon=current.icon if icon is _UNSET else icon,
+                    endpoint_url=next_endpoint_url,
+                    status=current.status if status is _UNSET else cast(Any, status),
+                    allowed_credential_scopes=next_allowed_scopes,
+                    default_credential_scope=cast(Any, next_default_scope),
+                    tenant_context_header=(
+                        current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
+                    ),
+                    last_catalog=current.last_catalog,
+                    catalog_digest=current.catalog_digest,
+                    last_discovered_at=current.last_discovered_at,
+                )
+            except (TypeError, ValueError) as exc:
+                raise McpServiceError(str(exc)) from exc
             endpoint_changed = next_server.endpoint_url != current.endpoint_url
             invalidates_imported_tools = _server_update_invalidates_imported_tools(current, next_server)
 
@@ -321,42 +327,32 @@ class McpService:
 
     @staticmethod
     async def delete_server(server_id: str, *, session: AsyncSession | None = None) -> int | None:
-        """Delete an MCP server and retire imported tools that depend on it."""
+        """Delete an MCP server and imported tools that depend on it."""
         server_uuid = _require_uuid(server_id, field_name="server_id")
 
         async def delete(write_session: AsyncSession) -> int | None:
             server = await McpService.get_server(server_uuid, session=write_session)
             if server is None:
                 return None
-            imported_tools = await McpService.list_imported_tools(server_uuid, session=write_session)
-            now = utc_now_naive()
+            imported_tools = await McpService.list_imported_tools(
+                server_uuid,
+                include_deleted=True,
+                session=write_session,
+            )
             for tool in imported_tools:
                 await write_session.execute(
                     sa.text("""
-                        UPDATE tools
-                        SET is_active = false,
-                            updated_at = :updated_at,
-                            extra_metadata = jsonb_set(
-                                COALESCE(extra_metadata, '{}'::jsonb),
-                                '{inactive_reason}',
-                                to_jsonb(CAST(:inactive_reason AS text)),
-                                true
-                            )
-                        WHERE id = :tool_id
+                        DELETE FROM agent_tools
+                        WHERE tool_name = :tool_name
                     """),
-                    {
-                        "tool_id": tool.id,
-                        "updated_at": now,
-                        "inactive_reason": TOOL_INACTIVE_REASON_DELETED,
-                    },
+                    {"tool_name": tool.name},
                 )
                 await write_session.execute(
                     sa.text("""
-                        UPDATE agent_tools
-                        SET is_active = false, updated_at = :updated_at
-                        WHERE tool_name = :tool_name
+                        DELETE FROM tools
+                        WHERE id = :tool_id
                     """),
-                    {"tool_name": tool.name, "updated_at": now},
+                    {"tool_id": tool.id},
                 )
             await write_session.execute(
                 sa.text("DELETE FROM mcp_credentials WHERE server_id = :server_id"),
@@ -377,25 +373,34 @@ class McpService:
             return deleted_tool_count
 
     @staticmethod
-    async def list_imported_tools(server_id: str, *, session: AsyncSession | None = None):
+    async def list_imported_tools(
+        server_id: str,
+        *,
+        include_deleted: bool = False,
+        session: AsyncSession | None = None,
+    ):
         server_uuid = _require_uuid(server_id, field_name="server_id")
+        deleted_filter = (
+            "" if include_deleted else "AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason"
+        )
 
         async def fetch(read_session: AsyncSession):
             from framework.services.tool_service import ToolService
 
+            params: dict[str, Any] = {"server_id": server_uuid}
+            if not include_deleted:
+                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
+
             result = await read_session.execute(
-                sa.text("""
+                sa.text(f"""
                     SELECT *
                     FROM tools
                     WHERE tool_type = 'mcp'
                       AND configuration->'mcp'->>'server_id' = :server_id
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                      {deleted_filter}
                     ORDER BY created_at DESC
                 """),
-                {
-                    "server_id": server_uuid,
-                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
-                },
+                params,
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
@@ -776,19 +781,22 @@ class McpService:
 
         from framework.services.tool_service import ToolService
 
-        return await ToolService.create_mcp_tool(
-            user_id=created_by_user_id,
-            name=build_agentflow_tool_name(server_name=server.name, remote_tool_name=discovered.remote_tool_name),
-            description=discovered.description,
-            mcp_config={
-                "server_id": server.id,
-                "remote_tool_name": discovered.remote_tool_name,
-                "input_schema": discovered.input_schema,
-                "output_schema": discovered.output_schema,
-                "tool_digest": discovered.digest,
-                "credential_scope_policy": credential_scope_policy,
-                "catalog_status": catalog_status,
-            },
-            display_name=discovered.title,
-            session=session,
-        )
+        try:
+            return await ToolService.create_mcp_tool(
+                user_id=created_by_user_id,
+                name=build_agentflow_tool_name(server_name=server.name, remote_tool_name=discovered.remote_tool_name),
+                description=discovered.description,
+                mcp_config={
+                    "server_id": server.id,
+                    "remote_tool_name": discovered.remote_tool_name,
+                    "input_schema": discovered.input_schema,
+                    "output_schema": discovered.output_schema,
+                    "tool_digest": discovered.digest,
+                    "credential_scope_policy": credential_scope_policy,
+                    "catalog_status": catalog_status,
+                },
+                display_name=discovered.title,
+                session=session,
+            )
+        except (TypeError, ValueError) as exc:
+            raise McpServiceError(str(exc)) from exc

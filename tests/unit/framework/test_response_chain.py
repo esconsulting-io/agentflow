@@ -125,8 +125,10 @@ def test_prepare_metadata_skips_when_id_missing_or_blank():
 
 
 @pytest.mark.asyncio
-async def test_record_noop_for_non_chainable_provider():
+async def test_record_clears_stale_response_id_for_non_chainable_provider():
     ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_stale")
+    ctx.add_custom_metric("last_response_provider", "openai")
     manager = ResponseChainManager(context=ctx, provider=None)
 
     with (
@@ -142,8 +144,9 @@ async def test_record_noop_for_non_chainable_provider():
         await manager.record({"response_id": "resp_abc"})
 
     mock_set.assert_not_called()
-    mock_clear.assert_not_called()
+    mock_clear.assert_awaited_once_with("conv_1")
     assert "last_response_id" not in ctx.custom_metrics
+    assert "last_response_provider" not in ctx.custom_metrics
 
 
 @pytest.mark.asyncio

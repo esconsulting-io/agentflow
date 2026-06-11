@@ -49,6 +49,8 @@ class ApprovalManager:
         config: ApprovalConfig | None = None,
     ) -> asyncio.Future:
         """Register a request as pending and return the future the caller should await."""
+        if not request.user_id:
+            raise ValueError("Approval requests require user_id")
         config = config or self.default_config
         self.pending_requests[request.id] = request
         fire_and_forget(self._persist_request_background(request), description="persist approval request")
@@ -69,6 +71,8 @@ class ApprovalManager:
         self, request: ApprovalRequest, config: ApprovalConfig | None = None
     ) -> ApprovalResponse:
         """Request approval for a tool call and wait for response."""
+        if not request.user_id:
+            raise ValueError("Approval requests require user_id")
         start_time = time.monotonic()
         config = config or self.default_config
 
@@ -154,7 +158,7 @@ class ApprovalManager:
         request = await self.get_approval_request(request_id)
         if not request:
             raise ApprovalNotFoundError(request_id)
-        if request.user_id and approver_id != request.user_id:
+        if approver_id != request.user_id:
             raise ApprovalPermissionError(approver_id, request_id)
         if request.status != ApprovalStatus.PENDING:
             return False
@@ -207,7 +211,7 @@ class ApprovalManager:
                 continue
             if not include_expired and req.is_expired():
                 continue
-            if approver_id and req.user_id and req.user_id != approver_id:
+            if approver_id and req.user_id != approver_id:
                 continue
             pending.append(req)
         return sorted(pending, key=lambda r: r.timestamp, reverse=True)
@@ -219,6 +223,8 @@ class ApprovalManager:
         request = await self.get_approval_request(request_id)
         if not request:
             return False
+        if canceller_id != request.user_id:
+            raise ApprovalPermissionError(canceller_id, request_id)
         if request.status != ApprovalStatus.PENDING:
             return False
         await self._resolve_request(

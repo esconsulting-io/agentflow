@@ -34,7 +34,8 @@ def _skill(*, id: str, name: str, body: str = "playbook body") -> Skill:
 
 
 async def test_load_skill_returns_body_for_bound_skill():
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
+    hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
 
     async def _list_skills(*, db, agent_id, scope=None):
         assert agent_id == "agent-main"
@@ -45,6 +46,7 @@ async def test_load_skill_returns_body_for_bound_skill():
 
     with (
         patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
         patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
         patch.object(Skill, "load_content", _load_content),
     ):
@@ -92,7 +94,8 @@ async def test_load_skill_rejects_unbound_skill_even_when_active_in_tenant():
 
 
 async def test_load_skill_resolves_by_uuid_against_bound_catalog():
-    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
+    bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine", body="")
+    hydrated = _skill(id=bound.id, name=bound.name, body="playbook body")
 
     async def _list_skills(*, db, agent_id, scope=None):
         return [bound]
@@ -102,6 +105,7 @@ async def test_load_skill_resolves_by_uuid_against_bound_catalog():
 
     with (
         patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
         patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
         patch.object(Skill, "load_content", _load_content),
     ):

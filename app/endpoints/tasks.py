@@ -137,6 +137,7 @@ async def list_tasks(
             {"query": query_payload},
             profile="default",
             bearer_token_override=bearer_token,
+            idempotent=True,
         )
 
         # Normalize response structure
@@ -218,6 +219,7 @@ async def create_task(
             {"input": input_payload},
             profile="default",
             bearer_token_override=bearer_token,
+            idempotent=False,
         )
 
         # Return normalized response
@@ -268,6 +270,7 @@ async def get_task(
             {"uuid": task_uuid},
             profile="default",
             bearer_token_override=bearer_token,
+            idempotent=True,
         )
 
         # Return normalized response
@@ -371,7 +374,14 @@ async def update_task(
 
         results = await asyncio.gather(
             *(
-                client.execute(op_name, query, variables, profile="default", bearer_token_override=bearer_token)
+                client.execute(
+                    op_name,
+                    query,
+                    variables,
+                    profile="default",
+                    bearer_token_override=bearer_token,
+                    idempotent=False,
+                )
                 for op_name, query, variables in mutations
             ),
             return_exceptions=True,
@@ -385,6 +395,11 @@ async def update_task(
 
         # Return the last result (or combined if multiple)
         if len(results) == 1:
+            if not isinstance(results[0], dict) or not results[0]:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Task mutation returned an empty response",
+                )
             # Extract task from the mutation response
             mutation_key = list(results[0].keys())[0]
             if "task" in results[0][mutation_key]:
@@ -435,6 +450,7 @@ async def toggle_task(
             {"input": {"uuid": task_uuid}},
             profile="default",
             bearer_token_override=bearer_token,
+            idempotent=False,
         )
 
         # Return normalized response
@@ -485,6 +501,7 @@ async def delete_task(
             {"input": {"uuid": task_uuid}},
             profile="default",
             bearer_token_override=bearer_token,
+            idempotent=False,
         )
 
         # Return success confirmation

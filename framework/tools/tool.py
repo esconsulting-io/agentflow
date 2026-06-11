@@ -1325,7 +1325,7 @@ class Tool(Executable):
             arguments=validated_args,
             description=self.description,
             conversation_id=context.conversation_id,
-            user_id=getattr(context, "user_id", None),
+            user_id=getattr(context, "user_id", None) or get_user_id(),
             agent_name=getattr(context, "agent_name", None) or get_agent_name(),
             call_id=context.call_id,
             session_id=getattr(context, "session_id", None),
@@ -1379,7 +1379,7 @@ class Tool(Executable):
                 await mgr.cancel_approval(
                     approval_request.id,
                     reason="Execution was cancelled while waiting for approval",
-                    canceller_id=getattr(context, "user_id", None) or "system",
+                    canceller_id=approval_request.user_id or "system",
                 )
             raise
         finally:

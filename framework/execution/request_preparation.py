@@ -91,6 +91,7 @@ async def _fetch_user_profile() -> dict[str, Any]:
             "MeProfile",
             "query MeProfile { me { title department managedReps { userId } } }",
             bearer_token_override=get_bearer_token(),
+            idempotent=True,
         )
         me = (data or {}).get("me") if isinstance(data, dict) else None
         if not isinstance(me, dict):

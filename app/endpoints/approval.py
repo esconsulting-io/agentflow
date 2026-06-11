@@ -245,10 +245,12 @@ async def cancel_approval(
     """
     approval_manager = get_approval_manager()
 
-    # Cancel the approval
-    success = await approval_manager.cancel_approval(
-        request_id=approval_id, reason=reason, canceller_id=current_user.auth0_user_id
-    )
+    try:
+        success = await approval_manager.cancel_approval(
+            request_id=approval_id, reason=reason, canceller_id=current_user.auth0_user_id
+        )
+    except ApprovalPermissionError:
+        raise HTTPException(status_code=403, detail="Not authorized to cancel this approval") from None
 
     if not success:
         raise HTTPException(status_code=404, detail="Approval request not found")

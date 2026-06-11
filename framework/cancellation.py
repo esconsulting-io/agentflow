@@ -493,20 +493,14 @@ async def is_call_cancelled(call_id: str) -> bool:
 
 
 async def cleanup_stale_calls(max_age_seconds: int = DEFAULT_STALE_CALL_MAX_AGE_SECONDS) -> list[str]:
-    """Remove leaked ACTIVE_CALLS entries that are old and already terminal.
-
-    Cleanup must not be a cancellation policy. A request older than the scan
-    window may still be valid, so only reap entries whose token was already set
-    or whose distributed-cancel poller has stopped.
-    """
+    """Remove leaked ACTIVE_CALLS entries older than the scan window."""
     now = time.monotonic()
     stale_ids: list[str] = []
     stale_tasks: list[asyncio.Task[None]] = []
     async with _ACTIVE_CALLS_LOCK:
         for call_id, active in list(ACTIVE_CALLS.items()):
             old_enough = now - active.registered_at > max_age_seconds
-            poll_task_done = active.poll_task is not None and active.poll_task.done()
-            if old_enough and (active.token.is_set() or poll_task_done):
+            if old_enough:
                 stale_ids.append(call_id)
                 if active.poll_task and not active.poll_task.done():
                     stale_tasks.append(active.poll_task)

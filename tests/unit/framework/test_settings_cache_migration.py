@@ -54,8 +54,10 @@ class _StubDB:
             return None
         return type("UserSettings", (), {"settings": self._override})()
 
-    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> None:
+    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> Any:
         self.upserts.append((user_id, settings))
+        self._override = SettingsService._deep_merge(self._override or {}, settings)
+        return type("UserSettings", (), {"settings": self._override})()
 
 
 async def _make_service(monkeypatch, override: dict[str, Any] | None = None) -> tuple[SettingsService, _StubDB]:

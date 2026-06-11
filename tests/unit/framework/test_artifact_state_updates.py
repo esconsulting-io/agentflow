@@ -303,6 +303,9 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
         ("automation", {"deleted": False}, ["deleted"]),
         ("automation", {"sync_status": "synced"}, ["sync_status"]),
         ("automation", {"last_error": "Failed"}, ["last_error"]),
+        ("draft_email", {"stream_status": "complete"}, ["stream_status"]),
+        ("draft_email", {"status_label": "Done"}, ["status_label"]),
+        ("draft_email", {"progress_phase": "finalizing"}, ["progress_phase"]),
     ],
 )
 async def test_artifact_service_user_state_update_rejects_server_managed_linkage_keys(

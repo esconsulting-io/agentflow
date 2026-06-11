@@ -69,8 +69,9 @@ class _FakeRowcountResult:
 
 
 class _FakeSession:
-    def __init__(self, due_rows: list[dict]):
+    def __init__(self, due_rows: list[dict], *, advance_rowcount: int = 1):
         self.due_rows = due_rows
+        self.advance_rowcount = advance_rowcount
         self.executions: list[dict] = []
         self.statements: list[str] = []
         self.updates: list[dict] = []
@@ -88,7 +89,10 @@ class _FakeSession:
             return _FakeFirstResult((params["id"],))
         if "UPDATE scheduled_jobs SET next_run_at" in sql:
             self.updates.append(params)
-            return _FakeFirstResult(None)
+            return _FakeRowcountResult(self.advance_rowcount)
+        if "UPDATE scheduled_jobs" in sql and "SET next_run_at" in sql:
+            self.updates.append(params)
+            return _FakeRowcountResult(self.advance_rowcount)
         raise AssertionError(f"Unexpected SQL: {sql}")
 
     async def commit(self):
@@ -136,8 +140,16 @@ async def test_claim_due_jobs_locks_and_keys_execution_by_scheduled_occurrence(m
     assert claimed[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
     assert claimed[0]["scheduled_run_at"] == scheduled_run_at
     assert session.executions[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
-    assert session.updates == [{"id": "job-123", "next_run": next_run}]
+    assert session.updates == [
+        {
+            "id": "job-123",
+            "tenant_id": "tenant-a",
+            "next_run": next_run,
+            "scheduled_run_at": scheduled_run_at,
+        }
+    ]
     assert any("FOR UPDATE SKIP LOCKED" in statement for statement in session.statements)
+    assert any("'queued', now()" in statement for statement in session.statements)
     assert session.committed is True
     assert session.rolled_back is False
 
@@ -195,15 +207,63 @@ async def test_claim_due_jobs_leaves_config_shape_validation_to_poll_tenant(monk
     assert len(claimed) == 1
     assert claimed[0]["config_json"] == ""
     assert session.executions[0]["job_id"] == "job-bad-config"
-    assert session.updates == [{"id": "job-bad-config", "next_run": next_run}]
+    assert session.updates == [
+        {
+            "id": "job-bad-config",
+            "tenant_id": "tenant-a",
+            "next_run": next_run,
+            "scheduled_run_at": scheduled_run_at,
+        }
+    ]
     assert session.committed is True
     assert session.rolled_back is False
+
+
+@pytest.mark.asyncio
+async def test_claim_due_jobs_rolls_back_when_advance_update_does_not_match(monkeypatch):
+    scheduled_job_worker = _load_scheduled_job_worker()
+    scheduled_run_at = datetime(2026, 4, 25, 12, 30, tzinfo=timezone.utc)
+    next_run = datetime(2026, 4, 25, 12, 35, tzinfo=timezone.utc)
+    session = _FakeSession(
+        [
+            {
+                "id": "job-123",
+                "job_type": "account_summary_refresh",
+                "schedule": "*/5 * * * *",
+                "timezone": "UTC",
+                "config_json": {"batch_size": 10},
+                "scheduled_run_at": scheduled_run_at,
+            }
+        ],
+        advance_rowcount=0,
+    )
+
+    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
+    monkeypatch.setattr(scheduled_job_worker, "_calculate_next_run", lambda _schedule, _tz: next_run)
+
+    with pytest.raises(RuntimeError, match="changed before its due occurrence"):
+        await scheduled_job_worker._claim_due_jobs("tenant-a")
+
+    assert session.executions[0]["execution_key"] == "job-123:2026-04-25T12:30:00+00:00"
+    assert session.updates == [
+        {
+            "id": "job-123",
+            "tenant_id": "tenant-a",
+            "next_run": next_run,
+            "scheduled_run_at": scheduled_run_at,
+        }
+    ]
+    assert session.committed is False
+    assert session.rolled_back is True
 
 
 def test_poll_timeout_exceeds_handler_budget_for_all_claims():
     scheduled_job_worker = _load_scheduled_job_worker()
 
     assert scheduled_job_worker.POLL_TENANT_TIMEOUT_SECONDS > (
+        scheduled_job_worker.HANDLER_TIMEOUT_SECONDS * scheduled_job_worker.CLAIM_LIMIT
+    )
+    assert scheduled_job_worker.STALE_QUEUED_EXECUTION_AFTER_SECONDS > (
         scheduled_job_worker.HANDLER_TIMEOUT_SECONDS * scheduled_job_worker.CLAIM_LIMIT
     )
 
@@ -241,12 +301,17 @@ class _NoopMetrics:
 async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
     completed: list[tuple[str, str, str | None, object]] = []
+    started: list[str] = []
 
     async def _handler(_tenant_id, _config):
         pytest.fail("handler should not run for malformed config_json")
 
     async def _complete_execution(exec_id, status, error=None, result_json=None):
         completed.append((exec_id, status, error, result_json))
+
+    async def _mark_execution_started(exec_id):
+        started.append(exec_id)
+        return True
 
     async def _reap_stale_executions(_tenant_id):
         return 0
@@ -266,11 +331,13 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
     monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
     monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
     monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
 
     await scheduled_job_worker.poll_tenant("tenant-a")
 
+    assert started == ["exec-1"]
     assert completed == [
         (
             "exec-1",
@@ -296,6 +363,9 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     async def _update_job_after_run(job_id, _duration_ms, error=None):
         updates.append((job_id, error))
 
+    async def _mark_execution_started(_exec_id):
+        return True
+
     async def _reap_stale_executions(_tenant_id):
         return 0
 
@@ -314,6 +384,7 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
     monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
     monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
     monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
     monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
@@ -344,6 +415,9 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     async def _update_job_after_run(job_id, _duration_ms, error=None):
         updates.append((job_id, error))
 
+    async def _mark_execution_started(_exec_id):
+        return True
+
     async def _reap_stale_executions(_tenant_id):
         return 0
 
@@ -363,6 +437,7 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     monkeypatch.setattr(scheduled_job_worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())
     monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
     monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
     monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
     monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
     monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
@@ -401,17 +476,54 @@ async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypa
     monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
 
     stale_after_seconds = 60
+    stale_queued_after_seconds = 180
     assert stale_after_seconds != scheduled_job_worker.HANDLER_TIMEOUT_SECONDS
 
     reaped = await scheduled_job_worker.reap_stale_executions(
         "tenant-a",
         stale_after_seconds=stale_after_seconds,
+        stale_queued_after_seconds=stale_queued_after_seconds,
     )
 
     assert reaped == 3
     assert session.committed is True
     assert "UPDATE scheduled_job_executions" in session.statements[0]
     assert "status = 'running'" in session.statements[0]
-    assert "started_at < :cutoff" in session.statements[0]
+    assert "status = 'queued'" in session.statements[0]
+    assert "started_at < :running_cutoff" in session.statements[0]
+    assert "started_at < :queued_cutoff" in session.statements[0]
     assert session.params[0]["tenant_id"] == "tenant-a"
-    assert f"({stale_after_seconds}s)" in session.params[0]["error"]
+    assert f"running={stale_after_seconds}s" in session.params[0]["error"]
+    assert f"queued={stale_queued_after_seconds}s" in session.params[0]["error"]
+
+
+class _FakeStartSession:
+    def __init__(self, rowcount: int = 1):
+        self.rowcount = rowcount
+        self.statements: list[str] = []
+        self.params: list[dict] = []
+        self.committed = False
+
+    async def execute(self, statement, params=None):
+        self.statements.append(str(statement))
+        self.params.append(params or {})
+        return _FakeRowcountResult(self.rowcount)
+
+    async def commit(self):
+        self.committed = True
+
+
+@pytest.mark.asyncio
+async def test_mark_execution_started_transitions_queued_claim_to_running(monkeypatch):
+    scheduled_job_worker = _load_scheduled_job_worker()
+    session = _FakeStartSession()
+
+    monkeypatch.setattr(scheduled_job_worker, "get_async_session", lambda: _FakeSessionContext(session))
+
+    started = await scheduled_job_worker._mark_execution_started("exec-1")
+
+    assert started is True
+    assert session.committed is True
+    assert "SET status = 'running', started_at = now()" in session.statements[0]
+    assert "status = 'queued'" in session.statements[0]
+    assert session.params[0] == {"id": "exec-1"}

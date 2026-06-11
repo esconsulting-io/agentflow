@@ -17,7 +17,6 @@ Usage:
 
 import asyncio
 import os
-import subprocess
 import sys
 
 import asyncpg
@@ -26,6 +25,7 @@ from sqlalchemy.engine.url import URL, make_url
 from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 logger = get_logger()
 
@@ -170,19 +170,26 @@ class TenantProvisioner:
         env = os.environ.copy()
         env["DATABASE_URL"] = sync_url
 
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "alembic", "-c", alembic_ini, "upgrade", "head"],
-                cwd=agentflow_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-        except subprocess.CalledProcessError as exc:
-            logger.error(f"Alembic migration failed for tenant '{tenant}': {exc.stderr}")
-            raise RuntimeError(f"Migration failed: {exc.stderr}") from exc
-        logger.debug(f"Ran migrations for tenant '{tenant}': {result.stdout.strip()}")
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "alembic",
+            "-c",
+            alembic_ini,
+            "upgrade",
+            "head",
+            cwd=agentflow_dir,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        stdout = stdout_bytes.decode("utf-8", errors="replace")
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        if proc.returncode != 0:
+            logger.error(f"Alembic migration failed for tenant '{tenant}': {stderr}")
+            raise RuntimeError(f"Migration failed: {redact_text(stderr)}")
+        logger.debug(f"Ran migrations for tenant '{tenant}': {stdout.strip()}")
 
     async def seed_default_data(self, tenant: str) -> None:
         """

@@ -210,20 +210,11 @@ class SettingsService:
         incoming_settings = self._normalize_settings(validated_settings, strict_model_settings=True)
         try:
             db = await get_database()
-            # Get existing user settings
             existing = await db.get_user_settings(user_id)
-
-            existing_settings = (
-                self._normalize_settings(self._validate_tool_settings_if_present(existing.settings)) if existing else {}
-            )
-            updated_settings = self._deep_merge(existing_settings, incoming_settings)
-
-            # Upsert to database
-            await db.upsert_user_settings(user_id, updated_settings)
-
-            # Write the fresh merged view through the cache so every worker
-            # sees the update on its next read. We recompute locally rather
-            # than round-tripping the DB + cache.get() chain.
+            if existing is not None:
+                self._validate_tool_settings_if_present(existing.settings)
+            updated = await db.upsert_user_settings(user_id, incoming_settings)
+            updated_settings = self._normalize_settings(self._validate_tool_settings_if_present(updated.settings))
             merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
             await _settings_cache.set(f"{tenant}:{user_id}", merged)
         except ToolSettingsContractError:

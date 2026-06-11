@@ -36,6 +36,7 @@ from framework.mcp.service import (
 )
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.tool_service import (
+    TOOL_INACTIVE_REASON_DELETED,
     TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
     TOOL_INACTIVE_REASON_KEY,
     ToolData,
@@ -791,6 +792,54 @@ def test_mcp_server_scope_changes_invalidate_imported_tools() -> None:
 
 
 @pytest.mark.asyncio
+async def test_mcp_list_imported_tools_includes_deleted_only_when_requested() -> None:
+    class _Result:
+        def fetchall(self):
+            return []
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            self.executions.append((str(statement), params))
+            return _Result()
+
+    server_id = str(uuid.uuid4())
+    active_session = _Session()
+    deleted_session = _Session()
+
+    assert await McpService.list_imported_tools(server_id, session=cast(Any, active_session)) == []
+    assert (
+        await McpService.list_imported_tools(
+            server_id,
+            include_deleted=True,
+            session=cast(Any, deleted_session),
+        )
+        == []
+    )
+
+    active_sql, active_params = active_session.executions[0]
+    deleted_sql, deleted_params = deleted_session.executions[0]
+    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in active_sql
+    assert active_params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
+    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" not in deleted_sql
+    assert "deleted_reason" not in deleted_params
+
+
+@pytest.mark.asyncio
+async def test_mcp_service_create_wraps_server_record_validation_errors() -> None:
+    with pytest.raises(McpServiceError, match="default_credential_scope must be included"):
+        await McpService.create_server(
+            name="retail_demo",
+            display_name="Retail Demo",
+            endpoint_url="https://mcpdemo.tools/mcp",
+            allowed_credential_scopes=("tenant",),
+            default_credential_scope="user",
+        )
+
+
+@pytest.mark.asyncio
 async def test_mcp_service_import_rejects_non_string_policy() -> None:
     with pytest.raises(McpServiceError, match="credential_scope_policy is not supported"):
         await McpService.import_tool(
@@ -957,6 +1006,39 @@ async def test_mcp_service_import_rejects_malformed_stored_catalog(monkeypatch: 
     monkeypatch.setattr(McpService, "get_server", _get_server)
 
     with pytest.raises(McpServiceError, match="missing required fields"):
+        await McpService.import_tool(
+            server_id=str(uuid.uuid4()),
+            remote_tool_name="return_policy",
+            created_by_user_id="auth0|admin",
+            credential_scope_policy="tenant_required",
+        )
+
+
+@pytest.mark.asyncio
+async def test_mcp_service_import_wraps_tool_creation_validation_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = {
+        "tools": [
+            {
+                "description": "Return policy",
+                "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "output_schema": None,
+                "remote_tool_name": "return_policy",
+                "title": "Return policy",
+                "tool_digest": "c" * 64,
+            }
+        ]
+    }
+
+    async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+        return _server(allowed_credential_scopes=("tenant",), last_catalog=catalog)
+
+    async def _create_mcp_tool(**_kwargs: Any) -> None:
+        raise ValueError("tool configuration failed validation")
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(ToolService, "create_mcp_tool", _create_mcp_tool)
+
+    with pytest.raises(McpServiceError, match="tool configuration failed validation"):
         await McpService.import_tool(
             server_id=str(uuid.uuid4()),
             remote_tool_name="return_policy",

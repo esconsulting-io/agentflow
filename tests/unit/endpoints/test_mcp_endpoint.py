@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 import uuid
 
@@ -10,11 +11,12 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app.asgi import app
+from app.endpoints import mcp as mcp_endpoint_module
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord
 from framework.mcp.models import McpServerRecord
-from framework.mcp.service import McpService
+from framework.mcp.service import McpService, McpServiceError
 
 pytestmark = pytest.mark.unit
 
@@ -36,11 +38,16 @@ def _principal(
 
 
 @asynccontextmanager
-async def _client(current_user: Auth0User) -> AsyncIterator[AsyncClient]:
+async def _client(
+    current_user: Auth0User,
+    *,
+    raise_app_exceptions: bool = True,
+) -> AsyncIterator[AsyncClient]:
     previous = app.dependency_overrides.get(get_current_user)
     app.dependency_overrides[get_current_user] = lambda: current_user
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        transport = ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
             yield client
     finally:
         if previous is None:
@@ -295,3 +302,182 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
     assert body["server_name"] == "mcp-retail-server"
     assert body["tools"][0]["remote_tool_name"] == "return_policy"
     assert body["tools"][0]["imported_enabled"] is False
+
+
+async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    server_id = str(uuid.uuid4())
+    calls: list[tuple[str, str]] = []
+
+    async def _import_tool(**kwargs: Any) -> SimpleNamespace:
+        calls.append(("import", kwargs["server_id"]))
+        return SimpleNamespace(
+            id="tool_mcp_return_policy",
+            name="return_policy",
+            description="Return policy",
+            tool_type="mcp",
+        )
+
+    def _invalidate(reason: str) -> None:
+        calls.append(("invalidate", reason))
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+    monkeypatch.setattr(mcp_endpoint_module, "_invalidate_tool_registry_after_committed_mcp_mutation", _invalidate)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server_id}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["tool_id"] == "tool_mcp_return_policy"
+    assert calls == [("import", server_id), ("invalidate", "mcp tool import")]
+
+
+def test_mcp_registry_invalidation_helper_invalidates_tenant_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: calls.append("tenant"))
+
+    mcp_endpoint_module._invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
+
+    assert calls == ["tenant"]
+
+
+async def test_import_mcp_tool_rejects_machine_without_tool_write_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _import_tool(**_kwargs: Any) -> None:
+        raise AssertionError("service should not be called without tools:write")
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+
+    async with _client(_principal(scopes=["agentflow:admin"])) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Missing required tool scope: tools:write"
+
+
+async def test_import_mcp_tool_invalidation_failure_returns_server_error_and_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server_id = str(uuid.uuid4())
+    errors: list[tuple[str, dict[str, Any]]] = []
+
+    async def _import_tool(**_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            id="tool_mcp_return_policy",
+            name="return_policy",
+            description="Return policy",
+            tool_type="mcp",
+        )
+
+    def _invalidate_tenant_state() -> None:
+        raise RuntimeError("registry unavailable")
+
+    class _Logger:
+        def error(self, message: str, **kwargs: Any) -> None:
+            errors.append((message, kwargs))
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", _invalidate_tenant_state)
+    monkeypatch.setattr(mcp_endpoint_module, "logger", _Logger())
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server_id}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "MCP mutation committed but tool registry invalidation failed"
+    assert len(errors) == 1
+    message, kwargs = errors[0]
+    assert "Failed to invalidate tool registry tenant state after committed mcp tool import" in message
+    assert kwargs["event"] == "mcp.tool_registry_invalidation_failed"
+    assert kwargs["data"] == {"operation": "mcp tool import"}
+    assert kwargs["exc_info"] is True
+
+
+async def test_import_mcp_tool_unexpected_client_error_surfaces_as_server_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _import_tool(**_kwargs: Any) -> None:
+        raise McpClientError("unexpected remote client error")
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+
+    async with _client(_principal(), raise_app_exceptions=False) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 500
+
+
+async def test_import_mcp_tool_validation_value_error_maps_to_unprocessable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _import_tool(**_kwargs: Any) -> None:
+        raise ValueError("tool configuration failed validation")
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "tool configuration failed validation"
+
+
+async def test_update_mcp_server_domain_error_maps_to_unprocessable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _update_server(_server_id: str, **_kwargs: Any) -> None:
+        raise McpServiceError("default_credential_scope must be allowed by the MCP server")
+
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+
+    async with _client(_principal()) as client:
+        response = await client.patch(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}",
+            json={"default_credential_scope": "user"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "default_credential_scope must be allowed by the MCP server"
+
+
+async def test_update_mcp_server_unexpected_type_error_surfaces_as_server_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _update_server(_server_id: str, **_kwargs: Any) -> None:
+        raise TypeError("programmer bug")
+
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+
+    async with _client(_principal(), raise_app_exceptions=False) as client:
+        response = await client.patch(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}",
+            json={"display_name": "Retail Demo"},
+        )
+
+    assert response.status_code == 500
+
+
+async def test_delete_mcp_server_unexpected_value_error_surfaces_as_server_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _delete_server(_server_id: str) -> None:
+        raise ValueError("programmer bug")
+
+    monkeypatch.setattr(McpService, "delete_server", _delete_server)
+
+    async with _client(_principal(), raise_app_exceptions=False) as client:
+        response = await client.delete(f"/api/v1/mcp/servers/{uuid.uuid4()}")
+
+    assert response.status_code == 500

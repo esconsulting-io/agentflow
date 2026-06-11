@@ -318,6 +318,7 @@ async def _execute_email_mutation(
         variables=variables,
         profile="default",
         bearer_token_override=credentials.credentials if credentials else None,
+        idempotent=False,
     )
     return extract_graphql_result(data, result_key)
 
@@ -490,6 +491,7 @@ async def query_emails(
             variables={"input": query_input},
             profile="default",
             bearer_token_override=bearer,
+            idempotent=True,
         )
         search_result = extract_graphql_result(result, "searchSynclyEmails")
         payload = search_result.get("data") if isinstance(search_result, dict) else search_result

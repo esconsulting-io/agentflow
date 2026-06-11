@@ -34,6 +34,7 @@ CLAIM_LIMIT = 10
 HANDLER_TIMEOUT_SECONDS = 900
 STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
 POLL_TENANT_TIMEOUT_SECONDS = (HANDLER_TIMEOUT_SECONDS * CLAIM_LIMIT) + 60
+STALE_QUEUED_EXECUTION_AFTER_SECONDS = POLL_TENANT_TIMEOUT_SECONDS + 300
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
@@ -118,7 +119,7 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                         INSERT INTO scheduled_job_executions
                             (id, job_id, tenant_id, execution_key, status, started_at)
                         VALUES
-                            (:id, :job_id, :tenant_id, :execution_key, 'running', now())
+                            (:id, :job_id, :tenant_id, :execution_key, 'queued', now())
                         ON CONFLICT (execution_key) DO NOTHING
                         RETURNING id
                         """
@@ -132,10 +133,32 @@ async def _claim_due_jobs(tenant_id: str, *, limit: int = 10) -> list[dict[str, 
                 )
                 inserted = insert_result.first()
 
-                await session.execute(
-                    text("UPDATE scheduled_jobs SET next_run_at = :next_run, updated_at = now() WHERE id = :id"),
-                    {"id": job_id, "next_run": next_run},
+                advance_result = await session.execute(
+                    text(
+                        """
+                        UPDATE scheduled_jobs
+                        SET next_run_at = :next_run,
+                            updated_at = now()
+                        WHERE id = :id
+                          AND tenant_id = :tenant_id
+                          AND active = true
+                          AND next_run_at = :scheduled_run_at
+                        """
+                    ),
+                    {
+                        "id": job_id,
+                        "tenant_id": tenant_id,
+                        "next_run": next_run,
+                        "scheduled_run_at": scheduled_run_at,
+                    },
                 )
+                if advance_result.rowcount != 1:
+                    logger.warning(
+                        f"Failed to advance scheduled job {job_id} while claiming occurrence {execution_key}",
+                        event="worker.scheduled.claim_advance_mismatch",
+                        data={"tenant_id": tenant_id, "job_id": job_id, "execution_key": execution_key},
+                    )
+                    raise RuntimeError("Scheduled job changed before its due occurrence could be claimed")
 
                 if not inserted:
                     logger.info(f"Skipping duplicate execution for job {job_id} (key {execution_key})")
@@ -159,11 +182,16 @@ async def reap_stale_executions(
     tenant_id: str,
     *,
     stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
+    stale_queued_after_seconds: int = STALE_QUEUED_EXECUTION_AFTER_SECONDS,
 ) -> int:
-    """Mark orphaned running executions failed so crashes do not leave them forever-running."""
+    """Mark orphaned queued/running executions failed so crashes do not leave them forever-active."""
     if stale_after_seconds <= 0:
         raise ValueError("stale_after_seconds must be > 0")
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
+    if stale_queued_after_seconds <= 0:
+        raise ValueError("stale_queued_after_seconds must be > 0")
+    now = datetime.now(timezone.utc)
+    running_cutoff = now - timedelta(seconds=stale_after_seconds)
+    queued_cutoff = now - timedelta(seconds=stale_queued_after_seconds)
     async with get_async_session() as session:
         result = await session.execute(
             text(
@@ -173,14 +201,20 @@ async def reap_stale_executions(
                     completed_at = now(),
                     error = :error
                 WHERE tenant_id = :tenant_id
-                  AND status = 'running'
-                  AND started_at < :cutoff
+                  AND (
+                    (status = 'running' AND started_at < :running_cutoff)
+                    OR (status = 'queued' AND started_at < :queued_cutoff)
+                  )
                 """
             ),
             {
                 "tenant_id": tenant_id,
-                "cutoff": cutoff,
-                "error": f"Execution marked failed after exceeding stale timeout ({stale_after_seconds}s).",
+                "running_cutoff": running_cutoff,
+                "queued_cutoff": queued_cutoff,
+                "error": (
+                    f"Execution marked failed after exceeding stale timeout "
+                    f"(running={stale_after_seconds}s, queued={stale_queued_after_seconds}s)."
+                ),
             },
         )
         await session.commit()
@@ -195,16 +229,43 @@ def _jsonb_param(value: Any) -> str | None:
 
 async def _complete_execution(exec_id: str, status: str, error: str | None = None, result_json: Any = None) -> None:
     async with get_async_session() as session:
-        await session.execute(
+        result = await session.execute(
             text(
                 "UPDATE scheduled_job_executions "
                 "SET status = :status, completed_at = now(), error = :error, "
                 "result_json = CAST(:result_json AS jsonb) "
-                "WHERE id = :id"
+                "WHERE id = :id AND status = 'running'"
             ),
             {"id": exec_id, "status": status, "error": error, "result_json": _jsonb_param(result_json)},
         )
         await session.commit()
+        if not result.rowcount:
+            logger.warning(
+                f"Scheduled job execution {exec_id} was not completed because it is no longer running",
+                event="worker.scheduled.complete_not_running",
+                data={"execution_id": exec_id, "status": status},
+            )
+
+
+async def _mark_execution_started(exec_id: str) -> bool:
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(
+                "UPDATE scheduled_job_executions "
+                "SET status = 'running', started_at = now() "
+                "WHERE id = :id AND status = 'queued'"
+            ),
+            {"id": exec_id},
+        )
+        await session.commit()
+        started = bool(result.rowcount)
+        if not started:
+            logger.warning(
+                f"Scheduled job execution {exec_id} could not be marked started",
+                event="worker.scheduled.start_not_running",
+                data={"execution_id": exec_id},
+            )
+        return started
 
 
 async def _update_job_after_run(job_id: str, duration_ms: int, error: str | None = None) -> None:
@@ -240,6 +301,12 @@ async def poll_tenant(tenant_id: str) -> None:
         for job in claimed_jobs:
             job_id = str(job["id"])
             job_type = job["job_type"]
+            exec_id = job["execution_id"]
+            execution_key = job["execution_key"]
+
+            if not await _mark_execution_started(exec_id):
+                continue
+
             raw_config = job.get("config_json")
             if raw_config is None:
                 config = {}
@@ -247,13 +314,11 @@ async def poll_tenant(tenant_id: str) -> None:
                 config = raw_config
             else:
                 await _complete_execution(
-                    job["execution_id"],
+                    exec_id,
                     "failed",
                     error=f"Scheduled job config_json must be an object, got {type(raw_config).__name__}",
                 )
                 continue
-            exec_id = job["execution_id"]
-            execution_key = job["execution_key"]
 
             handler = _HANDLERS.get(job_type)
             if not handler:

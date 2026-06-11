@@ -10,7 +10,7 @@ from framework import tool
 from framework.context.tool_context import get_agent_id, get_skills
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.skills import list_skills
+from framework.skills import get_skill, list_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
@@ -159,6 +159,11 @@ async def load_skill(
             return await skill.list_files(db, directory=file_path)
         if action == "search":
             return await skill.search_files(db, query=query)
+        if file_path is None:
+            hydrated_skill = await get_skill(db, skill.id)
+            if hydrated_skill is None:
+                raise ValueError(f"Skill '{skill.name}' no longer exists")
+            skill = hydrated_skill
         return await skill.load_content(db, file_path=file_path)
     except ValueError as e:
         raise ToolError(

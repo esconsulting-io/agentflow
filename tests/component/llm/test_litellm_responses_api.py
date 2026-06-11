@@ -123,7 +123,7 @@ class TestMessagesToResponsesInput:
         )
         assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
 
-    def test_non_openai_models_keep_legacy_text_parts(self):
+    def test_non_openai_models_normalize_legacy_text_parts_for_responses(self):
         result = LiteLLMService._messages_to_responses_input(
             [
                 {
@@ -135,7 +135,7 @@ class TestMessagesToResponsesInput:
             ],
             model="anthropic/claude-sonnet-4-20250514",
         )
-        assert result == [{"role": "user", "content": [{"type": "text", "text": "please inspect attachment"}]}]
+        assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
 
     def test_assistant_tool_calls_become_function_call_items(self):
         result = LiteLLMService._messages_to_responses_input(
@@ -302,6 +302,18 @@ class TestStreamAdapter:
         assert chunks[0].choices[0].delta.content == "Hello "
         assert chunks[1].choices[0].delta.content == "world"
         assert meta["response_id"] == "resp_123"
+
+    @pytest.mark.asyncio
+    async def test_stream_without_terminal_event_is_protocol_error(self):
+        """Responses streams must end with an explicit terminal event."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="partial")
+
+        service = LiteLLMService()
+        with pytest.raises(LLMProtocolError, match="without a terminal event"):
+            async for _ in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+                pass
 
     @pytest.mark.asyncio
     async def test_multi_part_text_concatenated_verbatim(self):
@@ -646,6 +658,7 @@ class TestStreamAdapter:
                 output_index=0,
                 delta="without tool protocol.",
             )
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_harmless", output=[]))
 
         service = LiteLLMService()
         visible_content = []
@@ -677,6 +690,7 @@ class TestStreamAdapter:
                 output_index=0,
                 delta=" goto=slack_get_message",
             )
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_lookbehind", output=[]))
 
         service = LiteLLMService()
         visible_content = []
@@ -708,6 +722,7 @@ class TestStreamAdapter:
                 output_index=0,
                 delta="without naming a tool.",
             )
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_prefix", output=[]))
 
         service = LiteLLMService()
         visible_content = []
@@ -782,6 +797,22 @@ class TestStreamAdapter:
             "".join(chunk.choices[0].delta.content or "" for chunk in chunks)
             == "Here is the Slack message text: ✅ Привет 中文"
         )
+
+    @pytest.mark.asyncio
+    async def test_refusal_deltas_stream_as_assistant_content(self):
+        """Refusal text is public assistant content, not an unsupported event."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.refusal.delta", output_index=0, delta="I can't help with that.")
+            yield SimpleNamespace(type="response.refusal.done")
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_refusal", output=[]))
+
+        service = LiteLLMService()
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+            chunks.append(chunk)
+
+        assert [chunk.choices[0].delta.content for chunk in chunks] == ["I can't help with that."]
 
     @pytest.mark.asyncio
     async def test_text_delta_without_output_index_is_protocol_error(self):
@@ -1107,6 +1138,22 @@ class TestStreamAdapter:
         assert chunks[0].choices[0].delta.reasoning_content == "Think"
         assert chunks[1].choices[0].delta.reasoning_content == "ing..."
         assert chunks[2].choices[0].delta.content == "Answer"
+
+    @pytest.mark.asyncio
+    async def test_reasoning_text_deltas_surfaced_as_reasoning_content(self):
+        """Native reasoning_text.delta events use the same hidden reasoning channel."""
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.reasoning_text.delta", delta="Plan")
+            yield SimpleNamespace(type="response.reasoning_text.done")
+            yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_reason_text", output=[]))
+
+        service = LiteLLMService()
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), {}, model="openai/gpt-5.4"):
+            chunks.append(chunk)
+
+        assert [chunk.choices[0].delta.reasoning_content for chunk in chunks] == ["Plan"]
 
 
 # ---------------------------------------------------------------------------

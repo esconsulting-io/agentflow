@@ -117,6 +117,12 @@ class _CapturingSession:
     async def execute(self, stmt, params=None):
         self._captured.append({"op": "execute", "stmt": stmt, "params": params})
         sql = str(stmt)
+        if "SELECT conversation_parts.conversation_id" in sql and "FROM conversation_parts" in sql:
+            lookup_id = next(iter(stmt.compile().params.values()), None)
+            row = self._part_rows.get(lookup_id)
+            conversation_id = row.conversation_id if row is not None else None
+            return SimpleNamespace(scalar_one_or_none=lambda: conversation_id)
+
         if "FROM attachments" in sql:
             attachments = self._attachments
 
@@ -567,7 +573,12 @@ async def test_complete_execution_part_atomic_does_not_rewrite_after_terminal_re
     assert request_row.status == "cancelled"
     assert response_row.status == "cancelled"
     assert response_row.output_data == {"original": True}
-    assert captured == []
+    assert len(captured) == 2
+    assert "SELECT conversation_parts.conversation_id" in str(captured[0]["stmt"])
+    assert "FOR UPDATE" in str(captured[1]["stmt"])
+    assert not [entry for entry in captured if entry.get("op") in {"add", "flush", "commit"}]
+    assert len(_bump_executes(captured)) == 0
+    assert len(_seq_reservation_executes(captured)) == 0
 
 
 @pytest.mark.asyncio

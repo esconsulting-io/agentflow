@@ -25,8 +25,25 @@ def test_document_uuid_uses_full_source_file_to_avoid_url_basename_collisions() 
     assert first != second
 
 
-def test_document_uuid_preserves_file_basename_fallback() -> None:
-    assert _canonical_document_uuid_source("/tmp/uploads/customer/pricing.pdf", "doc-1") == "pricing.pdf"
+def test_document_uuid_uses_document_id_for_file_sources() -> None:
+    assert _canonical_document_uuid_source("/tmp/uploads/customer/pricing.pdf", "doc-1") == "doc-1"
+
+
+def test_document_uuid_distinguishes_same_basename_file_sources_by_document_id() -> None:
+    first = _document_uuid_for_source(
+        kb_id="kb-1",
+        source_file="/tmp/a/pricing.pdf",
+        document_id="doc-a",
+        chunks=[Document(content="pricing", metadata={})],
+    )
+    second = _document_uuid_for_source(
+        kb_id="kb-1",
+        source_file="/tmp/b/pricing.pdf",
+        document_id="doc-b",
+        chunks=[Document(content="pricing archive", metadata={})],
+    )
+
+    assert first != second
 
 
 def test_document_uuid_honors_upstream_chunk_metadata() -> None:

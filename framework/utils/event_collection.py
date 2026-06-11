@@ -8,8 +8,7 @@ JSON-ready list (used by both HTTP non-stream responses and local utilities).
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
@@ -17,8 +16,19 @@ from framework.utils.sse import _is_internal_orchestration_event, event_to_publi
 
 logger = get_logger()
 
+CollectionErrorPolicy = Literal["raise", "capture"]
 
-async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[dict[str, Any]]:
+
+async def _drain_event_generator(event_generator: AsyncIterator[Any]) -> None:
+    async for _ in event_generator:
+        pass
+
+
+async def collect_events_to_json(
+    event_generator: AsyncIterator[Any],
+    *,
+    collection_error_policy: CollectionErrorPolicy = "raise",
+) -> list[dict[str, Any]]:
     """
     Collect all events from a generator and return JSON-ready dicts.
 
@@ -26,7 +36,14 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
     - For `Event` objects: `Event.seq` MUST be present (not None). If missing, that's a bug.
     - For non-`Event` objects: preserve existing behavior by including a monotonically
       increasing `seq` for deterministic ordering in the returned list.
+    - `collection_error_policy` defaults to `"raise"` for compatibility with existing callers.
+      Production non-stream HTTP responses pass `"raise"` explicitly so collection failures
+      propagate. Use `"capture"` only for legacy/local utilities that intentionally want
+      collection failures returned as error events.
     """
+    if collection_error_policy not in ("raise", "capture"):
+        raise ValueError("collection_error_policy must be 'raise' or 'capture'")
+
     events: list[dict[str, Any]] = []
     seq_fallback = 0
     try:
@@ -46,12 +63,18 @@ async def collect_events_to_json(event_generator: AsyncIterator[Any]) -> list[di
                 seq_fallback += 1
     except (KeyError, TypeError, ValueError) as e:
         logger.error(f"Error collecting events: {e}")
-        events.append(
-            {
-                "type": "error",
-                "content": {"error_message": str(e), "error_type": type(e).__name__},
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "seq": seq_fallback,
-            }
-        )
+        if collection_error_policy == "capture":
+            events.append(
+                {
+                    "type": "error",
+                    "content": {
+                        "error_message": str(e),
+                        "error_type": type(e).__name__,
+                    },
+                    "seq": seq_fallback,
+                }
+            )
+            await _drain_event_generator(event_generator)
+            return events
+        raise e from None
     return events

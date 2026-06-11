@@ -244,6 +244,15 @@ class ResponseChainManager:
     async def record(self, response_metadata: Mapping[str, Any]) -> None:
         """Persist (or clear) the response_id returned by the LLM."""
         if not self._provider:
+            self._clear_response_metrics()
+            if self._can_persist:
+                try:
+                    await self._clear_persisted_id()
+                except (ConnectionError, RuntimeError, OSError) as e:
+                    logger.warning(
+                        "Failed to clear last_response_id for non-chainable provider",
+                        data={**self._log_data(), "error": str(e)},
+                    )
             return
 
         resp_id = self._response_id_from_metadata(response_metadata.get("response_id"))

@@ -101,7 +101,8 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _fake_collect(gen):
+    async def _fake_collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
         async for _ in gen:
             pass
         return []

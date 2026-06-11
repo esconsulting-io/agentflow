@@ -1405,6 +1405,9 @@ class ToolExecutor:
                     if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
                         final_result = event_with_seq.content.get("result")
                         terminal_part_seq = event_with_seq.seq
+                        child_final_counter = event_with_seq.content.get("final_seq_counter")
+                        if type(child_final_counter) is int and child_final_counter > context.seq_counter:
+                            context.seq_counter = child_final_counter
                     elif event_with_seq.type == EventType.ERROR:
                         final_result = event_with_seq.content
                         terminal_part_seq = event_with_seq.seq

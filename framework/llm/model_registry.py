@@ -51,6 +51,7 @@ class ModelSpec:
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
+EXTENDED_REASONING_EFFORT_VALUES: list[str] = ["low", "medium", "high"]
 
 
 # LiteLLM route prefixes that map to a different application provider key.
@@ -558,6 +559,10 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     ),
 }
 
+for _spec in _CANONICAL_REGISTRY.values():
+    if _spec.provider in {"anthropic", "google"} and _spec.supported_reasoning_efforts is None:
+        _spec.supported_reasoning_efforts = list(EXTENDED_REASONING_EFFORT_VALUES)
+
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
 _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google")
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
@@ -838,6 +843,9 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
             f"reasoning_effort='{effort}' is not supported by model '{model}'. "
             f"Supported values: {spec.supported_reasoning_efforts}"
         )
+
+    if spec is not None:
+        raise ValueError(f"reasoning_effort is not supported by model '{model}'")
 
     # Unknown model — don't send reasoning_effort to avoid provider errors.
     return None

@@ -13,6 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.logging.enhanced_logger import get_logger
+from framework.mcp.client import McpClientError
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.models import (
     AuthType,
@@ -30,8 +32,10 @@ from framework.mcp.models import (
     validate_streamable_http_endpoint,
 )
 from framework.mcp.service import McpService, McpServiceError
+from framework.registry import tool_registry
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
+logger = get_logger()
 
 
 class McpServerCreateRequest(BaseModel):
@@ -213,6 +217,22 @@ async def _require_mcp_admin(current_user: Auth0User) -> None:
     require_tool_scope_for_machine(current_user, "tools:write")
 
 
+def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> None:
+    try:
+        tool_registry.invalidate_tenant_state()
+    except Exception as exc:
+        logger.error(
+            f"Failed to invalidate tool registry tenant state after committed {operation}: {exc}",
+            event="mcp.tool_registry_invalidation_failed",
+            data={"operation": operation},
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="MCP mutation committed but tool registry invalidation failed",
+        ) from exc
+
+
 def _catalog_tool_count(server: McpServerRecord) -> int:
     catalog = server.last_catalog
     if not isinstance(catalog, dict):
@@ -329,7 +349,7 @@ async def create_mcp_server(
         )
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail=f"MCP server named '{request.name}' already exists") from exc
-    except (McpServiceError, TypeError, ValueError) as exc:
+    except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _server_response(server, credentials=await _credential_summaries(server.id, current_user))
 
@@ -355,8 +375,9 @@ async def update_mcp_server(
             raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
     except HTTPException:
         raise
-    except (McpServiceError, TypeError, ValueError) as exc:
+    except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp server update")
     imported_tool_count = len(await McpService.list_imported_tools(server.id))
     return _server_response(
         server,
@@ -377,8 +398,9 @@ async def delete_mcp_server(
             raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
     except HTTPException:
         raise
-    except (McpServiceError, TypeError, ValueError) as exc:
+    except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp server delete")
     return McpServerDeleteResponse(deleted=True, id=server_id, disabled_imported_tool_count=disabled_tool_count)
 
 
@@ -404,7 +426,7 @@ async def upsert_mcp_credential(
             background_safe=request.background_safe,
             refreshable=request.refreshable,
         )
-    except (McpServiceError, TypeError, ValueError) as exc:
+    except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return McpCredentialResponse(
         id=credential.id,
@@ -475,8 +497,12 @@ async def _discover_mcp_server(
         discovery = await McpService.discover_server(server.id, headers=headers)
     except HTTPException:
         raise
-    except (McpServiceError, TypeError, ValueError) as exc:
+    except McpClientError as exc:
+        # Remote discovery fails before update_server_catalog mutates tenant MCP catalog state.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except McpServiceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
     return await _discovery_response(discovery, server_id=server.id)
 
 
@@ -499,6 +525,7 @@ async def import_mcp_tool(
         raise HTTPException(status_code=409, detail=f"MCP tool '{request.remote_tool_name}' already imported") from exc
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
     return McpToolImportResponse(
         tool_id=tool_data.id,
         name=tool_data.name,

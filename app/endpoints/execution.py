@@ -1970,7 +1970,8 @@ async def _execute_non_stream_chat_turn(
         # outlive the staleness threshold, and without the heartbeat
         # stale-run recovery would fail it mid-flight.
         async with agent_chat_runtime.conversation_run_freshness(run_id):
-            events = await collect_events_to_json(event_generator)
+            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
+            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
         final_status, error_info = await _finish_conversation_run_from_events(
             events=events,
             conversation_id=conversation_id,
@@ -3528,7 +3529,8 @@ async def run_tool_directly(
                 release_handled_by_stream = True
                 return response
 
-            events = await collect_events_to_json(event_generator)
+            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
+            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
             await _finish_conversation_run_from_events(
                 events=events,
                 conversation_id=conversation_id,
@@ -3819,7 +3821,8 @@ async def run_sub_agent_directly(
                     _sse_slot_acquired = False
                 raise
         else:
-            events = await collect_events_to_json(event_generator)
+            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
+            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
             await _finish_conversation_run_from_events(
                 events=events,
                 conversation_id=conversation_id,

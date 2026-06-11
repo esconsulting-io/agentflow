@@ -594,31 +594,33 @@ class Executable(ABC):
             context.metadata = context.metadata.with_content_type("markdown")
         context.metadata = self._metadata_with_contract_fields(context.metadata)
 
-        # Emit START for the root execution regardless of verbose so clients can
-        # reliably bind stream lifecycle to a call_id. Nested START events remain
-        # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
-        if verbose or parent_call_id is None:
-            yield Event.start(
-                call_id=call_id,
-                name=self.name,
-                role=self.role,
-                input=input,
-                parent_call_id=parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
-            )
+        try:
+            # Emit START for the root execution regardless of verbose so clients can
+            # reliably bind stream lifecycle to a call_id. Nested START events remain
+            # gated by verbose to avoid exposing tool/sub-agent containers when verbose=False.
+            if verbose or parent_call_id is None:
+                yield Event.start(
+                    call_id=call_id,
+                    name=self.name,
+                    role=self.role,
+                    input=input,
+                    parent_call_id=parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                )
+        except BaseException:
+            if owns_registration:
+                await deregister_call(call_id)
+            raise
 
         start_time = time.perf_counter()
         success = True
         final_result = None
-        # Initialize alongside ``final_result`` so the ``finally`` block's
-        # ``if success:`` end-event branch can read it on every path. The
-        # ``except asyncio.CancelledError`` handler re-raises without
-        # touching ``success``, which would otherwise leave this variable
-        # unbound when the try body is cancelled before the assignment at
-        # the bottom of the success branch.
+        # Initialized alongside ``final_result`` so cleanup and post-cleanup
+        # success emission can read it on every path.
         final_reasoning_result: Any | None = None
+        terminal_metrics: ExecutionMetrics | None = None
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
 
@@ -633,41 +635,52 @@ class Executable(ABC):
         from framework.observability.metrics import MetricsClient
         from framework.observability.tracing import start_span, tag_span as _tag_span
 
-        request_context = kwargs.get("request_context")
-        if request_context is not None and not isinstance(request_context, RuntimeContext):
-            raise ValueError("request_context must be a RuntimeContext")
-        span_tags = build_llmobs_context_tags(
-            context,
-            executable_name=self.name,
-            executable_role=self.role.value,
-            request_context=request_context,
-        )
-
-        _obs_span_cm = start_span(
-            f"{self.role.value}.execute",
-            resource=self.name,
-            tags={
-                "call_id": call_id,
-                "parent_call_id": parent_call_id or "",
-                "agent.name": self.name,
-                "agent.role": self.role.value,
-                **span_tags,
-            },
-        )
-        _obs_span = _obs_span_cm.__enter__()
-        _obs_span_closed = False
-
+        _obs_span_cm: Any | None = None
+        _obs_span: Any | None = None
+        _obs_span_closed = True
         llmobs_handle: LLMObsSpanHandle | None = None
-        if context.parent_call_id is None:
-            llmobs_kind = "workflow" if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) else "tool"
-            llmobs_handle = start_llmobs_span(
-                llmobs_kind,
-                name=self.name,
-                ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
-                session_id=context.conversation_id or context.root_call_id or context.call_id,
-                input_data=sanitize_llmobs_value(input),
-                tags=span_tags,
+        try:
+            request_context = kwargs.get("request_context")
+            if request_context is not None and not isinstance(request_context, RuntimeContext):
+                raise ValueError("request_context must be a RuntimeContext")
+            span_tags = build_llmobs_context_tags(
+                context,
+                executable_name=self.name,
+                executable_role=self.role.value,
+                request_context=request_context,
             )
+
+            _obs_span_cm = start_span(
+                f"{self.role.value}.execute",
+                resource=self.name,
+                tags={
+                    "call_id": call_id,
+                    "parent_call_id": parent_call_id or "",
+                    "agent.name": self.name,
+                    "agent.role": self.role.value,
+                    **span_tags,
+                },
+            )
+            _obs_span = _obs_span_cm.__enter__()
+            _obs_span_closed = False
+
+            if context.parent_call_id is None:
+                llmobs_kind = "workflow" if self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT) else "tool"
+                llmobs_handle = start_llmobs_span(
+                    llmobs_kind,
+                    name=self.name,
+                    ml_app=os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or self.name,
+                    session_id=context.conversation_id or context.root_call_id or context.call_id,
+                    input_data=sanitize_llmobs_value(input),
+                    tags=span_tags,
+                )
+        except BaseException:
+            if _obs_span_cm is not None and not _obs_span_closed:
+                with contextlib.suppress(Exception):
+                    _obs_span_cm.__exit__(*sys.exc_info())
+            if owns_registration:
+                await deregister_call(call_id)
+            raise
 
         try:
             full_result = []
@@ -755,7 +768,7 @@ class Executable(ABC):
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
                 _obs_span_closed = True
-            except (ConnectionError, TimeoutError, ValueError):
+            except Exception:  # noqa: BLE001 — observability teardown must not block cancellation events
                 pass
 
             # Persist a root-level cancelled assistant segment so timeline reconstruction
@@ -796,6 +809,17 @@ class Executable(ABC):
 
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
+            success = False
+            final_result = None
+            terminal_error_type = "CancelledError"
+            terminal_error_message = "Execution task was cancelled"
+            raise
+
+        except GeneratorExit:
+            success = False
+            final_result = None
+            terminal_error_type = "GeneratorExit"
+            terminal_error_message = "Execution stream was closed before completion"
             raise
 
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
@@ -810,7 +834,7 @@ class Executable(ABC):
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
                 _obs_span_closed = True
-            except (ValueError, TypeError, RuntimeError):
+            except Exception:  # noqa: BLE001 — observability teardown must not block error events
                 pass
 
             error_info = None
@@ -930,7 +954,8 @@ class Executable(ABC):
                         metrics={"duration_ms": duration * 1000},
                         tags={**span_tags, "status": llmobs_status},
                     )
-                llmobs_handle.close()
+                with contextlib.suppress(Exception):
+                    llmobs_handle.close()
 
             # Close observability span and emit metrics
             try:
@@ -944,7 +969,7 @@ class Executable(ABC):
                     _tag_span("error.msg", redact_text(terminal_error_message or ""))
                 if not _obs_span_closed:
                     _obs_span_cm.__exit__(None, None, None)
-            except (ValueError, TypeError, RuntimeError):
+            except Exception:  # noqa: BLE001 — observability teardown must not block terminal events
                 pass
 
             try:
@@ -1034,7 +1059,7 @@ class Executable(ABC):
 
                 if self.enable_metrics:
                     llm_metrics = context.get_llm_metrics()
-                    metrics = ExecutionMetrics(
+                    terminal_metrics = ExecutionMetrics(
                         duration=duration,
                         success=was_successful,
                         error_type="ToolError" if has_error else None,
@@ -1052,20 +1077,23 @@ class Executable(ABC):
                         custom_metrics=context.get_custom_metrics(),
                     )
                 else:
-                    metrics = None
+                    terminal_metrics = None
 
-                end_event = Event.end(
-                    call_id=call_id,
-                    result=final_result,
-                    metrics=metrics,
-                    parent_call_id=parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                )
-                if final_reasoning_result is not None and isinstance(end_event.content, dict):
-                    end_event.content["reasoning_summary"] = final_reasoning_result
-                yield end_event
+        if success:
+            end_event = Event.end(
+                call_id=call_id,
+                result=final_result,
+                metrics=terminal_metrics,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            )
+            if final_reasoning_result is not None and isinstance(end_event.content, dict):
+                end_event.content["reasoning_summary"] = final_reasoning_result
+            if isinstance(end_event.content, dict):
+                end_event.content["final_seq_counter"] = context.seq_counter
+            yield end_event
 
     def get_performance_stats(self) -> dict[str, Any]:
         """Get performance statistics."""

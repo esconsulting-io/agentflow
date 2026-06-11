@@ -648,7 +648,7 @@ class _HistoryRebuilder:
         # marking malformed assistant and tool messages for removal.
         removable: set[int] = set()
         tool_call_parent: dict[str, int] = {}  # tc_id -> assistant message index
-        tool_call_result: dict[str, int] = {}  # tc_id -> tool-result message index
+        tool_call_result: dict[str, list[int]] = {}  # tc_id -> tool-result message indices
 
         for idx, msg in enumerate(self._history):
             role = normalize_role(msg.get("role"))
@@ -697,19 +697,25 @@ class _HistoryRebuilder:
                     )
                     removable.add(idx)
                     continue
-                tool_call_result[tc_id] = idx
+                tool_call_result.setdefault(tc_id, []).append(idx)
 
         # Pass 2: resolve pairing.
         # - Orphan tool results (no matching declared parent) → drop.
         # - Assistant messages whose declared tool_calls lack results → drop
         #   the parent *and* any tool-result messages it co-declared.
-        for tc_id, result_idx in tool_call_result.items():
+        for tc_id, result_indices in tool_call_result.items():
             if tc_id not in tool_call_parent:
                 logger.warning(
                     "Stripping orphan tool result",
                     data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
                 )
-                removable.add(result_idx)
+                removable.update(result_indices)
+            elif len(result_indices) > 1:
+                logger.warning(
+                    "Stripping duplicate tool results",
+                    data={"tool_call_id": tc_id, "conversation_id": conv, "parent_call_id": parent},
+                )
+                removable.update(result_indices[1:])
 
         incomplete_parents: set[int] = {
             parent_idx
@@ -728,7 +734,7 @@ class _HistoryRebuilder:
             # Also strip any sibling tool-result messages declared by the now-stripped parents.
             for tc_id, parent_idx in tool_call_parent.items():
                 if parent_idx in incomplete_parents and tc_id in tool_call_result:
-                    removable.add(tool_call_result[tc_id])
+                    removable.update(tool_call_result[tc_id])
 
         if removable:
             self._history = [msg for i, msg in enumerate(self._history) if i not in removable]
@@ -1020,10 +1026,10 @@ def build_sub_agent_scoped_history_with_seq_map(
 
     # Index tool_response rows by call_id for matching against the
     # tool_request rows in the same iteration.
-    responses_by_call_id: dict[str, Any] = {}
+    responses_by_call_id: dict[str, list[Any]] = {}
     for part in parts:
         if part.part_type == "tool_response" and part.call_id:
-            responses_by_call_id[part.call_id] = part
+            responses_by_call_id.setdefault(part.call_id, []).append(part)
 
     history: list[dict[str, Any]] = []
     seq_map: list[int | None] = []
@@ -1047,6 +1053,17 @@ def build_sub_agent_scoped_history_with_seq_map(
             dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
         )
         if pending_tool_calls:
+            deduped_tool_calls: list[tuple[dict[str, Any], int | None]] = []
+            seen_call_ids: set[str] = set()
+            for tool_call, request_seq in pending_tool_calls:
+                call_id = tool_call.get("id")
+                if not isinstance(call_id, str) or not call_id:
+                    continue
+                if call_id in seen_call_ids:
+                    continue
+                seen_call_ids.add(call_id)
+                deduped_tool_calls.append((tool_call, request_seq))
+            pending_tool_calls = deduped_tool_calls
             assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
             # OpenAI encrypted reasoning payload persisted on the iteration's
             # first tool_request row — round-trips like ``thinking_blocks``.
@@ -1061,7 +1078,8 @@ def build_sub_agent_scoped_history_with_seq_map(
         )
         for tool_call, request_seq in pending_tool_calls:
             call_id = tool_call.get("id")
-            response = responses_by_call_id.get(call_id) if call_id else None
+            response_candidates = responses_by_call_id.get(call_id) if call_id else None
+            response = response_candidates[0] if response_candidates else None
             if response is not None:
                 history.append(
                     {

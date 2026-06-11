@@ -93,7 +93,7 @@ async def test_per_request_timeout_only_overrides_read(_patch_sleep: list[float]
 
     client = _new_client(handler)
     try:
-        await client.execute("PingQuery", "query { ping }", timeout=120.0)
+        await client.execute("PingQuery", "query { ping }", timeout=120.0, idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -118,7 +118,7 @@ async def test_succeeds_after_one_503_retry(_patch_sleep: list[float]):
 
     client = _new_client(handler)
     try:
-        result = await client.execute("PingQuery", "query { ping }")
+        result = await client.execute("PingQuery", "query { ping }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -148,7 +148,7 @@ async def test_retry_after_header_is_honored(_patch_sleep: list[float]):
 
     client = _new_client(handler)
     try:
-        result = await client.execute("Op", "query { ok }")
+        result = await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -170,7 +170,7 @@ async def test_retry_exhaustion_raises_typed_error(_patch_sleep: list[float]):
     client = _new_client(handler)
     try:
         with pytest.raises(GraphQLClientError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -197,7 +197,7 @@ async def test_retry_exhaustion_redacts_response_body(_patch_sleep: list[float])
     client = _new_client(handler)
     try:
         with pytest.raises(GraphQLClientError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -220,13 +220,60 @@ async def test_transport_errors_are_retried_then_wrapped(_patch_sleep: list[floa
     client = _new_client(handler)
     try:
         with pytest.raises(GraphQLClientError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
     assert calls == _RETRY_MAX_ATTEMPTS
     assert excinfo.value.attempts == _RETRY_MAX_ATTEMPTS
     assert isinstance(excinfo.value.__cause__, httpx.TransportError)
+
+
+@pytest.mark.asyncio
+async def test_non_idempotent_read_timeout_is_not_retried(_patch_sleep: list[float]):
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("response timeout after upstream commit", request=request)
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute(
+                "NewTask",
+                "mutation NewTask($input: NewTaskInput!) { newTask(input: $input) { task { uuid } } }",
+                {"input": {"name": "Follow up"}},
+                idempotent=False,
+            )
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == 1
+    assert not isinstance(excinfo.value, GraphQLClientError)
+    assert excinfo.value.error_type == "GRAPHQL_HTTP_ERROR"
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+async def test_non_idempotent_connect_error_is_retried_then_wrapped(_patch_sleep: list[float]):
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("dial failure before request send", request=request)
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError):
+            await client.execute("NewTask", "mutation NewTask { newTask { task { uuid } } }", idempotent=False)
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == _RETRY_MAX_ATTEMPTS
+    assert len(_patch_sleep) == _RETRY_MAX_ATTEMPTS - 1
 
 
 @pytest.mark.asyncio
@@ -242,7 +289,7 @@ async def test_non_retryable_4xx_is_not_retried(_patch_sleep: list[float]):
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -271,7 +318,7 @@ async def test_non_retryable_httpx_error_is_not_labeled_retry_exhausted(_patch_s
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -297,7 +344,7 @@ async def test_400_validation_error_is_not_retried(_patch_sleep: list[float]):
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -327,7 +374,7 @@ async def test_http_graphql_error_details_are_redacted(_patch_sleep: list[float]
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -358,7 +405,7 @@ async def test_200_graphql_error_details_are_redacted(_patch_sleep: list[float])
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -382,7 +429,7 @@ async def test_200_graphql_error_handles_unexpected_error_shape(_patch_sleep: li
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { ok }")
+            await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -406,7 +453,7 @@ async def test_504_gateway_timeout_retries():
 
     client = _new_client(handler)
     try:
-        result = await client.execute("Op", "query { ok }")
+        result = await client.execute("Op", "query { ok }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -427,7 +474,7 @@ async def test_response_with_data_envelope_is_unwrapped(_patch_sleep: list[float
 
     client = _new_client(handler)
     try:
-        result = await client.execute("Op", "query { thing { id name } }")
+        result = await client.execute("Op", "query { thing { id name } }", idempotent=True)
     finally:
         await client._http_client.aclose()
 
@@ -453,7 +500,7 @@ async def test_response_without_data_envelope_raises_malformed(_patch_sleep: lis
     client = _new_client(handler)
     try:
         with pytest.raises(ToolError) as excinfo:
-            await client.execute("Op", "query { thing { id } }")
+            await client.execute("Op", "query { thing { id } }", idempotent=True)
     finally:
         await client._http_client.aclose()
 

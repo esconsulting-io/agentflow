@@ -301,15 +301,18 @@ def test_prior_turn_cache_noop_when_all_messages_are_user(_enable_prior_turn):
     assert result is messages
 
 
-def test_prior_turn_cache_noop_when_last_message_is_not_user(_enable_prior_turn):
-    """Conversation ending on assistant (unusual state) → skip."""
+def test_prior_turn_cache_marks_trailing_assistant_when_no_active_user_tail(_enable_prior_turn):
+    """Conversation ending on assistant can still cache the last stable turn."""
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "u1"},
         {"role": "assistant", "content": "a1"},
     ]
     result = _apply_anthropic_prior_turn_cache(messages, "anthropic/claude-sonnet-4-5")
-    assert result is messages
+    assert result is not messages
+    assert result[2] is not messages[2]
+    assert result[2]["content"][0]["text"] == "a1"
+    assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_prior_turn_cache_walks_past_tool_calls_only_message(_enable_prior_turn):

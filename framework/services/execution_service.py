@@ -65,7 +65,7 @@ def _same_agent_segment(existing: ConversationPartData, expected: ConversationPa
     )
 
 
-async def _create_agent_segment_with_seq_recovery(
+async def _create_conversation_part_with_seq_recovery(
     part: ConversationPartData,
     *,
     operation: str,
@@ -84,6 +84,9 @@ async def _create_agent_segment_with_seq_recovery(
                 return existing
             raise
 
+        repair_counter = getattr(db, "repair_conversation_part_seq_counter", None)
+        if repair_counter is not None:
+            await repair_counter(part.conversation_id)
         recovered_seq = await db.reserve_conversation_part_seq_block(part.conversation_id, block_size=1)
         recovered_part = part.model_copy(update={"seq": recovered_seq})
         logger.warning(
@@ -91,6 +94,14 @@ async def _create_agent_segment_with_seq_recovery(
             f"by reserving seq={recovered_seq} for part_id={part.id!r}"
         )
         return await db.create_conversation_part(recovered_part)
+
+
+async def _create_agent_segment_with_seq_recovery(
+    part: ConversationPartData,
+    *,
+    operation: str,
+) -> ConversationPartData:
+    return await _create_conversation_part_with_seq_recovery(part, operation=operation)
 
 
 class ExecutionService:
@@ -184,8 +195,7 @@ class ExecutionService:
         validate_execution_status(status)
         if not is_pending_status(status):
             raise ValueError(f"Execution start requires a pending status, got {status!r}")
-        db = await get_database()
-        return await db.create_conversation_part(
+        return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
                 id=call_id,
                 conversation_id=conversation_id,
@@ -200,7 +210,8 @@ class ExecutionService:
                 display_metadata=json_object_arg(display_metadata, "display_metadata"),
                 extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
                 started_at=utc_now_naive(),
-            )
+            ),
+            operation="start_execution_part",
         )
 
     @staticmethod
@@ -459,9 +470,8 @@ class ExecutionService:
             metadata["background"] = True
         metadata.update(json_object_arg(extra_metadata, "extra_metadata"))
 
-        db = await get_database()
         generated_part_id = part_id or f"interaction_{uuid.uuid4().hex[:12]}"
-        return await db.create_conversation_part(
+        return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
                 id=generated_part_id,
                 conversation_id=conversation_id,
@@ -473,7 +483,8 @@ class ExecutionService:
                 root_call_id=root_call_id,
                 started_at=utc_now_naive(),
                 extra_metadata=metadata,
-            )
+            ),
+            operation="record_interaction_event",
         )
 
     @staticmethod
@@ -485,9 +496,8 @@ class ExecutionService:
         seq: int,
     ) -> ConversationPartData:
         """Write the delegated query as a user part inside a sub-agent scope."""
-        db = await get_database()
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
-        return await db.create_conversation_part(
+        return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
                 id=part_id,
                 conversation_id=conversation_id,
@@ -497,5 +507,6 @@ class ExecutionService:
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 started_at=utc_now_naive(),
-            )
+            ),
+            operation="record_delegated_query",
         )

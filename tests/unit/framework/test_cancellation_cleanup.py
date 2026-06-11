@@ -25,7 +25,7 @@ async def _clean_registry(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_cleanup_stale_calls_does_not_cancel_old_running_call():
+async def test_cleanup_stale_calls_reaps_old_running_call():
     token = asyncio.Event()
     async with cancellation._ACTIVE_CALLS_LOCK:
         cancellation.ACTIVE_CALLS["long-running"] = cancellation._ActiveCall(
@@ -37,9 +37,9 @@ async def test_cleanup_stale_calls_does_not_cancel_old_running_call():
 
     cleaned = await cancellation.cleanup_stale_calls(max_age_seconds=1)
 
-    assert cleaned == []
+    assert cleaned == ["long-running"]
     assert token.is_set() is False
-    assert await cancellation.is_call_active("long-running") is True
+    assert await cancellation.is_call_active("long-running") is False
 
 
 @pytest.mark.asyncio

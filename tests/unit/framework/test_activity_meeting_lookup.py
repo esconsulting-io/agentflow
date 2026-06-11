@@ -119,9 +119,10 @@ async def test_query_activity_timeline_scopes_requested_types_to_account(
 ):
     execute_calls: list[tuple[str, dict]] = []
 
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):
         assert profile == "default"
         assert bearer_token_override == "test-token"
+        assert idempotent is True
         execute_calls.append((name, variables))
 
         if name == "SearchSynclyEmails":
@@ -186,9 +187,10 @@ async def test_query_activity_timeline_scopes_requested_types_to_account(
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_sorts_mixed_naive_and_aware_timestamps(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):
         assert profile == "default"
         assert bearer_token_override == "test-token"
+        assert idempotent is True
 
         if name == "SearchSynclyEmails":
             assert variables["input"]["accountId"] == "acc_1"
@@ -247,9 +249,10 @@ async def test_query_activity_timeline_sorts_mixed_naive_and_aware_timestamps(mo
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_fetches_meetings_for_single_account(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):
         assert profile == "default"
         assert bearer_token_override == "test-token"
+        assert idempotent is True
 
         if name == "SearchSynclyMeetings":
             assert variables["input"]["accountId"] == "acc_1"
@@ -299,9 +302,10 @@ async def test_query_activity_timeline_fetches_meetings_for_single_account(monke
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_raises_when_requested_domain_fails_without_results(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):  # noqa: ARG001
         assert profile == "default"
         assert bearer_token_override == "test-token"
+        assert idempotent is True
 
         if name == "SearchSynclyEmails":
             raise RuntimeError("email backend unavailable")
@@ -332,9 +336,10 @@ async def test_query_activity_timeline_raises_when_requested_domain_fails_withou
 async def test_query_activity_timeline_resolves_salesforce_account_id(monkeypatch):
     resolved_account_id = "f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5"
 
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):
         assert profile == "default"
         assert bearer_token_override == "test-token"
+        assert idempotent is True
 
         if name == "ResolveSynclyAccountId":
             assert variables["input"]["filters"] == {
@@ -397,8 +402,9 @@ async def test_query_activity_timeline_resolves_salesforce_account_id(monkeypatc
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_rejects_unknown_salesforce_account_id(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):  # noqa: ARG001
         assert name == "ResolveSynclyAccountId"
+        assert idempotent is True
         return {"searchSynclyAccounts": {"data": []}}
 
     client = SimpleNamespace(execute=AsyncMock(side_effect=fake_execute))
@@ -417,8 +423,9 @@ async def test_query_activity_timeline_rejects_unknown_salesforce_account_id(mon
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_raises_when_account_scope_resolution_fails(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):  # noqa: ARG001
         assert name == "ResolveSynclyAccountId"
+        assert idempotent is True
         raise RuntimeError("graphql unavailable")
 
     client = SimpleNamespace(execute=AsyncMock(side_effect=fake_execute))
@@ -439,7 +446,8 @@ async def test_query_activity_timeline_raises_when_account_scope_resolution_fail
 async def test_query_activity_timeline_contact_scope_resolves_email(monkeypatch):
     execute_calls: list[tuple[str, dict]] = []
 
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):  # noqa: ARG001
+        assert idempotent is True
         execute_calls.append((name, variables))
 
         if name == "GetSynclyContact":
@@ -507,7 +515,8 @@ async def test_query_activity_timeline_contact_scope_resolves_email(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_query_activity_timeline_contact_scope_filters_meetings_by_attendee(monkeypatch):
-    async def fake_execute(name, _query, *, variables, profile, bearer_token_override):  # noqa: ARG001
+    async def fake_execute(name, _query, *, variables, profile, bearer_token_override, idempotent):  # noqa: ARG001
+        assert idempotent is True
         if name == "GetSynclyContact":
             return {"synclyContact": {"email": "jane@acme.com", "accountId": "acc_1"}}
 

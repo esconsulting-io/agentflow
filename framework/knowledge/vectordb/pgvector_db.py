@@ -74,12 +74,23 @@ def _vec_to_literal(vec: list[float] | Any) -> str:
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
 
 
+def _parse_vector_value(value: Any) -> list[float]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            stripped = stripped[1:-1]
+        if not stripped.strip():
+            return []
+        return [float(part.strip()) for part in stripped.split(",")]
+    return [float(part) for part in value]
+
+
 def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
     canonical_source = source_file or document_id
     parsed = urlparse(canonical_source)
     if parsed.scheme in {"http", "https"} and parsed.netloc:
         return canonical_source
-    return os.path.basename(canonical_source) or canonical_source
+    return document_id
 
 
 def _document_uuid_for_source(
@@ -448,8 +459,8 @@ class PGVectorDB(HybridSearchMixin):
         self,
         documents: list[Document],
         embeddings: list[list[float]],
-        title_embeddings: list[list[float]] | None = None,
-        additional_field_embeddings: dict[str, list[list[float]]] | None = None,
+        title_embeddings: list[list[float] | None] | None = None,
+        additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
     ):
         if not documents:
             return
@@ -553,12 +564,13 @@ class PGVectorDB(HybridSearchMixin):
                 if col:
                     updates = []
                     for i, emb in enumerate(title_embeddings):
-                        updates.append((canonical_ids[i], emb))
-                    updates_vec = [(doc_id, _vec_to_literal(vec)) for doc_id, vec in updates]
-                    await conn.executemany(
-                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                        updates_vec,
-                    )
+                        if emb is not None:
+                            updates.append((canonical_ids[i], _vec_to_literal(emb)))
+                    if updates:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates,
+                        )
 
             # Update generic additional field embeddings
             if additional_field_embeddings:
@@ -568,12 +580,13 @@ class PGVectorDB(HybridSearchMixin):
                     col = f"{field}_embedding"
                     updates = []
                     for i, emb in enumerate(embs):
-                        updates.append((canonical_ids[i], emb))
-                    updates_vec = [(doc_id, _vec_to_literal(vec)) for doc_id, vec in updates]
-                    await conn.executemany(
-                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                        updates_vec,
-                    )
+                        if emb is not None:
+                            updates.append((canonical_ids[i], _vec_to_literal(emb)))
+                    if updates:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates,
+                        )
 
         # Refresh the cache + re-enable dim validation. Mirrors the
         # parity update at the end of add_document_chunks; without this,
@@ -591,8 +604,8 @@ class PGVectorDB(HybridSearchMixin):
         file_hash: str,
         s3_key: str | None = None,
         source_file: str | None = None,
-        title_embeddings: list[list[float]] | None = None,
-        additional_field_embeddings: dict[str, list[list[float]]] | None = None,
+        title_embeddings: list[list[float] | None] | None = None,
+        additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
     ) -> None:
         """
         Add chunks for a specific document with file tracking.
@@ -752,12 +765,15 @@ class PGVectorDB(HybridSearchMixin):
                 if col:
                     updates = []
                     for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
+                        if emb is None:
+                            continue
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb or [])))
-                    await conn.executemany(
-                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                        updates,
-                    )
+                        updates.append((canonical_id, _vec_to_literal(emb)))
+                    if updates:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates,
+                        )
 
             # Update generic additional field embeddings
             if additional_field_embeddings:
@@ -767,12 +783,15 @@ class PGVectorDB(HybridSearchMixin):
                     col = f"{field}_embedding"
                     updates = []
                     for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
+                        if emb is None:
+                            continue
                         canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb or [])))
-                    await conn.executemany(
-                        f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                        updates,
-                    )
+                        updates.append((canonical_id, _vec_to_literal(emb)))
+                    if updates:
+                        await conn.executemany(
+                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
+                            updates,
+                        )
 
         # Update the cached dim to match what we just wrote. If a KB swaps
         # its embedding model between re-ingests, the DB holds the new dim
@@ -1211,7 +1230,7 @@ class PGVectorDB(HybridSearchMixin):
                     # Include the embedding for downstream MMR (avoids re-embedding via API)
                     raw_emb = row.get("embedding")
                     if raw_emb is not None:
-                        md["embedding"] = list(raw_emb) if not isinstance(raw_emb, list) else raw_emb
+                        md["embedding"] = _parse_vector_value(raw_emb)
                     doc = Document(id=row["id"], content=row["content"], metadata=md)
                     results.append((doc, similarity))
             except Exception as e:

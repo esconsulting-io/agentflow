@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
 
 
@@ -670,7 +670,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(monkeypat
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {"dummy"}
+    assert await kb.build_or_load() == {_document_id_for_source_identity("dummy.txt")}
     assert kb.enrichment_completed_at is not None
     mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
     fake_vector_db.add_document_chunks.assert_awaited_once()
@@ -702,7 +702,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {"dummy"}
+    assert await kb.build_or_load() == {_document_id_for_source_identity("dummy.txt")}
     assert kb.enrichment_completed_at is not None
     assert kb._vector_db is fake_vector_db
     assert kb._force_rebuild_after_failure is False

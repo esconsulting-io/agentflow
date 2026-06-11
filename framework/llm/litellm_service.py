@@ -143,7 +143,9 @@ _RESPONSES_OUTPUT_TEXT_DELTA = "response.output_text.delta"
 _RESPONSES_REASONING_DELTA_TYPES = {
     "response.reasoning_summary_text.delta",
     "response.reasoning.delta",
+    "response.reasoning_text.delta",
 }
+_RESPONSES_REFUSAL_DELTA = "response.refusal.delta"
 _RESPONSES_FUNCTION_CALL_ARGUMENTS_DELTA = "response.function_call_arguments.delta"
 _RESPONSES_OUTPUT_ITEM_ADDED = "response.output_item.added"
 _RESPONSES_FUNCTION_CALL_ARGUMENTS_DONE = "response.function_call_arguments.done"
@@ -155,6 +157,8 @@ _RESPONSES_IGNORED_EVENT_TYPES = {
     "response.content_part.added",
     "response.content_part.done",
     "response.output_text.done",
+    "response.refusal.done",
+    "response.reasoning_text.done",
     "response.reasoning_summary_text.done",
     "response.reasoning_summary_part.done",
 }
@@ -1676,7 +1680,7 @@ def _cost_breakdown_with_requested_floor(
                         "requested_model": requested_model_name,
                     },
                 )
-                return None, True
+                raise ModelPricingMissingError(model_name) from None
             fallback["pricing_basis"] = {
                 **fallback["pricing_basis"],
                 "cost_accounting_fallback": "requested_model_floor",
@@ -1689,7 +1693,7 @@ def _cost_breakdown_with_requested_floor(
             event="llm.cost_computation.pricing_missing",
             data={"model": model_name},
         )
-        return None, True
+        raise ModelPricingMissingError(model_name) from None
 
 
 async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -> tuple[int, int]:
@@ -1923,7 +1927,7 @@ async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any 
     try:
         await check_user_budget(tenant_id, _resolve_usage_user_id(context))
         await check_llm_rate_limit(tenant_id, context=context)
-    except Exception:
+    except (asyncio.CancelledError, Exception):
         await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
         raise
 
@@ -2192,8 +2196,8 @@ def _normalize_content_part_for_openai_responses(part: Any) -> Any:
 
 
 def _normalize_responses_input_content(content: Any, model_name: str | None) -> Any:
-    """Normalize legacy content-part arrays for OpenAI Responses API models."""
-    if not isinstance(model_name, str) or not _uses_openai_responses_content_schema(model_name):
+    """Normalize legacy chat content-part arrays for Responses API requests."""
+    if not isinstance(model_name, str):
         return content
 
     if isinstance(content, dict):
@@ -2690,6 +2694,14 @@ def _is_message_user_role(msg: dict[str, Any]) -> bool:
     return role_str == "user"
 
 
+def _is_message_tool_role(msg: dict[str, Any]) -> bool:
+    role = msg.get("role")
+    if role is None:
+        return False
+    role_str = role.value if hasattr(role, "value") else str(role)
+    return role_str == "tool"
+
+
 def _prior_turn_cache_enabled() -> bool:
     """Return True when the prior-turn cache breakpoint is turned on.
 
@@ -2829,15 +2841,14 @@ def _apply_anthropic_prior_turn_cache(
     if _count_user_turns(messages) < _prior_turn_cache_min_turns():
         return messages
 
-    # Walk back past trailing user messages; the LAST non-user message is
+    # Walk back past the active turn boundary; the LAST non-user/tool message is
     # the end of the stable prior-turn segment.
     idx = len(messages) - 1
-    while idx >= 0 and _is_message_user_role(messages[idx]):
+    while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
         idx -= 1
 
-    if idx < 0 or idx == len(messages) - 1:
-        # No prior turn (either all-user, or the conversation doesn't end
-        # on a user message — unusual state, skip to avoid double-marking).
+    if idx < 0:
+        # No prior turn with stable markable content.
         return messages
 
     # Walk back to find the last NON-USER message with markable text
@@ -3715,7 +3726,7 @@ class LiteLLMService:
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
         try:
             credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-        except Exception:
+        except (asyncio.CancelledError, Exception):
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
         litellm_params.update(credential_params.params)
@@ -3851,7 +3862,7 @@ class LiteLLMService:
                             )
 
                     return await self._open_stream_with_retry(_open_chat_stream)
-            except Exception as e:
+            except (asyncio.CancelledError, Exception) as e:
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 with contextlib.suppress(Exception):
                     _llm_span_cm.__exit__(*redacted_exc_info)
@@ -4109,7 +4120,7 @@ class LiteLLMService:
 
                     return result
 
-                except Exception as e:
+                except (asyncio.CancelledError, Exception) as e:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
@@ -4638,6 +4649,7 @@ class LiteLLMService:
             model=model,
             operation="responses_api",
         )
+        saw_terminal_event = False
 
         async for event in stream:
             et = _event_type_value(event)
@@ -4672,6 +4684,12 @@ class LiteLLMService:
                     reasoning_summary_index=getattr(event, "summary_index", None),
                     reasoning_item_id=getattr(event, "item_id", None),
                 )
+
+            elif et == _RESPONSES_REFUSAL_DELTA:
+                delta = _responses_string_attr(event, "delta", "refusal delta")
+                released_delta = public_text_gate.push(delta, event=event)
+                if released_delta:
+                    yield self._make_stream_chunk(content=released_delta)
 
             # --- Function-call argument deltas ---
             elif et == _RESPONSES_FUNCTION_CALL_ARGUMENTS_DELTA:
@@ -4739,10 +4757,12 @@ class LiteLLMService:
 
             # --- Response completed (capture metadata) ---
             elif et == _RESPONSES_COMPLETED:
+                saw_terminal_event = True
                 resp = getattr(event, "response", None)
                 if resp:
                     self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
             elif et == _RESPONSES_INCOMPLETE:
+                saw_terminal_event = True
                 resp = getattr(event, "response", None)
                 if resp:
                     self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
@@ -4752,6 +4772,7 @@ class LiteLLMService:
                 yield self._make_stream_chunk(finish_reason="length")
                 return
             elif et in _RESPONSES_FAILURE_EVENT_TYPES:
+                saw_terminal_event = True
                 raise LLMProtocolError(
                     f"Responses stream ended with provider failure event (event_type={et!r}, "
                     f"event={_event_diagnostic(event)})"
@@ -4763,6 +4784,9 @@ class LiteLLMService:
                     f"Unsupported Responses stream event with output payload (event_type={et!r}, "
                     f"event={_event_diagnostic(event)})"
                 )
+
+        if not saw_terminal_event:
+            raise LLMProtocolError("Responses stream ended without a terminal event")
 
         # After stream exhaustion, emit accumulated tool calls as a final chunk
         # so Agent.chat() can process them with the same logic it uses today.
@@ -5088,7 +5112,7 @@ class LiteLLMService:
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
         try:
             credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-        except Exception:
+        except (asyncio.CancelledError, Exception):
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
         params.update(credential_params.params)
@@ -5320,7 +5344,7 @@ class LiteLLMService:
                             llmobs_span_handle = None
 
                     return result
-                except Exception as e:
+                except (asyncio.CancelledError, Exception) as e:
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
@@ -5480,7 +5504,7 @@ class LiteLLMService:
                         )
 
                 return await self._open_stream_with_retry(_open_responses_stream)
-        except Exception as e:
+        except (asyncio.CancelledError, Exception) as e:
             redacted_exc_info = _redacted_provider_exc_info(e)
             if _resp_span_cm is not None:
                 with contextlib.suppress(Exception):

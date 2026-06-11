@@ -193,6 +193,7 @@ class GraphQLClient:
         query: str,
         variables: dict[str, Any] | None = None,
         *,
+        idempotent: bool,
         profile: str | None = None,
         bearer_token_override: str | None = None,
         prefer_internal_auth: bool = False,
@@ -348,11 +349,14 @@ class GraphQLClient:
             )(retry_state)
 
         response: httpx.Response
+        retryable_exception_types: type[httpx.TransportError] | tuple[type[httpx.TransportError], ...]
+        retryable_exception_types = httpx.TransportError if idempotent else (httpx.ConnectError, httpx.ConnectTimeout)
+        retryable_statuses = _RETRYABLE_STATUSES if idempotent else frozenset()
         try:
             async for attempt in AsyncRetrying(
                 retry=(
-                    retry_if_exception_type(httpx.TransportError)
-                    | retry_if_result(lambda r: r.status_code in _RETRYABLE_STATUSES)
+                    retry_if_exception_type(retryable_exception_types)
+                    | retry_if_result(lambda r: r.status_code in retryable_statuses)
                 ),
                 wait=_wait,
                 stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),

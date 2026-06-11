@@ -236,6 +236,42 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
     )
 
 
+def test_update_artifact_state_rejects_oversized_patch():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user",
+        new=AsyncMock(),
+    ) as update_mock:
+        response = client.patch(
+            "/artifacts/art_state_sent/state",
+            json={"state": {"note": "x" * (16 * 1024)}},
+        )
+
+    assert response.status_code == 413
+    update_mock.assert_not_awaited()
+
+
+def test_update_artifact_state_rejects_multibyte_payload_over_byte_limit():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(
+        artifacts.ArtifactService,
+        "update_artifact_state_for_user",
+        new=AsyncMock(),
+    ) as update_mock:
+        response = client.patch(
+            "/artifacts/art_state_sent/state",
+            json={"state": {"note": "\u20ac" * 6000}},
+        )
+
+    assert response.status_code == 413
+    update_mock.assert_not_awaited()
+
+
 def test_create_task_from_artifact_is_one_shot_when_already_created():
     app = _build_test_app(_test_user)
     client = TestClient(app)

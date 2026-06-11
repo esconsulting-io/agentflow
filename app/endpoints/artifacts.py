@@ -67,6 +67,7 @@ _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
 _SCHEDULE_MEETING_LOCKS: dict[str, asyncio.Lock] = {}
 _SCHEDULE_MEETING_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
+_MAX_ARTIFACT_STATE_UPDATE_BYTES = 16 * 1024
 
 
 def _is_stale_in_progress(timestamp: Any) -> bool:
@@ -639,6 +640,13 @@ async def update_artifact_state(
       "selected_time": "2026-01-25T10:00:00Z"}
     - Cancelled: {"cancelled": true, "cancelled_at": "2026-01-24T10:30:00Z"}
     """
+    encoded_state = json.dumps(body.state, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(encoded_state) > _MAX_ARTIFACT_STATE_UPDATE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Artifact state update cannot exceed {_MAX_ARTIFACT_STATE_UPDATE_BYTES} bytes",
+        )
+
     try:
         artifact = await ArtifactService.update_artifact_state_for_user(
             artifact_id=artifact_id,

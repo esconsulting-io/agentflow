@@ -36,6 +36,14 @@ APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _MAX_ARTIFACT_REPLAY_SUMMARY_BYTES = 8 * 1024
+_SERVER_MANAGED_STATE_KEYS = frozenset(
+    {
+        "failure_reason",
+        "progress_phase",
+        "status_label",
+        "stream_status",
+    }
+)
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
     "automation": frozenset(
         {
@@ -102,7 +110,8 @@ class ArtifactContentPermissionError(ValueError):
 
 
 def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
-    forbidden = sorted(_SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset()).intersection(state))
+    managed_keys = _SERVER_MANAGED_STATE_KEYS | _SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset())
+    forbidden = sorted(managed_keys.intersection(state))
     if forbidden:
         raise ArtifactStatePermissionError(artifact_type, forbidden)
 

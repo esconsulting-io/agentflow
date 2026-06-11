@@ -98,6 +98,7 @@ def test_list_tasks_forwards_uuid_filter_sorting_limit_and_auth(monkeypatch):
             "kwargs": {
                 "profile": "default",
                 "bearer_token_override": "user-token",
+                "idempotent": True,
             },
         }
     ]
@@ -122,3 +123,34 @@ def test_list_tasks_rejects_limit_above_api_cap(monkeypatch):
 
     assert response.status_code == 422
     assert graphql_client.calls == []
+
+
+def test_delete_task_uses_non_idempotent_graphql_retry_profile(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[tasks.get_current_user] = _test_user
+    client = TestClient(app)
+    graphql_client = _FakeGraphQLClient()
+
+    async def fake_get_graphql_client():
+        return graphql_client
+
+    monkeypatch.setattr(tasks, "get_graphql_client", fake_get_graphql_client)
+
+    response = client.delete(
+        "/tasks/task-a",
+        headers={"Authorization": "Bearer user-token"},
+    )
+
+    assert response.status_code == 200
+    assert graphql_client.calls == [
+        {
+            "operation_name": "DeleteTask",
+            "query": tasks.DELETE_TASK_MUTATION,
+            "variables": {"input": {"uuid": "task-a"}},
+            "kwargs": {
+                "profile": "default",
+                "bearer_token_override": "user-token",
+                "idempotent": False,
+            },
+        }
+    ]

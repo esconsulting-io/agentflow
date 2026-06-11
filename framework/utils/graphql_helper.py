@@ -10,11 +10,27 @@ Consolidates the common pattern of:
 
 from typing import Any
 
+from graphql import parse
+from graphql.language import OperationDefinitionNode, OperationType
+
 from framework.context.tool_context import get_bearer_token
 from framework.exceptions import ToolError
 from framework.services.graphql_client import get_graphql_client
 
 DEFAULT_GRAPHQL_PROFILE = "default"
+
+
+def _is_idempotent_graphql_document(query: str) -> bool:
+    document = parse(query)
+
+    has_operation = False
+    for definition in document.definitions:
+        if not isinstance(definition, OperationDefinitionNode):
+            continue
+        has_operation = True
+        if definition.operation != OperationType.QUERY:
+            return False
+    return has_operation
 
 
 async def execute_graphql(
@@ -52,6 +68,7 @@ async def execute_graphql(
         variables,
         profile=profile or DEFAULT_GRAPHQL_PROFILE,
         bearer_token_override=bearer_token,
+        idempotent=_is_idempotent_graphql_document(query),
     )
 
 
