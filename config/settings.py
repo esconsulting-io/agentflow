@@ -133,6 +133,10 @@ LLM_LONG_TOOL_REQUEST_TIMEOUT = float(os.getenv("LLM_LONG_TOOL_REQUEST_TIMEOUT",
 # streaming, a stalled connection that never sends another chunk would
 # otherwise hang the chat forever. This bounds the inter-chunk gap so a wedged
 # provider fails fast instead of pinning a global LLM concurrency slot.
+# On the Responses path the gap is measured between *raw Responses events*,
+# not adapted chunks — the stream adapter legitimately consumes events for
+# long stretches without yielding (tool-call argument accumulation, reasoning
+# without summary text), and that silence is not a stall.
 # Distinct from (and much smaller than) the 300s total budget, but large
 # enough to absorb the bursty token cadence of tool-heavy generations.
 LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))

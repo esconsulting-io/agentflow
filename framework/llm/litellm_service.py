@@ -1325,9 +1325,13 @@ class StreamIdleTimeout(TimeoutError):
     silent. The pre-first-chunk wait is bounded by the larger
     ``LLM_STREAM_FIRST_CHUNK_TIMEOUT`` (server-side reasoning is legitimately
     silent); every gap after the first chunk is bounded by the tighter
-    ``LLM_STREAM_IDLE_TIMEOUT``. Subclasses ``TimeoutError`` so existing
-    timeout handling treats it as one, while the distinct type lets callers
-    tell a provider stall apart from an open timeout.
+    ``LLM_STREAM_IDLE_TIMEOUT``. On the Responses path both budgets bound the
+    gap between *raw Responses events* (see ``_ResponsesEventHeartbeat``), so this
+    only fires when the provider connection itself has gone quiet — never
+    because the stream adapter was consuming events without yielding.
+    Subclasses ``TimeoutError`` so existing timeout handling treats it as
+    one, while the distinct type lets callers tell a provider stall apart
+    from an open timeout.
     """
 
     def __init__(self, model_name: str, timeout_seconds: float, stage: str) -> None:
@@ -1339,6 +1343,102 @@ class StreamIdleTimeout(TimeoutError):
         else:
             message = f"Streaming response for model {model_name!r} stalled between chunks"
         super().__init__(f"{message}: no chunk for {timeout_seconds:g}s")
+
+
+class _ResponsesEventHeartbeat:
+    """Raw Responses-event heartbeat for streams whose adapter can stay silent.
+
+    ``_adapt_responses_stream`` consumes raw Responses events without yielding
+    an adapted chunk while it accumulates function-call argument deltas
+    (flushed only at stream end) and during reasoning episodes that carry no
+    summary text. Measuring idleness against *adapted* chunks would declare
+    those healthy streams stalled, so the adapter marks this heartbeat on every
+    raw event it consumes and ``_await_stream_chunk`` bounds idleness against
+    the Responses-event heartbeat instead.
+    """
+
+    __slots__ = ("event_count", "last_event_at", "last_event_type")
+
+    def __init__(self) -> None:
+        self.last_event_at = time.perf_counter()
+        self.last_event_type: str | None = None
+        self.event_count = 0
+
+    def mark_event_seen(self, event_type: str | None) -> None:
+        self.last_event_at = time.perf_counter()
+        self.last_event_type = event_type
+        self.event_count += 1
+
+    def seconds_since_last_event(self) -> float:
+        return time.perf_counter() - self.last_event_at
+
+
+async def _await_stream_chunk(
+    stream_iter: AsyncIterator[Any],
+    *,
+    model: str,
+    timeout: float,
+    stage: str,
+    responses_event_heartbeat: _ResponsesEventHeartbeat | None,
+) -> Any:
+    """Await the next stream chunk, bounding idleness by Responses events.
+
+    Without ``responses_event_heartbeat`` (chat-completions path, where litellm chunks ARE
+    the raw stream events) this is ``asyncio.wait_for`` with a typed
+    timeout: no chunk for ``timeout`` seconds raises ``StreamIdleTimeout``.
+
+    With ``responses_event_heartbeat`` (Responses path) the budget bounds the gap
+    since the last raw Responses event. When the wait outlives ``timeout`` while
+    raw Responses events are still arriving, the stream is alive and the adapter is just
+    legitimately silent — the wait continues and a one-shot rescue metric
+    records that the adapted-chunk bound alone would have killed a healthy
+    stream. Only when raw Responses events themselves stop for ``timeout`` seconds is
+    the stream declared stalled.
+
+    Raises ``StopAsyncIteration`` when the stream is exhausted, mirroring
+    ``stream_iter.__anext__()``.
+    """
+    next_chunk = asyncio.ensure_future(stream_iter.__anext__())
+    wait_started = time.perf_counter()
+    events_at_wait_start = responses_event_heartbeat.event_count if responses_event_heartbeat is not None else 0
+    rescue_emitted = False
+    try:
+        while True:
+            remaining = timeout
+            if responses_event_heartbeat is not None:
+                remaining = timeout - responses_event_heartbeat.seconds_since_last_event()
+            done, _pending = await asyncio.wait({next_chunk}, timeout=max(remaining, 0.0))
+            if done:
+                return next_chunk.result()
+            if responses_event_heartbeat is None or responses_event_heartbeat.seconds_since_last_event() >= timeout:
+                _emit_llm_histograms_async(
+                    model=model,
+                    histograms={},
+                    counters={"llm.stream.idle_timeout": 1},
+                )
+                raise StreamIdleTimeout(model, timeout, stage)
+            adapter_silent_for = time.perf_counter() - wait_started
+            if not rescue_emitted and adapter_silent_for >= timeout:
+                rescue_emitted = True
+                _emit_llm_histograms_async(
+                    model=model,
+                    histograms={"llm.stream.adapter_silent_seconds": adapter_silent_for},
+                    counters={"llm.stream.adapter_silent_rescue": 1},
+                )
+                logger.warning(
+                    f"Stream for model '{model}' produced no adapted chunk for "
+                    f"{adapter_silent_for:.1f}s (budget {timeout:g}s, stage {stage}) but raw Responses "
+                    f"events are still arriving "
+                    f"({responses_event_heartbeat.event_count - events_at_wait_start} raw events this gap, "
+                    f"last type {responses_event_heartbeat.last_event_type!r} "
+                    f"{responses_event_heartbeat.seconds_since_last_event():.1f}s ago); continuing to wait",
+                    event="llm.stream.adapter_silent_rescue",
+                )
+    finally:
+        if not next_chunk.done():
+            next_chunk.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await next_chunk
 
 
 async def _effective_budget_cap(tenant_id: str) -> float:
@@ -2999,6 +3099,7 @@ class LiteLLMService:
         tenant_id: str | None = None,
         service_tier: str | None = None,
         expected_tool_names: set[str] | None = None,
+        responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -3031,12 +3132,14 @@ class LiteLLMService:
         # *opening*. Once the provider starts streaming, a wedged connection
         # that never sends another chunk would hang the turn for the full
         # ``DEFAULT_LLM_TIMEOUT`` budget (or forever, for paths without one)
-        # while pinning a global LLM slot. Bound the gap between chunks so a
-        # stalled stream fails fast. Timeout values are read from the
-        # module-level ``LLM_STREAM_FIRST_CHUNK_TIMEOUT`` and
-        # ``LLM_STREAM_IDLE_TIMEOUT`` constants inside the loop and feed the
-        # raised ``StreamIdleTimeout``, which unwinds through the ``finally``
-        # below and closes the slot stream.
+        # while pinning a global LLM slot. ``_await_stream_chunk`` bounds the
+        # idle gap so a stalled stream fails fast with ``StreamIdleTimeout``,
+        # which unwinds through the ``finally`` below and closes the slot
+        # stream. On the Responses path ``responses_event_heartbeat`` makes that
+        # bound measure raw Responses events, not adapted chunks — the adapter can
+        # legitimately consume events for minutes without yielding (tool-call
+        # argument accumulation, reasoning without summary text), and a
+        # healthy stream must not be killed for that.
         #
         # The first chunk gets a separate, larger budget: the pre-first-chunk
         # gap is the provider doing server-side work that emits nothing
@@ -3050,15 +3153,15 @@ class LiteLLMService:
             while True:
                 chunk_timeout = LLM_STREAM_IDLE_TIMEOUT if seen_first_chunk else LLM_STREAM_FIRST_CHUNK_TIMEOUT
                 try:
-                    chunk = await asyncio.wait_for(
-                        stream_iter.__anext__(),
+                    chunk = await _await_stream_chunk(
+                        stream_iter,
+                        model=model,
                         timeout=chunk_timeout,
+                        stage="inter_chunk" if seen_first_chunk else "first_chunk",
+                        responses_event_heartbeat=responses_event_heartbeat,
                     )
                 except StopAsyncIteration:
                     break
-                except TimeoutError as exc:
-                    stage = "inter_chunk" if seen_first_chunk else "first_chunk"
-                    raise StreamIdleTimeout(model, chunk_timeout, stage) from exc
                 seen_first_chunk = True
 
                 # Check cancellation on each chunk for responsive cancellation
@@ -4513,6 +4616,7 @@ class LiteLLMService:
         *,
         expected_tool_names: set[str] | None = None,
         model: str = "unknown",
+        responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
     ):
         """
         Normalize Responses API streaming events to chat-completion-compatible chunks.
@@ -4521,7 +4625,10 @@ class LiteLLMService:
         internal bridge for non-native providers (Anthropic, Gemini, etc.).
 
         Populates *response_metadata* with response_id and reasoning_summary
-        as the stream is consumed.
+        as the stream is consumed. Marks *responses_event_heartbeat* on every raw event —
+        including ones that yield no adapted chunk — so the idle-timeout
+        logic in ``_await_stream_chunk`` measures Responses-event heartbeat rather
+        than adapter output.
         """
         tool_calls_by_index: dict[int, dict[str, Any]] = {}
         output_item_types_by_index: dict[int, str] = {}
@@ -4534,6 +4641,8 @@ class LiteLLMService:
 
         async for event in stream:
             et = _event_type_value(event)
+            if responses_event_heartbeat is not None:
+                responses_event_heartbeat.mark_event_seen(et)
 
             # --- Text deltas ---
             if et == _RESPONSES_OUTPUT_TEXT_DELTA:
@@ -5325,11 +5434,13 @@ class LiteLLMService:
 
                         _slot.slot_stream = self._wrap_stream_with_llm_slot(raw_stream)
                         expected_tool_names = _tool_names_from_response_tools(params.get("tools"))
+                        responses_event_heartbeat = _ResponsesEventHeartbeat()
                         adapted = self._adapt_responses_stream(
                             _slot.slot_stream,
                             response_metadata,
                             expected_tool_names=expected_tool_names,
                             model=target_model,
+                            responses_event_heartbeat=responses_event_heartbeat,
                         )
                         metrics_stream = self._wrap_stream_with_metrics(
                             adapted,
@@ -5348,6 +5459,7 @@ class LiteLLMService:
                             llmobs_reasoning_summary=reasoning_summary or response_metadata.get("reasoning_summary"),
                             tenant_id=tenant_id,
                             service_tier=effective_service_tier,
+                            responses_event_heartbeat=responses_event_heartbeat,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:

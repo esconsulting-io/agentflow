@@ -1560,6 +1560,230 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
 
 
 # ---------------------------------------------------------------------------
+# Responses-event heartbeat: on the Responses path the idle timeout bounds raw
+# Responses events, not adapted chunks. The adapter consumes function-call
+# argument deltas and reasoning events without yielding, and that silence is
+# not a stream stall.
+# ---------------------------------------------------------------------------
+
+
+def _counter_calls(emit_mock, counter_name):
+    return [call for call in emit_mock.call_args_list if counter_name in (call.kwargs.get("counters") or {})]
+
+
+@pytest.mark.asyncio
+async def test_adapter_silent_tool_call_stream_is_rescued_by_responses_event_heartbeat(service):
+    """A model streaming a large tool call emits only function-call argument
+    deltas, which the adapter accumulates without yielding until stream end.
+    Raw Responses events are flowing the whole time, so the idle bound must keep
+    waiting — and emit the rescue counter — instead of killing the healthy
+    stream."""
+    from framework.llm.litellm_service import _ResponsesEventHeartbeat
+
+    async def _raw_events():
+        yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Running the query.")
+        yield SimpleNamespace(
+            type="response.output_item.added",
+            output_index=1,
+            item=SimpleNamespace(
+                type="function_call",
+                call_id="call_1",
+                id="fc_1",
+                name="run_query",
+                arguments="",
+                model_dump=lambda: {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "id": "fc_1",
+                    "name": "run_query",
+                    "arguments": "",
+                },
+            ),
+        )
+        # Raw argument deltas keep arriving well past the adapted-chunk idle
+        # budget while the adapter yields nothing.
+        for _ in range(40):
+            await asyncio.sleep(0.01)
+            yield SimpleNamespace(
+                type="response.function_call_arguments.delta",
+                output_index=1,
+                item_id="fc_1",
+                delta='{"',
+            )
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_tool", output=[]))
+
+    responses_event_heartbeat = _ResponsesEventHeartbeat()
+    meta: dict = {}
+    adapted = service._adapt_responses_stream(
+        _raw_events(),
+        meta,
+        model="openai/gpt-5.4",
+        responses_event_heartbeat=responses_event_heartbeat,
+    )
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.1),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_mock,
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=adapted,
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=meta,
+            responses_event_heartbeat=responses_event_heartbeat,
+        )
+        chunks = [chunk async for chunk in wrapped]
+
+    tool_chunks = [c for c in chunks if getattr(c.choices[0].delta, "tool_calls", None)]
+    assert len(tool_chunks) == 1
+    tool_call = tool_chunks[0].choices[0].delta.tool_calls[0]
+    assert tool_call.function.name == "run_query"
+    assert tool_call.function.arguments == '{"' * 40
+
+    assert len(_counter_calls(emit_mock, "llm.stream.adapter_silent_rescue")) == 1
+    assert not _counter_calls(emit_mock, "llm.stream.idle_timeout")
+
+
+@pytest.mark.asyncio
+async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service):
+    """A reasoning episode without summary text produces raw events the
+    adapter consumes without yielding (here: ignored lifecycle events). Even
+    past the first-chunk budget, those raw events prove the provider is alive
+    and the wait must continue."""
+    from framework.llm.litellm_service import _ResponsesEventHeartbeat
+
+    async def _raw_events():
+        for _ in range(40):
+            await asyncio.sleep(0.01)
+            yield SimpleNamespace(type="response.in_progress")
+        yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Answer.")
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_reason", output=[]))
+
+    responses_event_heartbeat = _ResponsesEventHeartbeat()
+    meta: dict = {}
+    adapted = service._adapt_responses_stream(
+        _raw_events(),
+        meta,
+        model="openai/gpt-5.4",
+        responses_event_heartbeat=responses_event_heartbeat,
+    )
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.1),
+        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.1),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_mock,
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=adapted,
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=meta,
+            responses_event_heartbeat=responses_event_heartbeat,
+        )
+        contents = [
+            chunk.choices[0].delta.content
+            async for chunk in wrapped
+            if getattr(chunk.choices[0].delta, "content", None)
+        ]
+
+    assert contents == ["Answer."]
+    assert len(_counter_calls(emit_mock, "llm.stream.adapter_silent_rescue")) == 1
+    assert not _counter_calls(emit_mock, "llm.stream.idle_timeout")
+
+
+@pytest.mark.asyncio
+async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service):
+    """When raw Responses events themselves stop, the event heartbeat must not
+    weaken the guard: the stall raises StreamIdleTimeout on the tight
+    inter-chunk budget and emits the true-stall counter."""
+    from framework.llm.litellm_service import StreamIdleTimeout, _ResponsesEventHeartbeat
+
+    async def _raw_events():
+        yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="hi")
+        await asyncio.sleep(60)  # the provider connection goes quiet
+        yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_stall", output=[]))
+
+    responses_event_heartbeat = _ResponsesEventHeartbeat()
+    meta: dict = {}
+    adapted = service._adapt_responses_stream(
+        _raw_events(),
+        meta,
+        model="openai/gpt-5.4",
+        responses_event_heartbeat=responses_event_heartbeat,
+    )
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_mock,
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=adapted,
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=meta,
+            responses_event_heartbeat=responses_event_heartbeat,
+        )
+        with pytest.raises(StreamIdleTimeout) as exc_info:
+            async for _ in wrapped:
+                pass
+
+    assert exc_info.value.stage == "inter_chunk"
+    assert exc_info.value.timeout_seconds == 0.05
+    assert len(_counter_calls(emit_mock, "llm.stream.idle_timeout")) == 1
+    assert not _counter_calls(emit_mock, "llm.stream.adapter_silent_rescue")
+
+
+@pytest.mark.asyncio
+async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(service):
+    """With zero raw Responses events ever arriving, the event heartbeat changes nothing:
+    the pre-first-chunk wait is still bounded by the generous first-chunk
+    budget and raises with the first_chunk stage."""
+    from framework.llm.litellm_service import StreamIdleTimeout, _ResponsesEventHeartbeat
+
+    async def _raw_events():
+        await asyncio.sleep(60)  # never emits a single event
+        yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="late")
+
+    responses_event_heartbeat = _ResponsesEventHeartbeat()
+    meta: dict = {}
+    adapted = service._adapt_responses_stream(
+        _raw_events(),
+        meta,
+        model="openai/gpt-5.4",
+        responses_event_heartbeat=responses_event_heartbeat,
+    )
+
+    with (
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.08),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_mock,
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=adapted,
+            messages=[],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            response_metadata=meta,
+            responses_event_heartbeat=responses_event_heartbeat,
+        )
+        with pytest.raises(StreamIdleTimeout) as exc_info:
+            async for _ in wrapped:
+                pass
+
+    assert exc_info.value.stage == "first_chunk"
+    assert exc_info.value.timeout_seconds == 0.08
+    assert len(_counter_calls(emit_mock, "llm.stream.idle_timeout")) == 1
+    assert not _counter_calls(emit_mock, "llm.stream.adapter_silent_rescue")
+
+
+# ---------------------------------------------------------------------------
 # Option B retry reconciliation (#75): the interactive streaming-open path has
 # exactly ONE retry owner — the jittered RetryManager layer — with litellm's
 # internal retries disabled (num_retries=0). These tests mock only the
