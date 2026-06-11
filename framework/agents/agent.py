@@ -694,9 +694,15 @@ class Agent(PromptMixin, Executable):
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
     ) -> AsyncIterator[Event]:
-        """Chat with LLM and stream response."""
+        """Chat with LLM and stream response.
+
+        ``tool_choice`` overrides the derived default ("auto" when tools are
+        attached, "none" otherwise). The forced final turn passes "none" while
+        keeping tools attached so prior tool-call history remains valid.
+        """
         if tools is None:
             tools = self._resolve_selected_tool_definitions(selected_tools)
         working_messages = list(messages)  # never mutate caller-provided history
@@ -730,7 +736,8 @@ class Agent(PromptMixin, Executable):
         if not isinstance(target_model, str) or not target_model:
             raise ValueError("Agent LLM config must include a non-empty model")
 
-        tool_choice = "auto" if tools else "none"
+        if tool_choice is None:
+            tool_choice = "auto" if tools else "none"
         chain = response_chain or ResponseChainManager(
             context=context,
             provider=_resolve_provider(target_model),
@@ -1186,6 +1193,7 @@ class Agent(PromptMixin, Executable):
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
         durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
@@ -1292,6 +1300,7 @@ class Agent(PromptMixin, Executable):
                 response_chain=response_chain,
                 system_messages=system_messages,
                 tools=tools,
+                tool_choice=tool_choice,
                 injection_invariants=injection_invariants,
             ):
                 if event.type == EventType.DELTA:
@@ -1890,7 +1899,7 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
     ) -> AsyncIterator[Event]:
-        """Drive the turn loop: per-turn dispatch + forced final-no-tools when max_turns hit."""
+        """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         ts = run_state.turn_state
         seen_injection_ids: set[str] = set()
 
@@ -1986,7 +1995,6 @@ class Agent(PromptMixin, Executable):
         will_reflect = (
             run_state.effective_capabilities["reflection"]
             and ts.reflection_attempts < run_state.max_reflection_attempts
-            and not ts.force_final_turn
         )
         buffered_events: list[Event] = []
 
@@ -1996,7 +2004,6 @@ class Agent(PromptMixin, Executable):
             resource=self.name,
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
-            turn_kwargs = {**run_state.chat_kwargs, "tools": []} if ts.force_final_turn else run_state.chat_kwargs
             # Durable checkpointing stays on even while reflection may reject,
             # so a crash mid-draft recovers the partial answer instead of
             # losing it. A reject (``_run_reflection`` -> CONTINUE) supersedes
@@ -2007,7 +2014,7 @@ class Agent(PromptMixin, Executable):
             async for event, result in self._process_chat_turn(
                 context,
                 durable_stream=True,
-                **turn_kwargs,
+                **run_state.chat_kwargs,
             ):
                 if event is not None:
                     if will_reflect:
@@ -2079,7 +2086,6 @@ class Agent(PromptMixin, Executable):
             )
             if is_parent_message_reply:
                 ts.continue_after_parent_message_reply = False
-            if is_parent_message_reply and not ts.force_final_turn:
                 # A side-channel parent reply should not consume the child's
                 # final chance to continue its delegated task. Keep that escape
                 # hatch bounded so repeated parent pings cannot uncap the run.
@@ -2475,73 +2481,114 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_state: _RunState,
     ) -> AsyncIterator[Event]:
-        """Run the forced no-tools turn after max_turns is reached.
+        """Run the forced final turn after max_turns is reached.
 
         The model has spent its tool budget; this turn asks it to wrap up
-        with the work it already has. An empty wrap-up is a *predictable*
-        outcome (the model still wants a tool it can no longer call), so we
-        steer it explicitly, retry up to twice on empty, and — only if all
-        wrap-up attempts still produce nothing — fall back to the last
-        substantive answer the agent already streamed this run rather than
-        failing the whole run with a bare ``MaxTurnsExhaustedError`` that
-        discards every prior tool result and partial analysis.
+        with the work it already has. Tools stay attached so prior tool-call
+        history remains valid, while ``tool_choice="none"`` forbids new calls.
+        Empty wrap-up responses are retried, then the run falls back to the
+        last substantive answer already streamed.
         """
-        # Use a dedicated, per-call system prompt for the wrap-up turn instead
-        # of the normal tool-oriented agent prompt. Prior tool calls/results
-        # stay in history as evidence, but this call has no tool affordances.
-        forced_final_system_messages = [
-            {
-                "role": MessageRole.SYSTEM,
-                "content": (
-                    "This is the final response turn. No tools are available in this turn. "
-                    "Prior tool activity in the conversation is historical context only. "
-                    "Answer the user in normal prose using only the information already gathered. "
-                    "Do not generate, request, or emit any tool invocation."
-                ),
-            }
-        ]
+        # Steer the wrap-up as a temporary trailing message so Responses API
+        # continuations deliver it after any pending tool outputs.
+        forced_final_message = {
+            "role": MessageRole.SYSTEM,
+            "content": (
+                "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
+                "Produce your final answer to the user now, in plain prose, based on the "
+                "work completed so far."
+            ),
+        }
+        forced_chat_kwargs = {
+            **run_state.chat_kwargs,
+            "system_messages": [],
+            "tool_choice": "none",
+        }
+        context.conversation_history.append(forced_final_message)
+        if context.conversation_history_seq_map is not None:
+            context.conversation_history_seq_map.append(None)
 
-        # Mirror the in-loop empty-response retry budget (``< 2`` retries
-        # there): one initial wrap-up attempt + up to two retries on empty.
+        def _remove_forced_final_message() -> None:
+            history = context.conversation_history
+            seq_map = context.conversation_history_seq_map
+            forced_index = next((i for i, message in enumerate(history) if message is forced_final_message), None)
+            if forced_index is None:
+                if seq_map is not None:
+                    context.conversation_history_seq_map = None
+                logger.warning(
+                    "Skipped forced final steering cleanup because the temporary message was not found",
+                    event="agent.forced_final.cleanup_skipped",
+                    data={
+                        "history_length": len(history),
+                        "seq_map_length": len(seq_map) if seq_map is not None else None,
+                    },
+                )
+                return
+            history.pop(forced_index)
+            if seq_map is None:
+                return
+            if forced_index < len(seq_map) and seq_map[forced_index] is None:
+                seq_map.pop(forced_index)
+                return
+            context.conversation_history_seq_map = None
+            logger.warning(
+                "Removed forced final steering but disabled the changed conversation history seq map",
+                event="agent.forced_final.seq_map_disabled",
+                data={
+                    "history_index": forced_index,
+                    "history_length": len(history),
+                    "seq_map_length": len(seq_map),
+                },
+            )
+
+        # Mirror the in-loop empty-response retry budget: one initial wrap-up
+        # attempt + up to two retries on empty.
         forced_result: ChatTurnResult | None = None
         forced_attempt = 0
-        while forced_result is None or (not forced_result.content and forced_attempt < 3):
-            if forced_attempt > 0:
-                logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
-                status_content: dict[str, Any] = {
-                    "status": "retrying_empty_response",
-                    "empty_response_attempt": forced_attempt,
-                }
-                if context.conversation_id is not None:
-                    status_content["conversation_id"] = context.conversation_id
-                yield Event(
-                    type=EventType.REFINEMENT,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content=status_content,
-                    metadata=EventMetadata(
-                        content_type="json",
-                        show_in_timeline=False,
-                        additional_data=status_content,
-                    ),
-                    seq=context.next_seq(),
-                )
-                await asyncio.sleep(0.25 * forced_attempt)
-            forced_attempt += 1
-            forced_result = None
-            async for event, result in self._process_chat_turn(
-                context,
-                **{**run_state.chat_kwargs, "tools": [], "system_messages": forced_final_system_messages},
-            ):
-                if event is not None:
-                    yield event
-                if result is not None:
-                    forced_result = result
-            if forced_result is None:
-                raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
-            if forced_result.tool_calls:
-                logger.error("Invariant violation: forced no-tools turn returned tool calls.")
+        try:
+            while forced_result is None or (not forced_result.content and forced_attempt < 3):
+                if forced_attempt > 0:
+                    logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
+                    status_content: dict[str, Any] = {
+                        "status": "retrying_empty_response",
+                        "empty_response_attempt": forced_attempt,
+                    }
+                    if context.conversation_id is not None:
+                        status_content["conversation_id"] = context.conversation_id
+                    yield Event(
+                        type=EventType.REFINEMENT,
+                        call_id=context.call_id,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        content=status_content,
+                        metadata=EventMetadata(
+                            content_type="json",
+                            show_in_timeline=False,
+                            additional_data=status_content,
+                        ),
+                        seq=context.next_seq(),
+                    )
+                    await asyncio.sleep(0.25 * forced_attempt)
+                forced_attempt += 1
+                forced_result = None
+                async for event, result in self._process_chat_turn(
+                    context,
+                    **forced_chat_kwargs,
+                ):
+                    if event is not None:
+                        yield event
+                    if result is not None:
+                        forced_result = result
+                if forced_result is None:
+                    raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+                if forced_result.tool_calls:
+                    logger.error(
+                        'Invariant violation: forced final turn returned tool calls despite tool_choice="none".'
+                    )
+        except Exception:
+            _remove_forced_final_message()
+            raise
+        _remove_forced_final_message()
 
         if forced_result.content:
             await self._persist_final_assistant_turn(

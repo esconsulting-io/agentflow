@@ -682,7 +682,7 @@ async def test_json_response_format_preserves_first_anthropic_system_cache_slot(
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.annotation_context"),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -848,27 +848,25 @@ async def test_non_stream_completion_enqueues_usage_event(service):
 
 
 @pytest.mark.asyncio
-async def test_non_stream_completion_pricing_drift_fails_loud(service):
-    from framework.llm.litellm_service import ModelPricingMissingError
-
+async def test_non_stream_completion_pricing_drift_bills_requested_model_floor(service):
     fake_response = SimpleNamespace(
         model="openai/gpt-5.4-provider-drift",
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
-    preflight_breakdown = {
-        "input_cost_usd": 0.0,
-        "output_cost_usd": 0.0,
-        "cached_cost_usd": 0.0,
-        "cache_write_cost_usd": 0.0,
-        "total_cost_usd": 0.0,
+    fallback_breakdown = {
+        "input_cost_usd": 0.01,
+        "output_cost_usd": 0.02,
+        "cached_cost_usd": 0.003,
+        "cache_write_cost_usd": 0.004,
+        "total_cost_usd": 0.037,
         "pricing_version": "test-pricing",
-        "pricing_basis": {"model_name": "openai/gpt-5.4"},
+        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
     }
 
     def _compute_cost(**kwargs):
-        if kwargs["model_name"] == "openai/gpt-5.4" and kwargs["input_tokens"] == 0 and kwargs["output_tokens"] == 0:
-            return preflight_breakdown
+        if kwargs["model_name"] == "openai/gpt-5.4":
+            return fallback_breakdown
         raise KeyError("provider model drift")
 
     with (
@@ -898,21 +896,22 @@ async def test_non_stream_completion_pricing_drift_fails_loud(service):
         patch("framework.observability.metrics.MetricsClient.get"),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
-        with pytest.raises(ModelPricingMissingError) as exc_info:
-            await service.create_chat_completion(
-                messages=[{"role": "user", "content": "hello"}],
-                model="openai/gpt-5.4",
-                temperature=0.7,
-                stream=False,
-                tenant_id="tenant-123",
-            )
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-123",
+        )
 
-    assert exc_info.value.model_name == "openai/gpt-5.4-provider-drift"
-    tenant_spend.assert_not_awaited()
-    user_spend.assert_not_awaited()
+    tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
+    user_spend.assert_awaited_once_with("tenant-123", None, 0.037)
     usage_event.assert_awaited_once()
-    assert usage_event.await_args.kwargs["success"] is False
-    assert usage_event.await_args.kwargs["error_type"] == "ModelPricingMissingError"
+    usage_payload = usage_event.await_args.kwargs
+    assert usage_payload["success"] is True
+    assert usage_payload["total_cost_usd"] == pytest.approx(0.037)
+    assert usage_payload["pricing_basis"]["cost_accounting_fallback"] == "requested_model_floor"
+    assert usage_payload["pricing_basis"]["unpriced_provider_model_name"] == "openai/gpt-5.4-provider-drift"
 
 
 @pytest.mark.asyncio
@@ -947,7 +946,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
-        patch("framework.llm.litellm_service.annotate_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
         patch("framework.llm.litellm_service.annotation_context"),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
         patch("framework.llm.litellm_service.build_input_data", return_value=[]),

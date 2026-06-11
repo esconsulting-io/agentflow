@@ -4167,35 +4167,37 @@ class LiteLLMService:
         return None
 
     @staticmethod
-    def _trailing_tool_outputs(messages: list[dict]) -> list[dict]:
-        """
-        Build continuation input for tool-result turns when using previous_response_id.
+    def _messages_after_last_assistant(messages: list[dict]) -> list[dict]:
+        """Return the messages not yet covered by ``previous_response_id``.
 
-        Responses API expects only function_call_output items on tool-continuation
-        requests, not the prior user message.
+        Server-side Responses state includes everything up to and including
+        the last assistant turn. Everything after it — tool outputs, injected
+        user messages, turn-local system steering — is undelivered and must
+        ship as continuation input, in original order. Stopping at the first
+        non-tool message instead would silently drop pending
+        ``function_call_output`` items whenever a user or system message
+        trails the tool results.
         """
-        trailing_tool_messages: list[dict] = []
+        last_assistant_index = -1
+        for index, msg in enumerate(messages):
+            if LiteLLMService._normalize_message_role(msg.get("role")) == "assistant":
+                last_assistant_index = index
+        return messages[last_assistant_index + 1 :]
+
+    @staticmethod
+    def _assert_pending_tool_history_carries_tools(messages: list[dict], tools: list[dict] | None, model: str) -> None:
+        """Reject pending tool-call traffic without tool definitions."""
+        if tools:
+            return
         for msg in reversed(messages):
-            if LiteLLMService._normalize_message_role(msg.get("role")) != "tool":
-                break
-            trailing_tool_messages.append(msg)
-
-        if not trailing_tool_messages:
-            return []
-
-        tool_outputs: list[dict] = []
-        for msg in reversed(trailing_tool_messages):
-            call_id = msg.get("tool_call_id")
-            if not isinstance(call_id, str) or not call_id.strip():
-                raise ValueError("Tool continuation message missing required tool_call_id")
-            tool_outputs.append(
-                {
-                    "type": "function_call_output",
-                    "call_id": call_id,
-                    "output": msg.get("content", ""),
-                }
-            )
-        return tool_outputs
+            role = LiteLLMService._normalize_message_role(msg.get("role"))
+            if role == "assistant" and not msg.get("tool_calls") and msg.get("content") not in (None, "", []):
+                return
+            if role == "tool" or (role == "assistant" and msg.get("tool_calls")):
+                raise ValueError(
+                    f"LLM request for model {model!r} replays pending tool-call history but carries no tools; "
+                    'keep the tool definitions attached and pass tool_choice="none" to forbid further calls'
+                )
 
     @staticmethod
     def _tools_to_responses_format(tools: list[dict]) -> list[dict]:
@@ -4801,6 +4803,7 @@ class LiteLLMService:
         # is a no-op outside _CHAINABLE_PROVIDERS. Dispatch here, before
         # tenant/budget so create_chat_completion's own gate runs once.
         if not self._supports_previous_response_id(target_model):
+            self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
             return await self._create_chat_completion_resolved(
                 messages=messages,
                 resolved_model=resolved_model,
@@ -4855,14 +4858,15 @@ class LiteLLMService:
         # Build input: minimal continuation for server-side state, full history otherwise
         use_previous = previous_response_id and self._supports_previous_response_id(target_model)
         if use_previous:
-            continuation_tool_outputs = self._trailing_tool_outputs(messages)
-            if continuation_tool_outputs:
-                api_input: Any = continuation_tool_outputs
+            pending_messages = self._messages_after_last_assistant(normalized_messages)
+            self._assert_pending_tool_history_carries_tools(pending_messages, tools, target_model)
+            if pending_messages:
+                api_input: Any = self._messages_to_responses_input(pending_messages, model=target_model)
             else:
-                latest_user_content = self._latest_user_content(messages)
+                latest_user_content = self._latest_user_content(normalized_messages)
                 if latest_user_content is None:
                     raise ValueError(
-                        "previous_response_id requires either trailing tool outputs or a latest user message"
+                        "previous_response_id requires either undelivered trailing messages or a latest user message"
                     )
                 api_input = [
                     {
@@ -4872,7 +4876,8 @@ class LiteLLMService:
                     }
                 ]
         else:
-            api_input = self._messages_to_responses_input(messages, model=target_model)
+            self._assert_pending_tool_history_carries_tools(normalized_messages, tools, target_model)
+            api_input = self._messages_to_responses_input(normalized_messages, model=target_model)
 
         # Anthropic prompt caching on the Responses path: tag the developer
         # (system) role item with an ephemeral cache_control marker so

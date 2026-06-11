@@ -84,7 +84,7 @@ class TestToolManagerFiltering:
         assert set(result) == set(expected)
 
     def test_get_filtered_tools_invalid_filter(self):
-        """Test filtering with invalid tool names/IDs returns empty list."""
+        """Test filtering with nonexistent tool returns empty list."""
         result = self.tool_manager.get_filtered_tools(tool_filter=["nonexistent_tool"], format="names")
         assert result == []
 

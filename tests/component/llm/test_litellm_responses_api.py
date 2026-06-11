@@ -15,7 +15,6 @@ from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
     LLMProtocolError,
-    ModelPricingMissingError,
     RedactedProviderDiagnosticError,
 )
 
@@ -1461,6 +1460,16 @@ class TestCreateResponse:
                 model="anthropic/claude-sonnet-4-20250514",
                 temperature=0.7,
                 stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "query_salesforce",
+                            "description": "Run a SOQL query",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
                 response_metadata={},
             )
             async for _ in stream:
@@ -1599,7 +1608,6 @@ class TestCreateResponse:
             assert call_kwargs["previous_response_id"] == "resp_prev"
             assert call_kwargs["input"] == [
                 {
-                    "type": "message",
                     "role": "user",
                     "content": "follow-up",
                 }
@@ -1687,6 +1695,7 @@ class TestCreateResponse:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                tools=[_tool_definition()],
                 response_metadata={"previous_response_id": "resp_prev"},
             )
             async for _ in stream:
@@ -1701,6 +1710,354 @@ class TestCreateResponse:
                     "output": '{"city":"Paris","temp_f":72}',
                 }
             ]
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_with_only_tool_result_sends_function_call_output(self):
+        """Minimal continuations can provide only the new tool output; all local messages are pending."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_weather_1",
+                        "name": "get_weather",
+                        "content": '{"city":"Paris","temp_f":72}',
+                    },
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                tools=[_tool_definition()],
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_weather_1",
+                    "output": '{"city":"Paris","temp_f":72}',
+                }
+            ]
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_tool_results_with_trailing_user_message_sends_both(self):
+        """A user message trailing tool results (sub-agent injection) must not
+        displace the pending function_call_output items — both ship, in order."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "What is weather in Paris?"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_weather_1",
+                                "type": "function",
+                                "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_weather_1",
+                        "name": "get_weather",
+                        "content": '{"city":"Paris","temp_f":72}',
+                    },
+                    {"role": "user", "content": "Also compare it with London."},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "description": "Get weather",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_weather_1",
+                    "output": '{"city":"Paris","temp_f":72}',
+                },
+                {"role": "user", "content": "Also compare it with London."},
+            ]
+
+    @pytest.mark.asyncio
+    async def test_previous_response_id_forced_final_sends_tool_outputs_steering_and_tool_choice_none(self):
+        """The forced final turn on a chained conversation delivers pending tool
+        outputs AND the wrap-up steering message, with tools attached and
+        tool_choice="none"."""
+        service = LiteLLMService()
+        steering = "Your tool-calling budget is exhausted. Do not attempt further tool calls."
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_chain", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "Summarize my inbox"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_email_1",
+                                "type": "function",
+                                "function": {"name": "get_email", "arguments": '{"email_id":"bf93c464"}'},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_email_1",
+                        "name": "get_email",
+                        "content": '{"subject":"Q3 pipeline"}',
+                    },
+                    {"role": "system", "content": steering},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_email",
+                            "description": "Fetch an email",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+                tool_choice="none",
+                response_metadata={"previous_response_id": "resp_prev"},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["previous_response_id"] == "resp_prev"
+            assert call_kwargs["input"] == [
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_email_1",
+                    "output": '{"subject":"Q3 pipeline"}',
+                },
+                {"role": "developer", "content": steering},
+            ]
+            assert call_kwargs["tool_choice"] == "none"
+            assert [tool["name"] for tool in call_kwargs["tools"]] == ["get_email"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tools", (None, []))
+    async def test_toolless_responses_request_with_pending_tool_history_raises(self, tools):
+        """Replaying pending tool-call history with no tools is rejected before provider dispatch."""
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock()
+
+            with pytest.raises(ValueError, match="replays pending tool-call history but carries no tools"):
+                await service.create_response(
+                    messages=[
+                        {"role": "user", "content": "read my email"},
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_email_1",
+                                    "type": "function",
+                                    "function": {"name": "get_email", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "call_email_1", "content": "{}"},
+                    ],
+                    model="openai/gpt-5.4",
+                    temperature=0.7,
+                    stream=True,
+                    tools=tools,
+                    response_metadata={},
+                )
+
+            mock_litellm.aresponses.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_toolless_responses_request_with_completed_tool_history_dispatches(self):
+        """Resolved older tool turns are historical context, not a pending tool continuation."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_done", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[
+                    {"role": "user", "content": "read my email"},
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_email_1",
+                                "type": "function",
+                                "function": {"name": "get_email", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_email_1", "content": '{"subject":"Done"}'},
+                    {"role": "assistant", "content": "The email is handled."},
+                    {"role": "user", "content": "Now answer without tools."},
+                ],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                tools=[],
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "tools" not in call_kwargs
+            assert call_kwargs["input"][-2:] == [
+                {"role": "assistant", "content": "The email is handled."},
+                {"role": "user", "content": "Now answer without tools."},
+            ]
+
+    @pytest.mark.asyncio
+    async def test_toolless_continuation_with_pending_tool_outputs_raises(self):
+        """Pending function_call_output items on a chained continuation require tools."""
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock()
+
+            with pytest.raises(ValueError, match="replays pending tool-call history but carries no tools"):
+                await service.create_response(
+                    messages=[
+                        {"role": "user", "content": "read my email"},
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_email_1",
+                                    "type": "function",
+                                    "function": {"name": "get_email", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "call_email_1", "content": "{}"},
+                    ],
+                    model="openai/gpt-5.4",
+                    temperature=0.7,
+                    stream=True,
+                    response_metadata={"previous_response_id": "resp_prev"},
+                )
+
+            mock_litellm.aresponses.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_toolless_chat_completions_dispatch_with_pending_tool_history_raises(self):
+        """The chat-completions fallback (Anthropic/Gemini) gets the same
+        request-layer invariant before dispatch."""
+        service = LiteLLMService()
+
+        with patch("framework.llm.litellm_service.litellm") as mock_litellm:
+            mock_litellm.acompletion = AsyncMock()
+            mock_litellm.aresponses = AsyncMock()
+
+            with pytest.raises(ValueError, match="replays pending tool-call history but carries no tools"):
+                await service.create_response(
+                    messages=[
+                        {"role": "user", "content": "read my email"},
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_email_1",
+                                    "type": "function",
+                                    "function": {"name": "get_email", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        {"role": "tool", "tool_call_id": "call_email_1", "content": "{}"},
+                    ],
+                    model="anthropic/claude-sonnet-4-20250514",
+                    temperature=0.7,
+                    stream=True,
+                    tools=[],
+                    response_metadata={},
+                )
+
+            mock_litellm.acompletion.assert_not_called()
+            mock_litellm.aresponses.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_previous_response_id_normalizes_legacy_user_content_parts_for_openai(self):
@@ -1740,7 +2097,6 @@ class TestCreateResponse:
             assert call_kwargs["previous_response_id"] == "resp_prev"
             assert call_kwargs["input"] == [
                 {
-                    "type": "message",
                     "role": "user",
                     "content": [{"type": "input_text", "text": "follow-up with legacy part"}],
                 }
@@ -1884,7 +2240,7 @@ class TestCreateResponse:
         assert compute_cost.call_args.kwargs["service_tier"] == "flex"
 
     @pytest.mark.asyncio
-    async def test_non_stream_responses_pricing_drift_fails_loud(self):
+    async def test_non_stream_responses_pricing_drift_bills_requested_model_floor(self):
         service = LiteLLMService()
         fake_result = SimpleNamespace(
             id="resp_xai",
@@ -1892,19 +2248,19 @@ class TestCreateResponse:
             output=[],
             usage=SimpleNamespace(input_tokens=10, output_tokens=5),
         )
-        preflight_breakdown = {
-            "input_cost_usd": 0.0,
-            "output_cost_usd": 0.0,
-            "cached_cost_usd": 0.0,
-            "cache_write_cost_usd": 0.0,
-            "total_cost_usd": 0.0,
+        fallback_breakdown = {
+            "input_cost_usd": 0.01,
+            "output_cost_usd": 0.02,
+            "cached_cost_usd": 0.003,
+            "cache_write_cost_usd": 0.004,
+            "total_cost_usd": 0.037,
             "pricing_version": "test-pricing",
-            "pricing_basis": {"model_name": "xai/grok-4"},
+            "pricing_basis": {"model_name": "xai/grok-4", "pricing_version": "test-pricing"},
         }
 
         def _compute_cost(**kwargs):
-            if kwargs["model_name"] == "xai/grok-4" and kwargs["input_tokens"] == 0 and kwargs["output_tokens"] == 0:
-                return preflight_breakdown
+            if kwargs["model_name"] == "xai/grok-4":
+                return fallback_breakdown
             raise KeyError("provider model drift")
 
         with (
@@ -1938,21 +2294,23 @@ class TestCreateResponse:
             mock_litellm.max_budget = 100
             mock_litellm.budget_duration = "30d"
 
-            with pytest.raises(ModelPricingMissingError) as exc_info:
-                await service.create_response(
-                    messages=[{"role": "user", "content": "hi"}],
-                    model="xai/grok-4",
-                    temperature=0.7,
-                    stream=False,
-                    response_metadata={},
-                )
+            await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model="xai/grok-4",
+                temperature=0.7,
+                stream=False,
+                response_metadata={},
+                tenant_id="tenant-123",
+            )
 
-        assert exc_info.value.model_name == "xai/grok-4-provider-drift"
-        tenant_spend.assert_not_awaited()
-        user_spend.assert_not_awaited()
+        tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
+        user_spend.assert_awaited_once_with("tenant-123", None, 0.037)
         usage_event.assert_awaited_once()
-        assert usage_event.await_args.kwargs["success"] is False
-        assert usage_event.await_args.kwargs["error_type"] == "ModelPricingMissingError"
+        usage_payload = usage_event.await_args.kwargs
+        assert usage_payload["success"] is True
+        assert usage_payload["total_cost_usd"] == pytest.approx(0.037)
+        assert usage_payload["pricing_basis"]["cost_accounting_fallback"] == "requested_model_floor"
+        assert usage_payload["pricing_basis"]["unpriced_provider_model_name"] == ("xai/grok-4-provider-drift")
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_public_text_protocol_leak_fails_at_llm_boundary(self):
@@ -2789,6 +3147,17 @@ def _tool_call(call_id: str = "call_1", name: str = "get_weather") -> dict:
     }
 
 
+def _tool_definition(name: str = "get_weather") -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": "Get weather",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }
+
+
 class TestEncryptedReasoningCapture:
     def test_capture_records_items_with_anchors(self):
         service = LiteLLMService.__new__(LiteLLMService)
@@ -2985,6 +3354,7 @@ class TestEncryptedReasoningReplay:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                tools=[_tool_definition()],
                 response_metadata={},
             )
             async for _ in stream:
@@ -3039,6 +3409,7 @@ class TestEncryptedReasoningReplay:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                tools=[_tool_definition()],
                 response_metadata={"previous_response_id": "resp_prev"},
             )
             async for _ in stream:
