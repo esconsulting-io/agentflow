@@ -4,7 +4,7 @@ Centralized registry of model specifications including context lengths and reaso
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Mapping, TypeAlias
+from typing import Annotated, Any, Literal, Mapping, TypeAlias
 
 from pydantic import BeforeValidator, Field
 
@@ -46,6 +46,12 @@ class ModelSpec:
     supports_vision: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
+    # How the provider realizes reasoning_effort as a thinking channel.
+    # "budget": LiteLLM maps the effort to Anthropic extended-thinking
+    # budget_tokens, so the chat path must fit the budget under max_tokens
+    # and drop sampling overrides. None: reasoning_effort passes through
+    # without request reshaping.
+    thinking_mechanism: Literal["budget"] | None = None
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
 
@@ -156,16 +162,28 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         released_at="2026-03-17",
     ),
     # === Anthropic Claude 4+ ===
+    # Extended-thinking Claude models declare reasoning efforts so the chat
+    # path enables Anthropic's native thinking channel. LiteLLM maps each
+    # effort to a thinking budget_tokens value (low=1024, medium=2048,
+    # high=4096, xhigh=8192, max=16384), and Anthropic requires
+    # budget_tokens < max_tokens — each spec declares exactly the efforts
+    # whose budgets fit under its max_tokens, which is LiteLLM's
+    # max_output_tokens for the model. The Claude 4.6+ specs declare none:
+    # LiteLLM maps efforts on those generations to adaptive thinking (no
+    # budget_tokens), a different request shape from the budgeted thinking
+    # enabled here.
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
         "Claude Sonnet 4",
         200000,
         "anthropic",
         "Claude 4 Sonnet model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=8192,
+        max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-20250522": ModelSpec(
@@ -173,11 +191,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4 flagship model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
-        max_tokens=8192,
+        max_tokens=32000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-1-20250805": ModelSpec(
@@ -185,11 +205,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.1 enhanced model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.015, "output": 0.075, "cached": 0.0015, "cache_write": 0.01875},
-        max_tokens=8192,
+        max_tokens=32000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-08-05",
     ),
     "anthropic/claude-opus-4-5-20251101": ModelSpec(
@@ -197,11 +219,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 flagship model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
-        max_tokens=8192,
+        max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-11-24",
     ),
     "anthropic/claude-opus-4-6": ModelSpec(
@@ -257,11 +281,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 balanced model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=8192,
+        max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-09-29",
     ),
     "anthropic/claude-haiku-4-5-20251001": ModelSpec(
@@ -269,24 +295,37 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "anthropic",
         "Claude 4.5 fast and efficient model",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
-        max_tokens=8192,
+        max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-10-15",
     ),
     # === Amazon Bedrock ===
+    # Extended-thinking Claude models declare reasoning efforts so the chat
+    # path enables Anthropic's native thinking channel. LiteLLM maps each
+    # effort to a thinking budget_tokens value (low=1024, medium=2048,
+    # high=4096, xhigh=8192, max=16384), and Anthropic requires
+    # budget_tokens < max_tokens — each spec declares exactly the efforts
+    # whose budgets fit under its max_tokens, which is LiteLLM's
+    # max_output_tokens for the model. LiteLLM caps the Bedrock 3.7 Sonnet
+    # route at 8192 output tokens (the direct anthropic/ route allows
+    # 64000), so that spec cannot fit the "xhigh"/"max" budgets.
     "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": ModelSpec(
         "Bedrock Claude Sonnet 4",
         200000,
         "bedrock",
         "Claude Sonnet 4 served through Amazon Bedrock",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
-        max_tokens=8192,
+        max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-05-22",
     ),
     "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
@@ -294,11 +333,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         200000,
         "bedrock",
         "Claude 3.7 Sonnet served through Amazon Bedrock",
+        ["none", "low", "medium", "high"],
         cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="budget",
         released_at="2025-02-24",
     ),
     "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(

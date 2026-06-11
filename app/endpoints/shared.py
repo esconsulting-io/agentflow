@@ -927,7 +927,7 @@ class BaseAgentRequest(BaseModel):
     enable_query_rewrite: bool = False
 
     # Reasoning parameters (for GPT-5, o1, etc.)
-    reasoning_effort: str | None = None  # "none", "low", "medium", "high", "xhigh"
+    reasoning_effort: str | None = None  # "none", "low", "medium", "high", "xhigh", "max"
     reasoning_summary: str | None = None  # "auto", "concise", "detailed"
 
     # Tool selection (for UI-based tool filtering)

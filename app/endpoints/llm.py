@@ -172,7 +172,7 @@ class LLMChatRequest(BaseModel):
     seed: int | None = None
 
     # Reasoning controls
-    reasoning_effort: str | None = None  # e.g., "none" | "low" | "medium" | "high" | "xhigh"
+    reasoning_effort: str | None = None  # e.g., "none" | "low" | "medium" | "high" | "xhigh" | "max"
 
     @field_validator("verbosity")
     @classmethod

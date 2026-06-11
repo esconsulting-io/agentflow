@@ -11,7 +11,9 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
+from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents.agent import Agent
+from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
@@ -410,6 +412,28 @@ class TestBaseAgentRequestModel:
         assert request.style == "step-by-step"
         assert request.reasoning_effort == "low"
         assert request.verbosity == "low"
+
+    def test_base_agent_request_accepts_every_registry_declared_effort(self):
+        # Every effort a registry spec declares (including "max") must pass
+        # the request allowlist, or the /models endpoint advertises values
+        # the chat endpoint rejects.
+        declared = {
+            effort
+            for model_id in get_supported_model_ids()
+            for spec in [get_model_spec(model_id)]
+            if spec is not None and spec.supported_reasoning_efforts is not None
+            for effort in spec.supported_reasoning_efforts
+        }
+        assert "max" in declared
+        assert declared <= AGENT_REQUEST_REASONING_EFFORT_VALUES
+
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-123",
+            reasoning_effort="max",
+        )
+        assert request.reasoning_effort == "max"
 
     def test_base_agent_request_rejects_unknown_response_preference(self):
         for overrides in (

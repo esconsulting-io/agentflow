@@ -58,6 +58,7 @@ import warnings
 
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
+from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
@@ -3715,13 +3716,71 @@ class LiteLLMService:
             mapped_effort = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
 
             if mapped_effort is not None:
-                litellm_params["reasoning_effort"] = mapped_effort
-
-                # Anthropic extended thinking requires temperature=1.0
-                # When reasoning_effort is set for Claude models, LiteLLM translates it to
-                # Anthropic's "thinking" parameter which enforces this constraint
-                if "anthropic" in target_model.lower() or "claude" in target_model.lower():
-                    litellm_params["temperature"] = 1.0
+                send_reasoning_effort = True
+                spec = get_model_spec(target_model)
+                budget_efforts = (
+                    spec.supported_reasoning_efforts
+                    if spec is not None and spec.thinking_mechanism == "budget"
+                    else None
+                )
+                if budget_efforts is not None:
+                    # LiteLLM translates reasoning_effort into Anthropic's
+                    # "thinking" parameter; resolve the same mapping here to
+                    # enforce the API constraints LiteLLM forwards verbatim.
+                    anthropic_thinking = AnthropicConfig._map_reasoning_effort(
+                        reasoning_effort=mapped_effort,
+                        model=target_model,
+                    )
+                    thinking_budget = (
+                        anthropic_thinking.get("budget_tokens") if anthropic_thinking is not None else None
+                    )
+                    if thinking_budget is not None and max_tokens is not None and max_tokens <= thinking_budget:
+                        # Anthropic requires budget_tokens < max_tokens (and
+                        # budget_tokens >= 1024). Saturating clamp: degrade to
+                        # the largest declared effort whose budget fits under
+                        # max_tokens; if even the smallest budget cannot fit,
+                        # the request runs without thinking.
+                        fitting: list[tuple[int, str]] = []
+                        for candidate_effort in budget_efforts:
+                            candidate_thinking = AnthropicConfig._map_reasoning_effort(
+                                reasoning_effort=candidate_effort,
+                                model=target_model,
+                            )
+                            candidate_budget = (
+                                candidate_thinking.get("budget_tokens") if candidate_thinking is not None else None
+                            )
+                            if candidate_budget is not None and candidate_budget < max_tokens:
+                                fitting.append((candidate_budget, candidate_effort))
+                        if fitting:
+                            clamped_budget, clamped_effort = max(fitting)
+                            logger.warning(
+                                f"Clamping reasoning_effort='{mapped_effort}' to '{clamped_effort}' for model "
+                                f"'{target_model}': max_tokens={max_tokens} cannot fit thinking "
+                                f"budget_tokens={thinking_budget}; using budget_tokens={clamped_budget}"
+                            )
+                            mapped_effort = clamped_effort
+                            # Anthropic rejects sampling overrides alongside
+                            # extended thinking: temperature must be 1/unset
+                            # and top_p unset. LiteLLM forwards both verbatim
+                            # into the request, so drop them here.
+                            litellm_params.pop("temperature", None)
+                            litellm_params.pop("top_p", None)
+                        else:
+                            send_reasoning_effort = False
+                            logger.warning(
+                                f"Skipping reasoning_effort='{mapped_effort}' for model '{target_model}': "
+                                f"max_tokens={max_tokens} cannot fit any declared thinking budget "
+                                f"(requested budget_tokens={thinking_budget})"
+                            )
+                    elif anthropic_thinking is not None:
+                        # Anthropic rejects sampling overrides alongside
+                        # extended thinking: temperature must be 1/unset and
+                        # top_p unset. LiteLLM forwards both verbatim into the
+                        # request, so drop them here.
+                        litellm_params.pop("temperature", None)
+                        litellm_params.pop("top_p", None)
+                if send_reasoning_effort:
+                    litellm_params["reasoning_effort"] = mapped_effort
 
         await check_and_reserve_tenant_capacity(tenant_id, context=context)
         try:
@@ -3737,9 +3796,8 @@ class LiteLLMService:
         operation_type = "stream" if stream else "completion"
         request_start = time.perf_counter()
 
-        reasoning_info = (
-            f", reasoning_effort={effective_reasoning_effort or 'default'}" if effective_reasoning_effort else ""
-        )
+        sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        reasoning_info = f", reasoning_effort={sent_reasoning_effort}" if sent_reasoning_effort else ""
         tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get("tools") else ", tools=0"
         tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
         expected_tool_names = _tool_names_from_response_tools(tools)

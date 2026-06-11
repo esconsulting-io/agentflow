@@ -14,7 +14,7 @@ AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000
 AGENT_REQUEST_TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 AGENT_REQUEST_FIELD_MAX_CHARS = 255
 AGENT_REQUEST_MESSAGE_MAX_CHARS = 32_000
-AGENT_REQUEST_REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh"})
+AGENT_REQUEST_REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
 def validate_optional_id_list(
