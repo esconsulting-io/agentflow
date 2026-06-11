@@ -7,9 +7,10 @@ and standard SSE features.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import contextvars
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
 import json
@@ -18,6 +19,7 @@ import time
 from typing import TYPE_CHECKING, Any
 import uuid
 
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from framework.context.tool_context import get_tenant_id, get_user_id
@@ -490,6 +492,52 @@ def release_sse_slot() -> None:
         loop = asyncio.get_running_loop()
         for lease_token in lease_group:
             loop.create_task(_release_distributed_sse_slot(lease_token))
+
+
+@dataclass
+class SseSlotLease:
+    """Acquired SSE slot; mark handed_off once the streaming response owns release."""
+
+    release: Callable[[], None]
+    handed_off: bool = False
+    released: bool = False
+
+    def release_if_unhanded(self) -> None:
+        if not self.handed_off and not self.released:
+            self.released = True
+            self.release()
+
+
+async def acquire_sse_slot_or_503(
+    *,
+    tenant_id: str | None,
+    user_id: str | None,
+    acquire: Callable[..., Awaitable[bool]] = try_acquire_sse_slot,
+    release: Callable[[], None] = release_sse_slot,
+) -> SseSlotLease:
+    if not await acquire(tenant_id=tenant_id, user_id=user_id):
+        raise HTTPException(status_code=503, detail="Server at streaming capacity")
+    return SseSlotLease(release=release)
+
+
+@contextlib.asynccontextmanager
+async def sse_slot_or_503(
+    *,
+    tenant_id: str | None,
+    user_id: str | None,
+    acquire: Callable[..., Awaitable[bool]] = try_acquire_sse_slot,
+    release: Callable[[], None] = release_sse_slot,
+) -> AsyncIterator[SseSlotLease]:
+    lease = await acquire_sse_slot_or_503(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        acquire=acquire,
+        release=release,
+    )
+    try:
+        yield lease
+    finally:
+        lease.release_if_unhanded()
 
 
 def create_sse_response(

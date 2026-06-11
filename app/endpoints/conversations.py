@@ -84,7 +84,7 @@ from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
+from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
 
 logger = get_logger()
 
@@ -1747,13 +1747,12 @@ async def stream_conversation_updates(
         conversation_id,
         current_user.auth0_user_id,
     )
-    if not await try_acquire_sse_slot(
+    async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.auth0_user_id,
-    ):
-        raise HTTPException(status_code=503, detail="SSE connection limit reached")
-
-    try:
+        acquire=try_acquire_sse_slot,
+        release=release_sse_slot,
+    ) as sse_lease:
         initial_snapshot = await _build_conversation_stream_snapshot(
             conversation_id,
             current_user.auth0_user_id,
@@ -1765,10 +1764,9 @@ async def stream_conversation_updates(
             initial_snapshot=initial_snapshot,
             resume_cursor=cursor or last_event_id,
         )
-        return create_sse_response(event_generator, cancel_on_disconnect=False)
-    except Exception:
-        release_sse_slot()
-        raise
+        response = create_sse_response(event_generator, cancel_on_disconnect=False)
+        sse_lease.handed_off = True
+        return response
 
 
 @router.patch(

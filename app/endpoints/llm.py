@@ -66,7 +66,7 @@ from framework.services.tenant_llm_service import (
     is_byo_embedding_model,
 )
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
+from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
 
 # Router with authentication required for all routes
 router = APIRouter(
@@ -288,17 +288,12 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
     # Streaming path
     prep_ms = (time.perf_counter() - handler_start) * 1000.0
 
-    if not await try_acquire_sse_slot(
+    async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.auth0_user_id,
-    ):
-        raise HTTPException(status_code=503, detail="Server at streaming capacity")
-
-    # Slot ownership transfers to ``create_sse_response``'s generator on
-    # success. Until then any exit path (including ``BaseException``)
-    # must release the slot to avoid leaks.
-    slot_handed_off = False
-    try:
+        acquire=try_acquire_sse_slot,
+        release=release_sse_slot,
+    ) as sse_lease:
         stream_iter = await llm_service.create_chat_completion(
             messages=messages,
             model=model,
@@ -398,13 +393,10 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
             )
 
         resp = create_sse_response(normalized_stream())
-        slot_handed_off = True
+        sse_lease.handed_off = True
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
         return resp
-    finally:
-        if not slot_handed_off:
-            release_sse_slot()
 
 
 # =========================

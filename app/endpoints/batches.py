@@ -36,7 +36,7 @@ from framework.batch.models import (
 from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.sse import create_sse_response, release_sse_slot, try_acquire_sse_slot
+from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
 
 router = APIRouter(
     prefix="/batches",
@@ -292,26 +292,19 @@ async def stream_batch_status(
         raise HTTPException(status_code=404, detail="Job not found")
     _require_batch_owner(job, current_user)
 
-    if not await try_acquire_sse_slot(
+    async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.auth0_user_id,
-    ):
-        raise HTTPException(status_code=503, detail="SSE connection limit reached")
-
-    # Slot ownership transfers to create_sse_response on success. Until then,
-    # any setup failure must release the slot here.
-    slot_handed_off = False
-    try:
+        acquire=try_acquire_sse_slot,
+        release=release_sse_slot,
+    ) as sse_lease:
         response = create_sse_response(
             _batch_status_events(batch_id, current_user=current_user, poll_interval=poll_interval),
             cancel_on_disconnect=False,
             release_sse_slot_on_close=True,
         )
-        slot_handed_off = True
+        sse_lease.handed_off = True
         return response
-    finally:
-        if not slot_handed_off:
-            release_sse_slot()
 
 
 @router.get(
