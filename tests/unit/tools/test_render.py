@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from framework.database.base import AGENT_TEXT_PART_TYPE, EXECUTION_REQUEST_PART_TYPES
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    EXECUTION_REQUEST_PART_TYPES,
+    ConversationData,
+    ConversationRecallMatch,
+)
+from framework.prompts.utils import ARTIFACT_PLACEHOLDER
 from tools.conversations._render import (
     MAX_TOOL_ARGS_CHARS,
+    RECALL_RECORDS_PREFACE,
+    count_rendered_conversations,
+    render_conversation_recall,
     render_message_lines,
     render_part_line,
 )
+
+# Public-text tool-call protocol leak shape (see tests/unit/framework/test_prompts_utils.py).
+PROTOCOL_LEAK = 'to=get_email leaked-protocol-fragment json {"email_id":"bf93c464-9241-4f0e-4ba'
 
 
 def test_render_message_lines_renders_short_tool_args_as_full_json():
@@ -114,3 +127,83 @@ def test_render_part_line_renders_assistant_text():
 def test_render_message_lines_skips_system_role():
     rendered = render_message_lines({"role": "system", "content": "secret"}, seq=0)
     assert rendered == []
+
+
+def test_render_message_lines_sanitizes_assistant_artifacts():
+    message = {"role": "assistant", "content": f"Sure, fetching it now. {PROTOCOL_LEAK}"}
+    rendered = render_message_lines(message, seq=5)
+    assert rendered == [f"[seq:5 | Assistant] Sure, fetching it now. {ARTIFACT_PLACEHOLDER}"]
+
+
+def test_render_message_lines_leaves_user_artifacts_verbatim():
+    message = {"role": "user", "content": f"Why did you output {PROTOCOL_LEAK}?"}
+    rendered = render_message_lines(message, seq=6)
+    assert len(rendered) == 1
+    assert PROTOCOL_LEAK in rendered[0]
+    assert ARTIFACT_PLACEHOLDER not in rendered[0]
+
+
+def test_render_part_line_sanitizes_assistant_part():
+    part = SimpleNamespace(
+        seq=11,
+        part_type=AGENT_TEXT_PART_TYPE,
+        content=f"Working on it. {PROTOCOL_LEAK}",
+    )
+    rendered = render_part_line(part)
+    assert rendered == [f"[seq:11 | Assistant] Working on it. {ARTIFACT_PLACEHOLDER}"]
+
+
+async def test_render_conversation_recall_prefaces_quoted_records(monkeypatch):
+    from framework.agents.agent import Agent
+
+    async def fake_rebuild(*, conversation_id, parent_call_id, include_seq_map):  # noqa: ARG001
+        history = [
+            {"role": "user", "content": "find the renewal email"},
+            {"role": "assistant", "content": "Found it — renewal is due Friday."},
+        ]
+        return history, [1, 2]
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
+    now = datetime.now(timezone.utc)
+    match = ConversationRecallMatch(
+        conversation=ConversationData(id="conv-1", title="Renewal", created_at=now, updated_at=now),
+        anchor_seq=1,
+        score=1.0,
+    )
+
+    body = await render_conversation_recall([match], max_total_chars=5_000, max_matches=3)
+
+    assert body.startswith(RECALL_RECORDS_PREFACE)
+    assert "[seq:1 | User] find the renewal email" in body
+    # The preface does not perturb section counting used for telemetry.
+    assert count_rendered_conversations(body) == 1
+
+
+async def test_render_conversation_recall_keeps_preface_within_char_budget(monkeypatch):
+    from framework.agents.agent import Agent
+
+    async def fake_rebuild(*, conversation_id, parent_call_id, include_seq_map):  # noqa: ARG001
+        history = [
+            {"role": "user", "content": "find the renewal email"},
+            {"role": "assistant", "content": "Found it — renewal is due Friday."},
+        ]
+        return history, [1, 2]
+
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
+    now = datetime.now(timezone.utc)
+    match = ConversationRecallMatch(
+        conversation=ConversationData(id="conv-1", title="Renewal", created_at=now, updated_at=now),
+        anchor_seq=1,
+        score=1.0,
+    )
+    max_total_chars = len(RECALL_RECORDS_PREFACE) + 80
+
+    body = await render_conversation_recall([match], max_total_chars=max_total_chars, max_matches=3)
+
+    assert len(body) <= max_total_chars
+    assert body.startswith(RECALL_RECORDS_PREFACE)
+    assert "[Conversation] " in body
+
+
+async def test_render_conversation_recall_empty_matches_returns_empty():
+    assert await render_conversation_recall([], max_total_chars=5_000, max_matches=3) == ""

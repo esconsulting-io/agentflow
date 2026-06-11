@@ -71,6 +71,14 @@ def test_build_progress_context_redacts_tool_inputs_and_outputs():
     assert "[REDACTED]" in rendered
 
 
+def test_build_progress_context_sanitizes_leaked_tool_call_artifacts():
+    # Public-text tool-call protocol leak shape (see tests/unit/framework/test_prompts_utils.py).
+    leak = 'to=get_email leaked-protocol-fragment json {"email_id":"bf93c464-9241-4f0e-4ba'
+    messages = _build_progress_context([_part(AGENT_TEXT_PART_TYPE, f"Reading the inbox. {leak}")])
+
+    assert messages == [{"role": "assistant", "content": "Reading the inbox. [corrupted tool-call artifact removed]"}]
+
+
 def test_bounded_terminal_output_truncates_large_payload():
     compacted, was_truncated = _bounded_terminal_output({"items": ["x" * 1000] * 30})
 

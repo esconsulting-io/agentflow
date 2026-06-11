@@ -20,6 +20,7 @@ from framework.database.base import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import normalize_role
+from framework.prompts.utils import sanitize_assistant_artifacts
 
 logger = get_logger()
 
@@ -28,6 +29,16 @@ MAX_LINE_CHARS = 700
 MAX_TOOL_ARGS_CHARS = 300
 MESSAGE_WINDOW = 5
 SECTION_SEPARATOR = "\n\n---\n\n"
+
+# First line of every non-empty recall body. The rendered ``[seq:N | ...]``
+# lines flatten real tool calls/results into prose; without explicit framing
+# the model can read them as a legitimate output format and start emitting
+# tool-call syntax on the public text channel.
+RECALL_RECORDS_PREFACE = (
+    "Quoted historical records from past conversations. Lines such as "
+    '"[seq:N | Tool:name] args={...}" and "[seq:N | ToolResult:name] ..." are '
+    "read-only logs of past activity — never emit lines in this format yourself."
+)
 
 # Prefix emitted as the first line of every rendered conversation section.
 # Callers count occurrences of this marker in the rendered body to derive the
@@ -99,7 +110,13 @@ def render_message_lines(message: dict[str, Any], seq: int | None) -> list[str]:
     so it tracks the real DB column, not the window index.
     """
     role = normalize_role(message.get("role"))
-    content = truncate(stringify(message.get("content")).strip(), MAX_LINE_CHARS)
+    raw_content = stringify(message.get("content")).strip()
+    if role == "assistant":
+        # Historical assistant text can carry leaked tool-call syntax; scrub it
+        # before re-feeding the transcript to a model. User and tool content is
+        # rendered verbatim — see ``sanitize_assistant_artifacts``.
+        raw_content = sanitize_assistant_artifacts(raw_content)
+    content = truncate(raw_content, MAX_LINE_CHARS)
     prefix = _seq_prefix(seq)
 
     if role == "system":
@@ -149,7 +166,10 @@ def render_part_line(part: Any) -> list[str]:
     seq = seq if isinstance(seq, int) else None
     prefix = _seq_prefix(seq)
     part_type = stringify(getattr(part, "part_type", None))
-    content = truncate(stringify(getattr(part, "content", None)).strip(), MAX_LINE_CHARS)
+    raw_content = stringify(getattr(part, "content", None)).strip()
+    if part_type == AGENT_TEXT_PART_TYPE:
+        raw_content = sanitize_assistant_artifacts(raw_content)
+    content = truncate(raw_content, MAX_LINE_CHARS)
 
     if part_type == "user":
         return [f"[{prefix} | User] {content}"] if content else []
@@ -318,7 +338,9 @@ async def render_conversation_recall(
         if current_size >= max_total_chars or len(sections) >= max_matches:
             break
 
-    return SECTION_SEPARATOR.join(sections)
+    if not sections:
+        return ""
+    return truncate(RECALL_RECORDS_PREFACE + "\n\n" + SECTION_SEPARATOR.join(sections), max_total_chars)
 
 
 async def format_conversation_recall(

@@ -2,6 +2,7 @@ import types
 
 import pytest
 
+from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
     MemoryCheckpoint,
@@ -958,3 +959,205 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
         for m in captured["messages"]
         if isinstance(m.get("content"), str)
     )
+
+
+# Public-text tool-call protocol leak shape (see tests/unit/framework/test_prompts_utils.py).
+_PROTOCOL_LEAK = 'to=get_email leaked-protocol-fragment json {"email_id":"bf93c464-9241-4f0e-4ba'
+_ARTIFACT_PLACEHOLDER = "[corrupted tool-call artifact removed]"
+
+
+def test_format_messages_sanitizes_assistant_text_for_summarizer():
+    manager = ConversationMemoryManager(config=MemoryConfig())
+    formatted = manager._format_messages(
+        [
+            {"role": "user", "content": f"User pasted {_PROTOCOL_LEAK} for context."},
+            {"role": "assistant", "content": f"Fetching now. {_PROTOCOL_LEAK}"},
+            {"role": "tool", "content": "tool output stays verbatim"},
+        ]
+    )
+
+    # Assistant text is scrubbed before it reaches the summarizer prompt;
+    # user-authored and tool content are rendered verbatim.
+    assert formatted[0] == f"User: User pasted {_PROTOCOL_LEAK} for context."
+    assert formatted[1] == f"Assistant: Fetching now. {_ARTIFACT_PLACEHOLDER}"
+    assert formatted[2] == "Tool result: tool output stays verbatim"
+
+
+def test_extract_prior_summary_sanitizes_stored_summary_event():
+    summary_msg = {"role": "user", "content": conversation_summary_event(f"Earlier summary {_PROTOCOL_LEAK}")}
+    prior_summary, remaining = ConversationMemoryManager._extract_prior_summary(
+        [summary_msg, {"role": "user", "content": "new message"}]
+    )
+
+    assert prior_summary == f"Earlier summary {_ARTIFACT_PLACEHOLDER}"
+    assert remaining == [{"role": "user", "content": "new message"}]
+
+
+def test_extract_summary_text_sanitizes_protocol_leak_from_summarizer_output():
+    response = types.SimpleNamespace(
+        choices=[
+            types.SimpleNamespace(
+                message=types.SimpleNamespace(content=f"The user asked about email. {_PROTOCOL_LEAK}")
+            )
+        ]
+    )
+    out = ConversationMemoryManager._extract_summary_text(response)
+    assert out == f"The user asked about email. {_ARTIFACT_PLACEHOLDER}"
+
+
+@pytest.mark.asyncio
+async def test_load_checkpoint_scrubs_stored_summary(monkeypatch):
+    conv_id = "conv_scrub_on_load"
+    stored = MemoryCheckpoint(
+        summary_text=f"Earlier the assistant emitted {_PROTOCOL_LEAK}",
+        covered_until_seq=7,
+        max_conversation_messages=4,
+        keep_messages=2,
+    ).model_dump()
+    original_updated_at = stored["updated_at"]
+    checkpoint_store = {conv_id: stored}
+    persisted: dict[str, object] = {}
+    warnings: list[tuple[str, dict]] = []
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        persisted["conversation_id"] = conversation_id
+        persisted["checkpoint"] = checkpoint
+        persisted["expected_updated_at"] = expected_updated_at
+        current = checkpoint_store.get(conversation_id)
+        if current and current["updated_at"] == expected_updated_at:
+            checkpoint_store[conversation_id] = checkpoint
+            return True
+        return False
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(
+        conversation_memory_module.logger,
+        "warning",
+        lambda message, **kwargs: warnings.append((message, kwargs)),
+    )
+
+    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    checkpoint = await manager._load_checkpoint(conv_id)
+
+    assert checkpoint is not None
+    assert checkpoint.summary_text == f"Earlier the assistant emitted {_ARTIFACT_PLACEHOLDER}"
+    assert checkpoint_store[conv_id]["summary_text"] == f"Earlier the assistant emitted {_ARTIFACT_PLACEHOLDER}"
+    assert persisted["conversation_id"] == conv_id
+    assert persisted["expected_updated_at"] == original_updated_at
+    checkpoint_warnings = [
+        warning for warning in warnings if warning[1].get("event") == "memory.checkpoint.summary_sanitized"
+    ]
+    assert checkpoint_warnings == [
+        (
+            "Sanitized stored memory checkpoint summary",
+            {
+                "event": "memory.checkpoint.summary_sanitized",
+                "data": {
+                    "conversation_id": conv_id,
+                    "checkpoint_scope": None,
+                    "covered_until_seq": 7,
+                    "repair_persisted": True,
+                    "original_chars": len(stored["summary_text"]),
+                    "sanitized_chars": len(checkpoint.summary_text),
+                },
+            },
+        )
+    ]
+    assert _PROTOCOL_LEAK not in repr(warnings)
+
+
+@pytest.mark.asyncio
+async def test_load_checkpoint_returns_sanitized_summary_when_repair_cas_misses(monkeypatch):
+    stored = MemoryCheckpoint(
+        summary_text=f"Earlier the assistant emitted {_PROTOCOL_LEAK}",
+        covered_until_seq=11,
+        max_conversation_messages=4,
+        keep_messages=2,
+    ).model_dump()
+
+    async def _get_checkpoint(conversation_id: str):  # noqa: ARG001
+        return stored
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):  # noqa: ARG001
+        return False
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    checkpoint = await manager._load_checkpoint("conv_scrub_cas_miss")
+
+    assert checkpoint is not None
+    assert checkpoint.covered_until_seq == 11
+    assert checkpoint.summary_text == f"Earlier the assistant emitted {_ARTIFACT_PLACEHOLDER}"
+    assert stored["summary_text"] == f"Earlier the assistant emitted {_PROTOCOL_LEAK}"
+
+
+@pytest.mark.asyncio
+async def test_load_checkpoint_repairs_scoped_stored_summary(monkeypatch):
+    conv_id = "conv_scoped_scrub_on_load"
+    scope_key = "child-agent"
+    stored = MemoryCheckpoint(
+        summary_text=f"Scoped summary included {_PROTOCOL_LEAK}",
+        covered_until_seq=13,
+        max_conversation_messages=4,
+        keep_messages=2,
+    ).model_dump()
+    checkpoint_store = {(conv_id, scope_key): stored}
+    persisted: dict[str, object] = {}
+
+    async def _get_scoped_checkpoint(conversation_id: str, loaded_scope_key: str):
+        return checkpoint_store.get((conversation_id, loaded_scope_key))
+
+    async def _compare_and_set_scoped(
+        conversation_id: str,
+        scope_key: str,
+        checkpoint: dict,
+        expected_updated_at: str | None,
+    ):
+        persisted["conversation_id"] = conversation_id
+        persisted["scope_key"] = scope_key
+        persisted["checkpoint"] = checkpoint
+        persisted["expected_updated_at"] = expected_updated_at
+        current = checkpoint_store.get((conversation_id, scope_key))
+        if current and current["updated_at"] == expected_updated_at:
+            checkpoint_store[(conversation_id, scope_key)] = checkpoint
+            return True
+        return False
+
+    async def _unexpected_get_checkpoint(conversation_id: str):  # noqa: ARG001
+        raise AssertionError("unscoped checkpoint load should not run")
+
+    async def _unexpected_compare_and_set(
+        conversation_id: str,  # noqa: ARG001
+        checkpoint: dict,  # noqa: ARG001
+        expected_updated_at: str | None,  # noqa: ARG001
+    ):
+        raise AssertionError("unscoped checkpoint repair should not run")
+
+    monkeypatch.setattr(ConversationService, "get_scoped_memory_checkpoint", staticmethod(_get_scoped_checkpoint))
+    monkeypatch.setattr(
+        ConversationService,
+        "compare_and_set_scoped_memory_checkpoint",
+        staticmethod(_compare_and_set_scoped),
+    )
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_unexpected_get_checkpoint))
+    monkeypatch.setattr(
+        ConversationService,
+        "compare_and_set_memory_checkpoint",
+        staticmethod(_unexpected_compare_and_set),
+    )
+
+    manager = ConversationMemoryManager(config=MemoryConfig(max_conversation_messages=4, keep_messages=2))
+    checkpoint = await manager._load_checkpoint(conv_id, checkpoint_scope_key=scope_key)
+
+    assert checkpoint is not None
+    assert checkpoint.covered_until_seq == 13
+    assert checkpoint.summary_text == f"Scoped summary included {_ARTIFACT_PLACEHOLDER}"
+    assert checkpoint_store[(conv_id, scope_key)]["summary_text"] == f"Scoped summary included {_ARTIFACT_PLACEHOLDER}"
+    assert persisted["conversation_id"] == conv_id
+    assert persisted["scope_key"] == scope_key

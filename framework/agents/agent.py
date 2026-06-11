@@ -2486,20 +2486,20 @@ class Agent(PromptMixin, Executable):
         failing the whole run with a bare ``MaxTurnsExhaustedError`` that
         discards every prior tool result and partial analysis.
         """
-        # Steer the wrap-up turn. Appended to history (not the cached
-        # system block) so it lands as live, turn-local guidance — the
-        # same mechanism reflection uses to inject its refinement prompt.
-        context.conversation_history.append(
+        # Use a dedicated, per-call system prompt for the wrap-up turn instead
+        # of the normal tool-oriented agent prompt. Prior tool calls/results
+        # stay in history as evidence, but this call has no tool affordances.
+        forced_final_system_messages = [
             {
                 "role": MessageRole.SYSTEM,
                 "content": (
-                    "You have reached your tool budget. Summarize what you found and accomplished "
-                    "for the user using the information already gathered; do not request tools."
+                    "This is the final response turn. No tools are available in this turn. "
+                    "Prior tool activity in the conversation is historical context only. "
+                    "Answer the user in normal prose using only the information already gathered. "
+                    "Do not generate, request, or emit any tool invocation."
                 ),
             }
-        )
-        if context.conversation_history_seq_map is not None:
-            context.conversation_history_seq_map.append(None)
+        ]
 
         # Mirror the in-loop empty-response retry budget (``< 2`` retries
         # there): one initial wrap-up attempt + up to two retries on empty.
@@ -2532,7 +2532,7 @@ class Agent(PromptMixin, Executable):
             forced_result = None
             async for event, result in self._process_chat_turn(
                 context,
-                **{**run_state.chat_kwargs, "tools": []},
+                **{**run_state.chat_kwargs, "tools": [], "system_messages": forced_final_system_messages},
             ):
                 if event is not None:
                     yield event

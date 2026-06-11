@@ -30,6 +30,7 @@ from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.prompts.system_context import conversation_summary_event, system_event_block
+from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -968,7 +969,53 @@ class ConversationMemoryManager:
                 raw = await ConversationService.get_memory_checkpoint(conversation_id)
             if not isinstance(raw, dict):
                 return None
-            return MemoryCheckpoint.model_validate(raw)
+            checkpoint = MemoryCheckpoint.model_validate(raw)
+            sanitized_summary = sanitize_assistant_artifacts(checkpoint.summary_text)
+            if sanitized_summary != checkpoint.summary_text:
+                repaired_checkpoint = checkpoint.model_copy(
+                    update={
+                        "summary_text": sanitized_summary,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                repair_persisted = False
+                try:
+                    if checkpoint_scope_key:
+                        repair_persisted = await ConversationService.compare_and_set_scoped_memory_checkpoint(
+                            conversation_id=conversation_id,
+                            scope_key=checkpoint_scope_key,
+                            checkpoint=repaired_checkpoint.model_dump(),
+                            expected_updated_at=checkpoint.updated_at,
+                        )
+                    else:
+                        repair_persisted = await ConversationService.compare_and_set_memory_checkpoint(
+                            conversation_id=conversation_id,
+                            checkpoint=repaired_checkpoint.model_dump(),
+                            expected_updated_at=checkpoint.updated_at,
+                        )
+                except (RuntimeError, ValueError, OSError) as e:
+                    logger.warning(
+                        "Failed to repair memory checkpoint summary",
+                        data={
+                            "conversation_id": conversation_id,
+                            "checkpoint_scope": checkpoint_scope_key,
+                            "error": str(e),
+                        },
+                    )
+                logger.warning(
+                    "Sanitized stored memory checkpoint summary",
+                    event="memory.checkpoint.summary_sanitized",
+                    data={
+                        "conversation_id": conversation_id,
+                        "checkpoint_scope": checkpoint_scope_key,
+                        "covered_until_seq": checkpoint.covered_until_seq,
+                        "repair_persisted": repair_persisted,
+                        "original_chars": len(checkpoint.summary_text),
+                        "sanitized_chars": len(sanitized_summary),
+                    },
+                )
+                checkpoint = repaired_checkpoint
+            return checkpoint
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to load memory checkpoint",
@@ -1145,7 +1192,7 @@ class ConversationMemoryManager:
             return None, messages
         start = content.index("<conversation_summary>") + len("<conversation_summary>")
         end = content.index("</conversation_summary>")
-        summary_text = content[start:end].strip()
+        summary_text = sanitize_assistant_artifacts(content[start:end].strip())
         if not summary_text:
             return None, messages
         return summary_text, messages[1:]
@@ -1301,7 +1348,9 @@ Summary:"""
                     if names:
                         formatted.append(f"Assistant tool calls: {', '.join(names)}")
                 if content_text:
-                    formatted.append(f"Assistant: {content_text}")
+                    # Scrub leaked tool-call artifacts so the summarizer never
+                    # launders corrupted assistant text into a long-lived summary.
+                    formatted.append(f"Assistant: {sanitize_assistant_artifacts(content_text)}")
                 continue
 
             if role in (MessageRole.TOOL, "tool"):
@@ -1326,8 +1375,17 @@ Summary:"""
 
     @staticmethod
     def _extract_summary_text(response: Any) -> str:
+        """Extract the summarizer's text and scrub any leaked tool-call artifacts.
+
+        The summary text is persisted in the memory checkpoint and replayed as
+        a user-role ``conversation_summary_event`` every subsequent turn, so a
+        leaked tool-call protocol in a summarizer response would poison the conversation
+        indefinitely. Sanitizing here covers both ``_summarize_messages`` and
+        ``_compact_summary_text``.
+        """
         if not hasattr(response, "choices") or not response.choices:
             raise ValueError("Invalid LLM response format")
         message = getattr(response.choices[0], "message", None)
         content = getattr(message, "content", "")
-        return content.strip() if isinstance(content, str) else str(content).strip()
+        text = content.strip() if isinstance(content, str) else str(content).strip()
+        return sanitize_assistant_artifacts(text)

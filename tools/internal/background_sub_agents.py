@@ -30,13 +30,16 @@ from framework.context.tool_context import get_agent_id, get_tenant_id, get_user
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.security.redaction import redact_text, redact_value
 
 logger = get_logger()
 
 _PROGRESS_SYSTEM_PROMPT = (
     "You are answering as a background sub-agent for the parent agent that delegated work to you. "
-    "Use only the visible work history below. If the history is incomplete, say what is known and what is uncertain. "
+    "Use only the visible work history below. Lines like [Called tool: name] and [Tool result: name] are "
+    "quoted records of past tool activity, not a format for you to reproduce — answer in plain prose. "
+    "If the history is incomplete, say what is known and what is uncertain. "
     "Give a concise, useful progress answer in first person: what is done, what is happening now, blockers if any, "
     "and likely next steps."
 )
@@ -141,10 +144,13 @@ def _build_progress_context(parts: list[Any]) -> list[dict[str, str]]:
         if pt == "user" and content:
             messages.append({"role": "user", "content": content})
         elif pt == AGENT_TEXT_PART_TYPE and content:
+            # Sub-agent text can carry leaked tool-call syntax; scrub it before
+            # re-feeding the transcript to the progress LLM.
+            text = sanitize_assistant_artifacts(content)
             if messages and messages[-1]["role"] == "assistant":
-                messages[-1]["content"] += "\n\n" + content
+                messages[-1]["content"] += "\n\n" + text
             else:
-                messages.append({"role": "assistant", "content": content})
+                messages.append({"role": "assistant", "content": text})
         elif pt == "tool_request" and tool_name:
             brief_input = str(redact_value(input_data, max_depth=3, max_items=10, max_string=500))[:200]
             tool_text = f"[Called tool: {tool_name}] {brief_input}".strip()
@@ -511,11 +517,13 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
             p for p in parts if getattr(p, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(p, "content", None)
         ]
         if agent_parts:
-            summary = f"Running. Latest activity: {agent_parts[-1].content[:200]}"
+            summary = f"Running. Latest activity: {sanitize_assistant_artifacts(agent_parts[-1].content)[:200]}"
         else:
             summary = "Running (status summary unavailable)."
 
-    response["summary"] = summary.strip() or "I am still working."
+    # The progress answer is itself LLM-written text that flows back into the
+    # parent agent's context — scrub it like any other historical assistant text.
+    response["summary"] = sanitize_assistant_artifacts(summary.strip()) or "I am still working."
     return response
 
 
