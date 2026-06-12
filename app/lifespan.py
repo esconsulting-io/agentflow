@@ -340,9 +340,9 @@ _WORKER_CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "5"))
 async def _run_batch_worker() -> None:
     """Poll queued background tasks across all known tenants concurrently."""
     from framework.database.connection import tenant_context
-    from framework.workers.batch_worker import BatchJobWorker
+    from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 
-    POLL_INTERVAL = 10
+    POLL_INTERVAL = batch_worker_poll_interval_seconds()
     workers: dict[str, BatchJobWorker] = {}
     sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
     warned_missing_tenants = False

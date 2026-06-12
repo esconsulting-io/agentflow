@@ -263,7 +263,6 @@ async def asgi_client_as():
     from fastapi import HTTPException
 
     from app.asgi import app
-    from app.endpoints import shared as _shared_module
     from app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
     from app.middleware.auth0_middleware import (
         Auth0User,
@@ -367,4 +366,4 @@ async def asgi_client_as():
             else:
                 app.dependency_overrides.pop(dep, None)
         if not registry_was_set:
-            _shared_module._agent_registry = None
+            set_agent_registry(None)

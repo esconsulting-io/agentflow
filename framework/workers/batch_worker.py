@@ -9,12 +9,14 @@ Can be run as:
 Or deployed as an ECS task with TENANT environment override.
 """
 
+import argparse
 import asyncio
 from collections.abc import Awaitable
 import json
 import os
 from typing import Any
 
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.batch.job_store import (
     get_pending_jobs,
     get_submitted_provider_jobs,
@@ -29,7 +31,7 @@ from framework.batch.processor import (
     process_batch_job,
     process_provider_batch_submission,
 )
-from framework.batch.provider_batches import is_provider_batch_request
+from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.workers.base import PollingWorker, TenantWorker
@@ -37,6 +39,9 @@ from framework.workers.base import PollingWorker, TenantWorker
 logger = get_logger()
 _metrics = MetricsClient.get()
 DEFAULT_MAX_BACKGROUND_TASKS = 20
+DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
+CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 10.0
+_DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -49,6 +54,22 @@ def _positive_int_env(name: str, default: int) -> int:
         logger.warning(f"Ignoring invalid integer value for {name}: {value!r}")
         return default
     return max(1, parsed)
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except ValueError:
+        logger.warning(f"Ignoring invalid numeric value for {name}: {value!r}")
+        return default
+    return max(0.1, parsed)
+
+
+def batch_worker_poll_interval_seconds() -> float:
+    return _positive_float_env("BATCH_WORKER_POLL_INTERVAL_SECONDS", DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS)
 
 
 class BatchJobWorker(PollingWorker):
@@ -73,10 +94,11 @@ class BatchJobWorker(PollingWorker):
         await worker.start()
     """
 
-    poll_interval: int = 10  # Check for new jobs every 10 seconds
+    poll_interval: float = DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
 
     def __init__(self, tenant: str | None = None) -> None:
         super().__init__(tenant)
+        self.poll_interval = batch_worker_poll_interval_seconds()
         self._async_job_tasks: dict[str, asyncio.Task] = {}
         self._max_background_tasks = _positive_int_env(
             "BATCH_WORKER_MAX_BACKGROUND_TASKS", DEFAULT_MAX_BACKGROUND_TASKS
@@ -96,23 +118,57 @@ class BatchJobWorker(PollingWorker):
         return sum(1 for task in self._async_job_tasks.values() if not task.done()) < self._max_background_tasks
 
     async def _mark_dispatch_failed(self, job_id: str, error: str) -> None:
-        failed = await mark_failed(job_id, error)
+        try:
+            failed = await mark_failed(job_id, error)
+        except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
+            logger.error(
+                "Failed to mark batch job failed after dispatch error",
+                exc_info=True,
+                extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "initial_mark_failed"},
+            )
+            _metrics.increment(
+                "worker.batch.mark_failed_recovery_failed",
+                tags=[f"tenant:{self.tenant}", "stage:initial_mark_failed"],
+            )
+            return
         if failed:
             return
-        started = await mark_processing(job_id)
+        try:
+            started = await mark_processing(job_id)
+        except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
+            logger.error(
+                "Failed to reacquire batch job before marking dispatch failure",
+                exc_info=True,
+                extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "mark_processing"},
+            )
+            _metrics.increment(
+                "worker.batch.mark_failed_recovery_failed",
+                tags=[f"tenant:{self.tenant}", "stage:mark_processing"],
+            )
+            return
         if started:
-            await mark_failed(job_id, error)
+            try:
+                await mark_failed(job_id, error)
+            except Exception as exc:  # noqa: BLE001 - terminal recovery must be best-effort and observable.
+                logger.error(
+                    "Failed to mark reacquired batch job failed after dispatch error",
+                    exc_info=True,
+                    extra={"job_id": job_id, "tenant": self.tenant, "error": str(exc), "stage": "final_mark_failed"},
+                )
+                _metrics.increment(
+                    "worker.batch.mark_failed_recovery_failed",
+                    tags=[f"tenant:{self.tenant}", "stage:final_mark_failed"],
+                )
 
     async def _run_background_job(self, job_id: str, operation: str, coro: Awaitable[Any]) -> None:
         try:
             await coro
         except asyncio.CancelledError:
             raise
-        # The processor entry points raise from validation (`require_non_empty_str`,
-        # type checks) and provider/webhook plumbing (`ProviderBatchError` subclasses
-        # RuntimeError). Programming bugs (AttributeError, ImportError, …) must
-        # surface as task exceptions so `_reap_finished_tasks` can log them.
-        except (ValueError, TypeError, RuntimeError) as exc:
+        # Only operational dispatch failures are terminalized here. Programming
+        # bugs and broad validation errors must surface as task exceptions so
+        # `_reap_finished_tasks` can log them without hiding the defect.
+        except _DISPATCH_FAILURE_ERRORS as exc:
             logger.error(
                 "Background batch job failed before processor handled it",
                 exc_info=True,
@@ -296,10 +352,10 @@ class BatchJobWorker(PollingWorker):
                     user_id=job.get("created_by_user_id"),
                 )
                 _metrics.increment("worker.batch.jobs_processed", tags=[f"tenant:{self.tenant}"])
-        # Same raise surface as _run_background_job: validation errors and the
-        # RuntimeError-derived ProviderBatchError. Programming bugs propagate so
-        # the worker's polling loop can log them via its own except handler.
-        except (ValueError, TypeError, RuntimeError) as exc:
+        # Same operational failure surface as _run_background_job. Programming
+        # bugs propagate so the worker's polling loop can log them via its own
+        # except handler.
+        except _DISPATCH_FAILURE_ERRORS as exc:
             logger.error(
                 f"Batch job {job_id} failed in worker dispatch: {exc}",
                 exc_info=True,
@@ -368,16 +424,24 @@ class SingleBatchJobWorker(TenantWorker):
         await worker._process_job(job)
 
 
-# CLI entry point
-if __name__ == "__main__":
-    import argparse
-
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Batch Job Worker")
     parser.add_argument("--single", action="store_true", help="Process a single job (requires JOB_ID env var) and exit")
     parser.add_argument(
         "--max-iterations", type=int, default=None, help="Maximum number of poll iterations (default: run forever)"
     )
-    parser.add_argument("--poll-interval", type=int, default=10, help="Seconds between poll iterations (default: 10)")
+    parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
+        help="Seconds between poll iterations for CLI workers (default: 10)",
+    )
+    return parser
+
+
+# CLI entry point
+if __name__ == "__main__":
+    parser = _build_arg_parser()
 
     args = parser.parse_args()
 

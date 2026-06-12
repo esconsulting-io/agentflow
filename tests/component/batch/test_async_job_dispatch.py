@@ -4,13 +4,19 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.agents.shared_registry import set_agent_registry
+import framework.batch.processor as processor_module
 from framework.batch.processor import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     _consume_background_runner_events,
+    _load_async_job_parent_agent,
     process_async_job,
 )
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
+from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
@@ -47,6 +53,47 @@ class _FakeAgent:
         self.tool_manager = _FakeToolManager(combined, approval_overrides=approval_overrides)
 
 
+class _FakeRegistry:
+    def __init__(self, agent: object | None) -> None:
+        self.agent = agent
+        self.agent_ids: list[str] = []
+
+    async def get_agent_by_id(self, agent_id: str) -> object | None:
+        self.agent_ids.append(agent_id)
+        return self.agent
+
+
+class _UnavailableRegistry:
+    def __init__(self) -> None:
+        self.agent_ids: list[str] = []
+
+    async def get_agent_by_id(self, agent_id: str) -> None:
+        self.agent_ids.append(agent_id)
+        raise AgentRegistryUnavailable(
+            "registry offline",
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        )
+
+
+class _BrokenRegistry:
+    def __init__(self) -> None:
+        self.agent_ids: list[str] = []
+
+    async def get_agent_by_id(self, agent_id: str) -> None:
+        self.agent_ids.append(agent_id)
+        raise RuntimeError("registry exploded")
+
+
+class _MissingRegistry:
+    def __init__(self) -> None:
+        self.agent_ids: list[str] = []
+
+    async def get_agent_by_id(self, agent_id: str) -> None:
+        self.agent_ids.append(agent_id)
+        return None
+
+
 def _tool_entry() -> object:
     """Fake tool entry — anything with role=TOOL."""
     return SimpleNamespace(role=ExecutionType.TOOL, auth="service", supports_async=True)
@@ -72,6 +119,195 @@ def _clear_runtime_context():
 async def _event_stream(*events: Event):
     for event in events:
         yield event
+
+
+def test_async_job_agent_registry_uses_initialized_shared_registry(monkeypatch):
+    registry = object()
+    monkeypatch.delenv("TENANT", raising=False)
+    try:
+        set_agent_registry(registry)
+        set_current_tenant("tenant_a")
+        resolved_registry = processor_module._get_async_job_agent_registry()
+    finally:
+        set_current_tenant(None)
+        set_agent_registry(None)
+
+    assert resolved_registry is registry
+
+
+def test_async_job_agent_registry_requires_current_tenant_context(monkeypatch):
+    monkeypatch.setenv("TENANT", "tenant_a")
+    set_current_tenant(None)
+
+    with pytest.raises(AgentRegistryUnavailable, match="requires tenant context"):
+        processor_module._get_async_job_agent_registry()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_uses_database_registry_for_parent_agent():
+    tool_obj = _tool_entry()
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    registry = _FakeRegistry(agent)
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_tool_registry",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    assert registry.agent_ids == ["agent_db_1"]
+    create_agent_mock.assert_not_awaited()
+    process_tool_job_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("registry_factory", "fallback_reason"),
+    [
+        (_UnavailableRegistry, "registry_unavailable"),
+        (_MissingRegistry, "registry_miss"),
+    ],
+)
+async def test_process_async_job_falls_back_to_agent_factory_when_registry_unavailable(
+    registry_factory,
+    fallback_reason: str,
+):
+    tool_obj = _tool_entry()
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    registry = registry_factory()
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": '{"query":"test","blocking":false}',
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(return_value=agent),
+        ) as create_agent_mock,
+        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_tool_registry_fallback",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    assert registry.agent_ids == ["agent_db_1"]
+    safe_increment_mock.assert_called_once_with(
+        "batch.async_job.agent_registry_fallback",
+        tags=["operation:get_agent_by_id", f"reason:{fallback_reason}"],
+    )
+    create_agent_mock.assert_awaited_once_with("agent_db_1")
+    process_tool_job_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_load_async_job_parent_agent_propagates_unexpected_registry_errors():
+    registry = _BrokenRegistry()
+
+    with (
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent_mock,
+        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        pytest.raises(RuntimeError, match="registry exploded"),
+    ):
+        await _load_async_job_parent_agent("agent_db_1")
+
+    assert registry.agent_ids == ["agent_db_1"]
+    create_agent_mock.assert_not_awaited()
+    safe_increment_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_load_async_job_parent_agent_records_fallback_metric_only_after_success():
+    registry = _MissingRegistry()
+
+    with (
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
+        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        pytest.raises(AgentRegistryUnavailable, match="could not be loaded"),
+    ):
+        await _load_async_job_parent_agent("agent_db_1")
+
+    assert registry.agent_ids == ["agent_db_1"]
+    safe_increment_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_load_async_job_parent_agent_wraps_fallback_database_errors():
+    registry = _MissingRegistry()
+
+    with (
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(side_effect=SQLAlchemyError("connection lost")),
+        ),
+        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        pytest.raises(AgentRegistryUnavailable) as exc_info,
+    ):
+        await _load_async_job_parent_agent("agent_db_1")
+
+    assert registry.agent_ids == ["agent_db_1"]
+    assert exc_info.value.operation == "create_from_db"
+    assert exc_info.value.agent_id == "agent_db_1"
+    safe_increment_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_load_async_job_parent_agent_preserves_registry_failure_when_fallback_misses():
+    registry = _UnavailableRegistry()
+
+    with (
+        patch("framework.batch.processor._get_async_job_agent_registry", return_value=registry),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=None)),
+        patch("framework.batch.processor.safe_increment") as safe_increment_mock,
+        pytest.raises(AgentRegistryUnavailable) as exc_info,
+    ):
+        await _load_async_job_parent_agent("agent_db_1")
+
+    assert registry.agent_ids == ["agent_db_1"]
+    assert exc_info.value.operation == "get_agent_by_id"
+    assert exc_info.value.agent_id == "agent_db_1"
+    assert isinstance(exc_info.value.__cause__, AgentRegistryUnavailable)
+    safe_increment_mock.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -151,6 +387,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         frequency_penalty=None,
         presence_penalty=None,
         reasoning_effort=None,
+        mcp_use_user_credential=False,
         request_context=RuntimeContext(user_timezone="UTC", knowledge_bases=[], skills=["skill_a"], artifacts=[]),
         approval_config_override=None,
         has_approval_config_override=False,
@@ -437,6 +674,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         voice=None,
         style=None,
         verbosity="low",
+        mcp_use_user_credential=False,
         request_context=RuntimeContext(user_timezone="UTC"),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )

@@ -23,6 +23,7 @@ from framework.agent_request_options import (
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
 )
+from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import (
@@ -1537,27 +1538,15 @@ class PromptBlocksResponse(BaseModel):
 # HELPER FUNCTIONS
 # =============================================================================
 
-# Global reference to agent registry - will be set by main.py
-_agent_registry = None
-
 
 def set_agent_registry(registry):
-    """Set the agent registry reference. Called by main.py during startup."""
-    global _agent_registry
-    _agent_registry = registry
+    """Set the agent registry reference. Called during application startup."""
+    agent_registry_provider.set_agent_registry(registry)
 
 
 def get_agent_registry():
     """Get the agent registry."""
-    global _agent_registry
-
-    if _agent_registry is not None:
-        return _agent_registry
-
-    # Agent registry must be set by calling set_agent_registry() during initialization
-    raise RuntimeError(
-        "Agent registry not initialized. set_agent_registry() must be called during application startup."
-    )
+    return agent_registry_provider.get_agent_registry()
 
 
 async def get_agent_by_id(agent_id: str) -> Agent:

@@ -5,7 +5,35 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.workers.batch_worker import BatchJobWorker, SingleBatchJobWorker
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.batch.provider_batches import ProviderBatchError
+from framework.workers.batch_worker import (
+    CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
+    DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
+    BatchJobWorker,
+    SingleBatchJobWorker,
+    _build_arg_parser,
+    batch_worker_poll_interval_seconds,
+)
+
+
+def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
+    monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
+    worker = BatchJobWorker(tenant="tenant_a")
+    assert worker.poll_interval == DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
+
+    monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.25")
+    worker = BatchJobWorker(tenant="tenant_a")
+    assert worker.poll_interval == 0.25
+    assert batch_worker_poll_interval_seconds() == 0.25
+
+
+def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
+    monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
+    args = _build_arg_parser().parse_args([])
+
+    assert args.poll_interval == CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
+    assert args.poll_interval == 10.0
 
 
 @pytest.mark.asyncio
@@ -84,7 +112,7 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
     with (
         patch(
             "framework.workers.batch_worker.process_batch_job",
-            new=AsyncMock(side_effect=RuntimeError("dispatch failed")),
+            new=AsyncMock(side_effect=ProviderBatchError("dispatch failed")),
         ),
         patch(
             "framework.workers.batch_worker.mark_failed",
@@ -100,6 +128,52 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
     assert mark_failed_mock.await_count == 2
     mark_failed_mock.assert_any_await("job_123", "dispatch failed")
     mark_processing_mock.assert_awaited_once_with("job_123")
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_logs_when_recovery_mark_failed_raises():
+    worker = BatchJobWorker(tenant="tenant_a")
+
+    with (
+        patch(
+            "framework.workers.batch_worker.mark_failed",
+            new=AsyncMock(side_effect=[False, RuntimeError("write failed")]),
+        ) as mark_failed_mock,
+        patch(
+            "framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=True)
+        ) as mark_processing_mock,
+        patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
+        patch("framework.workers.batch_worker._metrics.increment") as metrics_increment_mock,
+    ):
+        await worker._mark_dispatch_failed("job_123", "dispatch failed")
+
+    assert mark_failed_mock.await_count == 2
+    mark_failed_mock.assert_any_await("job_123", "dispatch failed")
+    mark_processing_mock.assert_awaited_once_with("job_123")
+    logger_error_mock.assert_called_once()
+    metrics_increment_mock.assert_called_once_with(
+        "worker.batch.mark_failed_recovery_failed",
+        tags=["tenant:tenant_a", "stage:final_mark_failed"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_marks_registry_unavailable_dispatch_failure():
+    worker = BatchJobWorker(tenant="tenant_a")
+
+    async def _registry_unavailable():
+        raise AgentRegistryUnavailable("registry offline", operation="get_agent_by_id", agent_id="agent_db_1")
+
+    with (
+        patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
+        patch("framework.workers.batch_worker.mark_processing", new=AsyncMock()) as mark_processing_mock,
+        patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
+    ):
+        await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable())
+
+    mark_failed_mock.assert_awaited_once_with("job_async_123", "registry offline")
+    mark_processing_mock.assert_not_awaited()
+    logger_error_mock.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -180,7 +254,13 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
     with (
         patch(
             "framework.workers.batch_worker.process_async_job",
-            new=AsyncMock(side_effect=RuntimeError("agent lookup failed")),
+            new=AsyncMock(
+                side_effect=AgentRegistryUnavailable(
+                    "agent lookup failed",
+                    operation="get_agent_by_id",
+                    agent_id="agent_db_1",
+                )
+            ),
         ),
         patch("framework.workers.batch_worker.mark_failed", new=AsyncMock(side_effect=[False, True])) as mark_failed,
         patch("framework.workers.batch_worker.mark_processing", new=AsyncMock(return_value=True)) as mark_processing,

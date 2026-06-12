@@ -24,9 +24,9 @@ def _reset_agent_registry():
     """
     yield
     try:
-        from app.endpoints import shared
+        from framework.agents.shared_registry import set_agent_registry
 
-        shared._agent_registry = None
+        set_agent_registry(None)
     except ImportError:
         pass
 

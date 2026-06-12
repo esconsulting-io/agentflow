@@ -16,6 +16,7 @@ from typing import Any
 import uuid
 
 import aiohttp
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.batch.job_store import (
@@ -48,7 +49,7 @@ from framework.context.tool_context import (
     set_agent_name,
     set_full_context,
 )
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -60,6 +61,7 @@ from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.observability.metrics import safe_increment
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -83,6 +85,94 @@ KB_INGEST_FETCH_LIMIT = 100
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 _WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+
+
+def _get_async_job_agent_registry() -> Any:
+    from framework.agents.registry_errors import AgentRegistryUnavailable
+
+    tenant_key = get_current_tenant()
+    if not tenant_key:
+        raise AgentRegistryUnavailable(
+            "Async job agent registry requires tenant context.",
+            operation="get_async_job_agent_registry",
+        )
+    validate_tenant_name(tenant_key)
+
+    try:
+        from framework.agents.shared_registry import get_agent_registry
+
+        return get_agent_registry()
+    except RuntimeError as exc:
+        raise AgentRegistryUnavailable(
+            "Async job agent registry is not initialized.",
+            tenant_key=tenant_key,
+            operation="get_async_job_agent_registry",
+        ) from exc
+
+
+async def _load_async_job_parent_agent(agent_id: str) -> Any:
+    from framework.agents.registry_errors import AgentRegistryUnavailable
+
+    operation = "get_agent_by_id"
+    fallback_reason = "registry_unavailable"
+    registry_details: dict[str, str] = {"operation": operation}
+    registry_exception: BaseException | None = None
+    try:
+        registry = _get_async_job_agent_registry()
+        parent_agent = await registry.get_agent_by_id(agent_id)
+    except AgentRegistryUnavailable as exc:
+        registry_exception = exc
+        operation = getattr(exc, "operation", None) or "get_agent_by_id"
+        registry_details = exc.to_details()
+        registry_details["error"] = str(exc)
+    except SQLAlchemyError as exc:
+        raise AgentRegistryUnavailable(
+            "Async job registry lookup failed with database error.",
+            tenant_key=get_current_tenant(),
+            operation="get_agent_by_id",
+            agent_id=agent_id,
+        ) from exc
+    else:
+        if parent_agent is not None:
+            return parent_agent
+        fallback_reason = "registry_miss"
+        registry_details["error"] = "registry returned no agent"
+
+    logger.warning(
+        "Async job registry lookup unavailable; falling back to direct agent factory build",
+        extra={"agent_id": agent_id, **registry_details},
+    )
+    from framework.agents.agent_factory import AgentFactory
+
+    try:
+        fallback_agent = await AgentFactory.create_from_db(agent_id)
+    except SQLAlchemyError as exc:
+        raise AgentRegistryUnavailable(
+            "Async job fallback agent build failed.",
+            tenant_key=get_current_tenant(),
+            operation="create_from_db",
+            agent_id=agent_id,
+        ) from exc
+    if fallback_agent is None:
+        message = f"Async job parent agent '{agent_id}' could not be loaded by registry or fallback factory."
+        if registry_exception is not None:
+            raise AgentRegistryUnavailable(
+                message,
+                tenant_key=get_current_tenant(),
+                operation=operation,
+                agent_id=agent_id,
+            ) from registry_exception
+        raise AgentRegistryUnavailable(
+            message,
+            tenant_key=get_current_tenant(),
+            operation="create_from_db",
+            agent_id=agent_id,
+        )
+    safe_increment(
+        "batch.async_job.agent_registry_fallback",
+        tags=[f"operation:{operation}", f"reason:{fallback_reason}"],
+    )
+    return fallback_agent
 
 
 async def _deliver_batch_webhook(
@@ -716,9 +806,7 @@ async def process_async_job(
         ),
     )
     try:
-        from framework.agents.agent_factory import AgentFactory
-
-        parent_agent = await AgentFactory.create_from_db(resolved_agent_id)
+        parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
         tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
         tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
