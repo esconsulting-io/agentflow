@@ -27,6 +27,7 @@ class _FakeLLMService:
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,
         model_use_case=None,  # noqa: ARG002
+        context=None,  # noqa: ARG002
     ):
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
@@ -48,6 +49,7 @@ class _FailingLLMService:
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,  # noqa: ARG002
         model_use_case=None,  # noqa: ARG002
+        context=None,  # noqa: ARG002
     ):
         raise RuntimeError("simulated llm failure")
 
@@ -849,7 +851,7 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "fresh summary"
@@ -924,7 +926,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "incremental summary"

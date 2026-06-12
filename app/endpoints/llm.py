@@ -1,10 +1,11 @@
 # pyright: reportArgumentType=false
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import json
 import os
 import time
 from typing import Any, Literal, cast
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -37,6 +38,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.observability.usage_context import LLMUsageContext
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
 from framework.services.bedrock_llm import (
@@ -79,6 +81,7 @@ internal_router = APIRouter(
 )
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
+_LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
 
 
 class ChatContentPart(BaseModel):
@@ -149,10 +152,41 @@ class ChatMessage(BaseModel):
         return self
 
 
+def _validate_agent_id(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("agent_id must be a string")
+    if not value:
+        raise ValueError("agent_id must be a non-empty canonical id")
+    if len(value) != 36 or any(value[index] != "-" for index in (8, 13, 18, 23)):
+        raise ValueError("agent_id must be a hyphenated canonical UUID")
+    # Do not case-normalize: agent_id is an exact request contract and must already be canonical lowercase.
+    if value != value.lower():
+        raise ValueError("agent_id must be a lowercase canonical UUID")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError as exc:
+        raise ValueError("agent_id must be a canonical UUID") from exc
+    if str(parsed) != value:
+        raise ValueError("agent_id must be a canonical UUID")
+    return value
+
+
+def _request_agent_id_or_422(value: str | None) -> str | None:
+    try:
+        return _validate_agent_id(value)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 class LLMChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     messages: list[ChatMessage] = Field(..., min_length=1)
+
+    # Agent whose chat surface issued this request; recorded on the usage row.
+    agent_id: str | None = None
 
     # Core generation params
     model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
@@ -187,9 +221,12 @@ class LLMChatResponse(BaseModel):
 
 
 class AutocompleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     partial_prompt: str = Field(..., description="Current input text to complete")
     model: str | None = Field(default=None, description="Model to use (defaults to user's selected model)")
     max_tokens: int = Field(default=20, ge=1, le=100, description="Max tokens for completion")
+    agent_id: str | None = None
 
 
 class AutocompleteResponse(BaseModel):
@@ -212,6 +249,7 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 @router.post("/chat")
 async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(get_current_user)):
     handler_start = time.perf_counter()
+    agent_id = _request_agent_id_or_422(request.agent_id)
     try:
         llm_service = ServiceRegistry.get("llm_service")
     except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
@@ -233,30 +271,42 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         model=model,
         requested_model=request.model,
     )
+    usage_context = LLMUsageContext(agent_id=agent_id)
 
     # Non-streaming path
     if not request.stream:
         llm_start = time.perf_counter()
-        result = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=False,
-            tools=request.tools,
-            tool_choice=request.tool_choice or "auto",
-            response_format=request.response_format,
-            max_tokens=max_tokens,
-            top_p=request.top_p,
-            frequency_penalty=request.frequency_penalty,
-            presence_penalty=request.presence_penalty,
-            verbosity=request.verbosity,
-            stop=request.stop,
-            seed=request.seed,
-            reasoning_effort=reasoning_effort,
-            tenant_id=tenant_id,
-            model_use_case="raw_llm",
-            allow_model_policy_fallback=False,
-        )
+        try:
+            result = await llm_service.create_chat_completion(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                stream=False,
+                tools=request.tools,
+                tool_choice=request.tool_choice or "auto",
+                response_format=request.response_format,
+                max_tokens=max_tokens,
+                top_p=request.top_p,
+                frequency_penalty=request.frequency_penalty,
+                presence_penalty=request.presence_penalty,
+                verbosity=request.verbosity,
+                stop=request.stop,
+                seed=request.seed,
+                reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
+                model_use_case="raw_llm",
+                allow_model_policy_fallback=False,
+                context=usage_context,
+            )
+        except _LLM_ENDPOINT_ERRORS as e:
+            logger.warning(
+                "LLM chat request failed",
+                data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail={"message": "LLM chat request failed", "agent_id": agent_id},
+            ) from e
         llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
         content: str | None = result.choices[0].message.content if result.choices else None
@@ -294,26 +344,39 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         acquire=try_acquire_sse_slot,
         release=release_sse_slot,
     ) as sse_lease:
-        stream_iter = await llm_service.create_chat_completion(
-            messages=messages,
-            model=model,
-            temperature=temperature,
-            stream=True,
-            tools=request.tools,
-            tool_choice=request.tool_choice or "auto",
-            response_format=request.response_format,
-            max_tokens=max_tokens,
-            top_p=request.top_p,
-            frequency_penalty=request.frequency_penalty,
-            presence_penalty=request.presence_penalty,
-            verbosity=request.verbosity,
-            stop=request.stop,
-            seed=request.seed,
-            reasoning_effort=reasoning_effort,
-            tenant_id=tenant_id,
-            model_use_case="raw_llm",
-            allow_model_policy_fallback=False,
-        )
+        # Create the provider stream before returning the SSE generator so setup
+        # failures are logged with attribution context and mapped to HTTP 500.
+        try:
+            stream_iter = await llm_service.create_chat_completion(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                stream=True,
+                tools=request.tools,
+                tool_choice=request.tool_choice or "auto",
+                response_format=request.response_format,
+                max_tokens=max_tokens,
+                top_p=request.top_p,
+                frequency_penalty=request.frequency_penalty,
+                presence_penalty=request.presence_penalty,
+                verbosity=request.verbosity,
+                stop=request.stop,
+                seed=request.seed,
+                reasoning_effort=reasoning_effort,
+                tenant_id=tenant_id,
+                model_use_case="raw_llm",
+                allow_model_policy_fallback=False,
+                context=usage_context,
+            )
+        except _LLM_ENDPOINT_ERRORS as e:
+            logger.warning(
+                "LLM chat stream setup failed",
+                data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail={"message": "LLM chat stream setup failed", "agent_id": agent_id},
+            ) from e
 
         async def normalized_stream():
             call_id = build_call_id("llm_chat")
@@ -323,6 +386,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 display_name="LLM Chat",
                 description=f"Streaming response from {model}",
                 content_type="text",
+                additional_data={"agent_id": agent_id},
             )
 
             llm_start = time.perf_counter()
@@ -361,7 +425,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                             seq=ctx.next_seq(),
                         )
 
-            except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:
+            except _LLM_ENDPOINT_ERRORS as e:
                 yield Event.error(
                     call_id=call_id,
                     error_message=str(e),
@@ -392,7 +456,10 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seq=ctx.next_seq(),
             )
 
-        resp = create_sse_response(normalized_stream())
+        # ``create_sse_response`` owns lazy consumption of this AsyncIterator
+        # and releases the SSE slot when the StreamingResponse closes.
+        event_stream: AsyncIterator[Event] = normalized_stream()
+        resp = create_sse_response(event_stream, release_sse_slot_on_close=True)
         sse_lease.handed_off = True
         with contextlib.suppress(Exception):
             resp.headers["X-Handler-Prep-ms"] = f"{prep_ms:.1f}"
@@ -405,12 +472,15 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
 
 
 class LLMRecommendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     user_input: str
     candidates: list[str]
     system_prompt: str | None = None
     model: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    agent_id: str | None = None
 
 
 class LLMRecommendResponse(BaseModel):
@@ -421,6 +491,7 @@ class LLMRecommendResponse(BaseModel):
 
 @router.post("/recommend")
 async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = Depends(get_current_user)):
+    agent_id = _request_agent_id_or_422(request.agent_id)
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
@@ -471,17 +542,28 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
         model=model,
         requested_model=request.model,
     )
-    result = await llm_service.create_chat_completion(
-        messages=messages,
-        model=model,
-        temperature=temperature,
-        stream=False,
-        max_tokens=max_tokens,
-        response_format=recommend_schema,
-        tenant_id=current_user.tenant_name,
-        model_use_case="recommendation",
-        allow_model_policy_fallback=False,
-    )
+    try:
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=False,
+            max_tokens=max_tokens,
+            response_format=recommend_schema,
+            tenant_id=current_user.tenant_name,
+            model_use_case="recommendation",
+            allow_model_policy_fallback=False,
+            context=LLMUsageContext(agent_id=agent_id),
+        )
+    except _LLM_ENDPOINT_ERRORS as e:
+        logger.warning(
+            "LLM recommendation request failed",
+            data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"message": "LLM recommendation request failed", "agent_id": agent_id},
+        ) from e
 
     if not result.choices:
         raise HTTPException(status_code=500, detail="LLM returned no choices for recommendation")
@@ -528,6 +610,7 @@ async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0U
         HTTPException: If LLM service is unavailable or request fails
     """
     handler_start = time.perf_counter()
+    agent_id = _request_agent_id_or_422(request.agent_id)
 
     try:
         llm_service = ServiceRegistry.get("llm_service")
@@ -562,16 +645,27 @@ Rules:
         requested_model=request.model,
     )
     llm_start = time.perf_counter()
-    result = await llm_service.create_chat_completion(
-        messages=messages,
-        model=model,
-        temperature=temperature,
-        stream=False,
-        max_tokens=max_tokens,
-        tenant_id=current_user.tenant_name,
-        model_use_case="autocomplete",
-        allow_model_policy_fallback=False,
-    )
+    try:
+        result = await llm_service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            stream=False,
+            max_tokens=max_tokens,
+            tenant_id=current_user.tenant_name,
+            model_use_case="autocomplete",
+            allow_model_policy_fallback=False,
+            context=LLMUsageContext(agent_id=agent_id),
+        )
+    except _LLM_ENDPOINT_ERRORS as e:
+        logger.warning(
+            "LLM autocomplete request failed",
+            data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"message": "LLM autocomplete request failed", "agent_id": agent_id},
+        ) from e
     llm_ms = (time.perf_counter() - llm_start) * 1000.0
 
     completion = (result.choices[0].message.content or "").strip() if result.choices else ""

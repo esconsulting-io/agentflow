@@ -29,6 +29,7 @@ from framework.llm.litellm_service import _litellm_token_counter
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
+from framework.observability.usage_context import LLMUsageContext
 from framework.prompts.system_context import conversation_summary_event, system_event_block
 from framework.prompts.utils import sanitize_assistant_artifacts
 from framework.utils.async_tasks import fire_and_forget
@@ -824,6 +825,11 @@ class ConversationMemoryManager:
         )
         compacted_count = max(0, target_covered_count - prior_covered_count)
 
+        # Conversation-level attribution is enough for the usage rollup, and
+        # asyncio task creation preserves the agent contextvars for the
+        # recorder's fallback chain without duplicating them into this object.
+        usage_context = LLMUsageContext(conversation_id=conversation_id)
+
         async def _background_summarize():
             try:
                 summary_text = await self._resolve_summary_text(
@@ -833,6 +839,7 @@ class ConversationMemoryManager:
                     target_covered_seq=target_covered_seq,
                     existing_checkpoint=existing_checkpoint,
                     force_refresh_summary=False,
+                    usage_context=usage_context,
                 )
                 if summary_text.strip():
                     checkpoint = self._build_checkpoint(
@@ -858,13 +865,18 @@ class ConversationMemoryManager:
                         "Background summarization completed",
                         data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
                     )
-            except (RuntimeError, ValueError, OSError) as e:
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - detached summarization must log any task crash.
                 logger.warning(
                     "Background summarization failed",
-                    data={"conversation_id": conversation_id, "error": str(e)},
+                    data={"conversation_id": conversation_id, "error": str(e), "error_type": type(e).__name__},
                 )
 
-        fire_and_forget(_background_summarize(), description="background conversation summarization")
+        fire_and_forget(
+            _background_summarize(),
+            description="background conversation summarization",
+        )
 
     async def _resolve_summary_text(
         self,
@@ -875,6 +887,7 @@ class ConversationMemoryManager:
         target_covered_seq: int,
         existing_checkpoint: MemoryCheckpoint | None,
         force_refresh_summary: bool,
+        usage_context: LLMUsageContext | None = None,
     ) -> str:
         # When a prior compaction injected a summary message at the head of the
         # conversation, ``old_msgs[0]`` is that summary. Re-summarizing it would
@@ -884,21 +897,27 @@ class ConversationMemoryManager:
 
         if force_refresh_summary or not existing_checkpoint:
             logger.info(f"Building fresh conversation summary over {len(real_old_msgs)} messages")
-            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
+            return await self._summarize_messages(
+                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+            )
 
         if not self._is_checkpoint_compatible(existing_checkpoint):
             logger.info(
                 "Checkpoint incompatible (config/prompt mismatch); rebuilding summary",
                 data={"message_count": len(real_old_msgs)},
             )
-            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
+            return await self._summarize_messages(
+                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+            )
 
         if existing_checkpoint.covered_until_seq < 0:
             logger.warning(
                 "Checkpoint covered_until_seq out of range; rebuilding summary",
                 data={"covered_until_seq": existing_checkpoint.covered_until_seq},
             )
-            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
+            return await self._summarize_messages(
+                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+            )
 
         covered_count = self._count_messages_covered_by_seq(conversation_seqs, existing_checkpoint.covered_until_seq)
         if covered_count > target_covered_count:
@@ -906,12 +925,14 @@ class ConversationMemoryManager:
                 "Checkpoint coverage exceeds target; rebuilding summary",
                 data={"covered_count": covered_count, "target_covered_count": target_covered_count},
             )
-            return await self._summarize_messages(real_old_msgs, prior_summary=prior_summary)
+            return await self._summarize_messages(
+                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+            )
 
         base_summary = existing_checkpoint.summary_text
         if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
             logger.info(f"Compacting oversized summary (chars={len(base_summary)})")
-            base_summary = await self._compact_summary_text(base_summary)
+            base_summary = await self._compact_summary_text(base_summary, usage_context=usage_context)
 
         if covered_count == target_covered_count:
             return base_summary
@@ -935,7 +956,7 @@ class ConversationMemoryManager:
                 "delta_count": len(delta_msgs),
             },
         )
-        return await self._summarize_messages(delta_msgs, prior_summary=base_summary)
+        return await self._summarize_messages(delta_msgs, prior_summary=base_summary, usage_context=usage_context)
 
     def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
         return (
@@ -1234,6 +1255,7 @@ class ConversationMemoryManager:
         messages: list[dict[str, Any]],
         *,
         prior_summary: str | None = None,
+        usage_context: LLMUsageContext | None = None,
     ) -> str:
         formatted = self._format_messages(messages)
         conversation_text = "\n".join(formatted)
@@ -1256,12 +1278,18 @@ class ConversationMemoryManager:
                 # work — fastest reasoning wins.
                 reasoning_effort="low",
                 model_use_case="conversation_summary",
+                context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,
         )
         return self._extract_summary_text(response)
 
-    async def _compact_summary_text(self, summary_text: str) -> str:
+    async def _compact_summary_text(
+        self,
+        summary_text: str,
+        *,
+        usage_context: LLMUsageContext | None = None,
+    ) -> str:
         prompt = f"""Condense this running conversation summary while preserving key facts:
 - The user's original request and any constraints they stated
 - Decisions made and why
@@ -1286,6 +1314,7 @@ Condensed summary:"""
                 # background compaction path for the same reason.
                 reasoning_effort="low",
                 model_use_case="conversation_summary",
+                context=usage_context,
             ),
             timeout=self.config.summary_timeout_seconds,
         )

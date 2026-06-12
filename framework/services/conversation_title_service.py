@@ -10,6 +10,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
@@ -156,6 +157,11 @@ class ConversationTitleService:
                 tenant_id=get_tenant_id(),
                 service_tier=get_background_service_tier(),
                 model_use_case="title",
+                # Title calls run outside an Agent.run turn, so the usage
+                # recorder has no agent contextvar to fall back on. The
+                # conversation is owned by an agent — attributing via
+                # conversation_id lets the by-agent cost rollup recover it.
+                context=LLMUsageContext(conversation_id=conversation_id),
             )
 
             # Extract title from response

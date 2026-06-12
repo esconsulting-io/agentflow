@@ -10,16 +10,28 @@ Without (3), every Agent.run loop using ``ExecutionContext`` (which has no
 ``agent_name`` attribute) ended up tagged "Unattributed" in the cost
 dashboard. These tests pin the fallback chain so a future refactor can't
 silently revert it.
+
+Also pins the ``LLMUsageContext`` call sites that attribute LLM calls made
+outside an Agent.run turn — conversation title generation must carry its
+``conversation_id`` so the by-agent rollup (conversations → agents) can
+recover the owning agent.
 """
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_name
-from framework.llm.litellm_service import _resolve_usage_agent_name
+from framework.context.tool_context import clear_context, set_agent_id, set_agent_name
+from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name
+from framework.observability.usage_context import LLMUsageContext
+from framework.services.conversation_service import ConversationService
+from framework.services.conversation_title_service import ConversationTitleService
 
 pytestmark = pytest.mark.unit
+
+AGENT_ID = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +73,15 @@ def test_resolves_from_metadata_additional_data():
     assert resolved == "FromMetadata"
 
 
+def test_agent_id_resolves_from_metadata_additional_data():
+    """Pin the recorder's metadata fallback for call contexts that carry the
+    agent id in ``EventMetadata.additional_data`` rather than a direct attr."""
+    set_agent_id("11111111-2222-4333-8444-555555555555")
+    metadata = _Metadata({"agent_id": AGENT_ID})
+    resolved = _resolve_usage_agent_id(_Ctx(metadata=metadata))
+    assert resolved == AGENT_ID
+
+
 def test_falls_back_to_contextvar_when_context_silent():
     """The common Agent.run path passes an ``ExecutionContext`` that has no
     ``agent_name`` attribute. The contextvar set by ``Agent.run`` is the
@@ -87,3 +108,59 @@ def test_metadata_blank_string_does_not_block_contextvar_fallback():
     metadata = _Metadata({"agent_name": "   "})
     resolved = _resolve_usage_agent_name(_Ctx(metadata=metadata))
     assert resolved == "RecordsTable"
+
+
+def test_llm_usage_context_resolves_through_recorder_chain():
+    """``LLMUsageContext`` is the shared call-site idiom for attributing LLM
+    calls made outside an Agent.run turn. Its attributes must satisfy the
+    exact ``getattr`` reads the usage recorder performs."""
+    ctx = LLMUsageContext(agent_id=AGENT_ID, agent_name="MainAgent", conversation_id="conv-1")
+    assert _resolve_usage_agent_id(ctx) == AGENT_ID
+    assert _resolve_usage_agent_name(ctx) == "MainAgent"
+    assert getattr(ctx, "conversation_id", None) == "conv-1"
+
+
+class _RecordingLLMService:
+    """Captures ``create_chat_completion`` kwargs and returns a canned title."""
+
+    def __init__(self, content: str) -> None:
+        self.calls: list[dict] = []
+        self._content = content
+
+    async def create_chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=self._content))]
+        )
+
+
+@pytest.mark.asyncio
+async def test_title_generation_carries_conversation_id_into_usage_context(monkeypatch):
+    """Title generation runs outside an Agent.run turn, so the recorder has no
+    agent contextvar to fall back on. The LLM call must carry the
+    conversation_id so the by-agent rollup can recover the owning agent."""
+
+    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
+        return None
+
+    async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
+    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(_no_existing_conversation))
+
+    llm = _RecordingLLMService("Quarterly Revenue Questions")
+    service = ConversationTitleService(llm_service=llm)
+
+    title = await service.generate_title("What was Q3 revenue?", "conv-title-1")
+
+    # The LLM path ran (not the fallback-title path).
+    assert title == "Quarterly Revenue Questions"
+    assert len(llm.calls) == 1
+
+    ctx = llm.calls[0]["context"]
+    assert getattr(ctx, "conversation_id", None) == "conv-title-1"
+    # No agent attribution is claimed — recovery happens via the
+    # conversations → agents join in the rollup.
+    assert _resolve_usage_agent_id(ctx) is None
+    assert _resolve_usage_agent_name(ctx) is None

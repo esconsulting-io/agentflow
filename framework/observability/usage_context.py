@@ -42,9 +42,29 @@ auth-layer vocabulary. We translate to billing-layer vocabulary here:
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Literal
 
 PrincipalType = Literal["human", "service", "system"]
+
+
+@dataclass(frozen=True)
+class LLMUsageContext:
+    """Lightweight ``context`` object for LLM calls made outside an Agent.run turn.
+
+    ``record_llm_usage_event`` resolves attribution by reading attributes off
+    the call's ``context`` argument (``agent_id``, ``agent_name``,
+    ``conversation_id``) before falling back to the request-scoped
+    contextvars. Call sites that are not driven by an ``ExecutionContext`` —
+    utility endpoints, conversation title generation, background compaction —
+    pass this object so their usage rows land attributed instead of as
+    "Unattributed" on the cost dashboard.
+    """
+
+    agent_id: str | None = None
+    agent_name: str | None = None
+    conversation_id: str | None = None
+
 
 # Set by auth dependency resolution post-verification; read by the writer
 # (PR 3) when enqueueing an ``llm_usage_events`` row.
@@ -53,6 +73,7 @@ request_principal_type: ContextVar[PrincipalType] = ContextVar("request_principa
 
 
 __all__ = [
+    "LLMUsageContext",
     "PrincipalType",
     "request_principal_type",
     "request_user_id",

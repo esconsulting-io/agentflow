@@ -19,10 +19,13 @@ pytestmark = pytest.mark.unit
 
 
 class _FakeLLMService:
-    """Records every summarization prompt so tests can assert on call count."""
+    """Records every summarization prompt and its usage-attribution context."""
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
+        self.contexts: list[object] = []
+        self.resolved_agent_ids: list[str | None] = []
+        self.resolved_agent_names: list[str | None] = []
 
     async def create_chat_completion(
         self,
@@ -34,9 +37,15 @@ class _FakeLLMService:
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,  # noqa: ARG002
         model_use_case=None,  # noqa: ARG002
+        context=None,
     ):
+        from framework.llm.litellm_service import _resolve_usage_agent_id, _resolve_usage_agent_name
+
         prompt = messages[0]["content"]
         self.prompts.append(prompt)
+        self.contexts.append(context)
+        self.resolved_agent_ids.append(_resolve_usage_agent_id(context))
+        self.resolved_agent_names.append(_resolve_usage_agent_name(context))
         summary_text = f"summary-{len(self.prompts)}"
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=summary_text))]
@@ -238,6 +247,134 @@ async def test_cold_start_background_noop_when_force_refresh(monkeypatch):
 
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned[1])
+
+
+@pytest.mark.asyncio
+async def test_background_summarize_uses_copied_contextvars_and_conversation_context(monkeypatch):
+    """The created task keeps the request contextvars it needs, while the
+    explicit usage context carries only the conversation for rollup recovery."""
+    from framework.context.tool_context import clear_context, set_agent_id, set_agent_name
+
+    store = _install_checkpoint_store(monkeypatch)
+    manager, llm = _build_manager()
+    history = _long_history()
+
+    agent_id = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
+    set_agent_id(agent_id)
+    set_agent_name("RecordsTable")
+    try:
+        await manager.manage_conversation_history(
+            history,
+            conversation_id="conv_bg_attribution",
+            seq_map=_seq_map_for(history),
+            allow_background_cold_start=True,
+        )
+    finally:
+        # Request teardown: agent contextvars are gone before the
+        # background task's LLM call runs.
+        clear_context()
+
+    for _ in range(40):
+        if llm.contexts and "conv_bg_attribution" in store:
+            break
+        await asyncio.sleep(0.05)
+    assert len(llm.contexts) == 1
+
+    ctx = llm.contexts[0]
+    assert ctx is not None
+    assert ctx.conversation_id == "conv_bg_attribution"
+    assert ctx.agent_id is None
+    assert ctx.agent_name is None
+    # The recorder resolves copied task contextvars at LLM-call time. The
+    # parent test task's later ``clear_context`` does not erase the child task's
+    # context snapshot.
+    assert llm.resolved_agent_ids == [agent_id]
+    assert llm.resolved_agent_names == ["RecordsTable"]
+
+
+@pytest.mark.asyncio
+async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
+    manager, _llm = _build_manager()
+    scheduled: list[str] = []
+    tasks: list[asyncio.Task[None]] = []
+    warnings: list[tuple[str, dict[str, str] | None]] = []
+
+    def _warning(message: str, data: dict[str, str] | None = None) -> None:
+        warnings.append((message, data))
+
+    def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
+        assert on_error is None
+        scheduled.append(description)
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    async def _boom(**kwargs):  # noqa: ANN003, ARG001
+        raise TypeError("summary crash")
+
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
+    monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
+    monkeypatch.setattr(manager, "_resolve_summary_text", _boom)
+
+    manager._schedule_background_summarization(
+        old_msgs=_long_history(),
+        conversation_seqs=[1, 2, 3, 4, 5, 6],
+        target_covered_count=4,
+        target_covered_seq=4,
+        existing_checkpoint=None,
+        conversation_id="conv_bg_crash",
+    )
+
+    await asyncio.gather(*tasks)
+
+    assert scheduled == ["background conversation summarization"]
+    assert warnings == [
+        (
+            "Background summarization failed",
+            {"conversation_id": "conv_bg_crash", "error": "summary crash", "error_type": "TypeError"},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
+    manager, _llm = _build_manager()
+    scheduled: list[str] = []
+    tasks: list[asyncio.Task[None]] = []
+    warnings: list[tuple[str, dict[str, str] | None]] = []
+
+    def _warning(message: str, data: dict[str, str] | None = None) -> None:
+        warnings.append((message, data))
+
+    def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
+        assert on_error is None
+        scheduled.append(description)
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    async def _cancel(**kwargs):  # noqa: ANN003, ARG001
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
+    monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
+    monkeypatch.setattr(manager, "_resolve_summary_text", _cancel)
+
+    manager._schedule_background_summarization(
+        old_msgs=_long_history(),
+        conversation_seqs=[1, 2, 3, 4, 5, 6],
+        target_covered_count=4,
+        target_covered_seq=4,
+        existing_checkpoint=None,
+        conversation_id="conv_bg_cancel",
+    )
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert scheduled == ["background conversation summarization"]
+    assert len(results) == 1
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert warnings == []
 
 
 @pytest.mark.asyncio

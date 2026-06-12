@@ -1,0 +1,352 @@
+"""Agent attribution for the direct LLM utility endpoints.
+
+``/llm/chat``, ``/llm/recommend``, and ``/llm/autocomplete`` serve a specific
+agent's chat surface in the SPA (welcome suggestions, follow-ups,
+autocomplete) but run outside an Agent.run turn, so the usage recorder has no
+agent contextvar to fall back on. The optional ``agent_id`` request field is
+the cross-repo contract that lets those usage rows land attributed: when
+provided it must be an exact canonical UUID string and must reach the LLM call's
+usage context without normalization or a hot-path existence lookup.
+"""
+
+from __future__ import annotations
+
+import types
+from typing import Any
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+import app.endpoints.llm as llm_endpoint
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.context.tool_context import clear_context
+from framework.llm.litellm_service import _resolve_usage_agent_id
+from framework.services.service_registry import ServiceRegistry
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _reset_context():
+    clear_context()
+    yield
+    clear_context()
+
+
+AGENT_ID = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
+UNKNOWN_AGENT_ID = "11111111-2222-4333-8444-555555555555"
+UUID_V1_AGENT_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+UUID_V3_AGENT_ID = "6fa459ea-ee8a-3ca4-894e-db77e160355e"
+UUID_V5_AGENT_ID = "886313e1-3b8a-5372-9b90-0c9aee199e5d"
+UUID_V7_AGENT_ID = "01890f26-7c64-7b6c-9f0d-5b0f8c9f7f2a"
+UUID_NIL_AGENT_ID = "00000000-0000-0000-0000-000000000000"
+
+CHAT_PAYLOAD: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+RECOMMEND_PAYLOAD: dict[str, Any] = {"user_input": "pick one", "candidates": ["a", "b"]}
+AUTOCOMPLETE_PAYLOAD: dict[str, Any] = {"partial_prompt": "how do I"}
+
+ENDPOINT_PAYLOADS = [
+    ("/llm/chat", CHAT_PAYLOAD),
+    ("/llm/recommend", RECOMMEND_PAYLOAD),
+    ("/llm/autocomplete", AUTOCOMPLETE_PAYLOAD),
+]
+
+
+class _RecordingLLMService:
+    """Captures ``create_chat_completion`` kwargs; returns content every
+    endpoint can parse (recommend requires the JSON decision shape)."""
+
+    def __init__(self, *, error: Exception | None = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._error = error
+        self.stream_closed = False
+
+    async def _stream_chunks(self):
+        try:
+            for content in ("Hello", " world"):
+                yield types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(delta=types.SimpleNamespace(content=content), finish_reason=None)]
+                )
+            yield types.SimpleNamespace(
+                choices=[types.SimpleNamespace(delta=types.SimpleNamespace(content=None), finish_reason="stop")]
+            )
+        finally:
+            self.stream_closed = True
+
+    async def create_chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._error is not None:
+            raise self._error
+        if kwargs.get("stream"):
+            return self._stream_chunks()
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"index": 0, "reason": "fits"}'))],
+            usage=None,
+        )
+
+
+@pytest.fixture
+def llm_service(monkeypatch) -> _RecordingLLMService:
+    service = _RecordingLLMService()
+    snapshot = dict(ServiceRegistry._services)
+    ServiceRegistry.register("llm_service", service)
+
+    async def _passthrough_model(*, tenant_id, model, requested_model):  # noqa: ARG001
+        return model
+
+    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    yield service
+    ServiceRegistry._services.clear()
+    ServiceRegistry._services.update(snapshot)
+
+
+@pytest.fixture
+def failing_llm_service(monkeypatch) -> _RecordingLLMService:
+    service = _RecordingLLMService(error=TimeoutError("provider timed out"))
+    snapshot = dict(ServiceRegistry._services)
+    ServiceRegistry.register("llm_service", service)
+
+    async def _passthrough_model(*, tenant_id, model, requested_model):  # noqa: ARG001
+        return model
+
+    monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
+    yield service
+    ServiceRegistry._services.clear()
+    ServiceRegistry._services.update(snapshot)
+
+
+def _client() -> AsyncClient:
+    app = FastAPI()
+    app.include_router(llm_endpoint.router)
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="auth0|attribution-user",
+        email="attribution@example.com",
+        tenant_name="test-tenant",
+    )
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+@pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
+@pytest.mark.parametrize("agent_id", [AGENT_ID, UNKNOWN_AGENT_ID])
+async def test_agent_id_reaches_usage_context(
+    path: str,
+    payload: dict[str, Any],
+    agent_id: str,
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post(path, json={**payload, "agent_id": agent_id})
+
+    assert response.status_code == 200
+    assert len(llm_service.calls) == 1
+    ctx = llm_service.calls[0]["context"]
+    # The usage recorder resolves agent_id from this exact context object.
+    assert _resolve_usage_agent_id(ctx) == agent_id
+
+
+@pytest.mark.parametrize(
+    "agent_id",
+    [UUID_V1_AGENT_ID, UUID_V3_AGENT_ID, AGENT_ID, UUID_V5_AGENT_ID, UUID_V7_AGENT_ID, UUID_NIL_AGENT_ID],
+)
+async def test_agent_id_accepts_any_canonical_uuid_version(
+    agent_id: str,
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": agent_id})
+
+    assert response.status_code == 200
+    assert len(llm_service.calls) == 1
+    assert _resolve_usage_agent_id(llm_service.calls[0]["context"]) == agent_id
+
+
+@pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
+@pytest.mark.parametrize(
+    "agent_id",
+    ["", f" {AGENT_ID}", f"{AGENT_ID} ", "MainAgent", AGENT_ID.upper(), AGENT_ID.replace("-", ""), 123],
+)
+async def test_malformed_agent_id_shape_is_rejected_with_422(
+    path: str,
+    payload: dict[str, Any],
+    agent_id: object,
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post(path, json={**payload, "agent_id": agent_id})
+
+    assert response.status_code == 422
+    assert llm_service.calls == []
+
+
+@pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
+@pytest.mark.parametrize("agent_id", ["", " "])
+async def test_empty_or_whitespace_agent_id_returns_422(
+    path: str,
+    payload: dict[str, Any],
+    agent_id: str,
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post(path, json={**payload, "agent_id": agent_id})
+
+    assert response.status_code == 422
+    assert "detail" in response.json()
+    assert llm_service.calls == []
+
+
+async def test_uppercase_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
+    async with _client() as client:
+        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": AGENT_ID.upper()})
+
+    assert response.status_code == 422
+    assert llm_service.calls == []
+
+
+async def test_mixed_case_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
+    mixed_case_agent_id = AGENT_ID.replace("2b3a", "2B3a")
+
+    async with _client() as client:
+        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": mixed_case_agent_id})
+
+    assert response.status_code == 422
+    assert llm_service.calls == []
+
+
+async def test_hyphenless_agent_id_is_rejected_without_normalization(llm_service: _RecordingLLMService):
+    async with _client() as client:
+        response = await client.post("/llm/chat", json={**CHAT_PAYLOAD, "agent_id": AGENT_ID.replace("-", "")})
+
+    assert response.status_code == 422
+    assert llm_service.calls == []
+
+
+@pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
+async def test_agent_id_is_optional(
+    path: str,
+    payload: dict[str, Any],
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post(path, json=payload)
+
+    assert response.status_code == 200
+    assert len(llm_service.calls) == 1
+    ctx = llm_service.calls[0]["context"]
+    assert _resolve_usage_agent_id(ctx) is None
+
+
+@pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
+async def test_unknown_contract_fields_are_rejected_with_422(
+    path: str,
+    payload: dict[str, Any],
+    llm_service: _RecordingLLMService,
+):
+    async with _client() as client:
+        response = await client.post(path, json={**payload, "agent_id_contract_version": "future"})
+
+    assert response.status_code == 422
+    assert llm_service.calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "message"),
+    [
+        ("/llm/chat", CHAT_PAYLOAD, "LLM chat request failed"),
+        (
+            "/llm/chat",
+            {"messages": [{"role": "user", "content": "hi"}], "stream": True},
+            "LLM chat stream setup failed",
+        ),
+        ("/llm/recommend", RECOMMEND_PAYLOAD, "LLM recommendation request failed"),
+        ("/llm/autocomplete", AUTOCOMPLETE_PAYLOAD, "LLM autocomplete request failed"),
+    ],
+)
+async def test_llm_failures_include_agent_id_in_error_detail(
+    path: str,
+    payload: dict[str, Any],
+    message: str,
+    failing_llm_service: _RecordingLLMService,
+    monkeypatch,
+):
+    warnings: list[tuple[str, dict[str, Any] | None]] = []
+
+    def _warning(log_message: str, data: dict[str, Any] | None = None) -> None:
+        warnings.append((log_message, data))
+
+    monkeypatch.setattr(llm_endpoint.logger, "warning", _warning)
+
+    async with _client() as client:
+        response = await client.post(path, json={**payload, "agent_id": AGENT_ID})
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == {"message": message, "agent_id": AGENT_ID}
+    assert len(failing_llm_service.calls) == 1
+    assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
+    assert warnings == [
+        (
+            message,
+            {"agent_id": AGENT_ID, "error": "provider timed out", "error_type": "TimeoutError"},
+        )
+    ]
+
+
+async def test_streaming_setup_failure_logs_before_sse_generator(
+    failing_llm_service: _RecordingLLMService,
+    monkeypatch,
+):
+    warnings: list[tuple[str, dict[str, Any] | None]] = []
+
+    def _warning(log_message: str, data: dict[str, Any] | None = None) -> None:
+        warnings.append((log_message, data))
+
+    monkeypatch.setattr(llm_endpoint.logger, "warning", _warning)
+
+    async with _client() as client:
+        response = await client.post(
+            "/llm/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+                "agent_id": AGENT_ID,
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == {"message": "LLM chat stream setup failed", "agent_id": AGENT_ID}
+    assert len(failing_llm_service.calls) == 1
+    assert failing_llm_service.calls[0]["stream"] is True
+    assert _resolve_usage_agent_id(failing_llm_service.calls[0]["context"]) == AGENT_ID
+    assert warnings == [
+        (
+            "LLM chat stream setup failed",
+            {"agent_id": AGENT_ID, "error": "provider timed out", "error_type": "TimeoutError"},
+        )
+    ]
+
+
+async def test_streaming_chat_consumes_async_provider_stream(llm_service: _RecordingLLMService):
+    async with (
+        _client() as client,
+        client.stream(
+            "POST",
+            "/llm/chat",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+                "agent_id": AGENT_ID,
+            },
+        ) as response,
+    ):
+        body = (await response.aread()).decode()
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "retry: 5000" in body
+    assert "Hello" in body
+    assert " world" in body
+    assert "stop" in body
+    assert len(llm_service.calls) == 1
+    assert llm_service.calls[0]["stream"] is True
+    assert _resolve_usage_agent_id(llm_service.calls[0]["context"]) == AGENT_ID
+    assert llm_service.stream_closed is True
