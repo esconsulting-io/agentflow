@@ -890,6 +890,29 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
 
 
 @pytest.mark.asyncio
+async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(monkeypatch):
+    from framework.llm.service_tier import clear_tenant_service_tier
+    from framework.services import tenant_config_service
+
+    expected_dev_user = _auth0_user(user_id="dev|local-user", tenant="dev-tenant")
+
+    async def _get_tenant_service_tier() -> str | None:
+        raise RuntimeError("tenant context unavailable")
+
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
+    monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
+
+    try:
+        user = await auth0_middleware.get_optional_user(None)
+    finally:
+        clear_tenant_service_tier()
+
+    assert user == expected_dev_user
+
+
+@pytest.mark.asyncio
 async def test_get_optional_user_uses_get_current_user_when_credentials_present(monkeypatch):
     expected_user = _auth0_user()
 
@@ -1050,6 +1073,17 @@ def _reset_usage_context():
         request_user_id.reset(user_token)
 
 
+@pytest.fixture
+def _reset_service_tier_context():
+    from framework.llm.service_tier import clear_tenant_service_tier
+
+    clear_tenant_service_tier()
+    try:
+        yield
+    finally:
+        clear_tenant_service_tier()
+
+
 @pytest.mark.asyncio
 async def test_user_token_sets_usage_context_to_human(monkeypatch, _reset_usage_context):
     """A real user Auth0 token populates ContextVars as ``(user_id, "human")``."""
@@ -1110,6 +1144,60 @@ async def test_machine_token_sets_usage_context_to_service(monkeypatch, _reset_u
 
     assert request_user_id.get() == "on-behalf-of-user"
     assert request_principal_type.get() == "service"
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_sets_tenant_service_tier(monkeypatch, _reset_service_tier_context):
+    from framework.llm.service_tier import get_chat_service_tier
+    from framework.services import tenant_config_service
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {
+            "sub": "auth0|user-1",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    async def fake_get_tenant_service_tier() -> str:
+        return "priority"
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
+
+    await auth0_middleware.get_current_user(_credentials())
+
+    assert get_chat_service_tier() == "priority"
+
+
+@pytest.mark.asyncio
+async def test_machine_principal_sets_tenant_service_tier(monkeypatch, _reset_service_tier_context):
+    from framework.llm.service_tier import get_chat_service_tier
+    from framework.services import tenant_config_service
+
+    async def fake_verify_user_token(_token: str) -> dict:
+        raise HTTPException(status_code=401, detail="Invalid user token")
+
+    async def fake_verify_machine_token(_token: str) -> dict:
+        return {
+            "sub": "svc-client@clients",
+            "gty": "client-credentials",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-good",
+        }
+
+    async def fake_get_tenant_service_tier() -> str:
+        return "flex"
+
+    monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+    monkeypatch.setattr(auth0_middleware, "_verify_machine_token", fake_verify_machine_token)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
+
+    await auth0_middleware.get_current_principal(
+        _request({"snc-tenant": "tenant-good", "snc-userid": "on-behalf-of-user"}),
+        _credentials(),
+    )
+
+    assert get_chat_service_tier() == "flex"
 
 
 @pytest.mark.asyncio

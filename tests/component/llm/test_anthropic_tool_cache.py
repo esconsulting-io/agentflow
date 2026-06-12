@@ -15,7 +15,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     _apply_anthropic_tool_cache,
     _extract_cache_tokens,
-    _is_anthropic_model,
+    _is_claude_family_model,
 )
 from framework.models.executable import ExecutionContext
 
@@ -143,10 +143,11 @@ def test_tool_cache_skips_non_dict_last_entry():
     assert result is malformed
 
 
-def test_is_anthropic_model_still_used_consistently():
+def test_is_claude_family_model_still_used_consistently():
     # Sanity: both helpers agree on the predicate.
-    assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _is_anthropic_model("openai/gpt-5.4") is False
+    assert _is_claude_family_model("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _is_claude_family_model("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
+    assert _is_claude_family_model("openai/gpt-5.4") is False
 
 
 # ---------------------------------------------------------------------------

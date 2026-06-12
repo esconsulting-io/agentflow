@@ -20,7 +20,7 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -56,6 +56,7 @@ from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
+from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.knowledge_base_assignments import (
     reconcile_agent_knowledge_bases,
     validate_knowledge_base_ids,
@@ -97,6 +98,22 @@ class ToolApprovalUpdate(BaseModel):
     timeout_seconds: int = Field(300, ge=30, le=3600)
 
 
+class ToolAssignmentConfigUpdate(BaseModel):
+    """Per-agent tool assignment runtime config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    require_approval: StrictBool | None = None
+    approval_timeout: int | None = Field(default=None, ge=30, le=3600)
+    execution_timeout: float | None = Field(default=None, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def require_config_field(self) -> ToolAssignmentConfigUpdate:
+        if not self.model_fields_set:
+            raise ValueError("At least one tool assignment config field must be provided")
+        return self
+
+
 class ToolAvailabilityUpdate(ResourceAvailabilityUpdate):
     pass
 
@@ -122,6 +139,50 @@ async def _invalidate_global_tool_caches_after_committed_mutation(operation: str
         await get_agent_registry().invalidate_cache()
     except Exception as exc:  # noqa: BLE001 - committed mutations should still return success.
         logger.warning(f"Failed to invalidate agent cache after {operation}: {exc}")
+
+
+def _validate_assignment_execution_timeout(value: Any, *, tool_name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+        raise HTTPException(
+            status_code=500,
+            detail=f"agent_tools.config.execution_timeout for tool '{tool_name}' must be a positive number",
+        )
+    return float(value)
+
+
+def _validate_assignment_approval_config(config: dict[str, Any], *, tool_name: str) -> ApprovalConfig | None:
+    if "require_approval" not in config:
+        return None
+    require_approval = config["require_approval"]
+    if not isinstance(require_approval, bool):
+        raise HTTPException(
+            status_code=500,
+            detail=f"agent_tools.config.require_approval for tool '{tool_name}' must be a boolean",
+        )
+    if not require_approval:
+        return None
+    timeout = config.get("approval_timeout", 300)
+    if timeout is None:
+        timeout = 300
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+        raise HTTPException(
+            status_code=500,
+            detail=f"agent_tools.config.approval_timeout for tool '{tool_name}' must be a positive integer",
+        )
+    return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
+
+
+def _apply_assignment_runtime_config(tool_manager: Any, tool_name: str, config: dict[str, Any]) -> None:
+    if "require_approval" in config:
+        tool_manager.set_approval_override(tool_name, _validate_assignment_approval_config(config, tool_name=tool_name))
+    if "execution_timeout" in config:
+        execution_timeout = _validate_assignment_execution_timeout(config["execution_timeout"], tool_name=tool_name)
+        if execution_timeout is None:
+            tool_manager.clear_execution_timeout_override(tool_name)
+        else:
+            tool_manager.set_execution_timeout_override(tool_name, execution_timeout)
 
 
 def _tool_error_http_detail(error: ToolError) -> dict:
@@ -288,6 +349,12 @@ async def _build_tool_info(
     tool_manager = getattr(agent, "tool_manager", None)
     approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
+    timeout_getter = getattr(tool_manager, "get_effective_execution_timeout", None)
+    if callable(timeout_getter):
+        effective_execution_timeout = timeout_getter(tool.name)
+    else:
+        raw_execution_timeout = getattr(tool, "execution_timeout", None)
+        effective_execution_timeout = float(raw_execution_timeout) if raw_execution_timeout is not None else None
     get_examples = getattr(tool, "get_examples", None)
     examples = get_examples() if callable(get_examples) else []
     if not isinstance(examples, list):
@@ -304,6 +371,18 @@ async def _build_tool_info(
         requires_approval = require_approval
     else:
         requires_approval = effective.enabled if isinstance(effective, ApprovalConfig) else False
+    execution_timeout_overridden = False
+    if assignment_config is not None and "execution_timeout" in assignment_config:
+        config_timeout = _validate_assignment_execution_timeout(
+            assignment_config["execution_timeout"],
+            tool_name=tool.name,
+        )
+        if config_timeout is not None:
+            effective_execution_timeout = config_timeout
+            execution_timeout_overridden = True
+    elif tool_manager is not None:
+        override_getter = getattr(tool_manager, "has_execution_timeout_override", None)
+        execution_timeout_overridden = bool(callable(override_getter) and override_getter(tool.name))
     updated_at_iso = updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at
     # ``input_schema_openai`` returns the cached ``_openai_parameters_schema``
     # nested in ``_tool_definition`` (shared via ``ToolManager._tools_cache``).
@@ -348,6 +427,8 @@ async def _build_tool_info(
         show_in_panel=getattr(tool, "show_in_panel", False),
         examples=examples,
         requires_approval=requires_approval,
+        execution_timeout=effective_execution_timeout,
+        execution_timeout_overridden=execution_timeout_overridden,
         enabled=enabled,
         auth=getattr(tool, "auth", None),
         supports_async=getattr(tool, "supports_async", False),
@@ -750,7 +831,19 @@ async def patch_agent_config(
     Requires authentication.
     """
     await _require_agent_control_plane_admin(current_user)
-    return await _apply_agent_config_updates(id, config_update)
+    before = await get_agent_config(id, current_user)
+    response = await _apply_agent_config_updates(id, config_update)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+        actor_principal_type=current_user.principal_type,
+        action="agent.config.update",
+        resource_type="agent",
+        resource_id=id,
+        before=before.model_dump(mode="json"),
+        after=response.model_dump(mode="json"),
+    )
+    return response
 
 
 # =============================================================================
@@ -879,6 +972,58 @@ async def update_tool_approval(
         "success": True,
         "requires_approval": update.enabled,
     }
+
+
+@router.put("/{id}/tools/{tool_identifier}/config", response_model=ToolInfo)
+async def update_tool_assignment_config(
+    update: ToolAssignmentConfigUpdate,
+    id: str = Path(..., description="The agent ID"),
+    tool_identifier: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Update per-agent runtime config for an assigned tool."""
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope_for_machine(current_user, "tools:write")
+    agent = await get_agent_by_id(id)
+    tool, persisted = await _resolve_tool_for_enablement(agent, tool_identifier)
+    if tool is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    _require_tool_entry(tool, tool_identifier)
+
+    agent_id = _resolve_agent_db_id(agent, id)
+    db = await get_database()
+    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    assignment = assignment_statuses.get(tool.name)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
+
+    config_patch = update.model_dump(exclude_unset=True)
+    if "approval_timeout" in config_patch and "require_approval" not in config_patch:
+        current_requires_approval = assignment.config.get("require_approval", False)
+        if not isinstance(current_requires_approval, bool):
+            raise HTTPException(
+                status_code=500,
+                detail=f"agent_tools.config.require_approval for tool '{tool.name}' must be a boolean",
+            )
+        config_patch["require_approval"] = current_requires_approval
+    merged_config = {**assignment.config, **config_patch}
+    _apply_assignment_runtime_config(agent.tool_manager, tool.name, merged_config)
+
+    persisted_update = await db.update_agent_tool_config(agent_id, tool.name, config_patch)
+    if not persisted_update:
+        raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
+
+    await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool assignment config update")
+    refreshed_assignments = await _get_agent_tool_assignments(agent_id, agent.name)
+    refreshed_assignment = refreshed_assignments.get(tool.name, assignment)
+    return await _build_tool_info(
+        tool,
+        agent,
+        agent_id,
+        enabled=refreshed_assignment.enabled,
+        assignment_config=refreshed_assignment.config,
+        persisted_tool=persisted or refreshed_assignment.persisted_tool,
+    )
 
 
 @router.patch("/{id}/tools/{tool_identifier}/enabled", response_model=ToolInfo)

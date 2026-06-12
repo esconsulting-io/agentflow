@@ -15,11 +15,13 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
+from framework.exceptions import ToolExecutionError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
-from framework.models.executable import Executable
+from framework.models.executable import EventType, Executable, ExecutionContext
 from framework.registry import tool_registry  # Fix: Import instance, not class
+from framework.services.approval_manager import ApprovalManager
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
@@ -322,6 +324,46 @@ class TestGlobalToolRegistry:
         assert manager.get_tool("same_name") is first
         assert manager.get_tool_by_id(first.id) is first
         assert manager.get_tool_by_id(second.id) is None
+
+    def test_tool_manager_rejects_non_numeric_execution_timeout_override(self):
+        manager = ToolManager(agent_name="TestAgent")
+
+        with pytest.raises(ValueError, match="execution_timeout"):
+            manager.set_execution_timeout_override("search", "30")  # type: ignore[arg-type]
+
+    def test_tool_rejects_non_numeric_execution_timeout_override(self):
+        instance = Tool(name="search", description="Search", func=lambda: "ok")
+
+        with pytest.raises(ToolExecutionError, match="execution_timeout_override"):
+            instance._effective_execution_timeout("30")  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
+        manager = ApprovalManager()
+        monkeypatch.setattr("framework.tools.tool.get_approval_manager", lambda: manager)
+        instance = Tool(
+            name="approval_search",
+            description="Search with approval",
+            func=lambda: "ok",
+            approval_config=ApprovalConfig.model_construct(
+                enabled=True,
+                timeout_seconds=1,
+                auto_approve_after_success=0,
+                escalate_on_timeout=True,
+            ),
+        )
+        context = ExecutionContext(call_id="approval_call", root_call_id="approval_call", user_id="user-approval")
+        event_types: list[EventType] = []
+
+        with pytest.raises(ToolExecutionError, match="timed out"):
+            async for event in instance._handle_approval_workflow({}, context):
+                event_types.append(event.type)
+
+        assert event_types == [
+            EventType.APPROVAL_REQUIRED,
+            EventType.APPROVAL_ESCALATED,
+            EventType.APPROVAL_TIMEOUT,
+        ]
 
     @pytest.mark.asyncio
     async def test_tool_manager_list_agents_returns_empty_when_registry_unavailable(self):

@@ -9,8 +9,12 @@ import asyncio
 import contextlib
 from contextvars import ContextVar, Token
 import os
+from pathlib import Path
 import re
 
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
+import sqlalchemy as sa
 from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
@@ -35,6 +39,7 @@ _healthcheck_database_instance: DatabaseInterface | None = None
 _healthcheck_database_lock = asyncio.Lock()
 MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
 _DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+_EXPECTED_ALEMBIC_HEADS: frozenset[str] | None = None
 
 
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -312,12 +317,57 @@ async def health_check_database() -> bool:
         return False
 
 
+def _expected_alembic_heads() -> frozenset[str]:
+    global _EXPECTED_ALEMBIC_HEADS
+    if _EXPECTED_ALEMBIC_HEADS is None:
+        repo_root = Path(__file__).resolve().parents[2]
+        config = AlembicConfig(str(repo_root / "alembic.ini"))
+        script = ScriptDirectory.from_config(config)
+        _EXPECTED_ALEMBIC_HEADS = frozenset(script.get_heads())
+    return _EXPECTED_ALEMBIC_HEADS
+
+
+async def _readiness_database() -> DatabaseInterface:
+    try:
+        return await get_database()
+    except _DATABASE_CONNECTIVITY_ERRORS as exc:
+        if isinstance(exc, RuntimeError) and "Tenant is required" in str(exc):
+            global _healthcheck_database_instance
+            async with _healthcheck_database_lock:
+                if _healthcheck_database_instance is None:
+                    config = parse_database_url(_build_healthcheck_database_url())
+                    instance = create_database_instance(config)
+                    await instance.initialize()
+                    _healthcheck_database_instance = instance
+                return _healthcheck_database_instance
+        raise
+
+
+async def check_migrations_current() -> bool:
+    """Return whether the connected database has all Alembic heads applied."""
+    try:
+        expected_heads = _expected_alembic_heads()
+        if not expected_heads:
+            logger.warning("Alembic script directory has no heads")
+            return False
+
+        db = await _readiness_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(sa.text("SELECT version_num FROM alembic_version"))
+            applied_heads = frozenset(str(row.version_num) for row in result.fetchall())
+        return applied_heads == expected_heads
+    except _DATABASE_CONNECTIVITY_ERRORS as exc:
+        logger.warning(f"Migration readiness check failed: {exc}")
+        return False
+
+
 # Export the main functions
 __all__ = [
     "get_database",
     "get_async_session",
     "close_database",
     "health_check_database",
+    "check_migrations_current",
     "parse_database_url",
     "create_database_instance",
     "set_current_tenant",

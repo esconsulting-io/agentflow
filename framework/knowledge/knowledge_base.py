@@ -1006,7 +1006,7 @@ class KnowledgeBase:
             if os.path.exists(local_path):
                 os.remove(local_path)
 
-    async def refresh_from_s3(self) -> dict[str, Any]:
+    async def refresh_from_s3(self, *, force_reprocess: bool = False) -> dict[str, Any]:
         """Refresh KB by processing all files from S3 incrementally."""
         if not self._db_backed or not self._s3_prefix:
             return {"status": "error", "message": "KB is not database-backed"}
@@ -1031,7 +1031,7 @@ class KnowledgeBase:
 
         for file_meta in files:
             s3_key = file_meta["key"]
-            result = await self.process_file_incrementally(s3_key)
+            result = await self.process_file_incrementally(s3_key, force_reprocess=force_reprocess)
 
             status = result.get("status")
             if status in results:

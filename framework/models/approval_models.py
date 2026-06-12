@@ -97,6 +97,7 @@ class ApprovalRequest(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     timeout_seconds: int = 300
     expires_at: datetime | None = None
+    escalated: bool = False
 
     # Internal flags (not exposed to UI) - using private fields
     bypass_reason_internal: str | None = Field(default=None, alias="bypass_reason")

@@ -3,9 +3,8 @@ Approval manager for user approval workflows in tool calling.
 """
 
 import asyncio
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from functools import cache
-import inspect
 import time
 from typing import Any
 
@@ -188,12 +187,12 @@ class ApprovalManager:
     async def get_approval_request(self, request_id: str) -> ApprovalRequest | None:
         """Get an approval request from durable storage, falling back to local memory."""
         in_memory = self.pending_requests.get(request_id)
-        if in_memory is not None and not in_memory.conversation_id:
+        if in_memory is not None:
             return in_memory
         persisted = await ArtifactService.get_approval_request(request_id)
         if persisted is not None:
             return persisted
-        return in_memory
+        return None
 
     async def get_pending_approvals(
         self, approver_id: str | None = None, include_expired: bool = False
@@ -214,7 +213,7 @@ class ApprovalManager:
             if approver_id and req.user_id != approver_id:
                 continue
             pending.append(req)
-        return sorted(pending, key=lambda r: r.timestamp, reverse=True)
+        return sorted(pending, key=lambda r: (r.escalated, r.timestamp), reverse=True)
 
     async def cancel_approval(
         self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system"
@@ -299,6 +298,7 @@ class ApprovalManager:
             # Request was resolved normally before the timeout fired.
             return
 
+        rearmed = False
         try:
             request = await self.get_approval_request(request_id)
             future = self.response_futures.get(request_id)
@@ -306,14 +306,18 @@ class ApprovalManager:
                 return
             if future is None or future.done():
                 return
-            escalated = False
-            if escalate_on_timeout:
-                escalate_timeout = getattr(self, "escalate_timeout", None)
-                if callable(escalate_timeout):
-                    result = escalate_timeout(request_id)
-                    if inspect.isawaitable(result):
-                        await result
-                    escalated = True
+            if escalate_on_timeout and not request.escalated:
+                await self._escalate_request(request)
+                rearmed = True
+                self.timeout_tasks[request_id] = asyncio.create_task(
+                    self._handle_request_timeout(
+                        request_id,
+                        timeout_seconds,
+                        escalate_on_timeout,
+                    )
+                )
+                logger.warning(f"Approval {request_id} escalated after timeout")
+                return
             await self._resolve_request(
                 request,
                 ApprovalResponse(
@@ -321,7 +325,7 @@ class ApprovalManager:
                     status=ApprovalStatus.TIMEOUT,
                     approver="system",
                     reason=f"Request timed out after {timeout_seconds} seconds",
-                    escalated=escalated,
+                    escalated=request.escalated,
                 ),
             )
             logger.warning(f"Approval {request_id} timed out")
@@ -334,7 +338,7 @@ class ApprovalManager:
             # Backstop: even if the body above raised before _resolve_request
             # completed, the awaiter must not hang. Set the future directly.
             future = self.response_futures.get(request_id)
-            if future is not None and not future.done():
+            if not rearmed and future is not None and not future.done():
                 future.set_result(
                     ApprovalResponse(
                         request_id=request_id,
@@ -343,6 +347,24 @@ class ApprovalManager:
                         reason=f"Request timed out after {timeout_seconds} seconds (handler failed)",
                     )
                 )
+
+    async def _escalate_request(self, request: ApprovalRequest) -> None:
+        """Re-arm a pending request once after its first timeout window."""
+        now = datetime.now(timezone.utc)
+        request.escalated = True
+        request.expires_at = now + timedelta(seconds=request.timeout_seconds)
+        self.pending_requests[request.id] = request
+        if request.conversation_id:
+            await self._ensure_persisted_request(request)
+            await ArtifactService.update_approval_artifact_state(
+                request.id,
+                {
+                    "status": ApprovalStatus.PENDING.value,
+                    "escalated": True,
+                    "expires_at": request.expires_at.isoformat(),
+                    "escalated_at": now.isoformat(),
+                },
+            )
 
     async def _store_request_in_redis(self, request: ApprovalRequest):
         """Store approval request in Redis."""

@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from framework.llm.litellm_service import _emit_anthropic_cache_metric, _is_anthropic_model
+from framework.llm.litellm_service import _emit_anthropic_cache_metric, _is_claude_family_model
 
 pytestmark = pytest.mark.unit
 
@@ -156,20 +156,21 @@ def test_model_coarsened_to_bounded_family_set(_mock_metrics_client):
     assert models == ["model:sonnet", "model:haiku", "model:opus", "model:other"]
 
 
-def test_non_anthropic_provider_is_not_anthropic_model():
-    """The emission is gated at the call site on ``_is_anthropic_model``.
+def test_non_claude_provider_is_not_claude_family_model():
+    """The emission is gated at the call site on ``_is_claude_family_model``.
     OpenAI / xAI / Google model strings must classify as non-Anthropic
     so the call site skips the emission entirely — otherwise the counter
     would silently include OpenAI responses (which have no
     ``cache_creation_input_tokens`` concept) and the dashboard would
     mis-report Anthropic hit rate."""
-    assert _is_anthropic_model("openai/gpt-5.4") is False
-    assert _is_anthropic_model("xai/grok-4") is False
-    assert _is_anthropic_model("gemini/gemini-2.5-pro") is False
+    assert _is_claude_family_model("openai/gpt-5.4") is False
+    assert _is_claude_family_model("xai/grok-4") is False
+    assert _is_claude_family_model("gemini/gemini-2.5-pro") is False
     # Plain model name with no provider prefix defaults to OpenAI — still not Anthropic.
-    assert _is_anthropic_model("gpt-5.4") is False
-    # Anthropic-prefixed models DO classify.
-    assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _is_claude_family_model("gpt-5.4") is False
+    # Anthropic direct and Bedrock Anthropic models DO classify.
+    assert _is_claude_family_model("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _is_claude_family_model("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
 
 
 def test_metrics_client_outage_is_swallowed():

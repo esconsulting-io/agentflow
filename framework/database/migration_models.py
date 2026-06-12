@@ -830,6 +830,7 @@ class SkillModel(Base):
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    revision = Column(sa.Integer, nullable=False, server_default=sa.text("1"))
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_system_skill = Column(Boolean, nullable=False, server_default=sa.text("false"))
     is_active = Column(Boolean, default=True, nullable=False)
@@ -1126,6 +1127,7 @@ class PromptBlock(Base):
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     body = Column(Text, nullable=True)
+    previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -1138,7 +1140,7 @@ class PromptBlock(Base):
         CheckConstraint("mode IN ('cached', 'real_time')", name="ck_prompt_blocks_mode"),
         CheckConstraint("scope IN ('conversation', 'turn')", name="ck_prompt_blocks_scope"),
         CheckConstraint(
-            "(block_type = 'static' AND body IS NOT NULL) OR (block_type = 'dynamic' AND body IS NULL)",
+            "(block_type = 'static' AND body IS NOT NULL) OR block_type = 'dynamic'",
             name="ck_prompt_blocks_body_by_type",
         ),
         Index(

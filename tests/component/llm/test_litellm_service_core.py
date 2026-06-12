@@ -706,6 +706,127 @@ async def test_json_response_format_preserves_first_anthropic_system_cache_slot(
     assert passed_messages[2]["role"] == "user"
 
 
+@pytest.mark.asyncio
+async def test_json_schema_response_format_rejects_unsupported_model(service):
+    service.enable_cost_tracking = False
+    with (
+        pytest.raises(ValueError, match="does not support strict json_schema response_format"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="deepseek/deepseek-chat")),
+        ),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="deepseek/deepseek-chat",
+            temperature=0.7,
+            stream=False,
+            response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": {}}},
+        )
+
+
+@pytest.mark.asyncio
+async def test_unsupported_litellm_params_are_stripped_and_metered(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    safe_increment_calls: list[tuple[str, list[str] | None]] = []
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch(
+            "framework.observability.metrics.safe_increment",
+            side_effect=lambda metric, tags=None: safe_increment_calls.append((metric, tags)),
+        ),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["top_p", "max_tokens", "temperature", "stream"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-sonnet-4-6",
+            temperature=0.7,
+            stream=False,
+            top_p=0.8,
+            frequency_penalty=0.5,
+            seed=123,
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    assert call_kwargs["top_p"] == 0.8
+    assert "frequency_penalty" not in call_kwargs
+    assert "seed" not in call_kwargs
+    assert ("llm.param_dropped", ["param:frequency_penalty", "provider:anthropic"]) in safe_increment_calls
+    assert ("llm.param_dropped", ["param:seed", "provider:anthropic"]) in safe_increment_calls
+
+
+@pytest.mark.asyncio
+async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = [
+            "temperature",
+            "stream",
+            "reasoning_effort",
+        ]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-sonnet-4-5-20250929",
+            temperature=0.3,
+            stream=False,
+            reasoning_effort="medium",
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    assert call_kwargs["reasoning_effort"] == "medium"
+    assert "temperature" not in call_kwargs
+
+
 # ---------------------------------------------------------------------------
 # 8. Temperature normalization is applied
 # ---------------------------------------------------------------------------

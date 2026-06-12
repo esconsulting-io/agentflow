@@ -22,6 +22,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.admin_audit_log_service import record_audit_event
 from framework.skills import Skill, get_skill, list_skills
 from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, normalize_skill_tags
 
@@ -158,6 +159,7 @@ class SkillUpdateRequest(BaseModel):
     tags: list[str] | None = None
     files: dict[str, StrictStr] | None = None
     delete_files: list[StrictStr] | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
 
     @field_validator("description")
     @classmethod
@@ -181,6 +183,10 @@ class SkillUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_file_patch_conflicts(self) -> SkillUpdateRequest:
+        has_scalar_change = self.description is not None or self.body is not None or self.tags is not None
+        has_file_change = bool(self.files) or bool(self.delete_files)
+        if not has_scalar_change and not has_file_change:
+            raise ValueError("At least one skill field change must be provided")
         if self.files and self.delete_files:
             upsert_paths = set(self.files)
             delete_paths = set(self.delete_files)
@@ -220,6 +226,7 @@ def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = Fals
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,
+        "revision": skill.revision,
         "agents": agents,
     }
     if include_body:
@@ -354,7 +361,18 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
     if skill is None:
         raise HTTPException(status_code=500, detail="Created row not found")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    return await _skill_detail_dict(db, skill)
+    response = await _skill_detail_dict(db, skill)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+        actor_principal_type=current_user.principal_type,
+        action="skill.create",
+        resource_type="skill",
+        resource_id=skill.id,
+        before=None,
+        after=response,
+    )
+    return response
 
 
 @router.put("/skills/{id_or_name}", summary="Update Skill")
@@ -369,17 +387,44 @@ async def update_skill(
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     _guard_editable_skill(skill)
-    await db.update_db_skill(
+    before = await _skill_detail_dict(db, skill)
+    if request.expected_revision is not None and skill.revision != request.expected_revision:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "Skill revision conflict", "current_revision": skill.revision},
+        )
+    updated = await db.update_db_skill(
         skill.id,
         description=request.description,
         body=request.body,
         tags=request.tags,
         upsert_files=request.files,
         delete_file_paths=request.delete_files,
+        expected_revision=request.expected_revision,
     )
+    if updated is None and request.expected_revision is not None:
+        fresh = await get_skill(db, skill.id, include_disabled=True)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Skill revision conflict",
+                "current_revision": fresh.revision if fresh else skill.revision,
+            },
+        )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)
-    return await _skill_detail_dict(db, fresh or skill)
+    response = await _skill_detail_dict(db, fresh or skill)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+        actor_principal_type=current_user.principal_type,
+        action="skill.update",
+        resource_type="skill",
+        resource_id=skill.id,
+        before=before,
+        after=response,
+    )
+    return response
 
 
 @router.delete("/skills/{id_or_name}", summary="Delete Skill", response_model=MessageResponse)
@@ -393,8 +438,19 @@ async def delete_skill(
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     _guard_editable_skill(skill)
+    before = await _skill_detail_dict(db, skill)
     await db.delete_db_skill(skill.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+        actor_principal_type=current_user.principal_type,
+        action="skill.delete",
+        resource_type="skill",
+        resource_id=skill.id,
+        before=before,
+        after=None,
+    )
     return MessageResponse(message=f"Skill '{skill.name}' deleted.")
 
 
@@ -409,12 +465,24 @@ async def update_skill_availability(
     skill = await get_skill(db, id_or_name, include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+    before = await _skill_detail_dict(db, skill)
     row = await db.set_db_skill_available(skill.id, request.enabled)
     if not row:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)
-    return await _skill_detail_dict(db, fresh or skill)
+    response = await _skill_detail_dict(db, fresh or skill)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+        actor_principal_type=current_user.principal_type,
+        action="skill.availability.update",
+        resource_type="skill",
+        resource_id=skill.id,
+        before=before,
+        after=response,
+    )
+    return response
 
 
 @router.get(

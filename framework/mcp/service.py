@@ -79,6 +79,8 @@ def _row_to_credential(row: Any) -> McpCredentialRecord:
         status=row.status,
         background_safe=row.background_safe,
         refreshable=row.refreshable,
+        created_at=getattr(row, "created_at", None),
+        updated_at=getattr(row, "updated_at", None),
     )
 
 
@@ -557,13 +559,27 @@ class McpService:
         *,
         server_id: str,
         user_id: str | None,
+        include_all_user_credentials: bool = False,
         session: AsyncSession | None = None,
     ) -> list[McpCredentialRecord]:
         server_uuid = _require_uuid(server_id, field_name="server_id")
         if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
             raise McpServiceError("user_id must be a non-empty unpadded string")
+        if not isinstance(include_all_user_credentials, bool):
+            raise McpServiceError("include_all_user_credentials must be a boolean")
 
         async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
+            if include_all_user_credentials:
+                result = await read_session.execute(
+                    sa.text("""
+                        SELECT *
+                        FROM mcp_credentials
+                        WHERE server_id = :server_id
+                        ORDER BY credential_scope ASC, created_at DESC
+                    """),
+                    {"server_id": server_uuid},
+                )
+                return [_row_to_credential(row) for row in result.fetchall()]
             result = await read_session.execute(
                 sa.text("""
                     SELECT *
@@ -583,6 +599,153 @@ class McpService:
             return await fetch(session)
         async with (await get_database()).async_session_factory() as raw_session:
             return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def get_credential(
+        *,
+        server_id: str,
+        credential_id: str,
+        user_id: str | None,
+        include_all_user_credentials: bool = False,
+        session: AsyncSession | None = None,
+    ) -> McpCredentialRecord | None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        credential_uuid = _require_uuid(credential_id, field_name="credential_id")
+        if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("user_id must be a non-empty unpadded string")
+        if not isinstance(include_all_user_credentials, bool):
+            raise McpServiceError("include_all_user_credentials must be a boolean")
+
+        async def fetch(read_session: AsyncSession) -> McpCredentialRecord | None:
+            if include_all_user_credentials:
+                result = await read_session.execute(
+                    sa.text("""
+                        SELECT *
+                        FROM mcp_credentials
+                        WHERE server_id = :server_id
+                          AND id = :credential_id
+                    """),
+                    {"server_id": server_uuid, "credential_id": credential_uuid},
+                )
+            else:
+                result = await read_session.execute(
+                    sa.text("""
+                        SELECT *
+                        FROM mcp_credentials
+                        WHERE server_id = :server_id
+                          AND id = :credential_id
+                          AND (
+                            credential_scope = 'tenant'
+                            OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
+                          )
+                    """),
+                    {"server_id": server_uuid, "credential_id": credential_uuid, "user_id": user_id},
+                )
+            row = result.fetchone()
+            return _row_to_credential(row) if row else None
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def update_credential(
+        *,
+        server_id: str,
+        credential_id: str,
+        auth_type: str,
+        payload: dict[str, Any] | None,
+        status: str,
+        background_safe: bool | None = None,
+        refreshable: bool | None = None,
+        session: AsyncSession | None = None,
+    ) -> McpCredentialRecord | None:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        credential_uuid = _require_uuid(credential_id, field_name="credential_id")
+        if not isinstance(auth_type, str) or auth_type not in AUTH_TYPES:
+            raise McpServiceError("auth_type is not supported")
+        if status not in {"active", "disabled"}:
+            raise McpServiceError("MCP credential status must be active or disabled")
+        if background_safe is not None and not isinstance(background_safe, bool):
+            raise McpServiceError("background_safe must be a boolean")
+        if refreshable is not None and not isinstance(refreshable, bool):
+            raise McpServiceError("refreshable must be a boolean")
+        validate_mcp_credential_payload(auth_type=cast(Any, auth_type), payload=payload)
+        encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
+
+        async def write(write_session: AsyncSession) -> McpCredentialRecord | None:
+            current = await McpService.get_credential(
+                server_id=server_uuid,
+                credential_id=credential_uuid,
+                user_id=None,
+                include_all_user_credentials=True,
+                session=write_session,
+            )
+            if current is None:
+                return None
+            result = await write_session.execute(
+                sa.text("""
+                    UPDATE mcp_credentials
+                    SET auth_type = :auth_type,
+                        encrypted_payload = CAST(:encrypted_payload AS jsonb),
+                        status = :status,
+                        background_safe = :background_safe,
+                        refreshable = :refreshable,
+                        updated_at = :updated_at
+                    WHERE server_id = :server_id
+                      AND id = :credential_id
+                    RETURNING *
+                """),
+                {
+                    "server_id": server_uuid,
+                    "credential_id": credential_uuid,
+                    "auth_type": auth_type,
+                    "encrypted_payload": json.dumps(encrypted_payload) if encrypted_payload is not None else None,
+                    "status": status,
+                    "background_safe": current.background_safe if background_safe is None else background_safe,
+                    "refreshable": current.refreshable if refreshable is None else refreshable,
+                    "updated_at": utc_now_naive(),
+                },
+            )
+            return _row_to_credential(result.fetchone())
+
+        if session is not None:
+            return await write(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            credential = await write(db_session)
+            await db_session.commit()
+            return credential
+
+    @staticmethod
+    async def delete_credential(
+        *,
+        server_id: str,
+        credential_id: str,
+        session: AsyncSession | None = None,
+    ) -> bool:
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        credential_uuid = _require_uuid(credential_id, field_name="credential_id")
+
+        async def delete(write_session: AsyncSession) -> bool:
+            result = await write_session.execute(
+                sa.text("""
+                    DELETE FROM mcp_credentials
+                    WHERE server_id = :server_id
+                      AND id = :credential_id
+                """),
+                {"server_id": server_uuid, "credential_id": credential_uuid},
+            )
+            return result.rowcount > 0
+
+        if session is not None:
+            return await delete(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            deleted = await delete(db_session)
+            await db_session.commit()
+            return deleted
 
     @staticmethod
     async def get_runtime_credential(

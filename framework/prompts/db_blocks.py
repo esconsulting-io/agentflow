@@ -34,6 +34,10 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
     }
     if include_body:
         data["body"] = block.body
+        if isinstance(block.body, str):
+            data["content"] = block.body
+    if block.previous is not None:
+        data["previous"] = block.previous
     return data
 
 
@@ -119,7 +123,11 @@ def registered_prompt_block_overrides(blocks: list[dict[str, Any]] | None) -> di
             continue
         block_type = block.get("type")
         if block_type == "dynamic" and reg.block_type == "dynamic":
-            overrides[name] = block
+            override = dict(block)
+            body = block.get("body")
+            if isinstance(body, str):
+                override["content"] = body
+            overrides[name] = override
             continue
         body = block.get("body")
         if block_type == "static" and reg.block_type == "static":

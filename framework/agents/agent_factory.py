@@ -217,7 +217,7 @@ class AgentFactory:
                     else:
                         logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
 
-            await cls._load_approval_overrides(db, agent, agent_id)
+            await cls._load_tool_config_overrides(db, agent, agent_id)
             await cls._load_agent_knowledge_bases(db, agent, agent_id)
             await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
 
@@ -270,7 +270,7 @@ class AgentFactory:
 
         agent._register_tools(scoped_tools)
 
-        await cls._load_approval_overrides(db, agent, agent_id)
+        await cls._load_tool_config_overrides(db, agent, agent_id)
 
         await cls._load_agent_knowledge_bases(db, agent, agent_id)
         await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
@@ -279,8 +279,8 @@ class AgentFactory:
         return agent
 
     @classmethod
-    async def _load_approval_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:
-        """Load per-agent-tool approval overrides from agent_tools.config."""
+    async def _load_tool_config_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:
+        """Load per-agent tool execution overrides from agent_tools.config."""
         from framework.models.approval_models import ApprovalConfig
 
         try:
@@ -293,22 +293,33 @@ class AgentFactory:
             try:
                 if not isinstance(cfg, dict):
                     raise ValueError("tool config must be an object")
-                if "require_approval" not in cfg:
-                    continue
-                require_approval = cfg["require_approval"]
-                if not isinstance(require_approval, bool):
-                    raise ValueError("require_approval must be a boolean")
-                if require_approval:
-                    timeout = cfg.get("approval_timeout", 300)
-                    agent.tool_manager.set_approval_override(
-                        tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
-                    )
-                else:
-                    agent.tool_manager.set_approval_override(tool_name, None)
+                if "require_approval" in cfg:
+                    require_approval = cfg["require_approval"]
+                    if not isinstance(require_approval, bool):
+                        raise ValueError("require_approval must be a boolean")
+                    if require_approval:
+                        timeout = cfg.get("approval_timeout", 300)
+                        if timeout is None:
+                            timeout = 300
+                        if isinstance(timeout, bool) or not isinstance(timeout, int):
+                            raise ValueError("approval_timeout must be an integer")
+                        agent.tool_manager.set_approval_override(
+                            tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
+                        )
+                    else:
+                        agent.tool_manager.set_approval_override(tool_name, None)
+                if "execution_timeout" in cfg:
+                    timeout = cfg["execution_timeout"]
+                    if timeout is None:
+                        agent.tool_manager.clear_execution_timeout_override(tool_name)
+                    elif isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+                        raise ValueError("execution_timeout must be a positive number")
+                    else:
+                        agent.tool_manager.set_execution_timeout_override(tool_name, float(timeout))
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
                 agent.tool_manager.remove_tool(tool_name)
                 logger.error(
-                    f"Disabled tool '{tool_name}' for agent {agent_id} because its approval config is invalid: {e}"
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
                 )
 
     @classmethod

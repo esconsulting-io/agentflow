@@ -1,10 +1,10 @@
 """Tenant-scoped configuration accessors.
 
 The ``tenant_config`` table holds a single row per tenant DB with settings
-that apply to the whole tenant — today that's ``monthly_budget_usd`` (per-
-tenant LLM spend cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`)
-plus four brand-asset URLs (``website_url``, ``favicon_url``, ``logo_url``,
-``icon_url``) consumed by the ``brand`` skill renderer and the
+that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
+cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
+``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
+``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer and the
 ``customer_website`` KB template binding.
 
 Reads go through a short-TTL in-process cache because the effective cap
@@ -28,6 +28,7 @@ import time
 from sqlalchemy import text as sa_text
 
 from framework.database.connection import get_current_tenant, get_database
+from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_value_utils import has_brand_value
 from framework.utils.async_tasks import fire_and_forget
@@ -46,6 +47,7 @@ _CACHE_TTL_SECONDS = 60.0
 # Keyed by tenant name (the same key ContextVar identity used across the
 # app). Value is ``(monthly_budget_usd | None, expires_at_unix)``.
 _cache: dict[str, tuple[float | None, float]] = {}
+_service_tier_cache: dict[str, tuple[ServiceTier | None, float]] = {}
 
 
 def _validate_agent_display_name_key(value: object) -> str:
@@ -86,6 +88,21 @@ def _cache_put(tenant: str, value: float | None) -> None:
     _cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
 
 
+def _service_tier_cache_get(tenant: str) -> tuple[bool, ServiceTier | None]:
+    entry = _service_tier_cache.get(tenant)
+    if entry is None:
+        return False, None
+    value, expires_at = entry
+    if time.monotonic() >= expires_at:
+        _service_tier_cache.pop(tenant, None)
+        return False, None
+    return True, value
+
+
+def _service_tier_cache_put(tenant: str, value: ServiceTier | None) -> None:
+    _service_tier_cache[tenant] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
+
+
 def invalidate_tenant_cache(tenant: str | None = None) -> None:
     """Drop the cached entry for ``tenant`` (or the current-context tenant).
 
@@ -96,6 +113,7 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
         tenant = get_current_tenant()
     if tenant:
         _cache.pop(tenant, None)
+        _service_tier_cache.pop(tenant, None)
 
 
 async def get_effective_monthly_budget() -> float:
@@ -140,6 +158,25 @@ async def get_tenant_monthly_budget() -> float | None:
         result = row.first()
     value = float(result[0]) if result is not None and result[0] is not None else None
     _cache_put(tenant, value)
+    return value
+
+
+async def get_tenant_service_tier() -> ServiceTier | None:
+    """Return the tenant service-tier override, or ``None`` when unset."""
+    tenant = _cache_key()
+    hit, cached = _service_tier_cache_get(tenant)
+    if hit:
+        return cached
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await session.execute(
+            sa_text("SELECT service_tier FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+            {"id": _SINGLETON_ID},
+        )
+        result = row.first()
+    value = validate_service_tier(result[0]) if result is not None else None
+    _service_tier_cache_put(tenant, value)
     return value
 
 
@@ -539,3 +576,34 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
         data={"monthly_budget_usd": stored_budget, "updated_by": updated_by},
     )
     return stored_budget
+
+
+async def set_tenant_service_tier(value: str | None, *, updated_by: str) -> ServiceTier | None:
+    """Upsert the tenant-level LLM service tier override."""
+    validated = validate_service_tier(value)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text(
+                """
+                INSERT INTO tenant_config (id, service_tier, updated_by_user_id, updated_at)
+                VALUES (CAST(:id AS UUID), :value, :updated_by, NOW())
+                ON CONFLICT (id) DO UPDATE SET
+                    service_tier = EXCLUDED.service_tier,
+                    updated_by_user_id = EXCLUDED.updated_by_user_id,
+                    updated_at = NOW()
+                RETURNING service_tier
+                """
+            ),
+            {"id": _SINGLETON_ID, "value": validated, "updated_by": updated_by},
+        )
+        stored_value = result.scalar_one()
+        await session.commit()
+    stored_tier = validate_service_tier(stored_value)
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant service tier updated: value={stored_tier} by={updated_by}",
+        event="tenant_config.service_tier.updated",
+        data={"service_tier": stored_tier, "updated_by": updated_by},
+    )
+    return stored_tier

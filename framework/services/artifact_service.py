@@ -6,6 +6,7 @@ UI components (email drafts, meeting schedulers, etc.) with structured content
 and user interaction state.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
@@ -430,6 +431,42 @@ class ArtifactService:
         return await db.get_artifacts_by_type(artifact_type, conversation_id=conversation_id)
 
     @staticmethod
+    async def list_artifacts_for_user(
+        user_id: str,
+        *,
+        artifact_type: str | None = None,
+        state: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ArtifactData], int]:
+        """List artifacts in conversations accessible to ``user_id``."""
+        db = await get_database()
+        excluded = tuple(INTERNAL_ARTIFACT_TYPES)
+        artifacts, total = await asyncio.gather(
+            db.list_artifacts_for_user(
+                user_id,
+                artifact_type=artifact_type,
+                state=state,
+                exclude_artifact_types=excluded,
+                limit=limit,
+                offset=offset,
+            ),
+            db.count_artifacts_for_user(
+                user_id,
+                artifact_type=artifact_type,
+                state=state,
+                exclude_artifact_types=excluded,
+            ),
+        )
+        return artifacts, total
+
+    @staticmethod
+    async def delete_artifact(artifact_id: str) -> bool:
+        """Hard-delete an artifact instance."""
+        db = await get_database()
+        return await db.delete_artifact(artifact_id)
+
+    @staticmethod
     async def update_artifact_state(
         artifact_id: str,
         state: dict[str, Any],
@@ -707,6 +744,7 @@ class ArtifactService:
         content = artifact.content if isinstance(artifact.content, dict) else {}
         state = artifact.state if isinstance(artifact.state, dict) else {}
         status_value = state.get("status", ApprovalStatus.PENDING.value)
+        expires_at = state.get("expires_at") or content.get("expires_at")
         return ApprovalRequest(
             id=artifact.id,
             tool_id=str(content["tool_id"]),
@@ -721,7 +759,8 @@ class ArtifactService:
             session_id=content.get("session_id"),
             timestamp=content.get("timestamp"),
             timeout_seconds=int(content.get("timeout_seconds", 300)),
-            expires_at=content.get("expires_at"),
+            expires_at=expires_at,
+            escalated=bool(state.get("escalated", False)),
         )
 
     @staticmethod

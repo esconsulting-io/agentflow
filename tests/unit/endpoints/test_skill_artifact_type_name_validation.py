@@ -170,7 +170,7 @@ def test_skill_tags_reject_too_long() -> None:
 
 
 def test_skill_update_tags_none_means_leave_unchanged() -> None:
-    body = SkillUpdateRequest()
+    body = SkillUpdateRequest(description="new description")
     assert body.tags is None
 
 

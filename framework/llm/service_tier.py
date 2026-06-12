@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import os
 from typing import Literal, cast
 
@@ -16,6 +17,26 @@ _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "fl
 _SERVICE_TIER_PROVIDERS = frozenset({"openai", "xai"})
 _LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
 _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()
+_tenant_service_tier: ContextVar[ServiceTier | None] = ContextVar("tenant_service_tier", default=None)
+
+
+def validate_service_tier(value: str | None) -> ServiceTier | None:
+    """Validate a persisted tenant service tier."""
+    if value is None or value == "":
+        return None
+    if value not in _VALID_SERVICE_TIERS:
+        raise ValueError(f"Unsupported service_tier {value!r}; valid values: {sorted(_VALID_SERVICE_TIERS)}")
+    return cast(ServiceTier, value)
+
+
+def set_tenant_service_tier(service_tier: str | None) -> None:
+    """Bind the current tenant's service tier into request context."""
+    _tenant_service_tier.set(validate_service_tier(service_tier))
+
+
+def clear_tenant_service_tier() -> None:
+    """Clear any tenant-scoped service tier from request context."""
+    _tenant_service_tier.set(None)
 
 
 def _resolve_service_tier(env_var: str) -> ServiceTier | None:
@@ -36,11 +57,17 @@ def _resolve_service_tier(env_var: str) -> ServiceTier | None:
 
 def get_chat_service_tier() -> ServiceTier | None:
     """Return the configured service tier for interactive chat calls."""
+    tenant_tier = _tenant_service_tier.get()
+    if tenant_tier is not None:
+        return tenant_tier
     return _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
 
 
 def get_background_service_tier() -> ServiceTier | None:
     """Return the configured service tier for background and capability calls."""
+    tenant_tier = _tenant_service_tier.get()
+    if tenant_tier is not None:
+        return tenant_tier
     return _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
 
 

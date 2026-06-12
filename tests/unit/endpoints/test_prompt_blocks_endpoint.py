@@ -281,20 +281,21 @@ async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
 
 
 @pytest.mark.asyncio
-async def test_update_dynamic_prompt_block_rejects_body(fake_db):
+async def test_update_dynamic_prompt_block_accepts_body_override(fake_db):
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
         return "runtime body"
 
-    with pytest.raises(HTTPException) as exc:
-        await update_prompt_block(
-            "dynamic_context",
-            PromptBlockUpdateRequest(body="not allowed"),
-            current_user=_user(),
-        )
+    result = await update_prompt_block(
+        "dynamic_context",
+        PromptBlockUpdateRequest(body="Tenant override"),
+        current_user=_user(),
+    )
 
-    assert exc.value.status_code == 400
-    assert "do not accept body" in exc.value.detail
+    assert result["type"] == "dynamic"
+    assert result["body"] == "Tenant override"
+    assert fake_db.rows["dynamic_context"].type == "dynamic"
+    assert fake_db.rows["dynamic_context"].body == "Tenant override"
 
 
 @pytest.mark.asyncio
@@ -503,7 +504,7 @@ async def test_update_static_prompt_block_rejects_null_body(fake_db):
         )
 
     assert exc.value.status_code == 400
-    assert "cannot be null" in exc.value.detail
+    assert "require body content" in exc.value.detail
 
 
 @pytest.mark.asyncio

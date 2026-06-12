@@ -23,6 +23,7 @@ def _expected_skill_fields(skill: Skill) -> dict:
         "origin": "system",
         "editable": False,
         "managed": managed,
+        "revision": skill.revision,
         "created_by_user_id": None,
         "created_at": None,
         "updated_at": None,

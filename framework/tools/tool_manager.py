@@ -51,6 +51,8 @@ class ToolManager:
         # Per-agent approval overrides from agent_tools.config.
         # Keyed by tool name. None value = explicitly disabled (override tool default to OFF).
         self._approval_overrides: dict[str, ApprovalConfig | None] = {}
+        # Per-agent sandbox execution timeout overrides from agent_tools.config.
+        self._execution_timeout_overrides: dict[str, float] = {}
 
     def set_approval_override(self, tool_name: str, config: ApprovalConfig | None) -> None:
         """Set a per-agent approval override for a tool."""
@@ -82,6 +84,36 @@ class ToolManager:
         if entry is None:
             return None
         return getattr(entry, "approval_config", None)
+
+    def set_execution_timeout_override(self, tool_name: str, timeout_seconds: float) -> None:
+        """Set a per-agent secure-execution timeout override for a tool."""
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int | float) or timeout_seconds <= 0:
+            raise ValueError("execution_timeout must be a positive number")
+        self._execution_timeout_overrides[tool_name] = float(timeout_seconds)
+
+    def clear_execution_timeout_override(self, tool_name: str) -> None:
+        """Clear a per-agent secure-execution timeout override."""
+        self._execution_timeout_overrides.pop(tool_name, None)
+
+    def has_execution_timeout_override(self, tool_name: str) -> bool:
+        """Check if a per-agent execution timeout override exists for a tool."""
+        return tool_name in self._execution_timeout_overrides
+
+    def get_execution_timeout_override(self, tool_name: str) -> float:
+        """Get the per-agent execution timeout override for a tool."""
+        return self._execution_timeout_overrides[tool_name]
+
+    def get_effective_execution_timeout(self, tool_name: str) -> float | None:
+        """Get the secure-execution timeout for a tool, checking overrides first."""
+        if tool_name in self._execution_timeout_overrides:
+            return self._execution_timeout_overrides[tool_name]
+        entry = self._tools_by_name.get(tool_name)
+        if entry is None:
+            return None
+        raw_timeout = getattr(entry, "execution_timeout", None)
+        if raw_timeout is None:
+            return None
+        return float(raw_timeout)
 
     def _tool_to_api_dict(self, tool: Executable, *, include_role: bool) -> dict[str, Any]:
         # Deepcopy the cached schema before exposing it to API consumers so a

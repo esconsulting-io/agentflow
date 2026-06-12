@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from jsonschema import ValidationError
 from jsonschema.validators import validator_for
 
+from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient
 from framework.mcp.credentials import McpCredentialError, choose_credential_scope, headers_for_credential
@@ -20,9 +22,11 @@ from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.tool import (
+    _UNSET,
     FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     Tool,
+    _Sentinel,
     _strip_framework_injected_params_from_schema,
 )
 
@@ -222,6 +226,7 @@ class McpTool(Tool):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any] | None = None,
+        execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         if self.mcp_config.catalog_status != "active":
             raise ToolExecutionError(
@@ -233,18 +238,38 @@ class McpTool(Tool):
                 error_type="MCP_CATALOG_INACTIVE",
             )
         try:
-            server = await self._resolve_server()
-            headers = await self._resolve_headers(server=server, context=context, runtime_kwargs=runtime_kwargs)
-            result = await self._mcp_client.call_tool(
-                server.endpoint_url,
-                remote_tool_name=self.mcp_config.remote_tool_name,
-                arguments=validated_args,
-                headers=headers,
+            timeout_seconds = self._effective_execution_timeout(execution_timeout_override)
+
+            async def _execute_mcp_call() -> Any:
+                server = await self._resolve_server()
+                headers = await self._resolve_headers(server=server, context=context, runtime_kwargs=runtime_kwargs)
+                result = await self._mcp_client.call_tool(
+                    server.endpoint_url,
+                    remote_tool_name=self.mcp_config.remote_tool_name,
+                    arguments=validated_args,
+                    headers=headers,
+                )
+                self._validate_output(result, context)
+                return result
+
+            return await await_with_cancellation(
+                _execute_mcp_call(),
+                cancellation_token=context.cancellation_token,
+                call_id=context.call_id,
+                timeout=timeout_seconds,
             )
-            self._validate_output(result, context)
-            return result
         except (ToolExecutionError, ToolValidationError):
             raise
+        except asyncio.TimeoutError as exc:
+            raise ToolExecutionError(
+                message=f"MCP tool '{self.name}' timed out after {timeout_seconds} seconds",
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="MCP_TIMEOUT",
+                details={"timeout_seconds": timeout_seconds},
+            ) from exc
         except (McpClientError, McpCredentialError, ValueError, TypeError) as exc:
             raise ToolExecutionError(
                 message=redact_text(str(exc)),

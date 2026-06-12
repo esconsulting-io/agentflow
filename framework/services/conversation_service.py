@@ -725,6 +725,32 @@ class ConversationService:
         return await db.count_conversation_runs(conversation_id, status=status)
 
     @staticmethod
+    async def list_all_runs(
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List runs across tenant conversations."""
+        if status is not None:
+            ConversationService._validate_run_status(status)
+        db = await get_database()
+        return await db.list_all_conversation_runs(status=status, since=since, limit=limit, offset=offset)
+
+    @staticmethod
+    async def count_all_runs(
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+    ) -> int:
+        """Count runs across tenant conversations."""
+        if status is not None:
+            ConversationService._validate_run_status(status)
+        db = await get_database()
+        return await db.count_all_conversation_runs(status=status, since=since)
+
+    @staticmethod
     def _validate_run_status(status: str) -> None:
         if status not in CONVERSATION_RUN_STATUSES:
             raise ValueError(f"Unsupported conversation run status: {status}")

@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, Path  # type: ignore
+from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
@@ -9,6 +9,7 @@ from framework.utils.datetime_utils import utc_now_naive
 @router.post("/{id}/refresh")
 async def refresh_knowledge_base(
     id: str = Path(...),
+    force: bool = Query(False, description="Reprocess all source documents even when file hashes match."),
     current_user: Auth0User = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user, write=True)
@@ -55,9 +56,13 @@ async def refresh_knowledge_base(
         # index, so clear needs_refresh even on partial errors. Otherwise a
         # single transient page failure after a settings change would leave
         # the KB permanently 409-blocked from search.
+        source_config = dict(kb.source_config or {})
         if website_config.get("needs_refresh"):
             website_config["needs_refresh"] = False
-            kb.source_config = {**(kb.source_config or {}), "website": website_config}
+            source_config["website"] = website_config
+        if source_config.get("needs_reindex"):
+            source_config.pop("needs_reindex", None)
+        kb.source_config = source_config
 
         stats = await kb.get_stats()
         kb.updated_at = utc_now_naive()
@@ -71,6 +76,7 @@ async def refresh_knowledge_base(
             "deleted_chunks": deleted,
             "crawl_errors": len(crawl_errors),
             "requires_refresh": bool(website_config.get("needs_refresh")),
+            "requires_reindex": bool((kb.source_config or {}).get("needs_reindex")),
             "total_chunks": stats.get("total_chunks", 0),
             "status": "completed",
         }
@@ -84,10 +90,19 @@ async def refresh_knowledge_base(
             detail="Knowledge base is not database-backed. Only PGVector KBs with S3 storage support refresh.",
         )
 
-    logger.info(f"Refreshing PGVector KB '{kb.name}' from S3 incrementally")
-    refresh_result = await kb.refresh_from_s3()
+    logger.info(f"Refreshing PGVector KB '{kb.name}' from S3 {'with forced reindex' if force else 'incrementally'}")
+    refresh_result = await kb.refresh_from_s3(force_reprocess=force)
+
+    source_config = dict(kb.source_config or {})
+    source_config_changed = False
+    if force and source_config.get("needs_reindex"):
+        source_config.pop("needs_reindex", None)
+        kb.source_config = source_config
+        source_config_changed = True
 
     kb.updated_at = utc_now_naive()
+    if force or source_config_changed:
+        await kb.save_to_database()
 
     result = {
         "message": f"Knowledge base '{id}' refresh completed",
@@ -97,6 +112,8 @@ async def refresh_knowledge_base(
         "skipped": refresh_result.get("skipped", 0),
         "errors": refresh_result.get("errors", 0),
         "total_chunks": refresh_result.get("total_chunks", 0),
+        "forced": force,
+        "requires_reindex": bool((kb.source_config or {}).get("needs_reindex")),
         "status": "completed",
     }
     logger.info(f"Refreshed PGVector KB '{id}' incrementally: {refresh_result}")

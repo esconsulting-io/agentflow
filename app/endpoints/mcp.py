@@ -152,6 +152,16 @@ class McpCredentialUpsertRequest(BaseModel):
     refreshable: StrictBool = False
 
 
+class McpCredentialRotateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auth_type: AuthType
+    payload: dict[str, Any] | None = Field(default=None, repr=False)
+    status: McpCredentialStatus = "active"
+    background_safe: StrictBool | None = None
+    refreshable: StrictBool | None = None
+
+
 class McpCredentialResponse(BaseModel):
     id: str
     server_id: str
@@ -161,6 +171,8 @@ class McpCredentialResponse(BaseModel):
     status: McpCredentialStatus
     background_safe: bool
     refreshable: bool
+    created_at: datetime | None
+    updated_at: datetime | None
 
 
 class McpDiscoverRequest(BaseModel):
@@ -249,6 +261,21 @@ def _credential_summary_response(credential: McpCredentialRecord) -> McpCredenti
         status=credential.status,
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
+    )
+
+
+def _credential_response(credential: McpCredentialRecord) -> McpCredentialResponse:
+    return McpCredentialResponse(
+        id=credential.id,
+        server_id=credential.server_id,
+        credential_scope=credential.credential_scope,
+        user_id=credential.user_id,
+        auth_type=credential.auth_type,
+        status=credential.status,
+        background_safe=credential.background_safe,
+        refreshable=credential.refreshable,
+        created_at=credential.created_at,
+        updated_at=credential.updated_at,
     )
 
 
@@ -361,6 +388,23 @@ async def list_mcp_servers(current_user: Auth0User = Depends(get_current_user)) 
     return list(await asyncio.gather(*(_server_response_with_lookups(server, current_user) for server in servers)))
 
 
+@router.get("/servers/{server_id}", response_model=McpServerResponse)
+async def get_mcp_server(
+    server_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> McpServerResponse:
+    await _require_mcp_admin(current_user)
+    try:
+        server = await McpService.get_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+    except HTTPException:
+        raise
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await _server_response_with_lookups(server, current_user)
+
+
 @router.patch("/servers/{server_id}", response_model=McpServerResponse)
 async def update_mcp_server(
     request: McpServerUpdateRequest,
@@ -428,16 +472,109 @@ async def upsert_mcp_credential(
         )
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return McpCredentialResponse(
-        id=credential.id,
-        server_id=credential.server_id,
-        credential_scope=credential.credential_scope,
-        user_id=credential.user_id,
-        auth_type=credential.auth_type,
-        status=credential.status,
-        background_safe=credential.background_safe,
-        refreshable=credential.refreshable,
+    return _credential_response(credential)
+
+
+@router.get("/servers/{server_id}/credentials", response_model=list[McpCredentialResponse])
+async def list_mcp_credentials(
+    server_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> list[McpCredentialResponse]:
+    await _require_mcp_admin(current_user)
+    try:
+        credentials = await McpService.list_credentials(
+            server_id=server_id,
+            user_id=None,
+            include_all_user_credentials=True,
+        )
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return [_credential_response(credential) for credential in credentials]
+
+
+async def _load_credential_for_mutation(
+    *,
+    server_id: str,
+    credential_id: str,
+    current_user: Auth0User,
+) -> McpCredentialRecord:
+    try:
+        await _require_mcp_admin(current_user)
+        credential = await McpService.get_credential(
+            server_id=server_id,
+            credential_id=credential_id,
+            user_id=None,
+            include_all_user_credentials=True,
+        )
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+        require_user_principal(current_user, detail="User MCP credential changes require a user principal.")
+        credential = await McpService.get_credential(
+            server_id=server_id,
+            credential_id=credential_id,
+            user_id=current_user.auth0_user_id,
+        )
+        if credential is not None and (
+            credential.credential_scope != "user" or credential.user_id != current_user.auth0_user_id
+        ):
+            raise HTTPException(status_code=403, detail="Only tenant admins can mutate tenant MCP credentials") from exc
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if credential is None:
+        raise HTTPException(status_code=404, detail=f"MCP credential '{credential_id}' not found")
+    return credential
+
+
+@router.put("/servers/{server_id}/credentials/{credential_id}", response_model=McpCredentialResponse)
+async def rotate_mcp_credential(
+    request: McpCredentialRotateRequest,
+    server_id: str = Path(...),
+    credential_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> McpCredentialResponse:
+    credential = await _load_credential_for_mutation(
+        server_id=server_id,
+        credential_id=credential_id,
+        current_user=current_user,
     )
+    try:
+        updated = await McpService.update_credential(
+            server_id=server_id,
+            credential_id=credential.id,
+            auth_type=request.auth_type,
+            payload=request.payload,
+            status=request.status,
+            background_safe=request.background_safe,
+            refreshable=request.refreshable,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"MCP credential '{credential_id}' not found")
+    except HTTPException:
+        raise
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _credential_response(updated)
+
+
+@router.delete("/servers/{server_id}/credentials/{credential_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_mcp_credential(
+    server_id: str = Path(...),
+    credential_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> None:
+    credential = await _load_credential_for_mutation(
+        server_id=server_id,
+        credential_id=credential_id,
+        current_user=current_user,
+    )
+    try:
+        deleted = await McpService.delete_credential(server_id=server_id, credential_id=credential.id)
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"MCP credential '{credential_id}' not found")
+    return None
 
 
 @router.post("/servers/{server_id}/discover", response_model=McpDiscoveryResponse)

@@ -10,20 +10,23 @@ Exposes:
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+from typing import Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_by_id, get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
+from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
 from framework.services.tenant_config_service import (
     get_agent_display_name_overrides,
     get_brand_assets,
+    get_tenant_service_tier,
     set_agent_display_name_override,
+    set_tenant_service_tier,
     update_brand_assets,
 )
 
@@ -51,6 +54,24 @@ class TenantBrandAssetsResponse(BaseModel):
     favicon_url: str | None = None
     logo_url: str | None = None
     icon_url: str | None = None
+
+
+class TenantServiceTierUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    service_tier: Literal["auto", "default", "flex", "priority"] | None = None
+
+    @field_validator("service_tier", mode="before")
+    @classmethod
+    def _blank_string_clears_tier(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+
+class TenantServiceTierResponse(BaseModel):
+    service_tier: Literal["auto", "default", "flex", "priority"] | None = None
 
 
 @router.get(
@@ -84,6 +105,33 @@ async def put_tenant_brand_assets(
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     return TenantBrandAssetsResponse(**result)
+
+
+@router.get(
+    "/tenant/service-tier",
+    summary="Get tenant LLM service-tier override",
+    response_model=TenantServiceTierResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_tenant_service_tier_setting() -> TenantServiceTierResponse:
+    return TenantServiceTierResponse(service_tier=await get_tenant_service_tier())
+
+
+@router.put(
+    "/tenant/service-tier",
+    summary="Update tenant LLM service-tier override",
+    response_model=TenantServiceTierResponse,
+)
+async def put_tenant_service_tier_setting(
+    request: TenantServiceTierUpdate,
+    current_user: Auth0User = Depends(get_current_user),
+) -> TenantServiceTierResponse:
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for service-tier changes."
+    )
+    stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.auth0_user_id)
+    bind_tenant_service_tier(stored)
+    return TenantServiceTierResponse(service_tier=stored)
 
 
 # --- Per-agent display-name overrides ---------------------------------------

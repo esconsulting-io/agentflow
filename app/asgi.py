@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import (
     activity_router,
+    admin_router,
     agent_conversations_router,
     artifact_types_router,
     attachments_router,
@@ -63,6 +64,7 @@ from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
 from app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
+from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
 from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
 from app.middleware.tracing_middleware import TracingMiddleware
 from app.schemas.errors import ApiError
@@ -132,6 +134,8 @@ app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 app.add_middleware(TracingMiddleware)
 
 app.add_middleware(RequestSizeLimitMiddleware, max_body_bytes=get_max_request_body_bytes())
+
+app.add_middleware(HeavyRouteRateLimitMiddleware)
 
 # Add CORS last so Starlette wraps it around all other user middleware.
 # Browser clients then receive CORS headers even for middleware-generated
@@ -491,6 +495,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # are pinned upstream; / /health /ready stay at root for ALB probes.
 _V1_ROUTERS = (
     activity_router,
+    admin_router,
     agent_conversations_router,
     approval_router,
     artifact_types_router,
@@ -597,7 +602,7 @@ async def readiness_check():
     if application is None or not application.is_initialized():
         return JSONResponse(content={"ready": False, "reason": "application not initialized"}, status_code=503)
 
-    from framework.database.connection import health_check_database
+    from framework.database.connection import check_migrations_current, health_check_database
 
     try:
         db_ok = await health_check_database()
@@ -606,6 +611,10 @@ async def readiness_check():
 
     if not db_ok:
         return JSONResponse(content={"ready": False, "reason": "database unavailable"}, status_code=503)
+
+    migrations_ok = await check_migrations_current()
+    if not migrations_ok:
+        return JSONResponse(content={"ready": False, "reason": "pending migrations"}, status_code=503)
 
     from framework.tools.secure_executor import customer_toolkits_require_wasm
 

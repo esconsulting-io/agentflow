@@ -31,7 +31,7 @@ logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
 
 _PREVIEW_TIMEOUT_SEC = 8.0
-_NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl"})
+_NULLABLE_UPDATE_FIELDS = frozenset({"order", "ttl", "body", "content"})
 _ADMIN_DETAIL = "This endpoint requires a tenant admin principal."
 _ERROR_CODE_HEADER = "x-agentflow-error-code"
 _PROMPT_BLOCK_ALREADY_EXISTS_CODE = "prompt_block_already_exists"
@@ -114,6 +114,7 @@ class PromptBlockUpdateRequest(BaseModel):
     order: int | None = None
     ttl: int | None = Field(default=None, ge=1, le=3600)
     agents: list[str] | None = None
+    content: str | None = None
     body: str | None = None
     enabled: bool | None = None
 
@@ -127,7 +128,7 @@ class PromptBlockUpdateRequest(BaseModel):
     def validate_agents(cls, value: Any) -> list[str] | None:
         return _validate_agent_names(value) if value is not None else None
 
-    @field_validator("description", "body")
+    @field_validator("description", "content", "body")
     @classmethod
     def validate_optional_strings(cls, value: str | None) -> str | None:
         if value is not None and not isinstance(value, str):
@@ -201,6 +202,7 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
         "created_by",
         "created_at",
         "updated_at",
+        "content",
         "body",
     ):
         if key in override:
@@ -210,10 +212,23 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
 
 def _validated_update_payload(request: PromptBlockUpdateRequest) -> dict[str, Any]:
     updates = request.model_dump(exclude_unset=True)
+    if "content" in updates and "body" in updates:
+        raise HTTPException(status_code=400, detail="Use either 'content' or 'body', not both")
+    if "content" in updates:
+        updates["body"] = updates.pop("content")
     for key, value in updates.items():
         if value is None and key not in _NULLABLE_UPDATE_FIELDS:
             raise HTTPException(status_code=400, detail=f"Prompt block field {key!r} cannot be null")
     return updates
+
+
+def _validate_body_payload(block_name: str, updates: dict[str, Any]) -> None:
+    body = updates.get("body")
+    if isinstance(body, str):
+        try:
+            wrap_prompt_block(block_name, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _prompt_block_already_exists(name: str) -> HTTPException:
@@ -328,6 +343,7 @@ async def create_prompt_block(
     if existing is not None:
         raise _prompt_block_already_exists(request.name)
     payload = _create_static_prompt_block_payload(request, reg)
+    _validate_body_payload(request.name, {"body": payload["body"]})
     try:
         row = await db.create_prompt_block(
             name=request.name,
@@ -362,9 +378,7 @@ async def get_prompt_block(
     db_row = await _db_prompt_block(block_name)
     registry_block = _registry_block_to_dict(block_name, include_body=True)
     if registry_block is not None:
-        override = (
-            prompt_block_data_to_dict(db_row, include_body=db_row.type == "static") if db_row is not None else None
-        )
+        override = prompt_block_data_to_dict(db_row, include_body=True) if db_row is not None else None
         return _merge_registry_block_override(registry_block, override)
     if db_row is not None:
         return prompt_block_data_to_dict(db_row, include_body=True)
@@ -380,6 +394,7 @@ async def update_prompt_block(
     """Update a DB-backed static block, static override, or code-managed dynamic metadata."""
     block_name = validate_prompt_block_name(name)
     updates = _validated_update_payload(request)
+    _validate_body_payload(block_name, updates)
     reg = prompt_block_registry.get_block(block_name)
     if reg is not None:
         db = await get_database()
@@ -387,6 +402,8 @@ async def update_prompt_block(
         if reg.block_type == "static":
             if updates.get("type") not in (None, "static"):
                 raise HTTPException(status_code=400, detail="Code-managed static prompt block overrides must be static")
+            if updates.get("body") is None and "body" in updates:
+                raise HTTPException(status_code=400, detail="Static prompt block overrides require body content")
             if existing is None:
                 raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
             if existing.type != "static":
@@ -399,8 +416,6 @@ async def update_prompt_block(
                 registry_block,
                 prompt_block_data_to_dict(row, include_body=True),
             )
-        if "body" in updates:
-            raise HTTPException(status_code=400, detail="Dynamic prompt blocks do not accept body through the API")
         if updates.get("type") not in (None, "dynamic"):
             raise HTTPException(status_code=400, detail="Code-managed dynamic prompt blocks must remain dynamic")
         metadata_updates = {key: value for key, value in updates.items() if key != "type"}
@@ -421,7 +436,7 @@ async def update_prompt_block(
                 order=updates.get("order", reg.order),
                 ttl=updates.get("ttl", reg.ttl),
                 agents=updates.get("agents", reg.agents),
-                body=None,
+                body=updates.get("body"),
                 enabled=updates.get("enabled", reg.enabled),
                 created_by_user_id=current_user.auth0_user_id,
             )
@@ -432,10 +447,12 @@ async def update_prompt_block(
         registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
         return _merge_registry_block_override(
             registry_block,
-            prompt_block_data_to_dict(row, include_body=False) if row is not None else None,
+            prompt_block_data_to_dict(row, include_body=True) if row is not None else None,
         )
     if "type" in updates and updates["type"] != "static":
         raise HTTPException(status_code=400, detail="Only static prompt blocks can be stored through this API")
+    if updates.get("body") is None and "body" in updates:
+        raise HTTPException(status_code=400, detail="Static prompt blocks require body content")
     db = await get_database()
     existing = await db.get_prompt_block(block_name)
     if existing is None:
@@ -445,6 +462,34 @@ async def update_prompt_block(
     row = await db.update_prompt_block(block_name, updates)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    return prompt_block_data_to_dict(row, include_body=True)
+
+
+@router.post("/prompt-blocks/{name}/override/revert")
+async def revert_prompt_block_override(
+    name: str,
+    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    """Restore the one previous prompt-block override snapshot."""
+    block_name = validate_prompt_block_name(name)
+    db = await get_database()
+    existing = await db.get_prompt_block(block_name)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+    if not isinstance(existing.previous, dict):
+        raise HTTPException(status_code=409, detail=f"Prompt block override {block_name!r} has no previous snapshot")
+    updates = dict(existing.previous)
+    if "content" in updates and "body" not in updates:
+        updates["body"] = updates.pop("content")
+    _validate_body_payload(block_name, updates)
+    if updates.get("type") == "static" and updates.get("body") is None:
+        raise HTTPException(status_code=409, detail="Previous static prompt block snapshot is missing body content")
+    row = await db.update_prompt_block(block_name, updates)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+    registry_block = _registry_block_to_dict(block_name, include_body=True)
+    if registry_block is not None:
+        return _merge_registry_block_override(registry_block, prompt_block_data_to_dict(row, include_body=True))
     return prompt_block_data_to_dict(row, include_body=True)
 
 
@@ -501,7 +546,7 @@ async def preview_prompt_block(
 
     try:
         metadata_overrides = (
-            {block_name: prompt_block_data_to_dict(db_row, include_body=False)}
+            {block_name: prompt_block_data_to_dict(db_row, include_body=True)}
             if db_row is not None and db_row.type == "dynamic"
             else None
         )

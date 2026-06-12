@@ -227,10 +227,6 @@ class Agent(PromptMixin, Executable):
         icon: str | None = None,
         llm_service: Any | None = None,
         llm_config: dict[str, Any] | None = None,
-        reasoning_effort: str | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
         voice: str | None = None,
         style: str | None = None,
         verbosity: str | None = None,
@@ -281,10 +277,6 @@ class Agent(PromptMixin, Executable):
             "description": description,
             "icon": icon,
             "llm_config": llm_config,
-            "reasoning_effort": reasoning_effort,
-            "top_p": top_p,
-            "frequency_penalty": frequency_penalty,
-            "presence_penalty": presence_penalty,
             "voice": voice,
             "style": style,
             "verbosity": verbosity,
@@ -679,6 +671,50 @@ class Agent(PromptMixin, Executable):
         self._ensure_initialized()
         return self._tool_names_from_definitions(self._resolve_selected_tool_definitions(selected_tools))
 
+    def _tool_choice_for_llm_request(
+        self,
+        tool_choice: str | dict[str, Any] | None,
+        tools: list[dict[str, Any]] | None,
+    ) -> str | dict[str, Any]:
+        """Return the provider-facing tool_choice for this LLM request."""
+        if tool_choice in (None, "auto"):
+            return "auto" if tools else "none"
+        if tool_choice == "none":
+            return "none"
+        if tool_choice == "required":
+            if not tools:
+                raise ValueError("tool_choice='required' requires at least one enabled tool")
+            return tool_choice
+        if isinstance(tool_choice, dict):
+            function = tool_choice.get("function")
+            function_name = function.get("name") if isinstance(function, dict) else None
+            if not isinstance(function_name, str) or not function_name:
+                raise ValueError("tool_choice function choice requires a non-empty function.name")
+            function_choice = dict(function)
+            provider_tool_names_by_runtime_name: dict[str, str] = {}
+            for definition in tools or []:
+                candidate_function = definition.get("function") if isinstance(definition, dict) else None
+                provider_name = candidate_function.get("name") if isinstance(candidate_function, dict) else None
+                if isinstance(provider_name, str) and provider_name:
+                    provider_tool_names_by_runtime_name[self.tool_manager.resolve_tool_name(provider_name)] = (
+                        provider_name
+                    )
+            available_tool_names = set(provider_tool_names_by_runtime_name)
+            resolved_name = self.tool_manager.resolve_tool_name(function_name)
+            if resolved_name not in available_tool_names:
+                registered_tool = self.tool_manager.get_tool(function_name) or self.tool_manager.get_tool_by_id(
+                    function_name
+                )
+                if registered_tool is not None:
+                    resolved_name = registered_tool.name
+            if resolved_name not in available_tool_names:
+                raise ValueError(f"tool_choice references unknown tool for agent '{self.name}': {function_name}")
+            return {
+                **tool_choice,
+                "function": {**function_choice, "name": provider_tool_names_by_runtime_name[resolved_name]},
+            }
+        raise ValueError("tool_choice must be 'auto', 'none', 'required', or a function choice object")
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -692,12 +728,12 @@ class Agent(PromptMixin, Executable):
         verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: str | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response.
@@ -739,8 +775,6 @@ class Agent(PromptMixin, Executable):
         if not isinstance(target_model, str) or not target_model:
             raise ValueError("Agent LLM config must include a non-empty model")
 
-        if tool_choice is None:
-            tool_choice = "auto" if tools else "none"
         chain = response_chain or ResponseChainManager(
             context=context,
             provider=_resolve_provider(target_model),
@@ -758,15 +792,21 @@ class Agent(PromptMixin, Executable):
             "temperature": llm_config["temperature"],
             "stream": True,
             "tools": tools,
-            "tool_choice": tool_choice,
+            "tool_choice": self._tool_choice_for_llm_request(tool_choice, tools),
             "context": context,
             # Per-call override > agent llm_config > None (no cap param sent).
             "max_tokens": llm_config.get("max_tokens"),
-            "top_p": top_p,
-            "frequency_penalty": frequency_penalty,
-            "presence_penalty": presence_penalty,
+            "top_p": top_p if top_p is not None else llm_config.get("top_p"),
+            "frequency_penalty": (
+                frequency_penalty if frequency_penalty is not None else llm_config.get("frequency_penalty")
+            ),
+            "presence_penalty": (
+                presence_penalty if presence_penalty is not None else llm_config.get("presence_penalty")
+            ),
             "verbosity": verbosity if verbosity is not None else self.config.verbosity,
-            "reasoning_effort": reasoning_effort,
+            "reasoning_effort": (
+                reasoning_effort if reasoning_effort is not None else llm_config.get("reasoning_effort")
+            ),
             "reasoning_summary": reasoning_summary,
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
@@ -1205,12 +1245,12 @@ class Agent(PromptMixin, Executable):
         verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
-        tool_choice: str | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
         durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
@@ -1357,12 +1397,12 @@ class Agent(PromptMixin, Executable):
                 verbosity=verbosity,
                 reasoning_effort=reasoning_effort,
                 reasoning_summary=reasoning_summary,
+                tool_choice=tool_choice,
                 selected_tools=selected_tools,
                 request_context=request_context,
                 response_chain=response_chain,
                 system_messages=system_messages,
                 tools=tools,
-                tool_choice=tool_choice,
                 injection_invariants=injection_invariants,
             ):
                 if event.type == EventType.DELTA:
@@ -1530,6 +1570,7 @@ class Agent(PromptMixin, Executable):
         verbosity: str | None = None,
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
@@ -1600,6 +1641,7 @@ class Agent(PromptMixin, Executable):
             verbosity=verbosity,
             reasoning_effort=reasoning_effort,
             reasoning_summary=reasoning_summary,
+            tool_choice=tool_choice,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
             selected_tools=selected_tools,
@@ -1667,6 +1709,7 @@ class Agent(PromptMixin, Executable):
         verbosity: str | None,
         reasoning_effort: str | None,
         reasoning_summary: str | None,
+        tool_choice: str | dict[str, Any] | None = None,
         enable_planning: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
@@ -1848,6 +1891,7 @@ class Agent(PromptMixin, Executable):
             "verbosity": verbosity if verbosity is not None else self.config.verbosity,
             "reasoning_effort": reasoning_effort,
             "reasoning_summary": reasoning_summary,
+            "tool_choice": tool_choice,
             "request_context": request_context,
             "response_chain": response_chain,
             "system_messages": cached_system_messages,
@@ -2070,6 +2114,11 @@ class Agent(PromptMixin, Executable):
             resource=self.name,
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
+            turn_kwargs = {**run_state.chat_kwargs}
+            if turn_kwargs.get("tool_choice") not in (None, "auto"):
+                # Forced tool_choice applies only to the first LLM call in a run;
+                # later tool/result iterations must be free to finish with text.
+                run_state.chat_kwargs["tool_choice"] = None
             # Durable checkpointing stays on even while reflection may reject,
             # so a crash mid-draft recovers the partial answer instead of
             # losing it. A reject (``_run_reflection`` -> CONTINUE) supersedes
@@ -2080,7 +2129,7 @@ class Agent(PromptMixin, Executable):
             async for event, result in self._process_chat_turn(
                 context,
                 durable_stream=True,
-                **run_state.chat_kwargs,
+                **turn_kwargs,
             ):
                 if event is not None:
                     if will_reflect:

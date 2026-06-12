@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import re
 from typing import Any, cast
@@ -82,6 +83,8 @@ class McpCredentialRecord:
     status: McpCredentialStatus
     background_safe: bool = False
     refreshable: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="credential.id"))

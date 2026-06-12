@@ -38,6 +38,8 @@ class JobMetadata:
     config: dict[str, Any] | None = None
     tenant_id: str | None = None
     idempotency_key: str | None = None
+    retry_of_job_id: str | None = None
+    retry_item_indexes: list[int] | None = None
 
     def to_json(self) -> str:
         payload = {
@@ -46,6 +48,10 @@ class JobMetadata:
             "tenant_id": self.tenant_id,
             "idempotency_key": self.idempotency_key,
         }
+        if self.retry_of_job_id is not None:
+            payload["retry_of_job_id"] = self.retry_of_job_id
+        if self.retry_item_indexes is not None:
+            payload["retry_item_indexes"] = self.retry_item_indexes
         return json.dumps(payload)
 
 
@@ -283,6 +289,34 @@ async def get_pending_items(job_id: str, limit: int | None = None) -> list[Pendi
                 FROM batch_job_items
                 WHERE job_id = :job_id
                   AND status IN ('pending', 'processing')
+                ORDER BY item_index
+                {limit_clause}
+                """
+            ),
+            params,
+        )
+        items: list[PendingJobItem] = []
+        for row in result.fetchall():
+            item_data = row.item_data if isinstance(row.item_data, dict) else json.loads(row.item_data)
+            items.append(PendingJobItem(index=int(row.item_index), data=item_data))
+        return items
+
+
+async def get_failed_items(job_id: str, limit: int | None = None) -> list[PendingJobItem]:
+    """Fetch failed items from a completed or partially completed batch for retry."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        limit_clause = "LIMIT :limit" if limit is not None else ""
+        params: dict[str, Any] = {"job_id": job_id}
+        if limit is not None:
+            params["limit"] = limit
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT item_index, item_data
+                FROM batch_job_items
+                WHERE job_id = :job_id
+                  AND status = 'failed'
                 ORDER BY item_index
                 {limit_clause}
                 """
@@ -871,6 +905,35 @@ async def get_pending_jobs(
         return jobs
 
 
+async def get_batch_queue_depth(tenant_id: str | None = None) -> dict[str, Any]:
+    """Return queued batch-job depth for one tenant or the current tenant database."""
+    clauses = ["status = 'queued'"]
+    params: dict[str, Any] = {}
+    if tenant_id is not None:
+        clauses.append("metadata->>'tenant_id' = CAST(:tenant_id AS text)")
+        params["tenant_id"] = tenant_id
+    where_clause = " AND ".join(clauses)
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                f"""
+                SELECT COUNT(*) AS pending,
+                       MIN(created_at) AS oldest_pending_at
+                FROM batch_jobs
+                WHERE {where_clause}
+                """
+            ),
+            params,
+        )
+        row = result.mappings().one()
+        return {
+            "pending": int(row["pending"] or 0),
+            "oldest_pending_at": row["oldest_pending_at"],
+        }
+
+
 async def get_submitted_provider_jobs(
     tenant_id: str | None = None,
     limit: int = 10,
@@ -1386,6 +1449,8 @@ __all__ = [
     "count_results",
     "delete_job",
     "find_job_by_idempotency_key",
+    "get_batch_queue_depth",
+    "get_failed_items",
     "get_pending_items",
     "get_submitted_provider_jobs",
     "mark_processing",

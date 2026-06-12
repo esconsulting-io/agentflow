@@ -42,10 +42,29 @@ def _expected_skill_fields(skill: Skill) -> dict:
         "origin": "custom" if custom else "system",
         "editable": custom and not managed,
         "managed": managed,
+        "revision": skill.revision,
         "created_by_user_id": skill.created_by_user_id,
         "created_at": skill.created_at,
         "updated_at": skill.updated_at,
     }
+
+
+def _current_user() -> SimpleNamespace:
+    return SimpleNamespace(
+        auth0_user_id="auth0|admin",
+        tenant_name="tenant-a",
+        principal_type="user",
+    )
+
+
+def test_skill_update_request_rejects_revision_only_noop():
+    with pytest.raises(ValueError, match="At least one skill field change"):
+        skills_endpoint.SkillUpdateRequest(expected_revision=3)
+
+
+def test_skill_update_request_rejects_empty_file_noop():
+    with pytest.raises(ValueError, match="At least one skill field change"):
+        skills_endpoint.SkillUpdateRequest(files={}, delete_files=[])
 
 
 def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:
@@ -198,16 +217,20 @@ async def test_update_skill_availability_toggles_catalog_row(monkeypatch: pytest
     async def _list_file_entries(self: Skill, _db) -> list[dict]:
         return []
 
+    async def _record_audit_event(**_kwargs) -> None:
+        return None
+
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    monkeypatch.setattr(skills_endpoint, "record_audit_event", _record_audit_event)
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
 
     response = await skills_endpoint.update_skill_availability(
         skills_endpoint.SkillAvailabilityUpdate(enabled=False),
         id_or_name="custom-skill",
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
+        current_user=_current_user(),
     )
 
     assert set_calls == [(skill.id, False)]
@@ -274,10 +297,14 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
     async def _list_file_entries(self: Skill, _db) -> list[dict]:
         return []
 
+    async def _record_audit_event(**_kwargs) -> None:
+        return None
+
     monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
     monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     monkeypatch.setattr(skills_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    monkeypatch.setattr(skills_endpoint, "record_audit_event", _record_audit_event)
     monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
 
     response = await skills_endpoint.update_skill(
@@ -286,7 +313,7 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
             delete_files=["references/old.md"],
         ),
         id_or_name="custom-skill",
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
+        current_user=_current_user(),
     )
 
     assert update_calls == [
@@ -297,6 +324,7 @@ async def test_update_skill_upserts_and_deletes_support_files_explicitly(monkeyp
             "tags": None,
             "upsert_files": {"references/new.md": "new content"},
             "delete_file_paths": ["references/old.md"],
+            "expected_revision": None,
         }
     ]
     assert response["name"] == "custom-skill"

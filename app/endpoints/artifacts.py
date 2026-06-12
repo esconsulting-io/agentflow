@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Literal, Self
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
@@ -459,6 +459,13 @@ class ArtifactResponse(BaseModel):
     updated_at: str | None = None
 
 
+class ArtifactListResponse(BaseModel):
+    artifacts: list[ArtifactResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
     """Convert ArtifactData to API response.
 
@@ -562,6 +569,31 @@ def _create_task_input_payload(body: CreateTaskFromArtifactRequest, *, name: str
     return input_payload
 
 
+@router.get("", response_model=ArtifactListResponse)
+async def list_artifacts(
+    artifact_type: str | None = Query(None),
+    state: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: Auth0User = Depends(get_current_user),
+) -> ArtifactListResponse:
+    if not current_user.auth0_user_id:
+        raise HTTPException(status_code=403, detail="Artifact listing requires a user principal")
+    artifacts, total = await ArtifactService.list_artifacts_for_user(
+        current_user.auth0_user_id,
+        artifact_type=artifact_type,
+        state=state,
+        limit=limit,
+        offset=offset,
+    )
+    return ArtifactListResponse(
+        artifacts=[_artifact_to_response(artifact) for artifact in artifacts],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.get("/types", dependencies=[Depends(get_current_user)])
 async def list_artifact_types() -> list[dict]:
     """Return artifact type specs for frontend rendering config.
@@ -621,6 +653,26 @@ async def get_artifact(
     )
 
     return _artifact_to_response(artifact)
+
+
+@router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> None:
+    artifact = await _require_artifact(artifact_id)
+    if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+
+    if not await ArtifactService.delete_artifact(artifact_id):
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+    return None
 
 
 @router.patch("/{artifact_id}/state", response_model=ArtifactResponse)
@@ -823,17 +875,10 @@ async def update_artifact_content(
 @router.get("/{artifact_id}/download")
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    output_format: Literal["docx"] = Query("docx", alias="format", description="Export format"),
+    output_format: Literal["docx", "pdf"] = Query("docx", alias="format", description="Export format"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> Response:
-    """Download a report artifact as DOCX.
-
-    Converts the report's Markdown content to the requested format.
-    Currently supports DOCX.
-    """
     artifact = await _require_artifact(artifact_id)
-    if artifact.artifact_type != "report":
-        raise HTTPException(status_code=400, detail="Download is only supported for report artifacts")
 
     await require_conversation_access(
         artifact.conversation_id,
@@ -841,30 +886,42 @@ async def download_artifact(
     )
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
-    markdown = content.get("content", "")
-    title = content.get("title", "Report")
+    markdown = content.get("content")
+    title = str(content.get("title") or "Report")
 
-    if not markdown:
-        raise HTTPException(status_code=400, detail="Report has no content")
-
-    try:
-        from framework.services.docx_export import markdown_to_docx
-
-        docx_bytes = await markdown_to_docx(
-            markdown,
-            title=title,
-            tenant=current_user.tenant_name,
-            conversation_id=artifact.conversation_id,
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Failed to convert report {artifact_id} to DOCX: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to convert report to DOCX") from e
+    if not isinstance(markdown, str) or not markdown:
+        raise HTTPException(status_code=400, detail="Artifact has no markdown content to export")
 
     safe_filename = "".join(c if c.isalnum() or c in " -_" else "_" for c in title).strip() or "Report"
+    try:
+        if output_format == "docx":
+            from framework.services.docx_export import markdown_to_docx
+
+            export_bytes = await markdown_to_docx(
+                markdown,
+                title=title,
+                tenant=current_user.tenant_name,
+                conversation_id=artifact.conversation_id,
+            )
+            media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        else:
+            from framework.services.pdf_export import markdown_to_pdf
+
+            export_bytes = await markdown_to_pdf(
+                markdown,
+                title=title,
+                tenant=current_user.tenant_name,
+                conversation_id=artifact.conversation_id,
+            )
+            media_type = "application/pdf"
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Failed to convert artifact {artifact_id} to {output_format.upper()}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to convert artifact to {output_format.upper()}") from e
+
     return Response(
-        content=docx_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        headers={"Content-Disposition": f'attachment; filename="{safe_filename}.docx"'},
+        content=export_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{safe_filename}.{output_format}"'},
     )
 
 

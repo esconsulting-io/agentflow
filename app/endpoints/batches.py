@@ -20,6 +20,7 @@ from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     count_results,
     delete_job,
+    get_failed_items,
     get_results,
     get_status,
     list_jobs,
@@ -441,6 +442,42 @@ async def cancel_batch(
         "status": "cancelled",
         "message": "Batch cancellation requested",
     }
+
+
+@router.post("/{batch_id}/retry-failed", response_model=OperationJobResponse)
+async def retry_failed_batch_items(
+    batch_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> OperationJobResponse:
+    """Create a new batch containing only failed items from a previous batch."""
+    job = await get_status(batch_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    _require_batch_owner(job, current_user)
+
+    metadata = parse_metadata_dict(job.get("metadata"))
+    config = metadata.get("config") if isinstance(metadata, dict) else None
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=409, detail="Batch job cannot be retried because its request config is missing")
+
+    failed_items = await get_failed_items(batch_id)
+    if not failed_items:
+        raise HTTPException(status_code=409, detail="Batch job has no failed items to retry")
+
+    try:
+        retry_request = CompletionRequest(
+            **config,
+            items=[item.data for item in failed_items],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=f"Batch job cannot be retried: {exc}") from exc
+
+    return await submit_async_operation(
+        retry_request,
+        current_user,
+        retry_of_job_id=batch_id,
+        retry_item_indexes=[item.index for item in failed_items],
+    )
 
 
 @router.delete("/{batch_id}", status_code=204)

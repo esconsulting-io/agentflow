@@ -280,10 +280,13 @@ async def update_knowledge_base(
             logger.warning(f"Invalid animation_type for KB '{id}': {e}")
     # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
     # They are passed to kb.search() method, not stored on the KB instance
+    indexing_settings_changed = False
     if body.chunk_size is not None:
+        indexing_settings_changed = kb.chunk_size != body.chunk_size
         kb.chunk_size = body.chunk_size
         updated_fields.append("chunk_size")
     if body.overlap_percentage is not None:
+        indexing_settings_changed = indexing_settings_changed or kb.overlap_percentage != body.overlap_percentage
         kb.overlap_percentage = body.overlap_percentage
         updated_fields.append("overlap_percentage")
 
@@ -350,6 +353,15 @@ async def update_knowledge_base(
 
         kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
+    if indexing_settings_changed:
+        source_config = dict(kb.source_config or {})
+        source_config["needs_reindex"] = True
+        if getattr(kb, "source_type", None) == "website":
+            website_config = dict(source_config.get("website") or {})
+            website_config["needs_refresh"] = True
+            source_config["website"] = website_config
+        kb.source_config = source_config
+
     kb.updated_at = utc_now_naive()
     if not getattr(kb, "_tenant", None):
         kb._tenant = current_user.tenant_name
@@ -374,6 +386,7 @@ async def update_knowledge_base(
     }
     if getattr(kb, "source_type", None) == "website":
         result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
+    result["requires_reindex"] = bool((kb.source_config or {}).get("needs_reindex"))
     logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
     return result
 

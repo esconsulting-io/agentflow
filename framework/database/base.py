@@ -664,6 +664,7 @@ class PromptBlockData(BaseModel):
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
     body: str | None = None
+    previous: dict[str, Any] | None = None
     enabled: bool = True
     created_by_user_id: str | None = None
     created_at: datetime
@@ -974,6 +975,38 @@ class DatabaseInterface(ABC):
         offset: int = 0,
     ) -> list[ConversationRunData]:
         """List runs for a conversation, newest first."""
+        pass
+
+    @abstractmethod
+    async def count_conversation_runs(
+        self,
+        conversation_id: str,
+        *,
+        status: str | None = None,
+    ) -> int:
+        """Count runs for a conversation."""
+        pass
+
+    @abstractmethod
+    async def list_all_conversation_runs(
+        self,
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List runs across tenant conversations, newest first."""
+        pass
+
+    @abstractmethod
+    async def count_all_conversation_runs(
+        self,
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+    ) -> int:
+        """Count runs across tenant conversations."""
         pass
 
     @abstractmethod
@@ -1323,8 +1356,22 @@ class DatabaseInterface(ABC):
         scope: str | None = None,
         agent_id: str | None = None,
         kind: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[MemoryData]:
         """List active memories for a user, optionally filtered by scope/kind."""
+        pass
+
+    @abstractmethod
+    async def count_memories(
+        self,
+        owner_user_id: str,
+        *,
+        scope: str | None = None,
+        agent_id: str | None = None,
+        kind: str | None = None,
+    ) -> int:
+        """Count active memories for a user, optionally filtered by scope/kind."""
         pass
 
     @abstractmethod
@@ -1631,6 +1678,7 @@ class DatabaseInterface(ABC):
         tags: list[str] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any] | None:
         """Update a skill catalog row."""
         pass
@@ -1907,6 +1955,37 @@ class DatabaseInterface(ABC):
         conversation_id: str | None = None,
     ) -> list["ArtifactData"]:
         """Get artifacts filtered by type, optionally scoped to a conversation."""
+        pass
+
+    @abstractmethod
+    async def list_artifacts_for_user(
+        self,
+        user_id: str,
+        *,
+        artifact_type: str | None = None,
+        state: str | None = None,
+        exclude_artifact_types: Sequence[str] = (),
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list["ArtifactData"]:
+        """List artifacts in conversations visible to a user."""
+        pass
+
+    @abstractmethod
+    async def count_artifacts_for_user(
+        self,
+        user_id: str,
+        *,
+        artifact_type: str | None = None,
+        state: str | None = None,
+        exclude_artifact_types: Sequence[str] = (),
+    ) -> int:
+        """Count artifacts matching ``list_artifacts_for_user`` filters."""
+        pass
+
+    @abstractmethod
+    async def delete_artifact(self, artifact_id: str) -> bool:
+        """Delete an artifact instance by ID."""
         pass
 
     @abstractmethod

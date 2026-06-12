@@ -33,8 +33,6 @@ uv run bash scripts/run_ci_tests.sh
 - `tests/security/` - auth, tenant isolation, permissions, and vulnerability checks.
 - `tests/api/` - HTTP/API behavior; many tests use ASGI clients, some need a live server.
 - `tests/e2e/` - user journeys and system scenarios.
-- `tests/knowledge/` - RAG/vector search focused tests.
-- `tests/performance/` - benchmarks and performance validation.
 - `tests/results/` - local/generated outputs only; keep `.gitkeep`, do not commit result files.
 
 Pytest configuration lives in `pyproject.toml`, not a local `tests/pytest.ini`.

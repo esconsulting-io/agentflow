@@ -76,6 +76,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
         "origin": "system",
         "editable": False,
         "managed": False,
+        "revision": skill.revision,
         "created_by_user_id": None,
         "created_at": None,
         "updated_at": None,

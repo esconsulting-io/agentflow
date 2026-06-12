@@ -7,6 +7,8 @@ from functools import cache
 import os
 from typing import Any
 
+from framework.context.tool_context import get_tenant_id
+
 
 class MetricsClient:
     """Singleton wrapper around DogStatsD.
@@ -38,15 +40,26 @@ class MetricsClient:
 
     def increment(self, metric: str, value: int = 1, tags: list[str] | None = None) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.increment(metric, value, tags=tags)
+            self._statsd.increment(metric, value, tags=self._with_tenant_tag(tags))
 
     def histogram(self, metric: str, value: float, tags: list[str] | None = None) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.histogram(metric, value, tags=tags)
+            self._statsd.histogram(metric, value, tags=self._with_tenant_tag(tags))
 
     def gauge(self, metric: str, value: float, tags: list[str] | None = None) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.gauge(metric, value, tags=tags)
+            self._statsd.gauge(metric, value, tags=self._with_tenant_tag(tags))
+
+    def _with_tenant_tag(self, tags: list[str] | None) -> list[str] | None:
+        tenant_id = get_tenant_id()
+        if not tenant_id:
+            return tags
+        tenant_tag = f"tenant:{tenant_id}"
+        if tags is None:
+            return [tenant_tag]
+        if any(tag.startswith("tenant:") for tag in tags):
+            return tags
+        return [*tags, tenant_tag]
 
 
 def safe_increment(metric: str, tags: list[str] | None = None) -> None:

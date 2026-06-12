@@ -35,6 +35,18 @@ class TenantProvisionResponse(BaseModel):
     errors: list[str] = []
 
 
+class TenantDeprovisionRequest(BaseModel):
+    """Options for a tenant deprovisioning run."""
+
+    confirm_tenant: str
+    force: bool = False
+
+
+class TenantDeprovisionResponse(BaseModel):
+    tenant: str
+    database_dropped: bool
+
+
 @router.post(
     "/tenants/{tenant}/provision",
     summary="Provision the authenticated tenant database",
@@ -70,3 +82,41 @@ async def provision_tenant(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
     return TenantProvisionResponse(**result)
+
+
+@router.delete(
+    "/tenants/{tenant}",
+    summary="Deprovision the authenticated tenant database",
+    response_model=TenantDeprovisionResponse,
+)
+async def deprovision_tenant(
+    tenant: str,
+    request: TenantDeprovisionRequest = Body(...),
+    current_principal: Auth0User = Depends(get_current_principal),
+) -> TenantDeprovisionResponse:
+    """Drop the authenticated tenant database after an exact confirmation."""
+    await require_tenant_admin_principal(
+        current_principal,
+        detail="Tenant admin permission required for tenant deprovisioning.",
+    )
+
+    if tenant != current_principal.tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant deprovisioning target must match the authenticated tenant.",
+        )
+    if request.confirm_tenant != tenant:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="confirm_tenant must exactly match the tenant path parameter.",
+        )
+
+    provisioner = TenantProvisioner()
+    try:
+        dropped = await provisioner.deprovision_tenant(tenant=tenant, force=request.force)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+    if not dropped:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant database not found")
+    return TenantDeprovisionResponse(tenant=tenant, database_dropped=True)

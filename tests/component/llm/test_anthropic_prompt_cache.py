@@ -8,7 +8,7 @@ import pytest
 
 from framework.llm.litellm_service import (
     _apply_anthropic_prompt_cache,
-    _is_anthropic_model,
+    _is_claude_family_model,
     _mark_content_parts_for_cache,
 )
 
@@ -24,17 +24,18 @@ def _short_ttl(monkeypatch):
     yield
 
 
-def test_is_anthropic_model_matches_provider_prefix():
-    assert _is_anthropic_model("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _is_anthropic_model("anthropic/claude-haiku-4-5-20251001") is True
+def test_is_claude_family_model_matches_provider_prefix():
+    assert _is_claude_family_model("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _is_claude_family_model("anthropic/claude-haiku-4-5-20251001") is True
+    assert _is_claude_family_model("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
 
 
-def test_is_anthropic_model_rejects_other_providers_and_non_strings():
-    assert _is_anthropic_model("openai/gpt-5.4") is False
-    assert _is_anthropic_model("xai/grok-4") is False
-    assert _is_anthropic_model("gemini/gemini-2.5-pro") is False
-    assert _is_anthropic_model(None) is False
-    assert _is_anthropic_model(123) is False  # type: ignore[arg-type]
+def test_is_claude_family_model_rejects_other_providers_and_non_strings():
+    assert _is_claude_family_model("openai/gpt-5.4") is False
+    assert _is_claude_family_model("xai/grok-4") is False
+    assert _is_claude_family_model("gemini/gemini-2.5-pro") is False
+    assert _is_claude_family_model(None) is False
+    assert _is_claude_family_model(123) is False  # type: ignore[arg-type]
 
 
 def test_mark_content_parts_wraps_bare_string():

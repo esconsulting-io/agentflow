@@ -336,7 +336,11 @@ class TestReadinessGatedOnAppInit:
         async def db_ok():
             return True
 
+        async def migrations_current():
+            return True
+
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
 
         # 1. app.state.application not set yet (lifespan still bootstrapping).
         if hasattr(app.state, "application"):
@@ -378,8 +382,12 @@ class TestReadinessGatedOnAppInit:
         async def db_ok():
             return True
 
+        async def migrations_current():
+            return True
+
         monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "true")
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
         monkeypatch.setattr(
             app.state,
@@ -418,7 +426,11 @@ class TestReadinessGatedOnAppInit:
         async def db_ok():
             return True
 
+        async def migrations_current():
+            return True
+
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
         monkeypatch.setattr(
             app.state,
             "application",
@@ -446,3 +458,21 @@ class TestReadinessGatedOnAppInit:
                 }
             },
         }
+
+    @pytest.mark.asyncio
+    async def test_initialized_but_migrations_pending_is_not_ready(self, monkeypatch):
+        from app.asgi import app, readiness_check
+
+        async def db_ok():
+            return True
+
+        async def migrations_pending():
+            return False
+
+        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_pending)
+        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+
+        resp = await readiness_check()
+        assert resp.status_code == 503
+        assert json.loads(resp.body) == {"ready": False, "reason": "pending migrations"}

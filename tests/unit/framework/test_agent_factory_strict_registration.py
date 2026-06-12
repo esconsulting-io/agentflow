@@ -153,7 +153,7 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
             lambda: None,
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_approval_overrides",
+            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
             AsyncMock(return_value=None),
         )
         monkeypatch.setattr(
@@ -215,7 +215,7 @@ async def test_create_from_db_filters_capability_tools_disabled_by_tenant_assign
             lambda: None,
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_approval_overrides",
+            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
             AsyncMock(return_value=None),
         )
         monkeypatch.setattr(
@@ -238,7 +238,7 @@ async def test_create_from_db_filters_capability_tools_disabled_by_tenant_assign
 
 
 @pytest.mark.asyncio
-async def test_load_approval_overrides_disables_tools_with_malformed_policy():
+async def test_load_tool_config_overrides_disables_tools_with_malformed_policy():
     tool_manager = _ApprovalToolManager()
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(
@@ -247,26 +247,27 @@ async def test_load_approval_overrides_disables_tools_with_malformed_policy():
                 "send_email": {"require_approval": True, "approval_timeout": 120},
                 "approval_calc": {"require_approval": False},
                 "unsafe_tool": {"require_approval": "maybe"},
+                "string_timeout": {"require_approval": True, "approval_timeout": "120"},
                 "bad_shape": ["require_approval", True],
             }
         )
     )
 
-    await AgentFactory._load_approval_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+    await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
     assert tool_manager.overrides["send_email"].enabled is True
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"] is None
-    assert set(tool_manager.removed) == {"unsafe_tool", "bad_shape"}
+    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "bad_shape"}
 
 
 @pytest.mark.asyncio
-async def test_load_approval_overrides_does_not_block_agent_creation_on_db_failure():
+async def test_load_tool_config_overrides_does_not_block_agent_creation_on_db_failure():
     tool_manager = _ApprovalToolManager()
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))
 
-    await AgentFactory._load_approval_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
+    await AgentFactory._load_tool_config_overrides(mock_db, agent, "agent_123")  # type: ignore[arg-type]
 
     assert tool_manager.overrides == {}
     assert tool_manager.removed == []
@@ -331,7 +332,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             lambda: None,
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory._load_approval_overrides",
+            "framework.agents.agent_factory.AgentFactory._load_tool_config_overrides",
             AsyncMock(return_value=None),
         )
         monkeypatch.setattr(

@@ -181,14 +181,12 @@ async def get_memory(user_id: str, memory_id: str) -> MemoryData | None:
     return await db.get_memory(user_id, checked_memory_id)
 
 
-async def list_memories(
-    user_id: str,
+def _resolve_list_filters(
     *,
-    scope: Scope | Literal["all"] = "user",
-    agent_id: str | None = None,
-    kind: MemoryKind | None = None,
-) -> list[MemoryData]:
-    """List active memories visible under a user, agent, or all owned scopes."""
+    scope: Scope | Literal["all"],
+    agent_id: str | None,
+    kind: MemoryKind | None,
+) -> tuple[str | None, str | None]:
     checked_kind = _validate_kind(kind) if kind is not None else None
     if scope == "all":
         if agent_id is not None:
@@ -196,8 +194,42 @@ async def list_memories(
         db_scope = None
     else:
         db_scope = _validate_scope(scope, agent_id)
+    return db_scope, checked_kind
+
+
+async def list_memories(
+    user_id: str,
+    *,
+    scope: Scope | Literal["all"] = "user",
+    agent_id: str | None = None,
+    kind: MemoryKind | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[MemoryData]:
+    """List active memories visible under a user, agent, or all owned scopes."""
+    db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
     db = await get_database()
-    return await db.list_memories(user_id, scope=db_scope, agent_id=agent_id, kind=checked_kind)
+    return await db.list_memories(
+        user_id,
+        scope=db_scope,
+        agent_id=agent_id,
+        kind=checked_kind,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def count_memories(
+    user_id: str,
+    *,
+    scope: Scope | Literal["all"] = "user",
+    agent_id: str | None = None,
+    kind: MemoryKind | None = None,
+) -> int:
+    """Count active memories visible under a user, agent, or all owned scopes."""
+    db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
+    db = await get_database()
+    return await db.count_memories(user_id, scope=db_scope, agent_id=agent_id, kind=checked_kind)
 
 
 async def list_core_memories(

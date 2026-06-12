@@ -13,8 +13,10 @@ from framework.memory.memory_service import (
     MAX_MEMORY_QUERY_CHARS,
     MemoryKind,
     Scope,
+    count_memories as count_memories_service,
     create_memory,
     delete_memory,
+    get_memory,
     list_memories as list_memories_service,
     recall_archival_entries,
     update_memory,
@@ -33,6 +35,13 @@ class MemoryResponse(BaseModel):
     agent_id: str | None = None
     created_at: str
     updated_at: str
+
+
+class MemoryListResponse(BaseModel):
+    memories: list[MemoryResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class MemoryCreateRequest(BaseModel):
@@ -105,15 +114,25 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
     )
 
 
-@router.get("", response_model=list[MemoryResponse])
+@router.get("", response_model=MemoryListResponse)
 async def list_memories(
     current_user: Auth0User = Depends(get_current_user),
     scope: MemoryListScope = Query("user", description="Memory scope to list: user, agent, or all"),
     agent_id: str | None = Query(None, description="Required when scope=agent"),
     kind: MemoryKind | None = Query(None, description="Optional memory kind filter"),
-):
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> MemoryListResponse:
     try:
         memories = await list_memories_service(
+            current_user.auth0_user_id,
+            scope=scope,
+            agent_id=agent_id,
+            kind=kind,
+            limit=limit,
+            offset=offset,
+        )
+        total = await count_memories_service(
             current_user.auth0_user_id,
             scope=scope,
             agent_id=agent_id,
@@ -121,7 +140,12 @@ async def list_memories(
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    return [_memory_response(memory) for memory in memories]
+    return MemoryListResponse(
+        memories=[_memory_response(memory) for memory in memories],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("", response_model=MemoryResponse, status_code=status.HTTP_201_CREATED)
@@ -139,6 +163,17 @@ async def create_memory_endpoint(
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return _memory_response(memory)
+
+
+@router.get("/{memory_id}", response_model=MemoryResponse)
+async def get_memory_endpoint(
+    memory_id: UUID = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> MemoryResponse:
+    memory = await get_memory(current_user.auth0_user_id, str(memory_id))
+    if memory is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return _memory_response(memory)
 
 

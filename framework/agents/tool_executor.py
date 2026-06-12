@@ -1298,6 +1298,14 @@ class ToolExecutor:
                     }
                     if self.tool_manager.has_approval_override(tool_name):
                         run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
+                    has_timeout_override = getattr(self.tool_manager, "has_execution_timeout_override", None)
+                    get_timeout_override = getattr(self.tool_manager, "get_execution_timeout_override", None)
+                    if (
+                        callable(has_timeout_override)
+                        and callable(get_timeout_override)
+                        and has_timeout_override(tool_name)
+                    ):
+                        run_kwargs["execution_timeout_override"] = get_timeout_override(tool_name)
                     if self._mcp_use_user_credential:
                         run_kwargs["mcp_use_user_credential"] = True
                     runner = tool_obj.run(**run_kwargs)

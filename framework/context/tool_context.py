@@ -477,6 +477,7 @@ def _clear_request_scoped_state() -> None:
 def clear_context() -> None:
     """Clear all context variables (useful for testing)."""
     from framework.database.connection import set_current_tenant
+    from framework.llm.service_tier import clear_tenant_service_tier
 
     current_bearer_token.set(None)
     current_auth_principal.set(None)
@@ -486,6 +487,7 @@ def clear_context() -> None:
     current_is_tenant_admin.set(False)
     _clear_request_scoped_state()
     set_current_tenant(None)
+    clear_tenant_service_tier()
 
 
 def _validate_auth_principal_context(auth_principal: AuthPrincipal, tenant_id: str, user_id: str) -> AuthPrincipal:

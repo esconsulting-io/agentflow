@@ -361,6 +361,27 @@ async def drain_outbox(limit: int = 50) -> int:
     return processed
 
 
+async def get_outbox_queue_depth() -> dict[str, Any]:
+    """Return claimable persistence-outbox depth for the current tenant database."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) AS pending,
+                       MIN(next_retry_at) AS oldest_pending_at
+                FROM persistence_outbox
+                WHERE next_retry_at <= NOW()
+                """
+            )
+        )
+        row = result.mappings().one()
+        return {
+            "pending": int(row["pending"] or 0),
+            "oldest_pending_at": row["oldest_pending_at"],
+        }
+
+
 def _coerce_payload(raw: Any) -> dict[str, Any]:
     """SQLAlchemy returns JSONB as a dict already in most configs, but some
     drivers/paths surface it as a string. Accept both."""
@@ -438,6 +459,7 @@ __all__ = [
     "OutboxHandler",
     "drain_outbox",
     "enqueue_outbox",
+    "get_outbox_queue_depth",
     "get_registered_handlers",
     "register_outbox_handler",
 ]

@@ -189,6 +189,12 @@ class CustomerToolkitImportResult:
     tools: list[ImportedToolkitTool] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class CustomerToolkitUninstallResult:
+    toolkit_id: str
+    removed_tools: list[str]
+
+
 def _assert_json_object_size(value: dict[str, Any], field_name: str) -> None:
     try:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -361,6 +367,116 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
         )
         entry["tools"].append({"name": tool.name, "id": tool.id, "revision": int(metadata.get("version") or 1)})
     return sorted(toolkits.values(), key=lambda item: (item["toolkit_id"], item["version"]))
+
+
+async def export_customer_toolkit(toolkit_id: str) -> dict[str, Any]:
+    """Serialize an installed customer toolkit back to manifest shape."""
+    if not CUSTOMER_TOOLKIT_TOOLKIT_ID_RE.fullmatch(toolkit_id):
+        raise CustomerToolkitError("toolkit_id is invalid")
+    tools = await _load_toolkit_tools(toolkit_id)
+    if not tools:
+        raise CustomerToolkitError(f"Toolkit '{toolkit_id}' is not installed")
+
+    first_metadata = tools[0].metadata or {}
+    manifest = {
+        "toolkit_id": toolkit_id,
+        "name": first_metadata.get("toolkit_name"),
+        "version": first_metadata.get("toolkit_version"),
+        "description": None,
+        "tools": [_manifest_tool_from_data(tool) for tool in tools],
+    }
+    return parse_customer_toolkit_manifest(manifest).model_dump(mode="json", exclude_none=True)
+
+
+async def uninstall_customer_toolkit(toolkit_id: str) -> CustomerToolkitUninstallResult:
+    """Hard-delete all active tools imported by a customer toolkit."""
+    if not CUSTOMER_TOOLKIT_TOOLKIT_ID_RE.fullmatch(toolkit_id):
+        raise CustomerToolkitError("toolkit_id is invalid")
+
+    db = await get_database()
+    async with db.async_session_factory() as session, session.begin():
+        tools = await _load_toolkit_tools(toolkit_id, session=session)
+        if not tools:
+            raise CustomerToolkitError(f"Toolkit '{toolkit_id}' is not installed")
+        for tool in tools:
+            await session.execute(
+                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"tool:{tool.name}"},
+            )
+
+        tool_names = [tool.name for tool in tools]
+        tool_ids = [tool.id for tool in tools]
+        await session.execute(
+            sa.text("DELETE FROM agent_tools WHERE tool_name IN :tool_names").bindparams(
+                sa.bindparam("tool_names", expanding=True)
+            ),
+            {"tool_names": tool_names},
+        )
+        await session.execute(
+            sa.text("DELETE FROM tools WHERE id IN :tool_ids AND is_system_tool = false").bindparams(
+                sa.bindparam("tool_ids", expanding=True)
+            ),
+            {"tool_ids": tool_ids},
+        )
+    return CustomerToolkitUninstallResult(toolkit_id=toolkit_id, removed_tools=tool_names)
+
+
+async def _load_toolkit_tools(
+    toolkit_id: str,
+    *,
+    session: AsyncSession | None = None,
+) -> list[ToolData]:
+    query = sa.text(
+        """
+        SELECT *
+        FROM tools
+        WHERE is_active = true
+          AND is_system_tool = false
+          AND (
+            extra_metadata->>'origin' = :origin
+            OR tool_type = :tool_type
+          )
+          AND extra_metadata->>'toolkit_id' = :toolkit_id
+        ORDER BY name ASC
+        """
+    )
+    params = {
+        "origin": CUSTOMER_TOOLKIT_ORIGIN,
+        "tool_type": CUSTOMER_TOOLKIT_TOOL_TYPE,
+        "toolkit_id": toolkit_id,
+    }
+    if session is not None:
+        result = await session.execute(query, params)
+        return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+    async with (await get_database()).async_session_factory() as raw_session:
+        result = await raw_session.execute(query, params)
+        return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+
+def _manifest_tool_from_data(tool: ToolData) -> dict[str, Any]:
+    config = dict(tool.configuration or {})
+    return {
+        "name": tool.name,
+        "description": tool.description or "",
+        "function_code": tool.function_code or "",
+        "args_schema": config.get("args_schema"),
+        "param_descriptions": config.get("param_descriptions"),
+        "tags": config.get("tags") or [],
+        "group": config.get("group"),
+        "icon": config.get("icon"),
+        "icon_type": config.get("icon_type"),
+        "icon_color": config.get("icon_color"),
+        "icon_variant": config.get("icon_variant"),
+        "animation_type": config.get("animation_type"),
+        "show_in_timeline": bool(config.get("show_in_timeline", True)),
+        "show_in_panel": bool(config.get("show_in_panel", False)),
+        "require_approval": bool(config.get("require_approval", False)),
+        "auth": config.get("auth"),
+        "supports_async": bool(config.get("supports_async", False)),
+        "execution_timeout": config.get("execution_timeout"),
+        "credential_requirements": config.get("credential_requirements") or [],
+    }
 
 
 def _canonical_manifest_bytes(payload: dict[str, Any]) -> bytes:

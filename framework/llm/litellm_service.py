@@ -94,6 +94,7 @@ from framework.llm.model_registry import (
     map_reasoning_effort_for_model,
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
+    supports_json_schema_response_format,
 )
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
@@ -2245,11 +2246,12 @@ def _normalize_responses_input_content(content: Any, model_name: str | None) -> 
     return content
 
 
-def _is_anthropic_model(model_name: str | None) -> bool:
-    """Return True when the target model should honour Anthropic prompt caching."""
+def _is_claude_family_model(model_name: str | None) -> bool:
+    """Return True when the target model should honor Claude prompt caching."""
     if not isinstance(model_name, str):
         return False
-    return extract_provider(model_name, default=None) == "anthropic"
+    provider = extract_provider(model_name, default=None)
+    return provider == "anthropic" or (provider == "bedrock" and "anthropic." in model_name)
 
 
 def fold_thinking_delta(
@@ -2313,6 +2315,80 @@ def _is_gemini_model(model_name: str | None) -> bool:
     if not isinstance(model_name, str):
         return False
     return extract_provider(model_name, default=None) == "gemini"
+
+
+def _require_supported_response_format(response_format: dict[str, Any] | None, model_name: str) -> None:
+    if not response_format or response_format.get("type") != "json_schema":
+        return
+    if supports_json_schema_response_format(model_name):
+        return
+    raise ValueError(
+        f"Model '{model_name}' does not support strict json_schema response_format. "
+        "Use a model with declared JSON-schema support or request response_format={'type':'json_object'}."
+    )
+
+
+def _provider_tag_for_model(model_name: str) -> str:
+    provider = get_model_provider(model_name, default=None) or extract_provider(model_name, default=None)
+    return provider or "unknown"
+
+
+_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
+    {
+        "seed",
+        "top_p",
+        "frequency_penalty",
+        "presence_penalty",
+        "stop",
+        "response_format",
+        "tool_choice",
+    }
+)
+_LOGGED_UNSUPPORTED_LITELLM_PARAMS: set[tuple[str, str]] = set()
+
+
+def _strip_unsupported_litellm_params(
+    params: dict[str, Any],
+    *,
+    model_name: str,
+    candidate_params: frozenset[str] = _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT,
+) -> dict[str, Any]:
+    try:
+        supported_params = litellm.get_supported_openai_params(model=model_name)
+    except Exception as exc:  # noqa: BLE001 - final drop_params still protects the provider call
+        logger.warning(
+            f"Could not inspect LiteLLM supported params for model '{model_name}': {exc}",
+            event="llm.param_support_lookup_failed",
+            data={"model": model_name},
+        )
+        return params
+    if supported_params is None:
+        return params
+    if not isinstance(supported_params, list | tuple | set | frozenset):
+        return params
+
+    supported = set(supported_params)
+    unsupported = sorted(param for param in candidate_params if param in params and param not in supported)
+    if not unsupported:
+        return params
+
+    provider = _provider_tag_for_model(model_name)
+    updated = dict(params)
+    from framework.observability.metrics import safe_increment
+
+    for param in unsupported:
+        updated.pop(param, None)
+        key = (provider, param)
+        if key not in _LOGGED_UNSUPPORTED_LITELLM_PARAMS:
+            _LOGGED_UNSUPPORTED_LITELLM_PARAMS.add(key)
+            logger.warning(
+                f"LiteLLM parameter '{param}' is not supported by provider '{provider}' for model '{model_name}'; "
+                "omitting it before provider dispatch.",
+                event="llm.param_dropped",
+                data={"model": model_name, "provider": provider, "param": param},
+            )
+        safe_increment("llm.param_dropped", tags=[f"param:{param}", f"provider:{provider}"])
+    return updated
 
 
 def split_gemini_thought_signature(tool_call_id: str) -> tuple[str, str | None]:
@@ -2532,7 +2608,7 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
     replaced if caching applied; other entries keep their original dict
     reference (callers must not mutate them in place).
     """
-    if not _is_anthropic_model(model_name) or not messages:
+    if not _is_claude_family_model(model_name) or not messages:
         return messages
 
     updated: list[dict[str, Any]] = []
@@ -2601,7 +2677,7 @@ def _apply_anthropic_tool_cache(
     ``_ANTHROPIC_TOOL_CACHE_OUTPUTS``. Never mutates the input list or
     shared ``Tool._tool_definition`` references.
     """
-    if not tools or not _is_anthropic_model(model_name):
+    if not tools or not _is_claude_family_model(model_name):
         return tools
 
     marker = _cache_control_marker()
@@ -2872,7 +2948,7 @@ def _apply_anthropic_prior_turn_cache(
     threshold, when the feature flag is off, and when no markable
     non-user content exists distinct from the system breakpoint.
     """
-    if not _is_anthropic_model(model_name) or len(messages) < 3:
+    if not _is_claude_family_model(model_name) or len(messages) < 3:
         return messages
     if not _prior_turn_cache_enabled():
         return messages
@@ -3424,6 +3500,8 @@ class LiteLLMService:
                         event="llm.cost_computation.pricing_missing",
                         data={"model": observed_model, "requested_model": model, "tenant_id": tenant_id},
                     )
+                    if breakdown is None:
+                        raise ModelPricingMissingError(observed_model)
                 if breakdown is not None:
                     # Roll cached-read and cache-write into input_cost so the
                     # `input_cost + output_cost == total_cost` invariant
@@ -3510,10 +3588,10 @@ class LiteLLMService:
             # The histograms above graph raw token *amounts*; the counter
             # below gives per-response hit/miss/partial classification
             # mirroring ``kb_registry._emit_cache_metric``. Gate on
-            # ``_is_anthropic_model`` so we don't pollute the counter
+            # ``_is_claude_family_model`` so we don't pollute the counter
             # with OpenAI / xAI responses that have no comparable
             # ``cache_creation_input_tokens`` semantics.
-            if _is_anthropic_model(model):
+            if _is_claude_family_model(model):
                 _emit_anthropic_cache_metric(model, cache_read_tokens, cache_creation_tokens)
 
             try:
@@ -3721,6 +3799,7 @@ class LiteLLMService:
             litellm_params["tool_choice"] = tool_choice if tool_choice else "auto"
 
         if response_format:
+            _require_supported_response_format(response_format, target_model)
             litellm_params["response_format"] = response_format
 
         mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
@@ -3826,6 +3905,7 @@ class LiteLLMService:
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
         litellm_params.update(credential_params.params)
+        litellm_params = _strip_unsupported_litellm_params(litellm_params, model_name=target_model)
 
         # Configure LiteLLM to drop unsupported parameters instead of failing
         litellm_params["drop_params"] = True
@@ -4072,6 +4152,8 @@ class LiteLLMService:
                                 event="llm.cost_computation.pricing_missing",
                                 data={"model": cost_model, "requested_model": target_model, "tenant_id": tenant_id},
                             )
+                            if breakdown is None:
+                                raise ModelPricingMissingError(cost_model)
                         if breakdown is not None:
                             # Roll cached-read and cache-write into input_cost so the
                             # `input_cost + output_cost == total_cost` invariant
@@ -4204,9 +4286,9 @@ class LiteLLMService:
                     # Anthropic prompt-cache hit/miss classification for W2.7.
                     # Counterpart of the streaming emission in
                     # ``_wrap_stream_with_metrics``. Gated on the same
-                    # ``_is_anthropic_model`` predicate so non-Anthropic
+                    # ``_is_claude_family_model`` predicate so non-Claude
                     # providers don't register as misses.
-                    if _is_anthropic_model(target_model):
+                    if _is_claude_family_model(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
                     # Monitor LiteLLM overhead from headers (conditionally)
@@ -5179,6 +5261,7 @@ class LiteLLMService:
 
         text_params: dict[str, Any] = {}
         if response_format is not None:
+            _require_supported_response_format(response_format, target_model)
             text_params["format"] = to_responses_text_format(response_format)
         mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
         if mapped_verbosity is not None:
@@ -5226,6 +5309,11 @@ class LiteLLMService:
             await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
             raise
         params.update(credential_params.params)
+        params = _strip_unsupported_litellm_params(
+            params,
+            model_name=target_model,
+            candidate_params=_OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT - {"response_format"},
+        )
 
         params["drop_params"] = True
 
@@ -5422,7 +5510,7 @@ class LiteLLMService:
                     if cost_accounting_failed:
                         counters["llm.cost_accounting.failed"] = 1
                     _emit_llm_histograms_async(model=target_model, histograms=histograms, counters=counters)
-                    if _is_anthropic_model(target_model):
+                    if _is_claude_family_model(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
                     if llmobs_span_handle is not None:

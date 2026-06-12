@@ -18,6 +18,7 @@ from framework.llm.model_registry import (
     map_text_verbosity_for_model,
     normalize_llm_config,
     normalize_supported_model_id,
+    supports_json_schema_response_format,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -227,6 +228,23 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
     assert spec.released_at == "2026-02-17"
 
 
+def test_anthropic_and_gemini_reasoning_effort_maps_for_declared_models() -> None:
+    assert map_reasoning_effort_for_model("medium", "anthropic/claude-sonnet-4-5-20250929") == "medium"
+    assert map_reasoning_effort_for_model("high", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0") == "high"
+    assert map_reasoning_effort_for_model("medium", "anthropic/claude-opus-4-8") is None
+    assert map_reasoning_effort_for_model("low", "gemini/gemini-3.5-flash") == "low"
+    with pytest.raises(ValueError, match="reasoning_effort='xhigh' is not supported"):
+        map_reasoning_effort_for_model("xhigh", "gemini/gemini-3.5-flash")
+
+
+def test_model_registry_declares_strict_json_schema_support() -> None:
+    assert supports_json_schema_response_format("openai/gpt-5.5") is True
+    assert supports_json_schema_response_format("xai/grok-4.3") is True
+    assert supports_json_schema_response_format("gemini/gemini-3.5-flash") is True
+    assert supports_json_schema_response_format("anthropic/claude-opus-4-8") is True
+    assert supports_json_schema_response_format("deepseek/deepseek-chat") is False
+
+
 def test_display_model_ids_sort_anthropic_newest_first() -> None:
     anthropic_models = [
         model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "anthropic"
@@ -304,6 +322,33 @@ def test_normalize_llm_config_validates_max_tokens() -> None:
     # max_tokens supplied via defaults is validated too.
     with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
         normalize_llm_config({}, defaults={"max_tokens": 0})
+
+
+def test_normalize_llm_config_validates_generation_knobs() -> None:
+    assert normalize_llm_config(
+        {
+            "reasoning_effort": "high",
+            "top_p": 0.9,
+            "frequency_penalty": -0.25,
+            "presence_penalty": 1,
+        }
+    ) == {
+        "reasoning_effort": "high",
+        "top_p": 0.9,
+        "frequency_penalty": -0.25,
+        "presence_penalty": 1,
+    }
+
+    invalid_configs = [
+        ({"unknown": True}, "unsupported keys"),
+        ({"reasoning_effort": "turbo"}, "reasoning_effort must be one of"),
+        ({"top_p": 1.5}, "top_p must be between 0 and 1"),
+        ({"frequency_penalty": -2.5}, "frequency_penalty must be between -2 and 2"),
+        ({"presence_penalty": True}, "presence_penalty must be a number"),
+    ]
+    for config, match in invalid_configs:
+        with pytest.raises(ValueError, match=match):
+            normalize_llm_config(config)
 
 
 def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:

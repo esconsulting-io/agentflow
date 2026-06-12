@@ -271,14 +271,11 @@ async def test_approval_escalation_on_timeout():
     request.timeout_seconds = 1
     request.expires_at = datetime.now(timezone.utc) + timedelta(seconds=1)
 
-    escalated_requests: list[str] = []
-
-    async def _mock_escalate(req_id: str):
-        escalated_requests.append(req_id)
-
-    manager.escalate_timeout = _mock_escalate
-
+    task = asyncio.create_task(manager.request_approval(request))
+    await asyncio.sleep(1.2)
+    pending = await manager.get_approval_request(request.id)
+    assert pending is not None
+    assert pending.escalated is True
+    assert task.done() is False
     with pytest.raises(ApprovalTimeoutError):
-        await manager.request_approval(request)
-
-    assert escalated_requests == [request.id]
+        await task

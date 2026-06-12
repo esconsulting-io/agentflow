@@ -28,7 +28,6 @@ def _tenant_context():
 
 @pytest.mark.asyncio
 async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
-    # Create minimal KB with a single file
     f = tmp_path / "doc.txt"
     f.write_text("Simple content for query processing.")
 
@@ -39,7 +38,6 @@ async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
     )
     await kb.initialize()
 
-    # Build a request enabling expansion pipeline
     req = SearchParams(
         query="test query",
         top_k=1,
@@ -50,11 +48,8 @@ async def test_processed_query_contains_steps_when_expansion_enabled(tmp_path):
         enable_query_rewrite=False,
     )
 
-    # Run orchestrated search (private path) and capture processing
     qp = QueryProcessor(kb)
-    processed, queries = await qp.process_query(req)
+    processed, _queries = await qp.process_query(req)
 
     assert processed.original_query == "test query"
-    # When expansion is on, we expect a processing step to be tracked (even if fallback/no-op)
     assert isinstance(processed.processing_steps, list)
-    assert len(processed.processing_steps) >= 0

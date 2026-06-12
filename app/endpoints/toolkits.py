@@ -15,9 +15,11 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.registry import tool_registry
 from framework.services.customer_toolkit_service import (
     CustomerToolkitError,
+    export_customer_toolkit,
     import_customer_toolkit,
     list_customer_toolkits,
     preview_customer_toolkit_manifest,
+    uninstall_customer_toolkit,
 )
 from framework.tools.secure_executor import customer_toolkits_enabled
 
@@ -107,6 +109,15 @@ class ListedToolkitResponse(BaseModel):
     tools: list[ListedToolkitToolResponse]
 
 
+class ToolkitExportResponse(BaseModel):
+    manifest: dict[str, Any]
+
+
+class ToolkitUninstallResponse(BaseModel):
+    toolkit_id: str
+    removed_tools: list[str]
+
+
 async def _require_toolkit_admin(current_user: Auth0User) -> None:
     if not customer_toolkits_enabled():
         raise HTTPException(status_code=403, detail="Customer toolkits are disabled for this deployment.")
@@ -161,3 +172,35 @@ async def list_toolkits(current_user: Auth0User = Depends(get_current_user)):
     """List customer toolkits imported into the current tenant."""
     await _require_toolkit_admin(current_user)
     return await list_customer_toolkits()
+
+
+@router.get("/{toolkit_id}/export", response_model=ToolkitExportResponse)
+async def export_toolkit(
+    toolkit_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> ToolkitExportResponse:
+    """Export an installed customer toolkit as a manifest."""
+    await _require_toolkit_admin(current_user)
+    try:
+        manifest = await export_customer_toolkit(toolkit_id)
+    except CustomerToolkitError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return ToolkitExportResponse(manifest=manifest)
+
+
+@router.delete("/{toolkit_id}", response_model=ToolkitUninstallResponse)
+async def uninstall_toolkit(
+    toolkit_id: str,
+    current_user: Auth0User = Depends(get_current_user),
+) -> ToolkitUninstallResponse:
+    """Remove all tools imported by a customer toolkit."""
+    await _require_toolkit_admin(current_user)
+    try:
+        result = await uninstall_customer_toolkit(toolkit_id)
+    except CustomerToolkitError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    tool_registry.invalidate_tenant_state()
+    registry = get_agent_registry()
+    await registry.invalidate_cache()
+    return ToolkitUninstallResponse(toolkit_id=result.toolkit_id, removed_tools=result.removed_tools)

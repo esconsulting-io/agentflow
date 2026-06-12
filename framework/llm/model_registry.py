@@ -44,6 +44,7 @@ class ModelSpec:
     max_temperature: float = 2.0
     # Vision/image input support
     supports_vision: bool = False
+    supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
     # How the provider realizes reasoning_effort as a thinking channel.
@@ -57,7 +58,20 @@ class ModelSpec:
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
-EXTENDED_REASONING_EFFORT_VALUES: list[str] = ["low", "medium", "high"]
+REASONING_EFFORT_VALUES: frozenset[str] = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+ANTHROPIC_REASONING_EFFORTS: list[str] = ["low", "medium", "high"]
+GEMINI_REASONING_EFFORTS: list[str] = ["low", "medium", "high"]
+LLM_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "model",
+        "temperature",
+        "max_tokens",
+        "reasoning_effort",
+        "top_p",
+        "frequency_penalty",
+        "presence_penalty",
+    }
+)
 
 
 # LiteLLM route prefixes that map to a different application provider key.
@@ -79,6 +93,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-05-05",
     ),
     "openai/gpt-5.5": ModelSpec(
@@ -95,6 +110,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-04-23",
     ),
@@ -111,6 +127,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-04-23",
     ),
@@ -128,6 +145,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-03-05",
     ),
@@ -143,6 +161,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-03-17",
     ),
@@ -158,6 +177,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=1.0,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         supported_text_verbosity=TEXT_VERBOSITY_VALUES,
         released_at="2026-03-17",
     ),
@@ -184,6 +204,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-20250522": ModelSpec(
@@ -198,6 +219,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
     "anthropic/claude-opus-4-1-20250805": ModelSpec(
@@ -212,6 +234,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-08-05",
     ),
     "anthropic/claude-opus-4-5-20251101": ModelSpec(
@@ -226,6 +249,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-11-24",
     ),
     "anthropic/claude-opus-4-6": ModelSpec(
@@ -238,6 +262,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-02-05",
     ),
     "anthropic/claude-sonnet-4-6": ModelSpec(
@@ -250,6 +275,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-02-17",
     ),
     "anthropic/claude-opus-4-7": ModelSpec(
@@ -262,6 +288,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-04-16",
     ),
     "anthropic/claude-opus-4-8": ModelSpec(
@@ -274,6 +301,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-05-28",
     ),
     "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
@@ -288,6 +316,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-09-29",
     ),
     "anthropic/claude-haiku-4-5-20251001": ModelSpec(
@@ -302,6 +331,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-10-15",
     ),
     # === Amazon Bedrock ===
@@ -326,6 +356,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-05-22",
     ),
     "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": ModelSpec(
@@ -340,6 +371,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         thinking_mechanism="budget",
+        supports_json_schema_response_format=True,
         released_at="2025-02-24",
     ),
     "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(
@@ -352,6 +384,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2024-10-22",
     ),
     "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": ModelSpec(
@@ -364,6 +397,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2024-10-22",
     ),
     # === XAI Grok 3+ ===
@@ -377,6 +411,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-04-03",
     ),
     "xai/grok-3-mini": ModelSpec(
@@ -390,6 +425,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-04-03",
     ),
     "xai/grok-4": ModelSpec(
@@ -402,6 +438,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-07-09",
     ),
     "xai/grok-4.3": ModelSpec(
@@ -415,6 +452,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-05-15",
     ),
     "xai/grok-4.20": ModelSpec(
@@ -427,6 +465,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-reasoning": ModelSpec(
@@ -439,6 +478,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
     "xai/grok-4.20-non-reasoning": ModelSpec(
@@ -450,6 +490,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-0309-non-reasoning": ModelSpec(
@@ -461,6 +502,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
     "xai/grok-4.20-multi-agent": ModelSpec(
@@ -473,6 +515,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-10",
     ),
     "xai/grok-4.20-multi-agent-0309": ModelSpec(
@@ -485,6 +528,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=8192,
         default_temperature=0.7,
         max_temperature=1.0,
+        supports_json_schema_response_format=True,
         released_at="2026-03-09",
     ),
     "xai/grok-4-1-fast-reasoning": ModelSpec(
@@ -497,6 +541,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-11-19",
     ),
     "xai/grok-4-1-fast-non-reasoning": ModelSpec(
@@ -509,6 +554,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-11-19",
     ),
     # === Google Gemini 2.5+ ===
@@ -517,12 +563,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's advanced Gemini 3 model for multimodal reasoning and agentic coding",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.002},
         long_context_token_threshold=200000,
         long_context_cost_per_1k_tokens={"input": 0.004, "output": 0.018, "cached": 0.0004, "cache_write": 0.004},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-02-19",
     ),
     "gemini/gemini-3-flash-preview": ModelSpec(
@@ -530,10 +578,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Fast Gemini 3 with superior search and grounding",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.0005, "output": 0.003, "cached": 0.00005, "cache_write": 0.0005},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-12-17",
     ),
     "gemini/gemini-3.5-flash": ModelSpec(
@@ -541,10 +591,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's most intelligent Flash model for sustained agentic and coding workflows",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.0015, "output": 0.009, "cached": 0.00015, "cache_write": 0.0015},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-05-19",
     ),
     "gemini/gemini-3.1-flash-lite": ModelSpec(
@@ -552,10 +604,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Cost-efficient Gemini 3.1 model for high-volume agentic tasks",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.00025, "output": 0.0015, "cached": 0.000025, "cache_write": 0.00025},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2026-03-03",
     ),
     "gemini/gemini-2.5-pro": ModelSpec(
@@ -563,6 +617,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Google's state-of-the-art multipurpose model",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.00125, "output": 0.01, "cached": 0.000125, "cache_write": 0.00125},
         long_context_token_threshold=200000,
         long_context_cost_per_1k_tokens={
@@ -574,6 +629,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash": ModelSpec(
@@ -581,10 +637,12 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Hybrid reasoning model with 1M context and thinking budgets",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.0003, "output": 0.0025, "cached": 0.00003, "cache_write": 0.0003},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-06-17",
     ),
     "gemini/gemini-2.5-flash-lite": ModelSpec(
@@ -592,17 +650,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1048576,
         "google",
         "Most cost-effective Gemini model for scale",
+        GEMINI_REASONING_EFFORTS,
         cost_per_1k_tokens={"input": 0.0001, "output": 0.0004, "cached": 0.00001, "cache_write": 0.0001},
         max_tokens=65536,
         default_temperature=0.7,
         supports_vision=True,
+        supports_json_schema_response_format=True,
         released_at="2025-07-22",
     ),
 }
-
-for _spec in _CANONICAL_REGISTRY.values():
-    if _spec.provider in {"anthropic", "google"} and _spec.supported_reasoning_efforts is None:
-        _spec.supported_reasoning_efforts = list(EXTENDED_REASONING_EFFORT_VALUES)
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
 _PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google")
@@ -782,6 +838,10 @@ def normalize_llm_config(
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
+    unknown_keys = sorted((set(defaults or {}) | set(config)) - LLM_CONFIG_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
+
     normalized = {key: value for key, value in config.items() if value is not None}
     if "model" in config:
         normalized["model"] = normalize_supported_model_id(
@@ -791,19 +851,54 @@ def normalize_llm_config(
         )
 
     merged = {**dict(defaults or {}), **normalized}
+    if "temperature" in merged:
+        temperature = merged["temperature"]
+        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
+            raise ValueError(f"{field_name}.temperature must be a number")
     if "max_tokens" in merged:
         max_tokens = merged["max_tokens"]
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
             raise ValueError(f"{field_name}.max_tokens must be an integer")
         if max_tokens < 1:
             raise ValueError(f"{field_name}.max_tokens must be a positive integer")
+    if "reasoning_effort" in merged:
+        effort = merged["reasoning_effort"]
+        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
+            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
+            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
+    _validate_optional_float_range(merged, "top_p", field_name, minimum=0.0, maximum=1.0)
+    _validate_optional_float_range(merged, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
+    _validate_optional_float_range(merged, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
     return merged
+
+
+def _validate_optional_float_range(
+    config: Mapping[str, Any],
+    key: str,
+    field_name: str,
+    *,
+    minimum: float,
+    maximum: float,
+) -> None:
+    if key not in config:
+        return
+    value = config[key]
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{field_name}.{key} must be a number")
+    if not minimum <= float(value) <= maximum:
+        raise ValueError(f"{field_name}.{key} must be between {minimum:g} and {maximum:g}")
 
 
 def supports_vision(model: str) -> bool:
     """Check if a model supports vision/image input via the model registry."""
     spec = get_model_spec(model)
     return spec.supports_vision if spec else False
+
+
+def supports_json_schema_response_format(model: str) -> bool:
+    """Check if a model supports strict JSON-schema response_format."""
+    spec = get_model_spec(model)
+    return spec.supports_json_schema_response_format if spec else False
 
 
 def get_model_context_window(model: str) -> int | None:
@@ -874,7 +969,7 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
 
     spec = get_model_spec(model)
 
-    if spec is not None and spec.supported_reasoning_efforts is None and spec.provider in ("openai", "xai"):
+    if spec is not None and spec.supported_reasoning_efforts is None:
         return None
 
     if spec and spec.supported_reasoning_efforts is not None:

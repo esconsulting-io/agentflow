@@ -789,6 +789,11 @@ class PromptBlockRegistry:
             cache_keys.update(await self._distributed_cache_keys(local_cache_keys))
 
         for reg, override in candidate_overrides:
+            if isinstance(override, Mapping) and isinstance(override.get("content"), str):
+                wrapped = _wrap_prompt_block_output(reg, override["content"], raise_on_error=raise_on_error)
+                if wrapped:
+                    content_by_name[reg.name] = wrapped
+                continue
             if reg.content is not None and reg.builder is None:
                 wrapped = _wrap_prompt_block_output(reg, reg.content, raise_on_error=raise_on_error)
                 if wrapped:

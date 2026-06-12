@@ -15,6 +15,7 @@ PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
     "ttl",
     "agents",
     "enabled",
+    "content",
 )
 
 

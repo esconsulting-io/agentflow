@@ -549,6 +549,21 @@ def _apply_tenant_context(tenant_name: str, *, user_id: str, invalid_detail: str
     return tenant_name
 
 
+async def _apply_tenant_service_tier_context() -> None:
+    from framework.llm.service_tier import set_tenant_service_tier
+    from framework.services.tenant_config_service import get_tenant_service_tier
+
+    try:
+        service_tier = await get_tenant_service_tier()
+    except RuntimeError as exc:
+        logger.debug(f"Skipping tenant service_tier context: {exc}")
+        service_tier = None
+    except Exception as exc:  # noqa: BLE001 - service tier context must not block auth fallback paths
+        logger.warning(f"Failed to load tenant service_tier context, continuing without it: {exc}")
+        service_tier = None
+    set_tenant_service_tier(service_tier)
+
+
 async def _get_machine_principal(request: Request, token: str, claims: dict | None = None) -> Auth0User:
     claims = claims or await _verify_machine_token(token)
 
@@ -579,6 +594,7 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
     display_name = client_id or user_id
 
     _apply_usage_context(user_id=user_id, auth0_principal_type="machine")
+    await _apply_tenant_service_tier_context()
 
     return Auth0User(
         auth0_user_id=user_id,
@@ -639,6 +655,7 @@ async def _build_auth_service_principal(
     token_use = str(claims.get("token_use") or "").strip() or None
 
     _apply_usage_context(user_id=user_id, auth0_principal_type=principal_type)
+    await _apply_tenant_service_tier_context()
 
     return Auth0User(
         auth0_user_id=user_id,
@@ -707,6 +724,7 @@ async def _build_user_principal(
         raise
 
     _apply_usage_context(user_id=auth0_user_id, auth0_principal_type="user")
+    await _apply_tenant_service_tier_context()
 
     return Auth0User(
         auth0_user_id=auth0_user_id,
@@ -817,6 +835,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
             invalid_detail="Dev bypass tenant is invalid.",
         )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
+        await _apply_tenant_service_tier_context()
         return dev_user
 
     if not credentials:
@@ -864,6 +883,7 @@ async def get_current_principal(
             invalid_detail="Dev bypass tenant is invalid.",
         )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
+        await _apply_tenant_service_tier_context()
         return dev_user
 
     if not credentials:
@@ -941,6 +961,7 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
             invalid_detail="Dev bypass tenant is invalid.",
         )
         _apply_usage_context(user_id=dev_user.auth0_user_id, auth0_principal_type="user")
+        await _apply_tenant_service_tier_context()
         return dev_user
 
     if not credentials:

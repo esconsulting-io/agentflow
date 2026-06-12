@@ -4,11 +4,15 @@ Precedence: per-call override > agent ``llm_config["max_tokens"]`` > None
 (no cap parameter sent; the provider default applies).
 """
 
+from unittest.mock import AsyncMock
+
 import pytest
 
+from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import ExecutionContext
+from framework.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.unit
@@ -83,3 +87,139 @@ async def test_sub_agent_llm_config_max_tokens_reaches_request():
     await _run_chat(sub_agent)
 
     assert service.create_response_calls[0]["max_tokens"] == 4096
+
+
+@pytest.mark.asyncio
+async def test_agent_llm_config_generation_knobs_reach_request():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="TunedAgent",
+        llm_service=service,
+        llm_config={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 0.2,
+            "reasoning_effort": "high",
+            "top_p": 0.8,
+            "frequency_penalty": -0.25,
+            "presence_penalty": 0.5,
+        },
+    )
+
+    await _run_chat(agent)
+
+    call = service.create_response_calls[0]
+    assert call["reasoning_effort"] == "high"
+    assert call["top_p"] == 0.8
+    assert call["frequency_penalty"] == -0.25
+    assert call["presence_penalty"] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_per_call_generation_knobs_override_agent_config():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="TunedAgent",
+        llm_service=service,
+        llm_config={
+            "model": "openai/gpt-5.4-mini",
+            "temperature": 0.2,
+            "reasoning_effort": "low",
+            "top_p": 0.8,
+            "frequency_penalty": -0.25,
+            "presence_penalty": 0.5,
+        },
+    )
+
+    await _run_chat(
+        agent,
+        reasoning_effort="medium",
+        top_p=0.3,
+        frequency_penalty=0.25,
+        presence_penalty=-0.5,
+    )
+
+    call = service.create_response_calls[0]
+    assert call["reasoning_effort"] == "medium"
+    assert call["top_p"] == 0.3
+    assert call["frequency_penalty"] == 0.25
+    assert call["presence_penalty"] == -0.5
+
+
+@pytest.mark.asyncio
+async def test_tool_choice_uses_provider_facing_tool_name_for_aliased_tools():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(name="ToolChoiceAgent", llm_service=service)
+    agent.register_tool(
+        Tool(
+            name="weather lookup",
+            description="Lookup weather",
+            func=lambda location: {"location": location},
+            secure_execution=False,
+        )
+    )
+    provider_tool_name = next(
+        definition["function"]["name"]
+        for definition in agent.tool_definitions
+        if agent.tool_manager.resolve_tool_name(definition["function"]["name"]) == "weather lookup"
+    )
+
+    await _run_chat(
+        agent,
+        tool_choice={"type": "function", "function": {"name": "weather lookup"}},
+    )
+
+    call_tool_choice = service.create_response_calls[0]["tool_choice"]
+    assert provider_tool_name != "weather lookup"
+    assert call_tool_choice == {"type": "function", "function": {"name": provider_tool_name}}
+
+
+@pytest.mark.asyncio
+async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
+    agent = Agent(name="ToolChoiceAgent", llm_service=_RecordingLLMService(responses=["ok"]))
+    calls: list[dict] = []
+
+    async def fake_process_chat_turn(_context: ExecutionContext, **kwargs):
+        calls.append(kwargs)
+        yield (
+            None,
+            ChatTurnResult(
+                content="done",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=0,
+                reasoning_start_seq=None,
+            ),
+        )
+
+    monkeypatch.setattr(agent, "_process_chat_turn", fake_process_chat_turn)
+    monkeypatch.setattr(agent, "_persist_final_assistant_turn", AsyncMock())
+    run_state = _RunState(
+        request_context=object(),
+        response_chain=object(),
+        executor=object(),
+        chat_kwargs={
+            "tool_choice": "required",
+            "tools": [{"type": "function", "function": {"name": "calculator", "parameters": {}}}],
+        },
+        max_turns=3,
+        max_reflection_attempts=0,
+        effective_capabilities={"reflection": False},
+        normalized_user_input="calculate",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+
+    outcome = None
+    async for _event, turn_outcome in agent._run_turn(
+        context=ExecutionContext(call_id="call_1", root_call_id="call_1"),
+        run_state=run_state,
+        seen_injection_ids=set(),
+    ):
+        if turn_outcome is not None:
+            outcome = turn_outcome
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert calls[0]["tool_choice"] == "required"
+    assert run_state.chat_kwargs["tool_choice"] is None

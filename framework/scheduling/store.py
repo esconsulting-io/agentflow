@@ -368,6 +368,145 @@ async def list_scheduled_wakeups_for_conversation(
         return [dict(row._mapping) for row in result.fetchall()]
 
 
+def _scheduled_wakeup_filter_params(
+    *,
+    status: str | None,
+    due_before: datetime | None,
+) -> tuple[list[str], dict[str, Any]]:
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if status is not None:
+        clauses.append("status = :status")
+        params["status"] = status
+    if due_before is not None:
+        clauses.append("run_at <= :due_before")
+        params["due_before"] = _require_utc_datetime(due_before, "due_before")
+    return clauses, params
+
+
+async def list_scheduled_wakeups(
+    *,
+    status: str | None = SCHEDULED_WAKEUP_STATUS_SCHEDULED,
+    due_before: datetime | None = None,
+    limit: int,
+    offset: int,
+) -> list[dict[str, Any]]:
+    """List scheduled wakeups across the current tenant database."""
+    if limit < 1:
+        raise ValueError("limit must be >= 1")
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+
+    clauses, params = _scheduled_wakeup_filter_params(status=status, due_before=due_before)
+    params.update({"limit": limit, "offset": offset})
+    where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    async with _wakeup_session() as session:
+        result = await session.execute(
+            sa.text(
+                f"SELECT {_WAKEUP_COLUMNS} FROM scheduled_wakeups "
+                f"{where_clause} "
+                "ORDER BY run_at ASC, created_at ASC "
+                "LIMIT :limit OFFSET :offset"
+            ),
+            params,
+        )
+        return [dict(row._mapping) for row in result.fetchall()]
+
+
+async def count_scheduled_wakeups(
+    *,
+    status: str | None = SCHEDULED_WAKEUP_STATUS_SCHEDULED,
+    due_before: datetime | None = None,
+) -> int:
+    """Count scheduled wakeups across the current tenant database."""
+    clauses, params = _scheduled_wakeup_filter_params(status=status, due_before=due_before)
+    where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    async with _wakeup_session() as session:
+        result = await session.execute(sa.text(f"SELECT COUNT(*) FROM scheduled_wakeups {where_clause}"), params)
+        return int(result.scalar() or 0)
+
+
+async def get_scheduled_wakeup_queue_depth(*, lease_seconds: int) -> dict[str, Any]:
+    """Return claimable scheduled-wakeup depth for the current tenant database."""
+    if lease_seconds < 1:
+        raise ValueError("lease_seconds must be >= 1")
+    now = datetime.now(timezone.utc)
+    lease_cutoff = now - timedelta(seconds=lease_seconds)
+
+    async with _wakeup_session() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) AS pending,
+                       MIN(run_at) AS oldest_pending_at
+                FROM scheduled_wakeups
+                WHERE (
+                    (status = :scheduled_status AND run_at <= :now)
+                    OR (
+                        status = :processing_status
+                        AND claimed_at IS NOT NULL
+                        AND claimed_at <= :lease_cutoff
+                    )
+                )
+                  AND attempts < max_attempts
+                """
+            ),
+            {
+                "scheduled_status": SCHEDULED_WAKEUP_STATUS_SCHEDULED,
+                "processing_status": SCHEDULED_WAKEUP_STATUS_PROCESSING,
+                "now": now,
+                "lease_cutoff": lease_cutoff,
+            },
+        )
+        row = result.mappings().one()
+        return {
+            "pending": int(row["pending"] or 0),
+            "oldest_pending_at": row["oldest_pending_at"],
+        }
+
+
+async def update_scheduled_wakeup_due_at(
+    *,
+    wakeup_id: str,
+    conversation_id: str,
+    due_at: datetime,
+) -> bool:
+    """Move a scheduled wakeup that has not started processing."""
+    normalized_due_at = _require_utc_datetime(due_at, "due_at")
+    now = datetime.now(timezone.utc)
+
+    async with _wakeup_session() as session:
+        try:
+            result = await session.execute(
+                sa.text(
+                    """
+                    UPDATE scheduled_wakeups
+                    SET run_at = :due_at,
+                        scheduled_seconds = GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (:due_at - created_at)))::int),
+                        updated_at = :now,
+                        last_error = NULL
+                    WHERE id = :id
+                      AND conversation_id = :conversation_id
+                      AND status = :scheduled_status
+                    """
+                ),
+                {
+                    "id": wakeup_id,
+                    "conversation_id": conversation_id,
+                    "scheduled_status": SCHEDULED_WAKEUP_STATUS_SCHEDULED,
+                    "due_at": normalized_due_at,
+                    "now": now,
+                },
+            )
+            await session.commit()
+            return (result.rowcount or 0) > 0
+        except Exception:
+            await session.rollback()
+            raise
+
+
 async def cancel_scheduled_wakeup(
     *,
     wakeup_id: str,
@@ -416,10 +555,14 @@ __all__ = [
     "SCHEDULED_WAKEUP_STATUS_SCHEDULED",
     "cancel_scheduled_wakeup",
     "claim_due_scheduled_wakeups",
+    "count_scheduled_wakeups",
     "create_scheduled_wakeup",
+    "get_scheduled_wakeup_queue_depth",
     "get_scheduled_wakeup",
+    "list_scheduled_wakeups",
     "list_scheduled_wakeups_for_conversation",
     "mark_scheduled_wakeup_completed",
     "mark_scheduled_wakeup_failed",
     "mark_scheduled_wakeup_retry",
+    "update_scheduled_wakeup_due_at",
 ]

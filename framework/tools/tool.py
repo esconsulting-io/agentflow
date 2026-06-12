@@ -872,6 +872,7 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any] | None = None,
+        execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         """Execute the function with retry logic and security."""
 
@@ -879,7 +880,11 @@ class Tool(Executable):
             await self._initialize_client_dependencies()
             # Use secure execution if configured and function code is available
             if self.secure_execution and self.function_code and self._secure_executor:
-                return await self._execute_securely(validated_args, context)
+                return await self._execute_securely(
+                    validated_args,
+                    context,
+                    execution_timeout=self._effective_execution_timeout(execution_timeout_override),
+                )
             elif self.func:
                 return await self._execute_function_directly(
                     validated_args,
@@ -967,13 +972,37 @@ class Tool(Executable):
                 execution_error.__cause__ = e
                 raise execution_error from e
 
-    async def _execute_securely(self, validated_args: dict[str, Any], _context: ExecutionContext) -> Any:
+    def _effective_execution_timeout(self, execution_timeout_override: float | None | _Sentinel = _UNSET) -> float:
+        if isinstance(execution_timeout_override, _Sentinel) or execution_timeout_override is None:
+            return float(self.execution_timeout)
+        if (
+            isinstance(execution_timeout_override, bool)
+            or not isinstance(execution_timeout_override, int | float)
+            or execution_timeout_override <= 0
+        ):
+            raise ToolExecutionError(
+                message="execution_timeout_override must be a positive number",
+                tool_name=self.name,
+                inputs={},
+                execution_id=f"execute_{self.name}",
+                is_retryable=False,
+                error_type="CONFIGURATION_ERROR",
+            )
+        return float(execution_timeout_override)
+
+    async def _execute_securely(
+        self,
+        validated_args: dict[str, Any],
+        _context: ExecutionContext,
+        execution_timeout: float | None = None,
+    ) -> Any:
         """Execute function code securely in sandbox."""
         if not self.function_code:
             raise ValueError("No function code available for secure execution")
 
         if not self._secure_executor:
             raise ValueError("No secure executor available for secure execution")
+        effective_timeout = float(execution_timeout if execution_timeout is not None else self.execution_timeout)
 
         # Extract function name from code
         function_name = self._extract_function_name(self.function_code)
@@ -1001,7 +1030,7 @@ class Tool(Executable):
         try:
             result = await run_with_timeout(
                 execute_sync,
-                timeout=float(self.execution_timeout),
+                timeout=effective_timeout,
                 timeout_type="general",
                 wrap_errors=False,
                 _executor=get_sandbox_tool_executor(),
@@ -1038,13 +1067,13 @@ class Tool(Executable):
                 error_message=str(e),
             )
             raise ToolExecutionError(
-                message=f"Tool execution timed out after {self.execution_timeout} seconds",
+                message=f"Tool execution timed out after {effective_timeout} seconds",
                 tool_name=self.name,
                 inputs=redact_value(validated_args),
                 execution_id=f"secure_execute_{self.name}",
                 is_retryable=False,
                 error_type="TIMEOUT",
-                details={"timeout_seconds": self.execution_timeout},
+                details={"timeout_seconds": effective_timeout},
             ) from e
         except asyncio.CancelledError:
             raise
@@ -1280,6 +1309,47 @@ class Tool(Executable):
             with contextlib.suppress(asyncio.CancelledError):
                 await cancel_task
 
+    async def _wait_for_approval_escalation(self, mgr: Any, request_id: str, future: asyncio.Future) -> bool:
+        """Return once a pending approval has actually been re-armed as escalated."""
+        while not future.done():
+            try:
+                request = await mgr.get_approval_request(request_id)
+            except Exception as exc:  # noqa: BLE001 - escalation visibility must not break approval waiting
+                logger.warning(f"Failed checking approval escalation state for {request_id}: {exc}")
+                return False
+            if request is not None and getattr(request, "escalated", False):
+                return True
+            await asyncio.sleep(0.1)
+        return False
+
+    def _approval_escalated_event(
+        self,
+        *,
+        approval_request: ApprovalRequest,
+        context: ExecutionContext,
+        timeout: int,
+    ) -> Event:
+        return Event(
+            type=EventType.APPROVAL_ESCALATED,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content={
+                "id": approval_request.id,
+                "tool_name": self.name,
+                "timeout": timeout,
+            },
+            metadata=EventMetadata(
+                icon=self.icon or getattr(self, "_default_icon", None),
+                display_name=self.label or self.name,
+                description="Approval escalated",
+                content_type="approval",
+                show_prompt_to_user=self.show_prompt_to_user,
+                show_in_timeline=self.show_in_timeline,
+            ),
+            seq=context.next_seq(),
+        )
+
     @staticmethod
     def _coerce_approval_status(status: Any) -> ApprovalStatus | None:
         if isinstance(status, ApprovalStatus):
@@ -1372,8 +1442,31 @@ class Tool(Executable):
             seq=context.next_seq(),
         )
 
+        escalation_emitted = False
+        escalation_task: asyncio.Task[bool] | None = None
+        if effective_config.escalate_on_timeout:
+            escalation_task = asyncio.create_task(self._wait_for_approval_escalation(mgr, approval_request.id, future))
         try:
-            response = await self._await_approval_response(future, context)
+            response_task = asyncio.create_task(self._await_approval_response(future, context))
+            wait_tasks: set[asyncio.Task[Any]] = {response_task}
+            if escalation_task is not None:
+                wait_tasks.add(escalation_task)
+
+            response = None
+            while response is None:
+                done, _pending = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+                if escalation_task is not None and escalation_task in done:
+                    wait_tasks.discard(escalation_task)
+                    if escalation_task.result():
+                        escalation_emitted = True
+                        yield self._approval_escalated_event(
+                            approval_request=approval_request,
+                            context=context,
+                            timeout=timeout,
+                        )
+                    escalation_task = None
+                if response_task in done:
+                    response = response_task.result()
         except (OperationCancelled, asyncio.CancelledError, GeneratorExit):
             with contextlib.suppress(Exception):
                 await mgr.cancel_approval(
@@ -1383,6 +1476,10 @@ class Tool(Executable):
                 )
             raise
         finally:
+            if escalation_task is not None:
+                escalation_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await escalation_task
             cleanup_request = getattr(mgr, "_cleanup_request", None)
             if callable(cleanup_request):
                 cleanup = cast(Callable[[str], Awaitable[None]], cleanup_request)
@@ -1433,6 +1530,13 @@ class Tool(Executable):
                 },
             )
         elif response_status == ApprovalStatus.TIMEOUT:
+            if getattr(response, "escalated", False) and not escalation_emitted:
+                with contextlib.suppress(Exception):
+                    yield self._approval_escalated_event(
+                        approval_request=approval_request,
+                        context=context,
+                        timeout=timeout,
+                    )
             with contextlib.suppress(Exception):
                 yield Event(
                     type=EventType.APPROVAL_TIMEOUT,
@@ -1740,6 +1844,7 @@ class Tool(Executable):
 
         # 2. Handle approval if required (per-agent override takes priority)
         approval_override = kwargs.pop("approval_config_override", _UNSET)
+        execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
         async for event in self._handle_approval_workflow(
             validated_args, context, approval_config_override=approval_override
         ):
@@ -1753,7 +1858,12 @@ class Tool(Executable):
         # synchronously from ``_execute_with_retry`` and only do work when
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
-        async for event in self._drive_with_progress_emission(validated_args, context, kwargs):
+        async for event in self._drive_with_progress_emission(
+            validated_args,
+            context,
+            kwargs,
+            execution_timeout_override=execution_timeout_override,
+        ):
             yield event
 
     async def _drive_with_progress_emission(
@@ -1761,6 +1871,7 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any],
+        execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> AsyncIterator[Event]:
         """Run the wrapped function and emit declarative progress in parallel.
 
@@ -1785,7 +1896,13 @@ class Tool(Executable):
             emitter.start()
 
         execution_started_at = time.monotonic()
-        work_iter = self._tool_work_event_stream(validated_args, context, runtime_kwargs, execution_started_at)
+        work_iter = self._tool_work_event_stream(
+            validated_args,
+            context,
+            runtime_kwargs,
+            execution_started_at,
+            execution_timeout_override=execution_timeout_override,
+        )
         next_work_task: asyncio.Task[Event] | None = asyncio.create_task(_next_event(work_iter))
         try:
             while next_work_task is not None:
@@ -1854,6 +1971,7 @@ class Tool(Executable):
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any],
         execution_started_at: float,
+        execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
 
@@ -1867,6 +1985,7 @@ class Tool(Executable):
                 validated_args,
                 context,
                 runtime_kwargs=runtime_kwargs,
+                execution_timeout_override=execution_timeout_override,
             )
         )
         try:

@@ -31,6 +31,8 @@ async def submit_async_operation(
     request: CompletionRequest,
     current_user: Auth0User,
     idempotency_key: str | None = None,
+    retry_of_job_id: str | None = None,
+    retry_item_indexes: list[int] | None = None,
 ) -> OperationJobResponse:
     tenant = _tenant_id(current_user)
     user_id = _user_id(current_user)
@@ -59,6 +61,8 @@ async def submit_async_operation(
         config=request.serialized_config(),
         tenant_id=tenant,
         idempotency_key=idempotency_key,
+        retry_of_job_id=retry_of_job_id,
+        retry_item_indexes=retry_item_indexes,
     )
 
     try:

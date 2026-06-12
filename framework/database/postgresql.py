@@ -1344,6 +1344,47 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to count conversation runs for {conversation_id}: {e}")
             raise
 
+    async def list_all_conversation_runs(
+        self,
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ConversationRunData]:
+        """List runs across tenant conversations, newest first."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ConversationRun).order_by(desc(ConversationRun.updated_at)).limit(limit).offset(offset)
+                if status:
+                    stmt = stmt.where(ConversationRun.status == status)
+                if since is not None:
+                    stmt = stmt.where(ConversationRun.started_at >= since)
+                result = await session.execute(stmt)
+                return [self._conversation_run_to_data(run) for run in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list tenant conversation runs: {e}")
+            raise
+
+    async def count_all_conversation_runs(
+        self,
+        *,
+        status: str | None = None,
+        since: datetime | None = None,
+    ) -> int:
+        """Count runs across tenant conversations."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(func.count()).select_from(ConversationRun)
+                if status:
+                    stmt = stmt.where(ConversationRun.status == status)
+                if since is not None:
+                    stmt = stmt.where(ConversationRun.started_at >= since)
+                return int((await session.execute(stmt)).scalar_one())
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count tenant conversation runs: {e}")
+            raise
+
     # Conversation marker operations
     async def create_conversation_marker(self, marker: ConversationMarkerData) -> ConversationMarkerData:
         """Create a conversation marker."""
@@ -2857,6 +2898,103 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}: {e}")
             raise
 
+    def _artifact_list_filters(
+        self,
+        *,
+        user_id: str,
+        artifact_type: str | None,
+        state: str | None,
+        exclude_artifact_types: Sequence[str],
+    ) -> list[Any]:
+        filters: list[Any] = [
+            Conversation.is_active,
+            ArtifactInstance.conversation_id == Conversation.id,
+            self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
+        ]
+        if artifact_type is not None:
+            filters.append(ArtifactInstance.artifact_type == artifact_type)
+        if state is not None:
+            filters.append(ArtifactInstance.state.op("->>")("status") == state)
+        if exclude_artifact_types:
+            filters.append(~ArtifactInstance.artifact_type.in_(tuple(exclude_artifact_types)))
+        return filters
+
+    async def list_artifacts_for_user(
+        self,
+        user_id: str,
+        *,
+        artifact_type: str | None = None,
+        state: str | None = None,
+        exclude_artifact_types: Sequence[str] = (),
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ArtifactData]:
+        """List artifacts in conversations visible to a user."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ArtifactInstance)
+                    .join(Conversation, ArtifactInstance.conversation_id == Conversation.id)
+                    .where(
+                        *self._artifact_list_filters(
+                            user_id=user_id,
+                            artifact_type=artifact_type,
+                            state=state,
+                            exclude_artifact_types=exclude_artifact_types,
+                        )
+                    )
+                    .order_by(desc(ArtifactInstance.created_at), ArtifactInstance.id)
+                    .limit(limit)
+                    .offset(offset)
+                )
+                result = await session.execute(stmt)
+                return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list artifacts for user {user_id}: {e}")
+            raise
+
+    async def count_artifacts_for_user(
+        self,
+        user_id: str,
+        *,
+        artifact_type: str | None = None,
+        state: str | None = None,
+        exclude_artifact_types: Sequence[str] = (),
+    ) -> int:
+        """Count artifacts matching ``list_artifacts_for_user`` filters."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(func.count())
+                    .select_from(ArtifactInstance)
+                    .join(Conversation, ArtifactInstance.conversation_id == Conversation.id)
+                    .where(
+                        *self._artifact_list_filters(
+                            user_id=user_id,
+                            artifact_type=artifact_type,
+                            state=state,
+                            exclude_artifact_types=exclude_artifact_types,
+                        )
+                    )
+                )
+                return int((await session.scalar(stmt)) or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count artifacts for user {user_id}: {e}")
+            raise
+
+    async def delete_artifact(self, artifact_id: str) -> bool:
+        """Delete an artifact instance by ID."""
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                artifact = await session.get(ArtifactInstance, artifact_id)
+                if artifact is None:
+                    return False
+                await session.delete(artifact)
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete artifact {artifact_id}: {e}")
+            raise
+
     async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:
@@ -4045,7 +4183,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
                         ),
                         {"id": id},
@@ -4054,7 +4192,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, enabled, "
-                            "created_by_user_id, is_system_skill, created_at, updated_at "
+                            "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
                         ),
                         {"name": name},
@@ -4072,7 +4210,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 result = await session.execute(
                     text(
                         "SELECT id::text, name, description, body, tags, enabled, "
-                        "created_by_user_id, is_system_skill, created_at, updated_at "
+                        "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )
                 )
@@ -4111,9 +4249,14 @@ class PostgreSQLDatabase(DatabaseInterface):
         tags: list[str] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": skill_id}
+        where_parts = ["id = CAST(:id AS uuid)", "is_active = true"]
+        if expected_revision is not None:
+            where_parts.append("revision = :expected_revision")
+            params["expected_revision"] = expected_revision
         if description is not None:
             sets.append("description = :description")
             params["description"] = description
@@ -4129,10 +4272,22 @@ class PostgreSQLDatabase(DatabaseInterface):
 
         try:
             async with self.async_session_factory() as session:
+                if expected_revision is not None:
+                    lock = await session.execute(
+                        text(
+                            "SELECT revision FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                        ),
+                        {"id": skill_id},
+                    )
+                    current = lock.first()
+                    if current is None or int(current.revision) != expected_revision:
+                        await session.rollback()
+                        return None
                 if sets:
                     sets.append("updated_at = CURRENT_TIMESTAMP")
+                    sets.append("revision = revision + 1")
                     await session.execute(
-                        text(f"UPDATE skills SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
+                        text(f"UPDATE skills SET {', '.join(sets)} WHERE {' AND '.join(where_parts)}"),
                         params,
                     )
                 files_changed = False
@@ -4158,10 +4313,10 @@ class PostgreSQLDatabase(DatabaseInterface):
                 if files_changed and not sets:
                     await session.execute(
                         text(
-                            "UPDATE skills SET updated_at = CURRENT_TIMESTAMP "
-                            "WHERE id = CAST(:id AS uuid) AND is_active = true"
+                            "UPDATE skills SET updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
+                            f"WHERE {' AND '.join(where_parts)}"
                         ),
-                        {"id": skill_id},
+                        params,
                     )
                 await session.commit()
         except SQLAlchemyError as e:
@@ -4190,7 +4345,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP "
+                        "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
                         "WHERE id = CAST(:id AS uuid) AND is_active = true"
                     ),
                     {"id": skill_id, "enabled": available},
@@ -5295,6 +5450,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     ttl=ttl,
                     agents=agents,
                     body=body,
+                    previous=None,
                     enabled=enabled,
                     created_by_user_id=created_by_user_id,
                     created_at=now,
@@ -5359,6 +5515,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return None
+                db_block.previous = self._prompt_block_previous_payload(db_block)
                 for key, value in updates.items():
                     column = column_updates.get(key)
                     if column is not None:
@@ -5790,11 +5947,28 @@ class PostgreSQLDatabase(DatabaseInterface):
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             body=db_block.body,
+            previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
             created_by_user_id=db_block.created_by_user_id,
             created_at=db_block.created_at,
             updated_at=db_block.updated_at,
         )
+
+    @staticmethod
+    def _prompt_block_previous_payload(db_block: PromptBlock) -> dict[str, Any]:
+        return {
+            "description": db_block.description or "",
+            "message": db_block.message,
+            "type": db_block.block_type,
+            "mode": db_block.mode,
+            "scope": db_block.scope,
+            "tags": list(db_block.tags or []),
+            "order": db_block.order_index,
+            "ttl": db_block.ttl,
+            "agents": list(db_block.agents or []),
+            "body": db_block.body,
+            "enabled": bool(db_block.enabled),
+        }
 
     # Wiki page operations
 
@@ -6175,6 +6349,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         scope: str | None = None,
         agent_id: str | None = None,
         kind: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[MemoryData]:
         """List active memories for a user, optionally filtered by scope/kind."""
         try:
@@ -6194,10 +6370,45 @@ class PostgreSQLDatabase(DatabaseInterface):
                     case((Memory.scope == "user", 0), else_=1),
                     desc(Memory.updated_at),
                 )
+                if offset:
+                    stmt = stmt.offset(offset)
+                if limit is not None:
+                    stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 return [self._memory_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list memories for {owner_user_id}: {e}")
+            raise
+
+    async def count_memories(
+        self,
+        owner_user_id: str,
+        *,
+        scope: str | None = None,
+        agent_id: str | None = None,
+        kind: str | None = None,
+    ) -> int:
+        """Count active memories for a user, optionally filtered by scope/kind."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(func.count())
+                    .select_from(Memory)
+                    .where(
+                        Memory.owner_user_id == owner_user_id,
+                        Memory.deleted_at.is_(None),
+                    )
+                )
+                if scope:
+                    stmt = stmt.where(Memory.scope == scope)
+                if agent_id:
+                    stmt = stmt.where(Memory.agent_id == agent_id)
+                if kind:
+                    stmt = stmt.where(Memory.kind == kind)
+                result = await session.execute(stmt)
+                return int(result.scalar() or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count memories for {owner_user_id}: {e}")
             raise
 
     async def delete_memory(self, owner_user_id: str, memory_id: str) -> bool:

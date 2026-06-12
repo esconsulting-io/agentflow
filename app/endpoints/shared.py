@@ -492,6 +492,8 @@ class ToolInfo(BaseModel):
     show_in_panel: bool = False
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
+    execution_timeout: float | None = None
+    execution_timeout_overridden: bool = False
     enabled: bool
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool = False
@@ -910,8 +912,8 @@ class BaseAgentRequest(BaseModel):
     # Fine-grained generation overrides
     max_tokens: int | None = Field(default=None, ge=1)
     top_p: float | None = Field(default=None, ge=0.0, le=1.0)
-    frequency_penalty: float | None = None
-    presence_penalty: float | None = None
+    frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     max_turns: int | None = None
     voice: str | None = None
     style: str | None = None
@@ -929,6 +931,7 @@ class BaseAgentRequest(BaseModel):
     # Reasoning parameters (for GPT-5, o1, etc.)
     reasoning_effort: str | None = None  # "none", "low", "medium", "high", "xhigh", "max"
     reasoning_summary: str | None = None  # "auto", "concise", "detailed"
+    tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None
 
     # Tool selection (for UI-based tool filtering)
     selected_tools: list[str] | None = None  # List of enabled tool names/IDs
@@ -1063,6 +1066,23 @@ class BaseAgentRequest(BaseModel):
             return None
         if value not in REASONING_SUMMARY_VALUES:
             raise ValueError(f"'reasoning_summary' must be one of: {', '.join(sorted(REASONING_SUMMARY_VALUES))}")
+        return value
+
+    @field_validator("tool_choice")
+    @classmethod
+    def validate_tool_choice_override(
+        cls, value: Literal["auto", "required"] | dict[str, Any] | None
+    ) -> Literal["auto", "required"] | dict[str, Any] | None:
+        if value is None or (isinstance(value, str) and value in {"auto", "required"}):
+            return value
+        if not isinstance(value, dict):
+            raise ValueError("'tool_choice' must be 'auto', 'required', or a function choice object")
+        function = value.get("function")
+        if value.get("type") != "function" or not isinstance(function, dict):
+            raise ValueError("'tool_choice' function choice must use {'type':'function','function':{'name': ...}}")
+        name = function.get("name")
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise ValueError("'tool_choice.function.name' must be a non-empty exact string")
         return value
 
     @model_validator(mode="after")

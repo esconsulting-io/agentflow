@@ -632,6 +632,8 @@ def _build_runtime_kwargs(
             kwargs["reasoning_effort"] = request.reasoning_effort
         if request.reasoning_summary is not None:
             kwargs["reasoning_summary"] = request.reasoning_summary
+        if request.tool_choice is not None:
+            kwargs["tool_choice"] = request.tool_choice
 
     for field in ("voice", "style", "verbosity"):
         value = getattr(request, field, None)
@@ -1025,6 +1027,44 @@ def _validate_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, req
         tool_catalog.resolve_selected_tool_names(request.selected_tools)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
+    if not isinstance(tool_choice, dict):
+        return None
+    function = tool_choice.get("function")
+    if not isinstance(function, dict):
+        return None
+    name = function.get("name")
+    return name if isinstance(name, str) else None
+
+
+def _validate_tool_choice_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> None:
+    if request.tool_choice is None or request.tool_choice == "auto":
+        return
+    try:
+        available_tool_names = tool_catalog.resolve_selected_tool_names(request.selected_tools)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not available_tool_names:
+        raise HTTPException(status_code=422, detail="tool_choice requires at least one enabled tool")
+    if request.tool_choice == "required":
+        return
+
+    function_name = _tool_choice_function_name(request.tool_choice)
+    if function_name is None:
+        raise HTTPException(status_code=422, detail="tool_choice function choice is malformed")
+    try:
+        resolved_tool_names = tool_catalog.resolve_selected_tool_names([function_name])
+    except ValueError:
+        resolved_tool_names = set()
+    if not resolved_tool_names:
+        raise HTTPException(status_code=422, detail=f"tool_choice references unknown tool: {function_name}")
+    if not resolved_tool_names <= available_tool_names:
+        raise HTTPException(
+            status_code=422,
+            detail=f"tool_choice references a tool excluded by selected_tools: {function_name}",
+        )
 
 
 def _resolve_policy_tool_names(
@@ -2928,6 +2968,7 @@ async def _chat_with_agent_impl(
         if allowed_kb_ids is not None:
             set_knowledge_bases(allowed_kb_ids)
         _validate_selected_tools_for_request(agent, request)
+        _validate_tool_choice_for_request(agent, request)
         tool_approval_policy_context = _bind_tool_approval_policies(agent, request, current_user)
 
         # Prime per-tenant artifact-type cache so streaming middleware
@@ -3599,6 +3640,7 @@ async def run_sub_agent_directly(
         set_agent_name(sub_agent.name)
         sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
         _validate_selected_tools_for_request(sub_agent, request)
+        _validate_tool_choice_for_request(sub_agent, request)
         tool_approval_policy_context = _bind_tool_approval_policies(sub_agent, request, current_user)
 
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
