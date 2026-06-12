@@ -9,6 +9,7 @@ source rows around each case.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import uuid
 
@@ -180,16 +181,18 @@ async def _insert_event(
     *,
     user_id: str = "auth0|alice",
     principal_type: str = "human",
-    agent_id: str = "usage_metrics_agent_main",
-    agent_name: str = "Usage Metrics MainAgent",
+    agent_id: str | None = "usage_metrics_agent_main",
+    agent_name: str | None = "Usage Metrics MainAgent",
     provider: str = "anthropic",
     model_name: str = "claude-opus-4-7",
     input_tokens: int = 100,
     output_tokens: int = 200,
+    total_cost_usd: float = 0.0,
     duration_ms: int | None = 1000,
     success: bool = True,
     created_at: datetime | None = None,
     conversation_id: str | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> None:
     db = await get_database()
     sql = sa.text(
@@ -198,12 +201,12 @@ async def _insert_event(
             created_at, tenant_name, user_id, principal_type,
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd,
-            pricing_version, duration_ms, success
+            pricing_version, duration_ms, success, metadata
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
-            :input_tokens, :output_tokens, 0, 0, 0,
-            '2026-04-23', :duration_ms, :success
+            :input_tokens, :output_tokens, 0, 0, :total_cost_usd,
+            '2026-04-23', :duration_ms, :success, CAST(:metadata AS JSONB)
         )
         """
     )
@@ -222,8 +225,10 @@ async def _insert_event(
                 "model_name": model_name,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "total_cost_usd": total_cost_usd,
                 "duration_ms": duration_ms,
                 "success": success,
+                "metadata": json.dumps(metadata or {}),
             },
         )
         await session.commit()
@@ -794,6 +799,41 @@ async def test_usage_metrics_by_agent_uses_conversation_agent_for_requests_and_t
     assert by_agent[snowflake_agent_id]["tool_calls"] == 1
     assert by_agent[snowflake_agent_id]["input_tokens"] == 50
     assert by_agent[snowflake_agent_id]["output_tokens"] == 25
+
+
+@pytest.mark.asyncio
+async def test_usage_metrics_by_agent_merges_name_rows_and_excludes_embeddings(authed_client):
+    """Name-only rows join the same-named agent's row; embedding calls drop out of by-agent only."""
+    main_agent_id = "usage_metrics_agent_main"
+    await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
+
+    await _insert_event(
+        agent_id=main_agent_id, agent_name="Usage Metrics MainAgent", input_tokens=100, output_tokens=200
+    )
+    await _insert_event(agent_id=None, agent_name="Usage Metrics MainAgent", input_tokens=10, output_tokens=20)
+    await _insert_event(
+        agent_id=main_agent_id,
+        agent_name="Usage Metrics MainAgent",
+        model_name="text-embedding-3-small",
+        total_cost_usd=0.25,
+        metadata={"operation": "embedding"},
+    )
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["totals"]["requests"] == 3
+    assert body["totals"]["embedding_requests"] == 1
+    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.25)
+    assert len(body["by_agent"]) == 1
+    agent = body["by_agent"][0]
+    assert agent["agent_id"] == main_agent_id
+    assert agent["agent_name"] == "Usage Metrics MainAgent"
+    assert agent["requests"] == 2
+    assert agent["input_tokens"] == 110
+    assert agent["output_tokens"] == 220
 
 
 @pytest.mark.asyncio

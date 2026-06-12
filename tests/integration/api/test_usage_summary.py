@@ -181,6 +181,7 @@ async def _insert_event(
     success: bool = True,
     created_at: datetime | None = None,
     conversation_id: str | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> None:
     """Insert a single row into ``llm_usage_events`` with sensible defaults.
 
@@ -196,13 +197,13 @@ async def _insert_event(
             agent_id, agent_name, conversation_id, provider, model_name,
             input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
             input_cost_usd, output_cost_usd, total_cost_usd,
-            pricing_version, success
+            pricing_version, success, metadata
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
             :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens, :reasoning_tokens,
             :input_cost_usd, :output_cost_usd, :total_cost_usd,
-            :pricing_version, :success
+            :pricing_version, :success, CAST(:metadata AS JSONB)
         )
         """
     )
@@ -229,6 +230,7 @@ async def _insert_event(
                 "total_cost_usd": total_cost_usd,
                 "pricing_version": "2026-04-23",
                 "success": success,
+                "metadata": json.dumps(metadata or {}),
             },
         )
         await session.commit()
@@ -495,6 +497,82 @@ async def test_usage_summary_by_agent_uses_conversation_agent(authed_client):
     assert by_agent[snowflake_agent_id]["agent_name"] == "SnowflakeAgent"
     assert by_agent[snowflake_agent_id]["requests"] == 1
     assert by_agent[snowflake_agent_id]["cost_usd"] == pytest.approx(1.5)
+
+
+@pytest.mark.asyncio
+async def test_by_agent_merges_name_only_rows_with_matching_agent_case_insensitively(authed_client):
+    """Rows that resolved only an agent name land in the bar of the same-named agent.
+
+    The recorder sometimes captures ``agent_name`` (contextvar) without an
+    ``agent_id`` or conversation linkage; when an agent with that name
+    exists, those rows must not form a second bar. Agent names are unique
+    under ``lower(name)``, so casing differences in persisted usage rows
+    still resolve to the canonical agent. Names with no matching agent keep
+    grouping by name.
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                """
+                INSERT INTO agents (id, name, is_system_agent, is_active)
+                VALUES ('usage_agent_main', 'Usage Test MainAgent', false, true)
+                """
+            )
+        )
+        await session.commit()
+
+    await _insert_event(agent_id="usage_agent_main", agent_name="Usage Test MainAgent", total_cost_usd=2.0)
+    await _insert_event(agent_id=None, agent_name="Usage Test MainAgent", total_cost_usd=1.0)
+    await _insert_event(agent_id=None, agent_name="usage test mainagent", total_cost_usd=0.5)
+    await _insert_event(agent_id=None, agent_name="Usage Test OrphanAgent", total_cost_usd=0.25)
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200, r.text
+    by_agent = r.json()["by_agent"]
+    assert [(a["agent_id"], a["agent_name"], a["requests"]) for a in by_agent] == [
+        ("usage_agent_main", "Usage Test MainAgent", 3),
+        (None, "Usage Test OrphanAgent", 1),
+    ]
+    assert by_agent[0]["cost_usd"] == pytest.approx(3.5)
+    assert by_agent[1]["cost_usd"] == pytest.approx(0.25)
+
+
+@pytest.mark.asyncio
+async def test_embedding_rows_excluded_from_by_agent_but_counted_in_totals(authed_client):
+    """Embedding calls are provider spend, not agent-run spend.
+
+    They must stay in totals, by-day, and by-model so the page matches the
+    provider bill, but drop out of the by-agent breakdown.
+    """
+    await _insert_event(agent_id="agent_main", agent_name="MainAgent", total_cost_usd=1.0)
+    await _insert_event(
+        agent_id="agent_main",
+        agent_name="MainAgent",
+        provider="openai",
+        model_name="text-embedding-3-small",
+        total_cost_usd=0.5,
+        metadata={"operation": "embedding"},
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    body = r.json()
+    assert r.status_code == 200
+    assert body["totals"]["cost_usd"] == pytest.approx(1.5)
+    assert body["totals"]["requests"] == 2
+    assert body["totals"]["embedding_requests"] == 1
+    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.5)
+    assert sum(d["cost_usd"] for d in body["by_day"]) == pytest.approx(1.5)
+    assert {(m["model"], m["requests"]) for m in body["by_model"]} == {
+        ("claude-opus-4-7", 1),
+        ("text-embedding-3-small", 1),
+    }
+    assert [(a["agent_id"], a["requests"]) for a in body["by_agent"]] == [("agent_main", 1)]
+    assert body["by_agent"][0]["cost_usd"] == pytest.approx(1.0)
 
 
 @pytest.mark.asyncio

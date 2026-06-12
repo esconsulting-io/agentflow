@@ -38,14 +38,34 @@ def test_tool_call_rows_cte_uses_duration_fallback() -> None:
     assert "completed_at - started_at" in sql
 
 
-def test_usage_rows_by_agent_select_prefers_conversation_agent() -> None:
+def test_usage_rows_by_agent_select_resolves_conversation_then_id_then_name() -> None:
     sql = _usage_rows_by_agent_select("COUNT(*) AS requests", "requests DESC")
 
     assert "LEFT JOIN conversations c ON c.id = usage_rows.conversation_id" in sql
-    assert "LEFT JOIN agents agent ON agent.id = COALESCE(c.agent_id, usage_rows.agent_id)" in sql
-    assert "COALESCE(c.agent_id, usage_rows.agent_id) AS agent_id" in sql
+    # Conversation agent wins, then the row's own id, then the id of the
+    # same-named agent for rows that only resolved an agent name.
+    assert "COALESCE(c.agent_id, usage_rows.agent_id, named_agent.id) AS id" in sql
+    assert "lower(named_agent.name) = usage_rows.agent_name_lookup_key" in sql
+    assert "resolved_agent.id AS agent_id" in sql
+    assert "LEFT JOIN agents agent ON agent.id = resolved_agent.id" in sql
     assert "GROUP BY" in sql
-    assert "COALESCE(c.agent_id, usage_rows.agent_id, usage_rows.agent_name, 'unattributed')" in sql
+    assert "COALESCE(resolved_agent.id, usage_rows.agent_name, 'unattributed')" in sql
+
+
+def test_usage_rows_by_agent_select_excludes_embedding_operations() -> None:
+    sql = _usage_rows_by_agent_select("COUNT(*) AS requests", "requests DESC")
+
+    assert "WHERE NOT usage_rows.is_embedding" in sql
+
+
+def test_usage_rows_cte_flags_embedding_operations() -> None:
+    assert "COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding" in _USAGE_ROWS_CTE
+    assert "FALSE AS is_embedding" in _USAGE_ROWS_CTE
+
+
+def test_usage_rows_cte_exposes_case_insensitive_agent_name_lookup_key() -> None:
+    assert "lower(agent_name) AS agent_name_lookup_key" in _USAGE_ROWS_CTE
+    assert "lower(a.name) AS agent_name_lookup_key" in _USAGE_ROWS_CTE
 
 
 def test_usage_rows_cte_uses_conversation_owner_user_id() -> None:

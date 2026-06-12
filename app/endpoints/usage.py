@@ -74,6 +74,7 @@ usage_rows AS (
         principal_type,
         agent_id,
         agent_name,
+        lower(agent_name) AS agent_name_lookup_key,
         conversation_id,
         provider,
         model_name,
@@ -84,7 +85,8 @@ usage_rows AS (
         reasoning_tokens,
         total_cost_usd,
         duration_ms,
-        success
+        success,
+        COALESCE(metadata ->> 'operation', '') = 'embedding' AS is_embedding
     FROM llm_usage_events
     WHERE tenant_name = :tenant
       AND created_at >= :since
@@ -103,6 +105,7 @@ usage_rows AS (
         END AS principal_type,
         c.agent_id,
         a.name AS agent_name,
+        lower(a.name) AS agent_name_lookup_key,
         em.conversation_id,
         COALESCE(
             NULLIF(em.custom_metrics ->> 'primary_provider', ''),
@@ -119,7 +122,8 @@ usage_rows AS (
         0 AS reasoning_tokens,
         COALESCE(em.total_cost, 0)::numeric AS total_cost_usd,
         em.duration_ms,
-        COALESCE(em.success, TRUE) AS success
+        COALESCE(em.success, TRUE) AS success,
+        FALSE AS is_embedding
     FROM execution_metrics em
     JOIN conversations c ON c.id = em.conversation_id
     LEFT JOIN agents a ON a.id = c.agent_id
@@ -157,10 +161,21 @@ def _usage_query(select_sql: str) -> sa.TextClause:
 
 
 def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
-    """Roll up usage rows by the owning conversation agent when available."""
+    """Roll up usage rows by agent, excluding embedding operations.
+
+    ``resolved_agent.id`` is the single source of truth for the group key:
+    the owning conversation's agent wins, then the row's own ``agent_id``,
+    then the id of the agent whose name matches the row's ``agent_name``
+    under the same case-insensitive identity rule as ``uq_agents_name_ci``
+    (rows recorded via the agent-name contextvar carry a name but no id).
+    Names with no matching agent group by name. Embedding calls are
+    provider spend, not agent-run spend, so they are excluded from this
+    breakdown only; totals, by-day, and by-model keep them so the page
+    still matches the provider bill.
+    """
     return f"""
         SELECT
-            COALESCE(c.agent_id, usage_rows.agent_id) AS agent_id,
+            resolved_agent.id AS agent_id,
             COALESCE(
                 MAX(agent.name),
                 MAX(usage_rows.agent_name) FILTER (WHERE usage_rows.agent_name IS NOT NULL)
@@ -168,10 +183,19 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
             {extra_select}
         FROM usage_rows
         LEFT JOIN conversations c ON c.id = usage_rows.conversation_id
-        LEFT JOIN agents agent ON agent.id = COALESCE(c.agent_id, usage_rows.agent_id)
+        LEFT JOIN agents named_agent
+            ON c.agent_id IS NULL
+           AND usage_rows.agent_id IS NULL
+           -- ``uq_agents_name_ci`` indexes lower(agents.name).
+           AND lower(named_agent.name) = usage_rows.agent_name_lookup_key
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(c.agent_id, usage_rows.agent_id, named_agent.id) AS id
+        ) AS resolved_agent
+        LEFT JOIN agents agent ON agent.id = resolved_agent.id
+        WHERE NOT usage_rows.is_embedding
         GROUP BY
-            COALESCE(c.agent_id, usage_rows.agent_id),
-            COALESCE(c.agent_id, usage_rows.agent_id, usage_rows.agent_name, 'unattributed')
+            resolved_agent.id,
+            COALESCE(resolved_agent.id, usage_rows.agent_name, 'unattributed')
         ORDER BY {order_by}
         """
 
@@ -193,6 +217,8 @@ class UsageTotals(BaseModel):
     total_tokens: int = 0
     requests: int = 0
     failed_requests: int = 0
+    embedding_requests: int = 0
+    embedding_cost_usd: float = 0.0
 
 
 class UsageBudget(BaseModel):
@@ -264,6 +290,8 @@ class UsageMetricsTotals(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    embedding_requests: int = 0
+    embedding_cost_usd: float = 0.0
     active_users: int = 0
     conversations: int = 0
     tool_calls: int = 0
@@ -910,7 +938,9 @@ async def get_usage_summary(
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
             COUNT(*) AS requests,
-            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd
         FROM usage_rows
         """
     )
@@ -996,6 +1026,8 @@ async def get_usage_summary(
         monthly_spend_row = (await session.execute(monthly_spend_sql, month_params)).mappings().one()
         monthly_user_spend_rows = (await session.execute(monthly_user_spend_sql, month_params)).mappings().all()
 
+    embedding_requests = int(totals_row["embedding_requests"])
+    embedding_cost_usd = float(totals_row["embedding_cost_usd"])
     totals = UsageTotals(
         cost_usd=float(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
@@ -1009,6 +1041,8 @@ async def get_usage_summary(
         total_tokens=int(totals_row["input_tokens"]) + int(totals_row["output_tokens"]),
         requests=int(totals_row["requests"]),
         failed_requests=int(totals_row["failed_requests"]),
+        embedding_requests=embedding_requests,
+        embedding_cost_usd=embedding_cost_usd,
     )
 
     # Seed every day in the window with zeros, then overlay actual rows.
@@ -1153,6 +1187,8 @@ async def get_usage_metrics(
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms,
             percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p50_request_duration_ms,
@@ -1763,6 +1799,8 @@ async def get_usage_metrics(
     input_tokens = int(usage_totals_row["input_tokens"])
     output_tokens = int(usage_totals_row["output_tokens"])
     total_tokens = input_tokens + output_tokens
+    embedding_requests = int(usage_totals_row["embedding_requests"])
+    embedding_cost_usd = float(usage_totals_row["embedding_cost_usd"])
     active_users = int(active_users_row["active_users"])
     tool_calls = int(tool_totals_row["tool_calls"])
     failed_tool_calls = int(tool_totals_row["failed_tool_calls"])
@@ -1780,6 +1818,8 @@ async def get_usage_metrics(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         total_tokens=total_tokens,
+        embedding_requests=embedding_requests,
+        embedding_cost_usd=embedding_cost_usd,
         active_users=active_users,
         conversations=int(conversations_total_row["conversations"]),
         tool_calls=tool_calls,
