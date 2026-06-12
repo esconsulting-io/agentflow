@@ -52,6 +52,7 @@ class SlackStreamSink:
         self._buffer: list[str] = []
         self._buffer_chars = 0
         self._full_text: list[str] = []
+        self._streamed_chars = 0
         self._stream_ts: str | None = None
         self._started = False
         self._closed = False
@@ -115,7 +116,8 @@ class SlackStreamSink:
             self._fallback_to_post_message = True
             return
 
-        markdown_text = _outbound_slack_text("".join(self._buffer))
+        text = "".join(self._buffer)
+        markdown_text = _outbound_slack_text(text)
         self._buffer = []
         self._buffer_chars = 0
         try:
@@ -127,6 +129,7 @@ class SlackStreamSink:
                 markdown_text=markdown_text,
             )
             _ensure_ok(response)
+            self._streamed_chars += len(text)
         except SlackStreamUnsupported as exc:
             self._fallback_to_post_message = True
             logger.info(
@@ -145,10 +148,15 @@ class SlackStreamSink:
             await self.start()
 
         if self._fallback_to_post_message:
+            await self._stop_stream_best_effort()
             await self._post_message_fallback()
             return
 
         await self.flush()
+        if self._fallback_to_post_message:
+            await self._stop_stream_best_effort()
+            await self._post_message_fallback()
+            return
         if not self._stream_ts:
             await self._post_message_fallback()
             return
@@ -170,8 +178,31 @@ class SlackStreamSink:
             )
             await self._post_message_fallback()
 
+    async def _stop_stream_best_effort(self) -> None:
+        if not self._stream_ts:
+            return
+        try:
+            response = await _call_slack_api(
+                self._slack_client,
+                "chat.stopStream",
+                channel=self._channel_id,
+                ts=self._stream_ts,
+            )
+            _ensure_ok(response)
+        except SlackStreamError as exc:
+            logger.debug(
+                "Slack stream close skipped before fallback post",
+                event="slack_stream_close_skipped",
+                data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
+            )
+
     async def _post_message_fallback(self) -> None:
-        text = "".join(self._full_text).strip() or self._empty_fallback_text
+        full_text = "".join(self._full_text)
+        text = full_text[self._streamed_chars :].strip()
+        if not text and self._streamed_chars:
+            return
+        if not text:
+            text = self._empty_fallback_text
         await post_slack_message(
             self._slack_client,
             channel_id=self._channel_id,

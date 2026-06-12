@@ -148,3 +148,41 @@ async def test_respond_via_redis_treats_invalid_schema_as_unavailable(fake_redis
     )
 
     assert success is False
+
+
+async def test_polling_discards_malformed_response_and_keeps_waiting(
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(question_manager_module, "_REDIS_POLL_INTERVAL_SECONDS", 0.001)
+    manager = QuestionManager()
+    request = _build_question_request()
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future = loop.create_future()
+    manager.pending_requests[request.id] = request
+    manager.response_futures[request.id] = future
+    response_key = f"agentflow:question:response:{request.id}"
+    fake_redis.store[response_key] = "not-json{{"
+
+    poller = asyncio.create_task(manager._mirror_request_and_poll_response(request, timeout_seconds=30))
+    try:
+        for _ in range(20):
+            if response_key not in fake_redis.store:
+                break
+            await asyncio.sleep(0.001)
+
+        assert not future.done()
+        assert response_key not in fake_redis.store
+
+        fake_redis.store[response_key] = QuestionResponse(
+            request_id=request.id,
+            responder="owner_user",
+            answers={"q1": "b"},
+        ).model_dump_json()
+
+        resolved = await asyncio.wait_for(future, timeout=1)
+        assert resolved.answers == {"q1": "b"}
+        await asyncio.wait_for(poller, timeout=1)
+    finally:
+        if not poller.done():
+            poller.cancel()

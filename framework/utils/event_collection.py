@@ -36,10 +36,9 @@ async def collect_events_to_json(
     - For `Event` objects: `Event.seq` MUST be present (not None). If missing, that's a bug.
     - For non-`Event` objects: preserve existing behavior by including a monotonically
       increasing `seq` for deterministic ordering in the returned list.
-    - `collection_error_policy` defaults to `"raise"` for compatibility with existing callers.
-      Production non-stream HTTP responses pass `"raise"` explicitly so collection failures
-      propagate. Use `"capture"` only for legacy/local utilities that intentionally want
-      collection failures returned as error events.
+    - `collection_error_policy` defaults to `"raise"` so production callers fail closed.
+      Use `"capture"` only for legacy/local utilities that intentionally want collection
+      failures returned as error events.
     """
     if collection_error_policy not in ("raise", "capture"):
         raise ValueError("collection_error_policy must be 'raise' or 'capture'")
@@ -76,5 +75,5 @@ async def collect_events_to_json(
             )
             await _drain_event_generator(event_generator)
             return events
-        raise e from None
+        raise
     return events

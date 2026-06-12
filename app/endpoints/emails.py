@@ -28,6 +28,8 @@ from framework.services.graphql_client import get_graphql_client
 from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
+_EMAIL_QUERY_BACKEND_LIMIT = 100
+_MAX_MERGED_EMAIL_QUERY_WINDOW = 500
 
 router = APIRouter(
     prefix="/emails",
@@ -339,7 +341,7 @@ class EmailQueryRequest(BaseModel):
     sender_emails: list[str] | None = None
     recipient_emails: list[str] | None = None
     days: int = Field(default=60, ge=1, le=365)
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=20, ge=1, le=_EMAIL_QUERY_BACKEND_LIMIT)
     direction: Literal["INBOUND", "OUTBOUND"] | None = None
     offset: int = Field(default=0, ge=0)
 
@@ -464,8 +466,6 @@ async def query_emails(
 
     base_input: dict[str, object] = {
         "days": request.days,
-        "limit": request.limit,
-        "offset": request.offset,
     }
     if request.direction:
         base_input["direction"] = request.direction
@@ -483,8 +483,8 @@ async def query_emails(
 
     bearer = credentials.credentials if credentials else None
 
-    async def _run_query(extra: dict[str, object]) -> list[dict[str, Any]]:
-        query_input = {**base_input, **extra}
+    async def _run_query(extra: dict[str, object], *, limit: int, offset: int) -> list[dict[str, Any]]:
+        query_input = {**base_input, "limit": limit, "offset": offset, **extra}
         result = await client.execute(
             "SearchSynclyEmails",
             FETCH_RELATED_EMAILS_QUERY,
@@ -497,11 +497,37 @@ async def query_emails(
         payload = search_result.get("data") if isinstance(search_result, dict) else search_result
         return payload if isinstance(payload, list) else []
 
+    async def _run_query_window(extra: dict[str, object], window: int) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        page_offset = 0
+        while len(items) < window:
+            page_limit = min(_EMAIL_QUERY_BACKEND_LIMIT, window - len(items))
+            page = await _run_query(extra, limit=page_limit, offset=page_offset)
+            items.extend(page)
+            if len(page) < page_limit:
+                break
+            page_offset += page_limit
+        return items
+
+    result_offset = 0
     if len(filter_groups) <= 1:
-        all_items = await _run_query(filter_groups[0] if filter_groups else {})
+        all_items = await _run_query(
+            filter_groups[0] if filter_groups else {},
+            limit=request.limit,
+            offset=request.offset,
+        )
     else:
-        results_per_group = await asyncio.gather(*[_run_query(fg) for fg in filter_groups])
+        fetch_window = request.offset + request.limit
+        if fetch_window > _MAX_MERGED_EMAIL_QUERY_WINDOW:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"offset + limit must be <= {_MAX_MERGED_EMAIL_QUERY_WINDOW} when combining email filter groups"
+                ),
+            )
+        results_per_group = await asyncio.gather(*[_run_query_window(fg, fetch_window) for fg in filter_groups])
         all_items = [item for group in results_per_group for item in group]
+        result_offset = request.offset
 
     merged: dict[str, RelatedEmail] = {}
     for item in all_items:
@@ -514,4 +540,4 @@ async def query_emails(
         key=lambda email: email.message_timestamp or "",
         reverse=True,
     )
-    return results[: request.limit]
+    return results[result_offset : result_offset + request.limit]

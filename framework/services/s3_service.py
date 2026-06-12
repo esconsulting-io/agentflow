@@ -12,9 +12,10 @@ import mimetypes
 import os
 import threading
 from typing import Any, Literal, overload
+import unicodedata
 
 import boto3
-from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.exceptions import ClientError
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
@@ -42,6 +43,28 @@ def get_tenant_s3_bucket_name(
     return f"{effective_bucket_prefix}-{effective_environment}-{tenant}-pipeline"
 
 
+def _sanitize_s3_metadata(metadata: dict[str, Any]) -> dict[str, str]:
+    return {_to_ascii(str(key)): _to_ascii(str(value)) for key, value in metadata.items()}
+
+
+def _normalize_s3_key_part(part: str) -> str:
+    value = unicodedata.normalize("NFKC", str(part)).strip("/")
+    if not value:
+        return ""
+    segments = value.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        raise ValueError("S3 key path parts cannot contain empty, current, or parent directory segments")
+    return "/".join(segments)
+
+
+def _to_ascii(value: str) -> str:
+    try:
+        value.encode("ascii")
+        return value
+    except UnicodeEncodeError:
+        return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+
+
 class S3Service:
     """S3 service for tenant-scoped file operations."""
 
@@ -51,8 +74,8 @@ class S3Service:
         Args:
             tenant: Tenant name (used in bucket name construction)
 
-        Note: Bucket validation is deferred to first operation (lazy validation).
-        This prevents startup failures when buckets don't exist yet.
+        Note: Bucket access is validated by the operation being performed.
+        Construction does not resolve credentials or call AWS.
         """
         tenant = validate_tenant_name(tenant)
         self.tenant = tenant
@@ -62,9 +85,6 @@ class S3Service:
 
         self.bucket_name = get_tenant_s3_bucket_name(tenant)
 
-        # Lazy validation flag
-        self._bucket_validated = False
-        self._bucket_exists = False
         self.s3_client = None
         self._s3_client_lock = threading.Lock()
 
@@ -85,36 +105,6 @@ class S3Service:
                     else:
                         self.s3_client = boto3.client("s3", region_name=self.aws_region)
         return self.s3_client
-
-    def _ensure_bucket_validated(self) -> None:
-        """
-        Validate bucket exists on first operation (lazy validation).
-        """
-        if self._bucket_validated:
-            return
-
-        try:
-            self._get_s3_client().head_bucket(Bucket=self.bucket_name)
-            self._bucket_exists = True
-            logger.debug(f"S3 bucket '{self.bucket_name}' validated")
-        except ClientError as e:
-            error_code = e.response["Error"]["Code"]
-            if error_code == "404":
-                logger.warning(
-                    f"S3 bucket '{self.bucket_name}' not found. S3 operations will fail until bucket is created."
-                )
-            elif error_code == "403":
-                logger.warning(
-                    f"Access denied to S3 bucket '{self.bucket_name}'. Check AWS credentials and bucket permissions."
-                )
-            else:
-                logger.warning(f"Error validating S3 bucket '{self.bucket_name}': {e}")
-            self._bucket_exists = False
-        except NoCredentialsError:
-            logger.warning("AWS credentials not configured. S3 operations will fail.")
-            self._bucket_exists = False
-        finally:
-            self._bucket_validated = True
 
     async def ensure_bucket_provisioned(self) -> bool:
         """Create and harden the tenant bucket if it does not already exist.
@@ -177,8 +167,6 @@ class S3Service:
             return created
 
         created = await run_with_timeout(provision_sync, timeout_type="general", wrap_errors=False)
-        self._bucket_validated = True
-        self._bucket_exists = True
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
 
@@ -186,7 +174,7 @@ class S3Service:
         """Generate standardized S3 key."""
         if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
             raise ValueError(f"Invalid file_type '{file_type}'")
-        return "/".join(str(part).strip("/") for part in [file_type] + list(path_parts) if part)
+        return "/".join(part for part in (_normalize_s3_key_part(part) for part in (file_type, *path_parts)) if part)
 
     async def upload_bytes(
         self,
@@ -197,7 +185,6 @@ class S3Service:
         content_type: str = "application/octet-stream",
     ) -> str:
         """Upload bytes to S3. Returns S3 key."""
-        self._ensure_bucket_validated()
         s3_key = self._get_s3_key(file_type, *path_parts)
 
         upload_metadata = {
@@ -206,16 +193,7 @@ class S3Service:
             **(metadata or {}),
         }
 
-        def _to_ascii(value: str) -> str:
-            try:
-                value.encode("ascii")
-                return value
-            except UnicodeEncodeError:
-                import unicodedata
-
-                return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-
-        sanitized_metadata = {_to_ascii(str(k)): _to_ascii(str(v)) for k, v in upload_metadata.items()}
+        sanitized_metadata = _sanitize_s3_metadata(upload_metadata)
 
         def upload_sync():
             import io
@@ -240,7 +218,6 @@ class S3Service:
         content_type: str | None = None,
     ) -> str:
         """Upload a file to S3. Returns S3 key."""
-        self._ensure_bucket_validated()
         s3_key = self._get_s3_key(file_type, *path_parts)
         if not os.path.exists(local_file_path):
             raise FileNotFoundError(f"Local file not found: {local_file_path}")
@@ -255,16 +232,7 @@ class S3Service:
             **(metadata or {}),
         }
 
-        def _to_ascii(value: str) -> str:
-            try:
-                value.encode("ascii")
-                return value
-            except UnicodeEncodeError:
-                import unicodedata
-
-                return unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-
-        sanitized_metadata = {_to_ascii(str(k)): _to_ascii(str(v)) for k, v in upload_metadata.items()}
+        sanitized_metadata = _sanitize_s3_metadata(upload_metadata)
 
         def upload_sync():
             with open(local_file_path, "rb") as file_obj:
@@ -291,7 +259,6 @@ class S3Service:
         self, s3_key: str, local_file_path: str | None = None, return_content: bool = False
     ) -> str | bytes:
         """Download a file from S3. Returns local path or bytes if return_content=True."""
-        self._ensure_bucket_validated()
         if return_content:
 
             def get_object_sync():
@@ -316,7 +283,6 @@ class S3Service:
 
     async def delete_file(self, s3_key: str) -> bool:
         """Delete a file from S3. Returns True if deleted, False if not found."""
-        self._ensure_bucket_validated()
         try:
 
             def delete_sync():
@@ -337,7 +303,6 @@ class S3Service:
         walking ``list_objects_v2`` pagination via boto3's paginator. Pass an explicit
         ``max_keys`` to cap the result; the cap is enforced across pages.
         """
-        self._ensure_bucket_validated()
 
         def list_sync():
             paginator = self._get_s3_client().get_paginator("list_objects_v2")
@@ -364,7 +329,6 @@ class S3Service:
 
     async def file_exists(self, s3_key: str) -> bool:
         """Check if a file exists in S3."""
-        self._ensure_bucket_validated()
         try:
 
             def head_sync():
@@ -379,7 +343,6 @@ class S3Service:
 
     def generate_presigned_url(self, s3_key: str, expiration: int = 3600, http_method: str = "GET") -> str:
         """Generate presigned URL for S3 file access."""
-        self._ensure_bucket_validated()
         return self._get_s3_client().generate_presigned_url(
             "get_object" if http_method == "GET" else "put_object",
             Params={"Bucket": self.bucket_name, "Key": s3_key},
@@ -388,7 +351,6 @@ class S3Service:
 
     async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
         """Get metadata for a file in S3."""
-        self._ensure_bucket_validated()
 
         def head_sync():
             return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
@@ -444,7 +406,6 @@ class S3Service:
         knowledge base with many files clears in a small number of round-trips
         instead of one DELETE per object.
         """
-        self._ensure_bucket_validated()
         if s3_keys is None:
             files = await self.list_kb_files(kb_id)
             if not files:

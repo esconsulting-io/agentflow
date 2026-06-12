@@ -107,6 +107,33 @@ def test_update_artifact_content_replaces_content_successfully():
     )
 
 
+def test_download_report_passes_conversation_id_to_docx_export():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    report = _artifact(
+        artifact_id="art_report",
+        artifact_type="report",
+        content={"title": "Pipeline Report", "content": "See ![chart](attachment:file-chart)"},
+    )
+
+    with (
+        patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=report)),
+        patch.object(artifacts, "require_conversation_access", new=AsyncMock()) as access_mock,
+        patch("framework.services.docx_export.markdown_to_docx", new=AsyncMock(return_value=b"docx")) as export_mock,
+    ):
+        response = client.get("/artifacts/art_report/download?format=docx")
+
+    assert response.status_code == 200
+    assert response.content == b"docx"
+    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123")
+    export_mock.assert_awaited_once_with(
+        "See ![chart](attachment:file-chart)",
+        title="Pipeline Report",
+        tenant="tenant-a",
+        conversation_id="conv_123",
+    )
+
+
 def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_attribution():
     def _unauthorized():
         raise HTTPException(status_code=401, detail="Unauthorized")

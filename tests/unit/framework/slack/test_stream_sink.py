@@ -40,6 +40,29 @@ class UnsupportedStreamingSlackClient(PostMessageOnlySlackClient):
         return {"ok": False, "error": "unknown_method"}
 
 
+class AppendUnsupportedAfterFirstFlushSlackClient(StreamingSlackClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.append_count = 0
+
+    async def chat_appendStream(self, **kwargs):
+        self.append_count += 1
+        self.calls.append(("chat.appendStream", kwargs))
+        if self.append_count == 1:
+            return {"ok": True}
+        return {"ok": False, "error": "unknown_method"}
+
+    async def chat_postMessage(self, **kwargs):
+        self.calls.append(("chat.postMessage", kwargs))
+        return {"ok": True, "ts": "1737679000.000002"}
+
+
+class StopUnsupportedSlackClient(StreamingSlackClient):
+    async def chat_stopStream(self, **kwargs):
+        self.calls.append(("chat.stopStream", kwargs))
+        return {"ok": False, "error": "unknown_method"}
+
+
 async def test_stream_sink_coalesces_append_stream_calls() -> None:
     client = StreamingSlackClient()
     sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456", coalesce_chars=10)
@@ -91,6 +114,37 @@ async def test_stream_sink_falls_back_when_start_stream_returns_unsupported_erro
             "chat.postMessage",
             {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
         ),
+    ]
+
+
+async def test_stream_sink_fallback_posts_only_unstreamed_tail_after_append_failure() -> None:
+    client = AppendUnsupportedAfterFirstFlushSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456", coalesce_chars=5)
+
+    await sink.append("hello")
+    await sink.append(" world")
+    await sink.finish()
+
+    assert client.calls == [
+        ("chat.startStream", {"channel": "D123", "thread_ts": "1737678000.123456"}),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello"}),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": " world"}),
+        ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
+        ("chat.postMessage", {"channel": "D123", "thread_ts": "1737678000.123456", "text": "world"}),
+    ]
+
+
+async def test_stream_sink_stop_stream_unsupported_does_not_duplicate_streamed_text() -> None:
+    client = StopUnsupportedSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456", coalesce_chars=5)
+
+    await sink.append("hello")
+    await sink.finish()
+
+    assert client.calls == [
+        ("chat.startStream", {"channel": "D123", "thread_ts": "1737678000.123456"}),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello"}),
+        ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
     ]
 
 

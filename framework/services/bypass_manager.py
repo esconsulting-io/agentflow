@@ -5,6 +5,7 @@ Bypass manager for approval bypass logic with environment detection.
 from collections.abc import Callable
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -16,6 +17,7 @@ from framework.models.approval_models import (
 )
 
 logger = get_logger()
+APPROVALS_TEST_BYPASS_ENV = "APPROVALS_TEST_BYPASS"
 
 # Single named type so the dataclass field and the ``add_rule`` parameter
 # can't drift apart. A bypass condition inspects the current environment +
@@ -153,8 +155,8 @@ class BypassManager:
         if self._is_test_environment():
             context.environment = EnvironmentType.TEST
             context.test_mode = True
-            context.force_bypass = True  # Always bypass in tests
-            logger.debug("Detected test environment")
+            context.force_bypass = True
+            logger.info(f"Approval test bypass enabled via {APPROVALS_TEST_BYPASS_ENV}")
             return context
 
         # Detect Jupyter notebook
@@ -178,22 +180,8 @@ class BypassManager:
         return context
 
     def _is_test_environment(self) -> bool:
-        """Detect if running in a test environment."""
-        # Check for pytest
-        if "pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
-            return True
-
-        # Check for unittest
-        if "unittest" in sys.modules:
-            return True
-
-        # Check command line
-        if "pytest" in sys.argv[0] or "python -m pytest" in " ".join(sys.argv):
-            return True
-
-        # Check for test-specific environment variables
-        test_vars = ["CI", "TESTING", "PYTEST_CURRENT_TEST", "UNIT_TEST"]
-        return bool(any(os.getenv(var) for var in test_vars))
+        """Return True only for an explicit approval-bypass test flag."""
+        return os.getenv(APPROVALS_TEST_BYPASS_ENV, "").lower() == "true"
 
     def _is_jupyter_environment(self) -> bool:
         """Detect if running in Jupyter notebook/lab."""
@@ -232,8 +220,12 @@ class BypassManager:
         """Detect if running as a standalone script."""
         # Invoked via a .py entrypoint
         if sys.argv and sys.argv[0].endswith(".py"):
+            argv0_path = Path(sys.argv[0])
+            if any(part in {"site-packages", "dist-packages"} for part in argv0_path.parts):
+                return False
+
             # Common server launchers should NOT be treated as scripts
-            argv0 = sys.argv[0].lower()
+            argv0 = str(argv0_path).lower()
             return not any(x in argv0 for x in ("uvicorn", "gunicorn", "hypercorn"))
 
         # Default: not a script (treat as API/UI unless explicitly detected)

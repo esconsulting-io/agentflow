@@ -9,6 +9,8 @@ re-raising; the non-streaming endpoint translates the exception to
 This file exercises both code paths.
 """
 
+from types import SimpleNamespace
+
 from fastapi import HTTPException
 import litellm
 import pytest
@@ -84,6 +86,67 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
     assert err.content.get("error_type") == "HistoryBudgetExceeded"
     assert "exceeds" in err.content.get("error_message", "").lower()
     assert "50000" in err.content.get("error_message", "") or "50,000" in err.content.get("error_message", "")
+
+
+@pytest.mark.asyncio
+async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjection(monkeypatch):
+    agent = Agent(name="TestAgent")
+    canonical_history = [
+        {"role": "user", "content": "old question"},
+        {"role": "assistant", "content": "old answer"},
+        {"role": "user", "content": "new question"},
+    ]
+    recovered_history = [canonical_history[-1]]
+    captured: dict[str, list[list[dict]] | list[dict] | None] = {
+        "llm_messages": [],
+        "recovery_messages": None,
+    }
+
+    def _inject_runtime_context_into_messages(*, messages, request_context, invariants):  # noqa: ARG001
+        return [*messages, {"role": "user", "content": "INJECTED_RUNTIME_CONTEXT"}]
+
+    async def _reactive_recovery(messages, **_kwargs):
+        captured["recovery_messages"] = list(messages)
+        return recovered_history
+
+    async def _create_response(**kwargs):
+        captured["llm_messages"].append(list(kwargs["messages"]))
+        if len(captured["llm_messages"]) == 1:
+            raise litellm.exceptions.ContextWindowExceededError(
+                message="window exceeded",
+                model="openai/gpt-5.4",
+                llm_provider="openai",
+            )
+
+        async def _stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))])
+
+        return _stream()
+
+    monkeypatch.setattr(agent, "_inject_runtime_context_into_messages", _inject_runtime_context_into_messages)
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    context = _make_context()
+    context.conversation_history = list(canonical_history)
+    context.conversation_history_seq_map = [1, 2, 3]
+    events = [
+        event
+        async for event in agent.chat(
+            messages=list(canonical_history),
+            context=context,
+            model="openai/gpt-5.4",
+            tools=[],
+            system_messages=[],
+        )
+    ]
+
+    assert captured["llm_messages"][0][-1]["content"] == "INJECTED_RUNTIME_CONTEXT"
+    assert captured["recovery_messages"] == canonical_history
+    assert context.conversation_history == recovered_history
+    assert context.conversation_history_seq_map == [3]
+    assert captured["llm_messages"][1] == [*recovered_history, {"role": "user", "content": "INJECTED_RUNTIME_CONTEXT"}]
+    assert any(event.type == EventType.DELTA for event in events)
 
 
 def test_non_streaming_endpoint_translates_history_budget_to_413():

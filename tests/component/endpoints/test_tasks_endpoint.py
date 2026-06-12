@@ -26,8 +26,14 @@ async def _test_user() -> Auth0User:
 
 
 class _FakeGraphQLClient:
-    def __init__(self) -> None:
+    def __init__(self, response: dict[str, Any] | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.response = response or {
+            "tasks": {
+                "data": [{"uuid": "task-a", "name": "Follow up"}],
+                "pagination": {"offset": 5, "limit": 200, "total": 1},
+            }
+        }
 
     async def execute(
         self,
@@ -44,12 +50,7 @@ class _FakeGraphQLClient:
                 "kwargs": kwargs,
             }
         )
-        return {
-            "tasks": {
-                "data": [{"uuid": "task-a", "name": "Follow up"}],
-                "pagination": {"offset": 5, "limit": 200, "total": 1},
-            }
-        }
+        return self.response
 
 
 def test_list_tasks_forwards_uuid_filter_sorting_limit_and_auth(monkeypatch):
@@ -154,3 +155,23 @@ def test_delete_task_uses_non_idempotent_graphql_retry_profile(monkeypatch):
             },
         }
     ]
+
+
+def test_get_task_returns_404_when_graphql_task_field_is_null(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[tasks.get_current_user] = _test_user
+    client = TestClient(app)
+    graphql_client = _FakeGraphQLClient({"task": None})
+
+    async def fake_get_graphql_client():
+        return graphql_client
+
+    monkeypatch.setattr(tasks, "get_graphql_client", fake_get_graphql_client)
+
+    response = client.get(
+        "/tasks/task-missing",
+        headers={"Authorization": "Bearer user-token"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Task not found"

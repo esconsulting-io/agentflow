@@ -55,11 +55,13 @@ def test_build_runtime_request_accepts_file_only_turns() -> None:
         {
             "team_id": "T123",
             "event": {
-                "type": "file_shared",
-                "channel_id": "C123",
-                "user_id": "U123",
-                "file_id": "F123",
-                "event_ts": "1737678000.123456",
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D123",
+                "user": "U123",
+                "text": "",
+                "ts": "1737678000.123456",
+                "files": [{"id": "F123"}],
             },
         }
     )

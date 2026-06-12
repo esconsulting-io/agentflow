@@ -11,7 +11,6 @@ SlackRoute = Literal[
     "app_mention",
     "assistant_thread_started",
     "assistant_thread_context_changed",
-    "file_shared",
 ]
 
 _LEADING_MENTION_RE = re.compile(r"^(?:\s*<@[A-Z0-9]+(?:\|[^>]+)?>\s*)+")
@@ -166,8 +165,6 @@ def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
         return "assistant_thread_started"
     if event_type == "assistant_thread_context_changed":
         return "assistant_thread_context_changed"
-    if event_type == "file_shared":
-        return "file_shared"
     if event_type != "message":
         return None
     subtype = _first_string(event.get("subtype"))
@@ -262,10 +259,6 @@ def _normalize_text(route: SlackRoute, raw_text: Any) -> str:
 
 def _file_ids(event: Mapping[str, Any]) -> tuple[str, ...]:
     ids: list[str] = []
-    direct_file_id = _first_string(event.get("file_id"))
-    if direct_file_id:
-        ids.append(direct_file_id)
-
     files = event.get("files")
     if isinstance(files, list):
         for item in files:

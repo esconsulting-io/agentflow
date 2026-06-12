@@ -103,29 +103,23 @@ def test_normalizes_message_file_ids() -> None:
     assert turn.origin_metadata["file_ids"] == ["F123", "F456"]
 
 
-def test_normalizes_file_shared_event() -> None:
-    turn = normalize_slack_event(
-        {
-            "team_id": "T123",
-            "event_id": "Ev-file",
-            "event": {
-                "type": "file_shared",
-                "channel_id": "C123",
-                "user_id": "U234",
-                "file_id": "F123",
-                "event_ts": "1737678000.123456",
-            },
-        }
+def test_ignores_bare_file_shared_event() -> None:
+    assert (
+        normalize_slack_event(
+            {
+                "team_id": "T123",
+                "event_id": "Ev-file",
+                "event": {
+                    "type": "file_shared",
+                    "channel_id": "C123",
+                    "user_id": "U234",
+                    "file_id": "F123",
+                    "event_ts": "1737678000.123456",
+                },
+            }
+        )
+        is None
     )
-
-    assert turn is not None
-    assert turn.route == "file_shared"
-    assert turn.channel_id == "C123"
-    assert turn.thread_ts == "1737678000.123456"
-    assert turn.message_ts == "1737678000.123456"
-    assert turn.user_id == "U234"
-    assert turn.file_ids == ("F123",)
-    assert turn.origin_metadata["file_ids"] == ["F123"]
 
 
 @pytest.mark.parametrize(

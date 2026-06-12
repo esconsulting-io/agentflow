@@ -9,6 +9,7 @@ entry immediately.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import time
 
 from sqlalchemy import bindparam, text as sa_text
@@ -19,8 +20,9 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 _CACHE_TTL_SECONDS = 60.0
+_CACHE_MAX_ENTRIES = 1000
 _MAX_UNFILTERED_USER_BUDGETS = 500
-_cache: dict[tuple[str, str], tuple[float | None, float]] = {}
+_cache: OrderedDict[tuple[str, str], tuple[float | None, float]] = OrderedDict()
 
 
 def _normalize_user_id(user_id: str) -> str:
@@ -46,11 +48,16 @@ def _cache_get(key: tuple[str, str]) -> tuple[bool, float | None]:
     if time.monotonic() >= expires_at:
         _cache.pop(key, None)
         return False, None
+    _cache.move_to_end(key)
     return True, value
 
 
 def _cache_put(key: tuple[str, str], value: float | None) -> None:
+    if key in _cache:
+        _cache.move_to_end(key)
     _cache[key] = (value, time.monotonic() + _CACHE_TTL_SECONDS)
+    while len(_cache) > _CACHE_MAX_ENTRIES:
+        _cache.popitem(last=False)
 
 
 def invalidate_user_budget_cache(user_id: str | None = None, tenant: str | None = None) -> None:

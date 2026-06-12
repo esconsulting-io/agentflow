@@ -129,3 +129,127 @@ async def test_query_emails_uses_idempotent_retry_profile_for_search(
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_query_emails_applies_offset_after_merging_or_filter_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def _row(message_id: str, timestamp: str) -> dict[str, object]:
+        return {
+            "emailId": f"email-{message_id}",
+            "messageId": message_id,
+            "subject": message_id,
+            "messageTimestamp": timestamp,
+            "from": [{"email": "sender@example.com"}],
+            "to": [{"email": "recipient@example.com"}],
+        }
+
+    class FakeGraphQLClient:
+        async def execute(self, operation_name: str, _query: str, **kwargs):
+            query_input = kwargs["variables"]["input"]
+            calls.append({"operation_name": operation_name, "input": dict(query_input)})
+            if "senderEmails" in query_input:
+                data = [_row("m4", "2026-06-11T04:00:00Z"), _row("m3", "2026-06-11T03:00:00Z")]
+            elif "recipientEmails" in query_input:
+                data = [_row("m3", "2026-06-11T03:00:00Z"), _row("m2", "2026-06-11T02:00:00Z")]
+            else:
+                data = [_row("m1", "2026-06-11T01:00:00Z")]
+            return {"searchSynclyEmails": {"data": data}}
+
+    async def _fake_get_graphql_client():
+        return FakeGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+
+    result = await emails.query_emails(
+        emails.EmailQueryRequest(
+            account_ids=["account-1"],
+            sender_emails=["sender@example.com"],
+            recipient_emails=["recipient@example.com"],
+            limit=2,
+            offset=1,
+        ),
+        _current_user=_user(),
+        credentials=None,
+    )
+
+    assert [email.message_id for email in result] == ["m3", "m2"]
+    assert len(calls) == 3
+    assert all(call["input"]["limit"] == 3 for call in calls)
+    assert all(call["input"]["offset"] == 0 for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_query_emails_pages_merged_filter_groups_without_oversized_backend_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def _row(message_id: str) -> dict[str, object]:
+        return {
+            "emailId": f"email-{message_id}",
+            "messageId": message_id,
+            "subject": message_id,
+            "messageTimestamp": "2026-06-11T00:00:00Z",
+            "from": [{"email": "sender@example.com"}],
+            "to": [{"email": "recipient@example.com"}],
+        }
+
+    class FakeGraphQLClient:
+        async def execute(self, operation_name: str, _query: str, **kwargs):
+            query_input = kwargs["variables"]["input"]
+            calls.append({"operation_name": operation_name, "input": dict(query_input)})
+            group = "sender" if "senderEmails" in query_input else "recipient"
+            offset = query_input["offset"]
+            limit = query_input["limit"]
+            return {"searchSynclyEmails": {"data": [_row(f"{group}-{offset + index:03d}") for index in range(limit)]}}
+
+    async def _fake_get_graphql_client():
+        return FakeGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+
+    result = await emails.query_emails(
+        emails.EmailQueryRequest(
+            sender_emails=["sender@example.com"],
+            recipient_emails=["recipient@example.com"],
+            limit=1,
+            offset=100,
+        ),
+        _current_user=_user(),
+        credentials=None,
+    )
+
+    assert len(result) == 1
+    assert [call["input"]["limit"] for call in calls] == [100, 1, 100, 1]
+    assert [call["input"]["offset"] for call in calls] == [0, 100, 0, 100]
+
+
+@pytest.mark.asyncio
+async def test_query_emails_rejects_unbounded_merged_filter_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeGraphQLClient:
+        async def execute(self, *_args, **_kwargs):
+            raise AssertionError("query should be rejected before backend execution")
+
+    async def _fake_get_graphql_client():
+        return FakeGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+
+    with pytest.raises(emails.HTTPException) as exc_info:
+        await emails.query_emails(
+            emails.EmailQueryRequest(
+                sender_emails=["sender@example.com"],
+                recipient_emails=["recipient@example.com"],
+                limit=1,
+                offset=emails._MAX_MERGED_EMAIL_QUERY_WINDOW,
+            ),
+            _current_user=_user(),
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "offset + limit" in exc_info.value.detail

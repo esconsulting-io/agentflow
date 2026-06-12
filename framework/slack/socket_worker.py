@@ -132,7 +132,6 @@ async def run_bolt_socket_mode_worker(
         "app_mention",
         "assistant_thread_started",
         "assistant_thread_context_changed",
-        "file_shared",
     ):
         app.event(event_type)(_handle_event)
 

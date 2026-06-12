@@ -1427,11 +1427,9 @@ async def _fetch_stylesheet_text(
 ) -> str | None:
     """SSRF-safe stylesheet fetch returning ``None`` on any failure.
 
-    Returns ``None`` (not an exception) for the four expected failure
-    shapes — disallowed target, transport error, response timeout,
-    upstream-redirect-bound exhaustion — so ``asyncio.gather`` can
-    aggregate without ``return_exceptions=True`` (which would mask real
-    bugs). Anything else still propagates.
+    Linked stylesheets are evidence for autofill, not required input. Return
+    ``None`` for individual failures so one bad CDN response does not abort
+    the whole website import.
     """
     try:
         response = await fetch_text_with_safe_redirects(
@@ -1443,6 +1441,13 @@ async def _fetch_stylesheet_text(
     except (UnsafeUrlError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
         logger.info(
             f"Stylesheet skipped during brand autofill: {exc}",
+            event="website_to_brand.stylesheet_skipped",
+            data={"url": url, "error_type": type(exc).__name__},
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 - stylesheet fetching is best-effort evidence gathering
+        logger.warning(
+            f"Stylesheet skipped during brand autofill after unexpected fetch error: {exc}",
             event="website_to_brand.stylesheet_skipped",
             data={"url": url, "error_type": type(exc).__name__},
         )

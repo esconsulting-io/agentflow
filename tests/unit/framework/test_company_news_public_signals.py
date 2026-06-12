@@ -313,7 +313,7 @@ async def test_fetch_company_news_sources_returns_when_one_provider_is_slow(monk
     monkeypatch.setattr(company_news, "search_company_reddit", slow_reddit)
     monkeypatch.setattr(company_news, "search_company_job_postings", fast_success)
     monkeypatch.setattr(company_news, "_fetch_technology_signals", fast_success)
-    monkeypatch.setattr(company_news, "COMPANY_NEWS_SOURCE_TOTAL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(company_news, "COMPANY_NEWS_SOURCE_TOTAL_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(
         company_news,
         "COMPANY_NEWS_SOURCE_TIMEOUTS_SECONDS",

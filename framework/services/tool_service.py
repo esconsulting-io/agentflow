@@ -713,25 +713,20 @@ class ToolService:
             set_parts.append("function_code = :function_code")
             params["function_code"] = function_code
 
-        # Re-assert the version inside the UPDATE so concurrent writers
-        # can't both pass the application-level check at line 233 and
-        # double-write. The application check stays as a fast-fail
-        # without an extra round-trip on the common (single-writer)
-        # path; this WHERE clause guarantees atomicity when two writers
-        # race. `rowcount == 0` then surfaces the lost-update as a
-        # version conflict to the caller.
-        where_parts = ["id = :tool_id"]
-        if expected_version is not None:
-            where_parts.append("COALESCE((extra_metadata->>'version')::int, 1) = :expected_version")
-            params["expected_version"] = expected_version
+        params["expected_version"] = current_version
+        where_parts = [
+            "id = :tool_id",
+            "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version",
+        ]
 
         async def execute_update(write_session: AsyncSession) -> None:
             result = await write_session.execute(
                 sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),
                 params,
             )
-            if expected_version is not None and getattr(result, "rowcount", None) == 0:
-                raise RuntimeError(f"Tool version conflict: expected {expected_version}, lost concurrent update")
+            if getattr(result, "rowcount", None) == 0:
+                expected = expected_version if expected_version is not None else current_version
+                raise RuntimeError(f"Tool version conflict: expected {expected}, lost concurrent update")
 
         if session is not None:
             await execute_update(session)

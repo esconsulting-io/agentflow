@@ -100,6 +100,26 @@ def test_s3_service_rejects_bucket_unsafe_tenant_name():
         module.S3Service("tenant_with_underscore")
 
 
+def test_s3_service_rejects_traversal_key_parts():
+    from framework.services import s3_service as module
+
+    service = module.S3Service("tenant-a")
+
+    assert service._get_s3_key("attachments", "/conversation-1", "file.txt") == "attachments/conversation-1/file.txt"
+    with pytest.raises(ValueError, match="parent directory"):
+        service._get_s3_key("attachments", "../secret.txt")
+    with pytest.raises(ValueError, match="parent directory"):
+        service._get_s3_key("attachments", "\uff0e\uff0e/secret.txt")
+    with pytest.raises(ValueError, match="empty"):
+        service._get_s3_key("attachments", "conversation-1//file.txt")
+
+
+def test_s3_service_sanitizes_unicode_metadata():
+    from framework.services import s3_service as module
+
+    assert module._sanitize_s3_metadata({"café": "résumé", "plain": "ok"}) == {"cafe": "resume", "plain": "ok"}
+
+
 def test_s3_service_creates_client_on_first_use(monkeypatch):
     from framework.services import s3_service as module
 

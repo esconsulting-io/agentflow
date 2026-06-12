@@ -273,9 +273,9 @@ async def get_task(
             idempotent=True,
         )
 
-        # Return normalized response
-        if "task" in response:
-            return {"task": response["task"]}
+        task = response.get("task") if isinstance(response, dict) else None
+        if task is not None:
+            return {"task": task}
 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 

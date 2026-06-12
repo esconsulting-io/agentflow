@@ -802,20 +802,34 @@ class Agent(PromptMixin, Executable):
             try:
                 prior_history_for_recovery = context.conversation_history
                 prior_seq_map_for_recovery = context.conversation_history_seq_map
-                recovered = await self.memory_manager.reactive_recovery(
-                    working_messages,
+                canonical_history_for_recovery = list(prior_history_for_recovery or messages)
+                recovered_history = await self.memory_manager.reactive_recovery(
+                    canonical_history_for_recovery,
                     model=target_model,
                     conversation_id=context.conversation_id,
                     parent_call_id=context.call_id if context.parent_call_id else None,
                     root_call_id=context.root_call_id,
                 )
-                working_messages = recovered
-                context.conversation_history = recovered
+                working_messages = list(recovered_history)
+                if system_messages and (
+                    not working_messages
+                    or (
+                        working_messages[0].get("role") not in (MessageRole.SYSTEM, "system")
+                        and getattr(working_messages[0].get("role"), "value", None) != "system"
+                    )
+                ):
+                    working_messages[0:0] = system_messages
+                working_messages = self._inject_runtime_context_into_messages(
+                    messages=working_messages,
+                    request_context=request_context,
+                    invariants=injection_invariants,
+                )
+                context.conversation_history = recovered_history
                 if prior_seq_map_for_recovery is not None:
                     context.conversation_history_seq_map = remap_history_seq_map(
-                        prior_history=prior_history_for_recovery,
+                        prior_history=canonical_history_for_recovery,
                         prior_seq_map=prior_seq_map_for_recovery,
-                        pruned_history=recovered,
+                        pruned_history=recovered_history,
                     )
                 create_response_kwargs["messages"] = working_messages
                 response_metadata.clear()

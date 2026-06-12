@@ -5,6 +5,7 @@ Question manager for structured ask_question workflows.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from threading import Lock
@@ -197,7 +198,15 @@ class QuestionManager:
             try:
                 raw_response = await redis.get(response_key)
                 if raw_response:
-                    response = QuestionResponse.model_validate(json.loads(raw_response))
+                    try:
+                        response = QuestionResponse.model_validate(json.loads(raw_response))
+                    except Exception as e:  # noqa: BLE001 - bad mirrored payload should not kill local waiters
+                        logger.warning(f"Discarding malformed Redis response for question {request.id}: {e}")
+                        with contextlib.suppress(Exception):
+                            await redis.delete(response_key)
+                        await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
+                        future = self.response_futures.get(request.id)
+                        continue
                     future.set_result(response)
                     logger.info(f"Question {request.id} answered via Redis by {response.responder}")
                     await self._cleanup_request(request.id)
@@ -207,7 +216,6 @@ class QuestionManager:
                 return
             except Exception as e:  # noqa: BLE001 - Redis outage should not break same-worker questions
                 logger.warning(f"Failed polling Redis response for question {request.id}: {e}")
-                return
             await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
             future = self.response_futures.get(request.id)
 
