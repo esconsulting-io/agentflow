@@ -650,16 +650,16 @@ class _ConversationPartsMixin:
                                     md5(COALESCE(string_agg(
                                         concat(
                                             id,
-                                            :field_separator,
+                                            CAST(:field_separator AS text),
                                             COALESCE(seq::text, ''),
-                                            :field_separator,
+                                            CAST(:field_separator AS text),
                                             COALESCE(status, ''),
-                                            :field_separator,
+                                            CAST(:field_separator AS text),
                                             COALESCE(stream_state, ''),
-                                            :field_separator,
+                                            CAST(:field_separator AS text),
                                             octet_length(COALESCE(content, ''))::text
                                         ),
-                                        :row_separator
+                                        CAST(:row_separator AS text)
                                         ORDER BY seq ASC, id ASC
                                     ) FILTER (
                                         WHERE part_type = :agent_text_type

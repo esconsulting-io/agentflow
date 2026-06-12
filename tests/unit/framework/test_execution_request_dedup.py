@@ -1533,6 +1533,54 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeypatch):
+    """Live workflow-chat contract: the title task is scheduled when the
+    kickoff turn starts, not when the blocking non-stream run finishes — the
+    SPA lists the conversation while the journey node is still executing."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    scheduled: list[str] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append(description)
+        coro.close()
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    collect_started = asyncio.Event()
+    release_collect = asyncio.Event()
+
+    async def _gated_collect(gen, *, collection_error_policy="raise"):
+        assert collection_error_policy == "raise"
+        async for _ in gen:
+            pass
+        collect_started.set()
+        await release_collect.wait()
+        return []
+
+    monkeypatch.setattr(exec_mod, "collect_events_to_json", _gated_collect)
+
+    request_task = asyncio.create_task(
+        exec_mod.chat_with_agent(
+            _build_request(exec_mod, stream=False, origin_type="workflow_chat", automated=True),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    )
+    await asyncio.wait_for(collect_started.wait(), timeout=2)
+    # The run is still in flight (collect is gated) and the title task has
+    # already been scheduled.
+    assert "generate conversation title" in scheduled
+
+    release_collect.set()
+    response = await asyncio.wait_for(request_task, timeout=2)
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+
+
+@pytest.mark.asyncio
 async def test_workflow_chat_automated_false_schedules_memory(monkeypatch):
     """A user-typed follow-up in an opened workflow chat sends automated=False:
     the turn was authored by a human, so its memory write must be scheduled
