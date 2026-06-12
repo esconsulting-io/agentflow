@@ -8,6 +8,7 @@ full conversation_parts for UI rendering and debugging.
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import threading
@@ -319,6 +320,7 @@ class ConversationMemoryManager:
         root_call_id: str | None = None,
         active_model: str | None = None,
         trigger_reason: str | None = None,
+        on_background_summarization_scheduled: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Prepare LLM-ready history from full conversation history.
@@ -364,6 +366,10 @@ class ConversationMemoryManager:
             trigger_reason: Optional label stored on the visibility event so
                 operators can distinguish proactive/reactive/manual compaction
                 paths in the timeline. Defaults to the count-based path.
+            on_background_summarization_scheduled: Optional callback invoked
+                only after a detached summary task is successfully scheduled.
+                Runtime callers use this to emit user-facing progress after
+                scheduling is confirmed instead of before.
         """
         if not history:
             return history
@@ -385,6 +391,7 @@ class ConversationMemoryManager:
                     root_call_id=root_call_id,
                     active_model=active_model,
                     trigger_reason=trigger_reason,
+                    on_background_summarization_scheduled=on_background_summarization_scheduled,
                 )
 
         return await self._manage_history_core(
@@ -401,6 +408,7 @@ class ConversationMemoryManager:
             root_call_id=root_call_id,
             active_model=active_model,
             trigger_reason=trigger_reason,
+            on_background_summarization_scheduled=on_background_summarization_scheduled,
         )
 
     async def reactive_recovery(
@@ -530,6 +538,7 @@ class ConversationMemoryManager:
         root_call_id: str | None = None,
         active_model: str | None = None,
         trigger_reason: str | None = None,
+        on_background_summarization_scheduled: Callable[[], None] | None = None,
     ) -> list[dict[str, Any]]:
         if (
             len(history) <= self.config.max_conversation_messages
@@ -670,6 +679,7 @@ class ConversationMemoryManager:
                         parent_call_id=parent_call_id,
                         root_call_id=root_call_id,
                         trigger_reason=trigger_reason,
+                        on_scheduled=on_background_summarization_scheduled,
                     )
                 # Warn the LLM about messages not yet covered by the summary
                 gap_start = existing_checkpoint.covered_until_seq
@@ -716,6 +726,7 @@ class ConversationMemoryManager:
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 trigger_reason=trigger_reason,
+                on_scheduled=on_background_summarization_scheduled,
             )
             notice = (
                 f"[Note: {len(old_msgs)} earlier messages in this conversation are being "
@@ -809,6 +820,7 @@ class ConversationMemoryManager:
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
         trigger_reason: str | None = None,
+        on_scheduled: Callable[[], None] | None = None,
     ) -> None:
         """Fire-and-forget background task to build or refresh a summary checkpoint.
 
@@ -824,6 +836,14 @@ class ConversationMemoryManager:
             else 0
         )
         compacted_count = max(0, target_covered_count - prior_covered_count)
+        log_data = {
+            "conversation_id": conversation_id,
+            "checkpoint_scope": checkpoint_scope_key,
+            "target_covered_seq": target_covered_seq,
+            "compacted_count": compacted_count,
+            "trigger_reason": trigger_reason,
+            "mode": "refresh" if existing_checkpoint else "cold_start",
+        }
 
         # Conversation-level attribution is enough for the usage rollup, and
         # asyncio task creation preserves the agent contextvars for the
@@ -863,20 +883,36 @@ class ConversationMemoryManager:
                         )
                     logger.info(
                         "Background summarization completed",
-                        data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
+                        data={**log_data, "checkpoint_persisted": True},
+                    )
+                else:
+                    logger.warning(
+                        "Background summarization completed without summary text",
+                        data={**log_data, "checkpoint_persisted": False},
                     )
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 - detached summarization must log any task crash.
                 logger.warning(
                     "Background summarization failed",
-                    data={"conversation_id": conversation_id, "error": str(e), "error_type": type(e).__name__},
+                    data={**log_data, "error": str(e), "error_type": type(e).__name__},
                 )
 
+        logger.info("Background summarization scheduled", data=log_data)
         fire_and_forget(
             _background_summarize(),
             description="background conversation summarization",
         )
+        if on_scheduled is not None:
+            try:
+                on_scheduled()
+            except Exception as e:  # noqa: BLE001 - callback is best-effort observability plumbing.
+                logger.warning(
+                    "Background summarization schedule callback failed",
+                    data={**log_data, "error": str(e), "error_type": type(e).__name__},
+                )
+            else:
+                logger.info("Background summarization schedule callback completed", data=log_data)
 
     async def _resolve_summary_text(
         self,

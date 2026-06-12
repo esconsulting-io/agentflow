@@ -293,6 +293,172 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
 
 
 @pytest.mark.asyncio
+async def test_background_summarize_completion_is_logged(monkeypatch):
+    store = _install_checkpoint_store(monkeypatch)
+    manager, _llm = _build_manager()
+    logs: list[tuple[str, dict[str, object] | None]] = []
+
+    def _info(message: str, data: dict[str, object] | None = None) -> None:
+        logs.append((message, data))
+
+    monkeypatch.setattr("framework.agents.conversation_memory.logger.info", _info)
+
+    history = _long_history()
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_bg_observable",
+        seq_map=_seq_map_for(history),
+        allow_background_cold_start=True,
+        trigger_reason="context_usage_threshold",
+    )
+
+    completed: dict[str, object] | None = None
+    checkpoint: dict[str, object] | None = None
+    for _ in range(40):
+        checkpoint = store.get("conv_bg_observable")
+        completed = next(
+            (
+                data
+                for message, data in logs
+                if message == "Background summarization completed"
+                and data is not None
+                and data.get("conversation_id") == "conv_bg_observable"
+            ),
+            None,
+        )
+        if (
+            checkpoint is not None
+            and completed is not None
+            and completed.get("target_covered_seq") == checkpoint.get("covered_until_seq")
+        ):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        pytest.fail("background summarization did not persist the matching observable checkpoint")
+
+    scheduled = next(data for message, data in logs if message == "Background summarization scheduled")
+    assert scheduled is not None
+    assert completed is not None
+    assert checkpoint is not None
+    assert scheduled["conversation_id"] == "conv_bg_observable"
+    assert scheduled["trigger_reason"] == "context_usage_threshold"
+    assert scheduled["mode"] == "cold_start"
+    assert completed["conversation_id"] == "conv_bg_observable"
+    assert completed["checkpoint_persisted"] is True
+    assert isinstance(completed["compacted_count"], int)
+    assert completed["compacted_count"] > 0
+    assert completed["target_covered_seq"] == checkpoint["covered_until_seq"]
+
+
+@pytest.mark.asyncio
+async def test_background_summarize_schedule_callback_success_is_logged(monkeypatch):
+    _install_checkpoint_store(monkeypatch)
+    manager, _llm = _build_manager()
+    scheduled: list[str] = []
+    tasks: list[asyncio.Task[None]] = []
+    infos: list[tuple[str, dict[str, object] | None]] = []
+    callback_calls: list[bool] = []
+
+    def _info(message: str, data: dict[str, object] | None = None) -> None:
+        infos.append((message, data))
+
+    def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
+        assert on_error is None
+        scheduled.append(description)
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    async def _resolve_summary(**kwargs):  # noqa: ANN003, ARG001
+        return "summary text"
+
+    def _callback() -> None:
+        callback_calls.append(True)
+
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
+    monkeypatch.setattr("framework.agents.conversation_memory.logger.info", _info)
+    monkeypatch.setattr(manager, "_resolve_summary_text", _resolve_summary)
+
+    manager._schedule_background_summarization(
+        old_msgs=_long_history(),
+        conversation_seqs=[1, 2, 3, 4, 5, 6],
+        target_covered_count=4,
+        target_covered_seq=4,
+        existing_checkpoint=None,
+        conversation_id="conv_bg_callback_ok",
+        trigger_reason="context_usage_threshold",
+        on_scheduled=_callback,
+    )
+
+    await asyncio.gather(*tasks)
+
+    assert scheduled == ["background conversation summarization"]
+    assert callback_calls == [True]
+    callback_infos = [
+        data for message, data in infos if message == "Background summarization schedule callback completed"
+    ]
+    assert len(callback_infos) == 1
+    info_data = callback_infos[0]
+    assert info_data is not None
+    assert info_data["conversation_id"] == "conv_bg_callback_ok"
+    assert info_data["trigger_reason"] == "context_usage_threshold"
+
+
+@pytest.mark.asyncio
+async def test_background_summarize_schedule_callback_errors_are_logged(monkeypatch):
+    _install_checkpoint_store(monkeypatch)
+    manager, _llm = _build_manager()
+    scheduled: list[str] = []
+    tasks: list[asyncio.Task[None]] = []
+    warnings: list[tuple[str, dict[str, object] | None]] = []
+
+    def _warning(message: str, data: dict[str, object] | None = None) -> None:
+        warnings.append((message, data))
+
+    def _probe(coro, *, description: str, on_error=None):  # noqa: ANN001
+        assert on_error is None
+        scheduled.append(description)
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    async def _resolve_summary(**kwargs):  # noqa: ANN003, ARG001
+        return "summary text"
+
+    def _bad_callback() -> None:
+        raise RuntimeError("callback crash")
+
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _probe)
+    monkeypatch.setattr("framework.agents.conversation_memory.logger.warning", _warning)
+    monkeypatch.setattr(manager, "_resolve_summary_text", _resolve_summary)
+
+    manager._schedule_background_summarization(
+        old_msgs=_long_history(),
+        conversation_seqs=[1, 2, 3, 4, 5, 6],
+        target_covered_count=4,
+        target_covered_seq=4,
+        existing_checkpoint=None,
+        conversation_id="conv_bg_callback_crash",
+        trigger_reason="context_usage_threshold",
+        on_scheduled=_bad_callback,
+    )
+
+    await asyncio.gather(*tasks)
+
+    assert scheduled == ["background conversation summarization"]
+    callback_warnings = [
+        data for message, data in warnings if message == "Background summarization schedule callback failed"
+    ]
+    assert len(callback_warnings) == 1
+    warning_data = callback_warnings[0]
+    assert warning_data is not None
+    assert warning_data["conversation_id"] == "conv_bg_callback_crash"
+    assert warning_data["error"] == "callback crash"
+    assert warning_data["error_type"] == "RuntimeError"
+    assert warning_data["trigger_reason"] == "context_usage_threshold"
+
+
+@pytest.mark.asyncio
 async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
     manager, _llm = _build_manager()
     scheduled: list[str] = []
@@ -323,17 +489,23 @@ async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
         target_covered_seq=4,
         existing_checkpoint=None,
         conversation_id="conv_bg_crash",
+        trigger_reason="context_usage_threshold",
     )
 
     await asyncio.gather(*tasks)
 
     assert scheduled == ["background conversation summarization"]
-    assert warnings == [
-        (
-            "Background summarization failed",
-            {"conversation_id": "conv_bg_crash", "error": "summary crash", "error_type": "TypeError"},
-        )
-    ]
+    assert len(warnings) == 1
+    assert warnings[0][0] == "Background summarization failed"
+    warning_data = warnings[0][1]
+    assert warning_data is not None
+    assert warning_data["conversation_id"] == "conv_bg_crash"
+    assert warning_data["error"] == "summary crash"
+    assert warning_data["error_type"] == "TypeError"
+    assert warning_data["trigger_reason"] == "context_usage_threshold"
+    assert warning_data["mode"] == "cold_start"
+    assert warning_data["target_covered_seq"] == 4
+    assert warning_data["compacted_count"] == 4
 
 
 @pytest.mark.asyncio

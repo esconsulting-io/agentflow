@@ -34,6 +34,7 @@ from framework.models.executable import (
     EventMetadata,
     EventType,
     ExecutionContext,
+    progress_delta_event,
 )
 from framework.observability.llmobs import (
     annotate_llmobs_span,
@@ -801,12 +802,11 @@ class ToolExecutor:
         # Proactive compaction is folded into this single pass. The preceding
         # LLM turn (the one that emitted these tool calls) wrote the
         # provider-reported ``context_usage_percentage`` to the context. When
-        # it has crossed the configured threshold, force a synchronous summary
-        # rebuild HERE so the next iteration's LLM call starts under budget —
-        # instead of running a count-based prune and then immediately
-        # re-entering ``manage_conversation_history`` a second time with
-        # ``force_refresh_summary=True`` (two full tokenization passes back to
-        # back). Below the threshold the count-based prune still applies.
+        # it crosses the configured threshold, prefer the background-first
+        # summary path so the next iteration can continue with a pruned tail
+        # and a visible "summarizing context" status instead of waiting on a
+        # synchronous summarizer call with no client events. Below the
+        # threshold the count-based prune still applies.
         usage_pct = context.get_llm_metrics().get("context_usage_percentage")
         proactive_compaction = False
         if usage_pct:
@@ -821,6 +821,16 @@ class ToolExecutor:
         # ceiling fires even when no per-execute ``model`` override is passed.
         # ``self._model_override`` only covers the rare path where a per-tool
         # call overrides the model.
+        background_compaction_scheduled = False
+
+        def _mark_background_compaction_scheduled() -> None:
+            # ConversationMemoryManager calls this synchronously only after
+            # fire_and_forget accepts the background summarization task. The
+            # flag is checked after the await below, so the background progress
+            # event cannot be emitted before scheduling is confirmed.
+            nonlocal background_compaction_scheduled
+            background_compaction_scheduled = True
+
         try:
             context.conversation_history = await self.memory_manager.manage_conversation_history(
                 context.conversation_history or [],
@@ -828,11 +838,15 @@ class ToolExecutor:
                 seq_map=context.conversation_history_seq_map,
                 persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
-                force_refresh_summary=proactive_compaction,
+                force_refresh_summary=False,
+                allow_background_cold_start=proactive_compaction,
                 parent_call_id=context.call_id if is_sub_agent else None,
                 root_call_id=context.root_call_id,
                 active_model=self._model_override or context.active_model,
                 trigger_reason="context_usage_threshold" if proactive_compaction else None,
+                on_background_summarization_scheduled=(
+                    _mark_background_compaction_scheduled if proactive_compaction else None
+                ),
             )
         except HistoryBudgetExceeded as exc:
             yield Event.error(
@@ -845,6 +859,31 @@ class ToolExecutor:
                 metadata=context.metadata,
             )
             raise
+        if background_compaction_scheduled:
+            yield progress_delta_event(
+                ToolProgress(
+                    phase="context_compaction",
+                    status="Summarizing earlier context in the background",
+                ),
+                context,
+            )
+        elif proactive_compaction:
+            logger.warning(
+                "Proactive compaction did not schedule a background summary",
+                data={
+                    "conversation_id": context.conversation_id,
+                    "call_id": context.call_id,
+                    "root_call_id": context.root_call_id,
+                    "checkpoint_scope_key": checkpoint_scope_key,
+                },
+            )
+            yield progress_delta_event(
+                ToolProgress(
+                    phase="context_compaction",
+                    status="Context compaction completed in the current turn",
+                ),
+                context,
+            )
         context.conversation_history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,
             prior_seq_map=pre_prune_seq_map,
