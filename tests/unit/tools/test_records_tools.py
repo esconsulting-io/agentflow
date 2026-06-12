@@ -5,13 +5,13 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
-from tools.records.records_tools import (
-    METRIC_DRILLDOWN_QUERY,
-    _days_from_date_preset,
+from tools.records.field_mapping import (
     _field_options_from_mapping,
     _require_limit,
     _require_offset,
-    _validate_temporal_value,
+)
+from tools.records.queries import METRIC_DRILLDOWN_QUERY
+from tools.records.records_tools import (
     create_contact,
     describe_picklist,
     get_record,
@@ -27,6 +27,8 @@ from tools.records.records_tools import (
     update_contact_account,
     update_record_field,
 )
+from tools.records.value_coercion import _validate_temporal_value
+from tools.records.views import _days_from_date_preset
 
 
 @pytest.fixture(autouse=True)
@@ -38,15 +40,17 @@ def clear_request_context():
 
 @contextmanager
 def patch_graphql(mock_execute: AsyncMock):
-    """Patch the two `execute_graphql` call sites used by records tools.
+    """Patch the `execute_graphql` call sites used by records tools.
 
     `records_tools` calls it directly for its own queries; the shared metadata
-    loader in `tools._record_metadata` calls it for getFieldMappings and the
-    record-metadata fetch. Tests need both patched against the same mock so a
-    single AsyncMock controls every GraphQL hop.
+    loader and split records helper modules call it for metadata, search/detail,
+    and custom-object queries. Tests need them patched against the same mock so
+    a single AsyncMock controls every GraphQL hop.
     """
     with ExitStack() as stack:
         stack.enter_context(patch("tools.records.records_tools.execute_graphql", mock_execute))
+        stack.enter_context(patch("tools.records.search.execute_graphql", mock_execute))
+        stack.enter_context(patch("tools.records.custom_objects.execute_graphql", mock_execute))
         stack.enter_context(patch("tools._record_metadata.execute_graphql", mock_execute))
         yield mock_execute
 

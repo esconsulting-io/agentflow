@@ -62,6 +62,19 @@ def require_int_range_tool(value: Any, *, minimum: int, maximum: int, field_name
         ) from exc
 
 
+def require_non_empty_str_tool(value: Any, *, field_name: str, tool_name: str) -> str:
+    """Return a stripped non-empty string or raise a non-retryable ``ToolError``."""
+    try:
+        return require_non_empty_str(value, field_name)
+    except ValueError as exc:
+        raise ToolError(
+            str(exc),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        ) from exc
+
+
 def require_unpadded_str_tool(
     value: Any,
     *,

@@ -18,6 +18,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
+from framework.utils.validation import require_unpadded_str_tool as _require_unpadded_string
 from tools.records.queries import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
@@ -25,7 +26,6 @@ from tools.records.queries import (
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
 )
-from tools.records.validation import require_unpadded_string as _require_unpadded_string
 
 logger = get_logger()
 
