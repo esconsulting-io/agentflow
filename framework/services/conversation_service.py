@@ -40,6 +40,7 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -110,12 +111,13 @@ class ConversationService:
 
     @staticmethod
     def _validate_last_response_provider(provider: Any) -> str:
+        valid = f"provider must be one of: {', '.join(sorted(RESPONSE_CHAINING_PROVIDERS))}"
         if not isinstance(provider, str) or not provider:
-            raise ValueError("provider must be one of: openai, xai")
+            raise ValueError(valid)
         if provider != provider.strip():
             raise ValueError("provider cannot include leading or trailing whitespace")
-        if provider not in ("openai", "xai"):
-            raise ValueError("provider must be one of: openai, xai")
+        if provider not in RESPONSE_CHAINING_PROVIDERS:
+            raise ValueError(valid)
         return provider
 
     @staticmethod

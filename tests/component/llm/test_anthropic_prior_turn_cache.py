@@ -247,6 +247,29 @@ def test_prior_turn_cache_noop_for_openai_even_when_flag_on(_enable_prior_turn):
     assert result is messages
 
 
+def test_prior_turn_cache_marks_assistant_for_bedrock_claude(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},  # active turn
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")
+    assert result is not messages
+    assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_prior_turn_cache_noop_for_uncacheable_bedrock_claude(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    assert result is messages
+
+
 # ---------------------------------------------------------------------------
 # _apply_anthropic_prior_turn_cache — prefix walking
 # ---------------------------------------------------------------------------

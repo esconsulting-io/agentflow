@@ -47,6 +47,12 @@ class ModelSpec:
     supports_json_schema_response_format: bool = False
     # Provider-native text verbosity options, when the API exposes them.
     supported_text_verbosity: tuple[str, ...] | None = None
+    # Bedrock-only gate: AWS enables prompt caching per model, so Bedrock
+    # Claude specs must opt in before the chat path emits ``cache_control``
+    # markers (LiteLLM's Converse route converts them to ``cachePoint``
+    # blocks; unsupported models reject them). Direct Anthropic models all
+    # honour ``cache_control``; this flag is not consulted for them.
+    supports_prompt_caching: bool = False
     # How the provider realizes reasoning_effort as a thinking channel.
     # "budget": LiteLLM maps the effort to Anthropic extended-thinking
     # budget_tokens, so the chat path must fit the budget under max_tokens
@@ -355,6 +361,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_prompt_caching=True,
         thinking_mechanism="budget",
         supports_json_schema_response_format=True,
         released_at="2025-05-22",
@@ -370,10 +377,14 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        supports_prompt_caching=True,
         thinking_mechanism="budget",
         supports_json_schema_response_format=True,
         released_at="2025-02-24",
     ),
+    # AWS never took Claude 3.5 Sonnet v2 prompt caching to GA — only
+    # accounts grandfathered from the preview keep access — so this spec
+    # leaves supports_prompt_caching off to avoid Converse rejections.
     "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": ModelSpec(
         "Bedrock Claude 3.5 Sonnet",
         200000,
@@ -398,6 +409,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         max_temperature=1.0,
         supports_vision=True,
         supports_json_schema_response_format=True,
+        supports_prompt_caching=True,
         released_at="2024-10-22",
     ),
     # === XAI Grok 3+ ===

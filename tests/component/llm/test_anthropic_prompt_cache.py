@@ -8,8 +8,8 @@ import pytest
 
 from framework.llm.litellm_service import (
     _apply_anthropic_prompt_cache,
-    _is_claude_family_model,
     _mark_content_parts_for_cache,
+    _supports_anthropic_prompt_cache,
 )
 
 pytestmark = pytest.mark.unit
@@ -24,18 +24,38 @@ def _short_ttl(monkeypatch):
     yield
 
 
-def test_is_claude_family_model_matches_provider_prefix():
-    assert _is_claude_family_model("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _is_claude_family_model("anthropic/claude-haiku-4-5-20251001") is True
-    assert _is_claude_family_model("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
+def test_supports_anthropic_prompt_cache_matches_provider_prefix():
+    assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _supports_anthropic_prompt_cache("anthropic/claude-haiku-4-5-20251001") is True
 
 
-def test_is_claude_family_model_rejects_other_providers_and_non_strings():
-    assert _is_claude_family_model("openai/gpt-5.4") is False
-    assert _is_claude_family_model("xai/grok-4") is False
-    assert _is_claude_family_model("gemini/gemini-2.5-pro") is False
-    assert _is_claude_family_model(None) is False
-    assert _is_claude_family_model(123) is False  # type: ignore[arg-type]
+def test_supports_anthropic_prompt_cache_rejects_other_providers_and_non_strings():
+    assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
+    assert _supports_anthropic_prompt_cache("xai/grok-4") is False
+    assert _supports_anthropic_prompt_cache("gemini/gemini-2.5-pro") is False
+    assert _supports_anthropic_prompt_cache(None) is False
+    assert _supports_anthropic_prompt_cache(123) is False  # type: ignore[arg-type]
+
+
+def test_supports_anthropic_prompt_cache_gates_bedrock_on_registry_data():
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0") is True
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-haiku-20241022-v1:0") is True
+    # AWS never took 3.5 Sonnet v2 prompt caching to GA; its registry spec
+    # leaves supports_prompt_caching off.
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
+    # Unregistered Bedrock models carry no AWS-side support evidence.
+    assert _supports_anthropic_prompt_cache("bedrock/amazon.nova-pro-v1:0") is False
+
+
+def test_supports_anthropic_prompt_cache_surfaces_registry_errors(monkeypatch):
+    def fail_lookup(_model: str):
+        raise RuntimeError("registry lookup failed")
+
+    monkeypatch.setattr("framework.llm.litellm_service.get_model_spec", fail_lookup)
+
+    with pytest.raises(RuntimeError, match="registry lookup failed"):
+        _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
 
 
 def test_mark_content_parts_wraps_bare_string():
@@ -88,6 +108,22 @@ def test_apply_prompt_cache_is_noop_for_openai():
 
 def test_apply_prompt_cache_is_noop_for_empty_message_list():
     assert _apply_anthropic_prompt_cache([], "anthropic/claude-sonnet-4-5-20250929") == []
+
+
+def test_apply_prompt_cache_tags_system_message_for_bedrock_claude():
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Hello"},
+    ]
+    result = _apply_anthropic_prompt_cache(messages, "bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
+    assert result is not messages
+    assert result[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_apply_prompt_cache_is_noop_for_uncacheable_bedrock_claude():
+    messages = [{"role": "system", "content": "prompt"}]
+    result = _apply_anthropic_prompt_cache(messages, "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    assert result is messages
 
 
 def test_apply_prompt_cache_tags_first_system_message_for_anthropic():

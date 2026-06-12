@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+# Providers whose Responses API manages conversation state server-side:
+# requests may send ``previous_response_id`` instead of replaying the full
+# message history, and response IDs are persisted for cross-turn chaining.
+RESPONSE_CHAINING_PROVIDERS: frozenset[str] = frozenset({"openai", "xai"})
+
 
 def extract_provider(model: str, *, default: str | None = "openai") -> str | None:
     """Extract the provider prefix from a litellm model identifier.

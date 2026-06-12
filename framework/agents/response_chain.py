@@ -13,7 +13,7 @@ import contextlib
 from functools import cached_property
 from typing import Any
 
-from framework.llm.utils import extract_provider
+from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
@@ -21,8 +21,6 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
-# Providers that support native response_id chaining.
-_CHAINABLE_PROVIDERS = frozenset({"openai", "xai"})
 _LAST_RESPONSE_ID_METRIC = "last_response_id"
 _LAST_RESPONSE_PROVIDER_METRIC = "last_response_provider"
 _SCOPED_LAST_RESPONSE_ID_METRIC_PREFIX = "scoped_last_response_id"
@@ -41,7 +39,7 @@ def _resolve_provider(model: str | None) -> str | None:
     if not isinstance(model, str):
         return None
     provider = extract_provider(model)
-    return provider if provider in _CHAINABLE_PROVIDERS else None
+    return provider if provider in RESPONSE_CHAINING_PROVIDERS else None
 
 
 class ResponseChainManager:

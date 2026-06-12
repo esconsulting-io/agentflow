@@ -100,7 +100,7 @@ from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
 from framework.llm.usage_helpers import usage_field
-from framework.llm.utils import extract_provider
+from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
 from framework.observability.llmobs import (
@@ -2246,12 +2246,26 @@ def _normalize_responses_input_content(content: Any, model_name: str | None) -> 
     return content
 
 
-def _is_claude_family_model(model_name: str | None) -> bool:
-    """Return True when the target model should honor Claude prompt caching."""
+def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
+    """Return True when the target model should honour Anthropic prompt caching.
+
+    Direct Anthropic models all accept ``cache_control`` markers. Bedrock
+    serves Claude through the Converse API, where LiteLLM converts the
+    markers to ``cachePoint`` blocks — but AWS enables prompt caching per
+    model, so Bedrock models are gated on registry data
+    (``ModelSpec.supports_prompt_caching``).
+    """
     if not isinstance(model_name, str):
         return False
     provider = extract_provider(model_name, default=None)
-    return provider == "anthropic" or (provider == "bedrock" and "anthropic." in model_name)
+    if provider == "anthropic":
+        return True
+    if provider == "bedrock":
+        spec = get_model_spec(model_name)
+        if spec is None:
+            return False
+        return spec.supports_prompt_caching
+    return False
 
 
 def fold_thinking_delta(
@@ -2608,7 +2622,7 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
     replaced if caching applied; other entries keep their original dict
     reference (callers must not mutate them in place).
     """
-    if not _is_claude_family_model(model_name) or not messages:
+    if not _supports_anthropic_prompt_cache(model_name) or not messages:
         return messages
 
     updated: list[dict[str, Any]] = []
@@ -2677,7 +2691,7 @@ def _apply_anthropic_tool_cache(
     ``_ANTHROPIC_TOOL_CACHE_OUTPUTS``. Never mutates the input list or
     shared ``Tool._tool_definition`` references.
     """
-    if not tools or not _is_claude_family_model(model_name):
+    if not tools or not _supports_anthropic_prompt_cache(model_name):
         return tools
 
     marker = _cache_control_marker()
@@ -2948,7 +2962,7 @@ def _apply_anthropic_prior_turn_cache(
     threshold, when the feature flag is off, and when no markable
     non-user content exists distinct from the system breakpoint.
     """
-    if not _is_claude_family_model(model_name) or len(messages) < 3:
+    if not _supports_anthropic_prompt_cache(model_name) or len(messages) < 3:
         return messages
     if not _prior_turn_cache_enabled():
         return messages
@@ -3588,10 +3602,10 @@ class LiteLLMService:
             # The histograms above graph raw token *amounts*; the counter
             # below gives per-response hit/miss/partial classification
             # mirroring ``kb_registry._emit_cache_metric``. Gate on
-            # ``_is_claude_family_model`` so we don't pollute the counter
+            # ``_supports_anthropic_prompt_cache`` so we don't pollute the counter
             # with OpenAI / xAI responses that have no comparable
             # ``cache_creation_input_tokens`` semantics.
-            if _is_claude_family_model(model):
+            if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, cache_read_tokens, cache_creation_tokens)
 
             try:
@@ -4286,9 +4300,9 @@ class LiteLLMService:
                     # Anthropic prompt-cache hit/miss classification for W2.7.
                     # Counterpart of the streaming emission in
                     # ``_wrap_stream_with_metrics``. Gated on the same
-                    # ``_is_claude_family_model`` predicate so non-Claude
+                    # ``_supports_anthropic_prompt_cache`` predicate so non-Anthropic
                     # providers don't register as misses.
-                    if _is_claude_family_model(target_model):
+                    if _supports_anthropic_prompt_cache(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
                     # Monitor LiteLLM overhead from headers (conditionally)
@@ -4426,7 +4440,7 @@ class LiteLLMService:
     def _supports_previous_response_id(model: str) -> bool:
         """Check if provider manages conversation state server-side via previous_response_id."""
         provider = extract_provider(model)
-        return provider in ("openai", "xai")
+        return provider in RESPONSE_CHAINING_PROVIDERS
 
     @staticmethod
     def _is_missing_previous_response_error(
@@ -5121,7 +5135,8 @@ class LiteLLMService:
         # extended thinking after turn 1. response_metadata is NOT
         # forwarded; it carries Responses-API-only fields (response_id,
         # response.completed reasoning_summary) and ResponseChainManager
-        # is a no-op outside _CHAINABLE_PROVIDERS. Dispatch here, before
+        # is a no-op outside RESPONSE_CHAINING_PROVIDERS. Dispatch here,
+        # before
         # tenant/budget so create_chat_completion's own gate runs once.
         if not self._supports_previous_response_id(target_model):
             self._assert_pending_tool_history_carries_tools(messages, tools, target_model)
@@ -5510,7 +5525,7 @@ class LiteLLMService:
                     if cost_accounting_failed:
                         counters["llm.cost_accounting.failed"] = 1
                     _emit_llm_histograms_async(model=target_model, histograms=histograms, counters=counters)
-                    if _is_claude_family_model(target_model):
+                    if _supports_anthropic_prompt_cache(target_model):
                         _emit_anthropic_cache_metric(target_model, cache_read_tokens, cache_creation_tokens)
 
                     if llmobs_span_handle is not None:

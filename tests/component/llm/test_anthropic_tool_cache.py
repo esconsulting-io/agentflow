@@ -15,7 +15,7 @@ from framework.llm.litellm_service import (
     LiteLLMService,
     _apply_anthropic_tool_cache,
     _extract_cache_tokens,
-    _is_claude_family_model,
+    _supports_anthropic_prompt_cache,
 )
 from framework.models.executable import ExecutionContext
 
@@ -101,6 +101,22 @@ def test_tool_cache_marks_last_tool_for_anthropic_openai_shape():
     assert result[2]["cache_control"] == {"type": "ephemeral"}
 
 
+def test_tool_cache_marks_last_tool_for_bedrock_claude():
+    tools = [_openai_tool("alpha"), _openai_tool("beta")]
+    result = _apply_anthropic_tool_cache(tools, "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0")
+
+    assert result is not tools
+    assert result[0] is tools[0]
+    assert result[1] is not tools[1]
+    assert result[1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_tool_cache_noop_for_uncacheable_bedrock_claude_preserves_reference():
+    tools = [_openai_tool("a")]
+    result = _apply_anthropic_tool_cache(tools, "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0")
+    assert result is tools
+
+
 def test_tool_cache_marks_last_tool_for_anthropic_responses_shape():
     tools = [_responses_tool("alpha"), _responses_tool("beta")]
     result = _apply_anthropic_tool_cache(tools, "anthropic/claude-haiku-4-5-20251001")
@@ -143,11 +159,12 @@ def test_tool_cache_skips_non_dict_last_entry():
     assert result is malformed
 
 
-def test_is_claude_family_model_still_used_consistently():
+def test_supports_anthropic_prompt_cache_still_used_consistently():
     # Sanity: both helpers agree on the predicate.
-    assert _is_claude_family_model("anthropic/claude-sonnet-4-5-20250929") is True
-    assert _is_claude_family_model("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
-    assert _is_claude_family_model("openai/gpt-5.4") is False
+    assert _supports_anthropic_prompt_cache("anthropic/claude-sonnet-4-5-20250929") is True
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0") is True
+    assert _supports_anthropic_prompt_cache("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is False
+    assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
 
 
 # ---------------------------------------------------------------------------
