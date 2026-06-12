@@ -827,6 +827,90 @@ async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(s
     assert "temperature" not in call_kwargs
 
 
+@pytest.mark.asyncio
+async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_reservation(service):
+    mock_reserve = AsyncMock()
+
+    with (
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-future-4-9")),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=mock_reserve),
+        pytest.raises(ValueError, match="requires a registered Anthropic model spec"),
+    ):
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-future-4-9",
+            temperature=0.3,
+            stream=False,
+            reasoning_effort="medium",
+        )
+
+    mock_reserve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span") as mock_annotate_llmobs_span,
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service.start_span") as mock_start_span,
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-opus-4-8")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = [
+            "stream",
+            "reasoning_effort",
+        ]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-opus-4-8",
+            temperature=0.3,
+            top_p=0.8,
+            stream=False,
+            reasoning_effort="medium",
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    metadata_values = [call.kwargs.get("metadata", {}) for call in mock_annotate_llmobs_span.call_args_list]
+    tag_values = [call.kwargs.get("tags", {}) for call in mock_annotate_llmobs_span.call_args_list]
+    assert "temperature" not in call_kwargs
+    assert "top_p" not in call_kwargs
+    assert mock_start_span.call_args.kwargs["tags"]["llm.thinking_mechanism"] == "adaptive"
+    assert mock_start_span.call_args.kwargs["tags"]["llm.omitted_sampling_params"] == "temperature,top_p"
+    assert mock_start_span.call_args.kwargs["tags"]["llm.sampling_omission_reason"] == "model_disallows_sampling_params"
+    assert any(metadata.get("thinking_mechanism") == "adaptive" for metadata in metadata_values)
+    assert any(metadata.get("omitted_sampling_params") == ["temperature", "top_p"] for metadata in metadata_values)
+    assert any(
+        metadata.get("sampling_omission_reason") == "model_disallows_sampling_params" for metadata in metadata_values
+    )
+    assert any(tags.get("llm.thinking_mechanism") == "adaptive" for tags in tag_values)
+    assert any(tags.get("llm.omitted_sampling_params") == "temperature,top_p" for tags in tag_values)
+    assert any(tags.get("llm.sampling_omission_reason") == "model_disallows_sampling_params" for tags in tag_values)
+
+
 # ---------------------------------------------------------------------------
 # 8. Temperature normalization is applied
 # ---------------------------------------------------------------------------

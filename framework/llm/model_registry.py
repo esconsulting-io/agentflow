@@ -56,9 +56,18 @@ class ModelSpec:
     # How the provider realizes reasoning_effort as a thinking channel.
     # "budget": LiteLLM maps the effort to Anthropic extended-thinking
     # budget_tokens, so the chat path must fit the budget under max_tokens
-    # and drop sampling overrides. None: reasoning_effort passes through
+    # and drop sampling overrides. "adaptive": LiteLLM maps the effort to
+    # Anthropic adaptive thinking ({"type": "adaptive"} + output_config
+    # effort, no budget_tokens), so the chat path drops sampling overrides
+    # but never budget-clamps. None: reasoning_effort passes through
     # without request reshaping.
-    thinking_mechanism: Literal["budget"] | None = None
+    thinking_mechanism: Literal["budget", "adaptive"] | None = None
+    # Whether the provider accepts sampling overrides (temperature/top_p) at
+    # all. Claude Opus 4.7+ removed sampling parameters from the API (any
+    # request carrying them is rejected; LiteLLM's model map records this as
+    # supports_sampling_params=false but forwards the values verbatim), so
+    # the chat path must omit them for these models even without thinking.
+    supports_sampling_params: bool = True
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
 
@@ -189,15 +198,19 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     ),
     # === Anthropic Claude 4+ ===
     # Extended-thinking Claude models declare reasoning efforts so the chat
-    # path enables Anthropic's native thinking channel. LiteLLM maps each
-    # effort to a thinking budget_tokens value (low=1024, medium=2048,
+    # path enables Anthropic's native thinking channel, via one of two
+    # mechanisms. thinking_mechanism="budget" (Claude 4.0–4.5): LiteLLM maps
+    # each effort to a thinking budget_tokens value (low=1024, medium=2048,
     # high=4096, xhigh=8192, max=16384), and Anthropic requires
     # budget_tokens < max_tokens — each spec declares exactly the efforts
     # whose budgets fit under its max_tokens, which is LiteLLM's
-    # max_output_tokens for the model. The Claude 4.6+ specs declare none:
-    # LiteLLM maps efforts on those generations to adaptive thinking (no
-    # budget_tokens), a different request shape from the budgeted thinking
-    # enabled here.
+    # max_output_tokens for the model. thinking_mechanism="adaptive"
+    # (Claude 4.6+): LiteLLM maps every effort to thinking
+    # {"type": "adaptive"} plus output_config {"effort": ...} with no
+    # budget_tokens, so no budget fitting applies — each spec declares
+    # exactly the efforts LiteLLM's request-build gate accepts for the model
+    # ("xhigh" is Opus 4.7+ only). "none" disables thinking on both
+    # mechanisms.
     "anthropic/claude-sonnet-4-20250514": ModelSpec(
         "Claude Sonnet 4",
         200000,
@@ -263,11 +276,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's most intelligent model for agents and coding",
+        ["none", "low", "medium", "high", "max"],
         cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="adaptive",
         supports_json_schema_response_format=True,
         released_at="2026-02-05",
     ),
@@ -276,11 +291,13 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's latest Sonnet model for agents, coding, and long-context reasoning",
+        ["none", "low", "medium", "high", "max"],
         cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
         max_tokens=64000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="adaptive",
         supports_json_schema_response_format=True,
         released_at="2026-02-17",
     ),
@@ -289,12 +306,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Claude Opus model for complex reasoning, vision tasks, memory, and agentic coding",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="adaptive",
         supports_json_schema_response_format=True,
+        supports_sampling_params=False,
         released_at="2026-04-16",
     ),
     "anthropic/claude-opus-4-8": ModelSpec(
@@ -302,12 +322,15 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         1000000,
         "anthropic",
         "Anthropic's newest Opus model for long-running agents, coding, and professional workflows",
+        ["none", "low", "medium", "high", "xhigh", "max"],
         cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
         max_tokens=128000,
         default_temperature=0.7,
         max_temperature=1.0,
         supports_vision=True,
+        thinking_mechanism="adaptive",
         supports_json_schema_response_format=True,
+        supports_sampling_params=False,
         released_at="2026-05-28",
     ),
     "anthropic/claude-sonnet-4-5-20250929": ModelSpec(
@@ -1044,10 +1067,8 @@ def map_reasoning_effort_for_model(effort: str | None, model: str) -> str | None
             f"Supported values: {spec.supported_reasoning_efforts}"
         )
 
-    if spec is not None:
-        raise ValueError(f"reasoning_effort is not supported by model '{model}'")
-
-    # Unknown model — don't send reasoning_effort to avoid provider errors.
+    # Known spec without reasoning support (e.g. Bedrock Claude 3.5), or an
+    # unknown model — don't send reasoning_effort to avoid provider errors.
     return None
 
 

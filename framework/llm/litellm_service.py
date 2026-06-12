@@ -3912,6 +3912,7 @@ class LiteLLMService:
         # create_response passes `_resolved_model` when it already paid this
         # DB/pricing cost for fallback providers.
         resolved_model = _resolved_model
+        requires_pricing_check = resolved_model is None
         if resolved_model is None:
             resolved_model = await resolve_tenant_model(
                 tenant_id,
@@ -3920,9 +3921,19 @@ class LiteLLMService:
                 require_vision=require_vision_model,
             )
             target_model = resolved_model.model
-            if self.enable_cost_tracking:
-                _require_model_pricing(target_model)
         target_model = resolved_model.model
+        target_spec = get_model_spec(target_model)
+        if (
+            target_spec is None
+            and reasoning_effort not in (None, "none")
+            and extract_provider(target_model) == "anthropic"
+        ):
+            raise ValueError(
+                f"reasoning_effort='{reasoning_effort}' requires a registered Anthropic model spec for "
+                f"model '{target_model}'"
+            )
+        if requires_pricing_check and self.enable_cost_tracking:
+            _require_model_pricing(target_model)
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -4027,6 +4038,30 @@ class LiteLLMService:
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
 
+        # Claude Opus 4.7+ removed sampling parameters from the API: any
+        # request carrying temperature/top_p is rejected regardless of
+        # thinking. LiteLLM records this (supports_sampling_params=false in
+        # its model map) but still forwards the values verbatim, so omit
+        # them here.
+        sampling_params_omitted = False
+        omitted_sampling_params: list[str] = []
+        sampling_params_omission_reason: str | None = None
+
+        def _omit_sampling_params(reason: str) -> None:
+            nonlocal sampling_params_omitted, sampling_params_omission_reason
+            if sampling_params_omitted:
+                return
+            for param_name in ("temperature", "top_p"):
+                if param_name in litellm_params:
+                    omitted_sampling_params.append(param_name)
+                litellm_params.pop(param_name, None)
+            sampling_params_omitted = True
+            if omitted_sampling_params:
+                sampling_params_omission_reason = reason
+
+        if target_spec is not None and not target_spec.supports_sampling_params:
+            _omit_sampling_params("model_disallows_sampling_params")
+
         # Add reasoning parameters with model-specific mapping
         effective_reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
 
@@ -4036,16 +4071,19 @@ class LiteLLMService:
 
             if mapped_effort is not None:
                 send_reasoning_effort = True
-                spec = get_model_spec(target_model)
-                budget_efforts = (
-                    spec.supported_reasoning_efforts
-                    if spec is not None and spec.thinking_mechanism == "budget"
+                thinking_efforts = (
+                    target_spec.supported_reasoning_efforts
+                    if target_spec is not None and target_spec.thinking_mechanism is not None
                     else None
                 )
-                if budget_efforts is not None:
+                if thinking_efforts is not None:
                     # LiteLLM translates reasoning_effort into Anthropic's
                     # "thinking" parameter; resolve the same mapping here to
                     # enforce the API constraints LiteLLM forwards verbatim.
+                    # "budget" specs map to {"type": "enabled", "budget_tokens": N}
+                    # and need the budget fitted under max_tokens; "adaptive"
+                    # specs map to {"type": "adaptive"} with no budget_tokens,
+                    # so the clamp below never engages for them.
                     anthropic_thinking = AnthropicConfig._map_reasoning_effort(
                         reasoning_effort=mapped_effort,
                         model=target_model,
@@ -4060,7 +4098,7 @@ class LiteLLMService:
                         # max_tokens; if even the smallest budget cannot fit,
                         # the request runs without thinking.
                         fitting: list[tuple[int, str]] = []
-                        for candidate_effort in budget_efforts:
+                        for candidate_effort in thinking_efforts:
                             candidate_thinking = AnthropicConfig._map_reasoning_effort(
                                 reasoning_effort=candidate_effort,
                                 model=target_model,
@@ -4082,8 +4120,7 @@ class LiteLLMService:
                             # extended thinking: temperature must be 1/unset
                             # and top_p unset. LiteLLM forwards both verbatim
                             # into the request, so drop them here.
-                            litellm_params.pop("temperature", None)
-                            litellm_params.pop("top_p", None)
+                            _omit_sampling_params("anthropic_thinking_disallows_sampling_params")
                         else:
                             send_reasoning_effort = False
                             logger.warning(
@@ -4091,13 +4128,12 @@ class LiteLLMService:
                                 f"max_tokens={max_tokens} cannot fit any declared thinking budget "
                                 f"(requested budget_tokens={thinking_budget})"
                             )
-                    elif anthropic_thinking is not None:
+                    elif anthropic_thinking is not None and not sampling_params_omitted:
                         # Anthropic rejects sampling overrides alongside
-                        # extended thinking: temperature must be 1/unset and
-                        # top_p unset. LiteLLM forwards both verbatim into the
-                        # request, so drop them here.
-                        litellm_params.pop("temperature", None)
-                        litellm_params.pop("top_p", None)
+                        # thinking (budgeted or adaptive): temperature must
+                        # be 1/unset and top_p unset. LiteLLM forwards both
+                        # verbatim into the request, so drop them here.
+                        _omit_sampling_params("anthropic_thinking_disallows_sampling_params")
                 if send_reasoning_effort:
                     litellm_params["reasoning_effort"] = mapped_effort
 
@@ -4117,14 +4153,28 @@ class LiteLLMService:
         request_start = time.perf_counter()
 
         sent_reasoning_effort = litellm_params.get("reasoning_effort")
+        sent_thinking_mechanism = (
+            target_spec.thinking_mechanism
+            if sent_reasoning_effort and sent_reasoning_effort != "none" and target_spec is not None
+            else None
+        )
+        omitted_sampling_params_csv = ",".join(omitted_sampling_params)
         reasoning_info = f", reasoning_effort={sent_reasoning_effort}" if sent_reasoning_effort else ""
+        thinking_info = f", thinking_mechanism={sent_thinking_mechanism}" if sent_thinking_mechanism else ""
+        sampling_info = (
+            f", omitted_sampling_params={omitted_sampling_params_csv}"
+            f", sampling_omission_reason={sampling_params_omission_reason}"
+            if omitted_sampling_params and sampling_params_omission_reason is not None
+            else ""
+        )
         tools_info = f", tools={len(litellm_params.get('tools', []))}" if litellm_params.get("tools") else ", tools=0"
         tool_choice_info = f", tool_choice={litellm_params.get('tool_choice', 'none')}"
         expected_tool_names = _tool_names_from_response_tools(tools)
         logger.info(
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s "
             f"with temperature {litellm_params.get('temperature', 'default')}"
-            f"{reasoning_info}{tools_info}{tool_choice_info}, timeout={effective_request_timeout:g}s"
+            f"{reasoning_info}{thinking_info}{sampling_info}{tools_info}{tool_choice_info}, "
+            f"timeout={effective_request_timeout:g}s"
         )
 
         _llm_span_tags = {
@@ -4132,6 +4182,11 @@ class LiteLLMService:
             "llm.stream": str(stream),
             "llm.operation": operation_type,
         }
+        if sent_thinking_mechanism is not None:
+            _llm_span_tags["llm.thinking_mechanism"] = sent_thinking_mechanism
+        if omitted_sampling_params and sampling_params_omission_reason is not None:
+            _llm_span_tags["llm.omitted_sampling_params"] = omitted_sampling_params_csv
+            _llm_span_tags["llm.sampling_omission_reason"] = sampling_params_omission_reason
 
         _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
             target_model=target_model,
@@ -4144,6 +4199,20 @@ class LiteLLMService:
             tag_operation="chat_completion",
             prompt_operation="create_chat_completion",
         )
+        _cc_llmobs_metadata = {
+            "model_name": target_model,
+            "model_provider": _cc_model_provider,
+            "stream": stream,
+            "operation": "chat_completion",
+        }
+        if sent_thinking_mechanism is not None:
+            _cc_llmobs_tags["llm.thinking_mechanism"] = sent_thinking_mechanism
+            _cc_llmobs_metadata["thinking_mechanism"] = sent_thinking_mechanism
+        if omitted_sampling_params and sampling_params_omission_reason is not None:
+            _cc_llmobs_tags["llm.omitted_sampling_params"] = omitted_sampling_params_csv
+            _cc_llmobs_tags["llm.sampling_omission_reason"] = sampling_params_omission_reason
+            _cc_llmobs_metadata["omitted_sampling_params"] = omitted_sampling_params
+            _cc_llmobs_metadata["sampling_omission_reason"] = sampling_params_omission_reason
         _cc_llmobs_span_handle: LLMObsSpanHandle | None = None
 
         if stream:
@@ -4159,23 +4228,13 @@ class LiteLLMService:
                         model_name=target_model,
                         model_provider=_cc_model_provider,
                         input_data=_cc_llmobs_input_data,
-                        metadata={
-                            "model_name": target_model,
-                            "model_provider": _cc_model_provider,
-                            "stream": stream,
-                            "operation": "chat_completion",
-                        },
+                        metadata=_cc_llmobs_metadata,
                         tags=_cc_llmobs_tags,
                     )
                     annotate_llmobs_span(
                         span=_cc_llmobs_span_handle.span,
                         input_data=_cc_llmobs_input_data,
-                        metadata={
-                            "model_name": target_model,
-                            "model_provider": _cc_model_provider,
-                            "stream": stream,
-                            "operation": "chat_completion",
-                        },
+                        metadata=_cc_llmobs_metadata,
                         tags=_cc_llmobs_tags,
                     )
 
@@ -4277,23 +4336,13 @@ class LiteLLMService:
                             model_name=target_model,
                             model_provider=_cc_model_provider,
                             input_data=_cc_llmobs_input_data,
-                            metadata={
-                                "model_name": target_model,
-                                "model_provider": _cc_model_provider,
-                                "stream": stream,
-                                "operation": "chat_completion",
-                            },
+                            metadata=_cc_llmobs_metadata,
                             tags=_cc_llmobs_tags,
                         )
                         annotate_llmobs_span(
                             span=_cc_llmobs_span_handle.span,
                             input_data=_cc_llmobs_input_data,
-                            metadata={
-                                "model_name": target_model,
-                                "model_provider": _cc_model_provider,
-                                "stream": stream,
-                                "operation": "chat_completion",
-                            },
+                            metadata=_cc_llmobs_metadata,
                             tags=_cc_llmobs_tags,
                         )
                         async with self._llm_semaphore:
