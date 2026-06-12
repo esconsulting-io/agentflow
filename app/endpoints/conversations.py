@@ -898,6 +898,7 @@ def _streaming_text_signature(parts: list[Any]) -> str | None:
         if not _is_streaming_conversation_part(part):
             continue
         extra = part.extra_metadata
+        content_digest = hashlib.md5((part.content or "").encode("utf-8"), usedforsecurity=False).hexdigest()
         signature_parts.append(
             CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR.join(
                 [
@@ -906,6 +907,7 @@ def _streaming_text_signature(parts: list[Any]) -> str | None:
                     part.status or "",
                     str(extra.get("stream_state") or ""),
                     str(len((part.content or "").encode("utf-8"))),
+                    content_digest,
                 ]
             )
         )
@@ -1121,6 +1123,7 @@ async def _build_conversation_stream_snapshot(
     return {
         "conversation": conversation_payload,
         "messages": messages,
+        "_parts": [_conversation_stream_part_payload(part) for part in parts],
         "runs": run_payloads,
         "markers": marker_payloads,
         "is_active": is_active,
@@ -1147,11 +1150,49 @@ async def _build_conversation_stream_snapshot(
     }
 
 
-def _conversation_stream_sse_id(conversation_id: str, max_seq: int, replay_version: int = 0) -> str:
-    return f"conversation:{conversation_id}:seq:{max_seq}:replay:{replay_version}"
+def _conversation_stream_cursor_fingerprint(cursor: dict[str, Any]) -> str:
+    encoded = json.dumps(cursor, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:12]
 
 
-def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
+def _conversation_stream_sse_id(
+    conversation_id: str,
+    cursor: dict[str, Any],
+) -> str:
+    max_seq = int(cursor.get("max_seq") or 0)
+    replay_version = int(cursor.get("conversation_replay_version") or 0)
+    state = _conversation_stream_cursor_fingerprint(cursor)
+    return f"conversation:{conversation_id}:seq:{max_seq}:replay:{replay_version}:state:{state}"
+
+
+def _conversation_stream_part_payload(part: ConversationPartData) -> dict[str, Any]:
+    return {
+        "id": part.id,
+        "conversation_id": part.conversation_id,
+        "part_type": part.part_type,
+        "seq": part.seq,
+        "content": part.content,
+        "enrichment_data": part.enrichment_data,
+        "call_id": part.call_id,
+        "parent_call_id": part.parent_call_id,
+        "root_call_id": part.root_call_id,
+        "tool_name": part.tool_name,
+        "input_data": part.input_data,
+        "output_data": part.output_data,
+        "error_info": part.error_info,
+        "status": part.status,
+        "started_at": _to_iso(part.started_at),
+        "completed_at": _to_iso(part.completed_at),
+        "duration_ms": part.duration_ms,
+        "replaced_at": _to_iso(part.replaced_at),
+        "display_metadata": part.display_metadata,
+        "extra_metadata": part.extra_metadata,
+        "feedback": part.feedback,
+        "feedback_updated_at": _to_iso(part.feedback_updated_at),
+    }
+
+
+def _conversation_stream_cursor_seq(cursor: Any, *, conversation_id: str | None = None) -> int | None:
     # Use `str.isdecimal()` rather than `str.isdigit()`. `isdigit()` returns
     # True for Unicode superscripts like "²"/"³" that `int()` cannot parse,
     # so a malformed cursor would slip past the guard and raise
@@ -1159,36 +1200,111 @@ def _conversation_stream_cursor_seq(cursor: str | None) -> int | None:
     # `StreamingResponse` has already been returned, so the exception
     # escapes the endpoint's try/except and tears the stream down
     # mid-flight. `isdecimal()` only matches characters `int()` accepts.
-    if not cursor:
+    if not isinstance(cursor, str) or not cursor:
         return None
-    cursor_text = cursor.strip()
-    if not cursor_text:
+    if cursor != cursor.strip():
         return None
-    if cursor_text.isdecimal():
-        return int(cursor_text)
-    if cursor_text.startswith("seq:"):
-        seq_candidate = cursor_text.removeprefix("seq:").split(":", 1)[0]
-        return int(seq_candidate) if seq_candidate.isdecimal() else None
-    marker = ":seq:"
-    marker_index = cursor_text.rfind(marker)
-    if marker_index < 0:
+    parts = cursor.split(":")
+    if (
+        len(parts) not in (8, 9)
+        or parts[0] != "conversation"
+        or not parts[1]
+        or parts[2] != "seq"
+        or parts[4] != "replay"
+        or not parts[5].isdecimal()
+    ):
         return None
-    seq_candidate = cursor_text[marker_index + len(marker) :].split(":", 1)[0]
+    if len(parts) >= 8 and (parts[6] != "state" or not parts[7]):
+        return None
+    if len(parts) == 9 and parts[8] != "complete":
+        return None
+    if conversation_id is not None and parts[1] != conversation_id:
+        return None
+    seq_candidate = parts[3]
     return int(seq_candidate) if seq_candidate.isdecimal() else None
 
 
-def _conversation_stream_event(event_type: str, conversation_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+def _validate_conversation_stream_resume_cursor(cursor: str, *, conversation_id: str) -> int:
+    seq = _conversation_stream_cursor_seq(cursor, conversation_id=conversation_id)
+    if seq is None:
+        raise HTTPException(status_code=400, detail="Invalid conversation stream cursor")
+    return seq
+
+
+def _exact_non_empty_string(value: Any) -> str | None:
+    return value if isinstance(value, str) and value and value == value.strip() else None
+
+
+def _public_conversation_stream_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in snapshot.items() if key != "_parts"}
+
+
+def _public_conversation_stream_part_delta(part: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": part["id"],
+        "part_type": part["part_type"],
+        "seq": part["seq"],
+        "status": part["status"],
+        "feedback": part["feedback"],
+        "feedback_updated_at": part["feedback_updated_at"],
+    }
+
+
+def _conversation_stream_delta(previous_snapshot: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    previous_parts = {part["id"]: _public_conversation_stream_part_delta(part) for part in previous_snapshot["_parts"]}
+    current_parts = [_public_conversation_stream_part_delta(part) for part in snapshot["_parts"]]
+    changed_parts = [part for part in current_parts if previous_parts.get(part["id"]) != part]
+    current_part_ids = {part["id"] for part in current_parts}
+
+    previous_messages = {message["id"]: message for message in previous_snapshot["messages"]}
+    current_messages = snapshot["messages"]
+    changed_messages = [message for message in current_messages if previous_messages.get(message["id"]) != message]
+    current_message_ids = {message["id"] for message in current_messages}
+
+    return {
+        "conversation": snapshot["conversation"],
+        "messages": changed_messages,
+        "removed_message_ids": sorted(set(previous_messages) - current_message_ids),
+        "changed_parts": changed_parts,
+        "removed_part_ids": sorted(set(previous_parts) - current_part_ids),
+        "runs": snapshot["runs"],
+        "markers": snapshot["markers"],
+        "is_active": snapshot["is_active"],
+        "active_run_ids": snapshot["active_run_ids"],
+        "cursor": snapshot["cursor"],
+    }
+
+
+def _conversation_stream_event(
+    event_type: Literal["conversation_snapshot", "conversation_update"],
+    conversation_id: str,
+    snapshot: dict[str, Any],
+    *,
+    previous_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     cursor = snapshot["cursor"]
     max_seq = cursor["max_seq"]
-    replay_version = int(cursor.get("conversation_replay_version") or 0)
-    return {
-        "event_id": _conversation_stream_sse_id(conversation_id, max_seq, replay_version),
+    event = {
+        "event_id": _conversation_stream_sse_id(conversation_id, cursor),
         "type": event_type,
         "conversation_id": conversation_id,
-        "content": snapshot,
         "timestamp": utc_now_naive().isoformat(),
         "seq": max_seq,
     }
+    if event_type == "conversation_snapshot":
+        public_snapshot = _public_conversation_stream_snapshot(snapshot)
+        event["content"] = public_snapshot
+        return event
+    if previous_snapshot is None:
+        raise ValueError("conversation_update events require a previous snapshot")
+
+    delta = _conversation_stream_delta(previous_snapshot, snapshot)
+    event["content"] = {
+        "conversation_id": conversation_id,
+        "cursor": snapshot["cursor"],
+        "delta": delta,
+    }
+    return event
 
 
 async def _conversation_stream_events(
@@ -1198,6 +1314,7 @@ async def _conversation_stream_events(
     poll_interval: float,
     initial_snapshot: dict[str, Any] | None = None,
     resume_cursor: str | None = None,
+    resume_seq: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield initial and changed durable conversation snapshots until idle.
 
@@ -1209,8 +1326,14 @@ async def _conversation_stream_events(
     last_snapshot_signature: str | None = None
     last_change_state_signature: str | None = None
     last_change_token: dict[str, Any] | None = None
+    last_emitted_snapshot: dict[str, Any] | None = None
     snapshot = initial_snapshot
-    resume_seq = _conversation_stream_cursor_seq(resume_cursor)
+    if resume_cursor is not None:
+        cursor_seq = _validate_conversation_stream_resume_cursor(resume_cursor, conversation_id=conversation_id)
+        if resume_seq is None:
+            resume_seq = cursor_seq
+        elif resume_seq != cursor_seq:
+            raise HTTPException(status_code=400, detail="Conversation stream cursor sequence mismatch")
 
     # This stream is the reconnect path for a detached run whose originating
     # SSE has closed. While it is connected it is a subscriber for that run,
@@ -1225,6 +1348,7 @@ async def _conversation_stream_events(
     )
 
     watched_root_call_ids: list[str] = []
+    watched_root_call_id_set: set[str] = set()
     attached_root_call_ids: list[str] = []
     missing_watchdog_root_call_ids: list[str] = []
     in_flight_runs = await ConversationService.list_runs(
@@ -1232,14 +1356,21 @@ async def _conversation_stream_events(
         statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
     )
     for run in in_flight_runs:
-        root_call_id = (run.root_call_id or "").strip()
-        if root_call_id:
-            watched_root_call_ids.append(root_call_id)
+        root_call_id = _exact_non_empty_string(run.root_call_id)
+        if root_call_id is None or root_call_id in watched_root_call_id_set:
+            continue
+        watched_root_call_id_set.add(root_call_id)
+        watched_root_call_ids.append(root_call_id)
+        try:
             watchdog = await detached_run_subscriber_attached(root_call_id)
-            if watchdog is None:
-                missing_watchdog_root_call_ids.append(root_call_id)
-            else:
-                attached_root_call_ids.append(root_call_id)
+        except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
+            logger.warning(f"Conversation stream subscriber attach failed for root call {root_call_id}: {exc}")
+            missing_watchdog_root_call_ids.append(root_call_id)
+            continue
+        if watchdog is None:
+            missing_watchdog_root_call_ids.append(root_call_id)
+        else:
+            attached_root_call_ids.append(root_call_id)
 
     try:
         db = None
@@ -1286,6 +1417,7 @@ async def _conversation_stream_events(
                     "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
                     conversation_id,
                     snapshot,
+                    previous_snapshot=last_emitted_snapshot,
                 )
                 if last_snapshot_signature is None:
                     recovery: dict[str, Any] = {}
@@ -1307,6 +1439,7 @@ async def _conversation_stream_events(
                         event["recovery"] = recovery
                 yield event
                 last_snapshot_signature = snapshot_signature
+                last_emitted_snapshot = snapshot
             last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"]:
@@ -1314,16 +1447,9 @@ async def _conversation_stream_events(
                 # Suffix the complete-sentinel id so a reconnecting client's
                 # `Last-Event-ID` can disambiguate it from the
                 # snapshot/update event that fires immediately before it on
-                # the same `max_seq`. The cursor parser still recovers the
-                # numeric `max_seq` via `rfind(":seq:")`, so resume cursors
-                # built from this id continue to work.
+                # the same `max_seq`.
                 yield {
-                    "event_id": _conversation_stream_sse_id(
-                        conversation_id,
-                        max_seq,
-                        int(snapshot["cursor"].get("conversation_replay_version") or 0),
-                    )
-                    + ":complete",
+                    "event_id": _conversation_stream_sse_id(conversation_id, snapshot["cursor"]) + ":complete",
                     "type": "conversation_stream_complete",
                     "conversation_id": conversation_id,
                     "content": {
@@ -1339,7 +1465,10 @@ async def _conversation_stream_events(
             snapshot = None
     finally:
         for root_call_id in watched_root_call_ids:
-            await detached_run_subscriber_detached(root_call_id)
+            try:
+                await detached_run_subscriber_detached(root_call_id)
+            except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
+                logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
 
 
 # Router with authentication required for all routes
@@ -1800,17 +1929,24 @@ async def get_conversation_timeline(
 async def stream_conversation_updates(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: Auth0User = Depends(get_conversation_principal),
-    poll_interval: float = Query(
-        CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS,
-        ge=0.2,
-        le=5.0,
-        description="Seconds between durable timeline refresh checks while a run is active",
-    ),
-    cursor: str | None = Query(
-        None,
-        description="Optional conversation stream cursor from a prior SSE event id",
-    ),
-    last_event_id: str | None = Header(None, alias="Last-Event-ID"),
+    poll_interval: Annotated[
+        float,
+        Query(
+            ge=0.2,
+            le=5.0,
+            description="Seconds between durable timeline refresh checks while a run is active",
+        ),
+    ] = CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS,
+    cursor: Annotated[
+        str | None,
+        Query(
+            description="Optional conversation stream cursor from a prior SSE event id",
+        ),
+    ] = None,
+    last_event_id: Annotated[
+        str | None,
+        Header(alias="Last-Event-ID"),
+    ] = None,
 ):
     """Stream durable conversation snapshots for refresh/reconnect recovery.
 
@@ -1827,6 +1963,12 @@ async def stream_conversation_updates(
         conversation_id,
         current_user.auth0_user_id,
     )
+    resume_cursor = cursor if cursor is not None else last_event_id
+    resume_seq = (
+        _validate_conversation_stream_resume_cursor(resume_cursor, conversation_id=conversation_id)
+        if resume_cursor is not None
+        else None
+    )
     async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.auth0_user_id,
@@ -1842,7 +1984,8 @@ async def stream_conversation_updates(
             current_user.auth0_user_id,
             poll_interval=poll_interval,
             initial_snapshot=initial_snapshot,
-            resume_cursor=cursor or last_event_id,
+            resume_cursor=resume_cursor,
+            resume_seq=resume_seq,
         )
         response = create_sse_response(event_generator, cancel_on_disconnect=False)
         sse_lease.handed_off = True

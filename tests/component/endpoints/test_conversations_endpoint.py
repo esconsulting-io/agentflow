@@ -209,11 +209,14 @@ def _make_part(
     tool_name: str | None = None,
     status: str = "completed",
     input_data: dict | None = None,
+    output_data: dict | None = None,
+    error_info: dict | None = None,
     display_metadata: dict | None = None,
     enrichment_data: dict | None = None,
     extra_metadata: dict | None = None,
     feedback: str | None = None,
     feedback_updated_at: datetime | None = None,
+    replaced_at: datetime | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -233,11 +236,12 @@ def _make_part(
         extra_metadata=extra_metadata or {},
         feedback=feedback,
         feedback_updated_at=feedback_updated_at,
-        output_data=None,
+        output_data=output_data,
+        error_info=error_info,
         duration_ms=100,
         started_at=now,
-        ended_at=now,
         completed_at=now,
+        replaced_at=replaced_at,
     )
 
 
@@ -279,6 +283,31 @@ def test_pending_execution_signature_uses_stable_json_order_and_hash():
             expected_payload.encode("utf-8"),
             usedforsecurity=False,
         ).hexdigest()
+    )
+
+
+def test_streaming_text_signature_detects_same_length_content_replacements():
+    initial_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_signature",
+        part_type="agent_text",
+        seq=1,
+        content="Hello",
+        status="streaming",
+        extra_metadata={"stream_state": "streaming", "partial": True},
+    )
+    replaced_part = _make_part(
+        part_id="p_agent",
+        conversation_id="conv_stream_signature",
+        part_type="agent_text",
+        seq=1,
+        content="Jello",
+        status="streaming",
+        extra_metadata={"stream_state": "streaming", "partial": True},
+    )
+
+    assert conversations._streaming_text_signature([initial_part]) != conversations._streaming_text_signature(
+        [replaced_part]
     )
 
 
@@ -1569,24 +1598,92 @@ async def test_conversation_stream_events_catches_up_then_follows_active_updates
         "conversation_stream_complete",
     ]
     contents = [
-        next(message for message in event["content"]["messages"] if message["role"] == "assistant")["content"]
-        for event in events
-        if event["type"] != "conversation_stream_complete"
+        next(message for message in events[0]["content"]["messages"] if message["role"] == "assistant")["content"],
+        next(message for message in events[1]["content"]["delta"]["messages"] if message["role"] == "assistant")[
+            "content"
+        ],
+        next(message for message in events[2]["content"]["delta"]["messages"] if message["role"] == "assistant")[
+            "content"
+        ],
     ]
     assert contents == ["Hel", "Hello", "Hello"]
     assert events[0]["content"]["is_active"] is True
     assert events[0]["content"]["conversation"]["has_active_generation"] is True
-    assert events[-2]["content"]["is_active"] is False
-    assert events[-2]["content"]["conversation"]["has_active_generation"] is False
-    assert events[-2]["content"]["runs"][0]["status"] == "completed"
+    assert "snapshot" not in events[0]
+    assert "delta" not in events[1]
+    assert "messages" not in events[1]["content"]
+    assert events[-2]["content"]["delta"]["is_active"] is False
+    assert events[-2]["content"]["delta"]["conversation"]["has_active_generation"] is False
+    assert events[-2]["content"]["delta"]["runs"][0]["status"] == "completed"
 
 
-def test_conversation_stream_cursor_seq_accepts_plain_and_sse_ids():
-    assert conversations._conversation_stream_cursor_seq("12") == 12
-    assert conversations._conversation_stream_cursor_seq("seq:13") == 13
-    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14") == 14
-    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3") == 14
+def test_conversation_stream_cursor_seq_accepts_exact_sse_ids():
+    assert conversations._conversation_stream_cursor_seq("12") is None
+    assert conversations._conversation_stream_cursor_seq("seq:13") is None
+    assert conversations._conversation_stream_cursor_seq("prefix:conversation:conv_stream:seq:14:replay:3") is None
+    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14") is None
+    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3") is None
+    assert conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc") == 14
+    assert conversations._conversation_stream_cursor_seq(14) is None
+    assert conversations._conversation_stream_cursor_seq(object()) is None
+    assert (
+        conversations._conversation_stream_cursor_seq(
+            "conversation:other_conv:seq:14:replay:3:state:abc",
+            conversation_id="conv_stream",
+        )
+        is None
+    )
+    assert (
+        conversations._conversation_stream_cursor_seq(
+            "conversation:conv_stream:seq:14:replay:3:state:abc",
+            conversation_id="conv_stream",
+        )
+        == 14
+    )
+    assert (
+        conversations._conversation_stream_cursor_seq("conversation:conv_stream:seq:14:replay:3:state:abc:complete")
+        == 14
+    )
+    assert conversations._conversation_stream_cursor_seq(" 12 ") is None
     assert conversations._conversation_stream_cursor_seq("not-a-cursor") is None
+
+
+def test_conversation_stream_resume_cursor_validation_rejects_malformed_ids():
+    with pytest.raises(HTTPException) as exc_info:
+        conversations._validate_conversation_stream_resume_cursor(
+            "conversation:other_conv:seq:14:replay:3:state:abc",
+            conversation_id="conv_stream",
+        )
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_events_rejects_resume_seq_that_does_not_match_cursor():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 9},
+    }
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_runs",
+            new=AsyncMock(return_value=[]),
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        async for _ in conversations._conversation_stream_events(
+            "conv_resume",
+            "auth0|user_test",
+            poll_interval=0,
+            initial_snapshot=snapshot,
+            resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
+            resume_seq=5,
+        ):
+            pass
+
+    assert exc_info.value.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -1610,20 +1707,21 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
                 "auth0|user_test",
                 poll_interval=0,
                 initial_snapshot=snapshot,
-                resume_cursor="conversation:conv_resume:seq:4",
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
             )
         ]
 
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
-    assert events[0]["event_id"] == "conversation:conv_resume:seq:9:replay:0"
+    expected_snapshot_id = conversations._conversation_stream_sse_id("conv_resume", {"max_seq": 9})
+    assert events[0]["event_id"] == expected_snapshot_id
     assert events[0]["recovery"] == {
         "mode": "snapshot",
-        "requested_cursor": "conversation:conv_resume:seq:4",
+        "requested_cursor": "conversation:conv_resume:seq:4:replay:0:state:resume",
         "last_seen_seq": 4,
     }
     # Complete sentinel suffixes `:complete` so a reconnecting client's
     # `Last-Event-ID` distinguishes it from the snapshot at the same `seq`.
-    assert events[1]["event_id"] == "conversation:conv_resume:seq:9:replay:0:complete"
+    assert events[1]["event_id"] == f"{expected_snapshot_id}:complete"
 
 
 @pytest.mark.asyncio
@@ -1653,7 +1751,7 @@ async def test_conversation_stream_recovery_reports_process_local_watchdog_attac
                 "auth0|user_test",
                 poll_interval=0,
                 initial_snapshot=snapshot,
-                resume_cursor="conversation:conv_resume:seq:4",
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
             )
         ]
 
@@ -1665,6 +1763,152 @@ async def test_conversation_stream_recovery_reports_process_local_watchdog_attac
     }
     assert detach.await_args_list[0].args == ("root-attached",)
     assert detach.await_args_list[1].args == ("root-missing",)
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_attachment():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 11},
+    }
+    runs = [
+        _make_run(run_id="run_first", conversation_id="conv_resume", root_call_id="root-shared"),
+        _make_run(run_id="run_second", conversation_id="conv_resume", root_call_id="root-shared"),
+    ]
+    attach = AsyncMock(return_value=object())
+    detach = AsyncMock(return_value=None)
+
+    with (
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
+            )
+        ]
+
+    watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
+    assert watchdog_recovery["attached_root_call_ids"] == ["root-shared"]
+    attach.assert_awaited_once_with("root-shared")
+    detach.assert_awaited_once_with("root-shared")
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_recovery_continues_after_watchdog_attach_failure():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 11},
+    }
+    runs = [
+        _make_run(run_id="run_broken", conversation_id="conv_resume", root_call_id="root-broken"),
+        _make_run(run_id="run_attached", conversation_id="conv_resume", root_call_id="root-attached"),
+    ]
+
+    async def _attach(root_call_id: str):
+        if root_call_id == "root-broken":
+            raise RuntimeError("watchdog attach failed")
+        return object()
+
+    detach = AsyncMock(return_value=None)
+    with (
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=_attach),
+        patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
+            )
+        ]
+
+    watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
+    assert watchdog_recovery == {
+        "mode": "process_local_best_effort",
+        "attached_root_call_ids": ["root-attached"],
+        "missing_root_call_ids": ["root-broken"],
+    }
+    assert [call.args for call in detach.await_args_list] == [("root-broken",), ("root-attached",)]
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup_failure():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 11},
+    }
+    runs = [
+        _make_run(run_id="run_first", conversation_id="conv_resume", root_call_id="root-first"),
+        _make_run(run_id="run_second", conversation_id="conv_resume", root_call_id="root-second"),
+    ]
+    detach = AsyncMock(side_effect=[RuntimeError("detach failed"), None])
+
+    with (
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=AsyncMock(return_value=object())),
+        patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
+            )
+        ]
+
+    assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
+    assert [call.args for call in detach.await_args_list] == [("root-first",), ("root-second",)]
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
+    snapshot = {
+        "is_active": False,
+        "cursor": {"max_seq": 11},
+    }
+    runs = [
+        _make_run(run_id="run_malformed", conversation_id="conv_resume", root_call_id=" root-trimmed "),
+    ]
+    attach = AsyncMock(return_value=object())
+    detach = AsyncMock(return_value=None)
+
+    with (
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=attach),
+        patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_resume",
+                "auth0|user_test",
+                poll_interval=0,
+                initial_snapshot=snapshot,
+                resume_cursor="conversation:conv_resume:seq:4:replay:0:state:resume",
+            )
+        ]
+
+    assert events[0]["recovery"] == {
+        "mode": "snapshot",
+        "requested_cursor": "conversation:conv_resume:seq:4:replay:0:state:resume",
+        "last_seen_seq": 4,
+    }
+    attach.assert_not_awaited()
+    detach.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1814,17 +2058,25 @@ async def test_conversation_stream_stays_active_for_pending_tool_progress():
     live_deltas = [
         next(
             event
-            for message in snapshot["content"]["messages"]
+            for message in events[0]["content"]["messages"]
             for event in message.get("unifiedEvents", [])
             if event["type"] == "delta" and event["call_id"] == "tool_call_1"
-        )
-        for snapshot in events[:2]
+        ),
+        next(
+            event
+            for message in events[1]["content"]["delta"]["messages"]
+            for event in message.get("unifiedEvents", [])
+            if event["type"] == "delta" and event["call_id"] == "tool_call_1"
+        ),
     ]
     assert live_deltas[0]["content"]["transcript_messages"][-1]["content"] == "Hi Alex"
     assert live_deltas[1]["content"]["transcript_messages"][-1]["content"] == "Hello"
     assert events[0]["content"]["is_active"] is True
-    assert events[1]["content"]["is_active"] is True
-    assert events[2]["content"]["is_active"] is False
+    assert events[1]["content"]["delta"]["is_active"] is True
+    assert events[1]["content"]["delta"]["changed_parts"] == []
+    assert events[2]["content"]["delta"]["is_active"] is False
+    event_ids = [event["event_id"] for event in events]
+    assert len(event_ids) == len(set(event_ids))
 
 
 @pytest.mark.asyncio
@@ -1949,21 +2201,30 @@ async def test_conversation_stream_events_detects_feedback_only_updates():
         "conversation_stream_complete",
     ]
     feedback_values = [
-        next(message for message in event["content"]["messages"] if message["role"] == "assistant")["feedback"]
-        for event in events
-        if event["type"] != "conversation_stream_complete"
+        next(message for message in events[0]["content"]["messages"] if message["role"] == "assistant")["feedback"],
+        next(message for message in events[1]["content"]["delta"]["messages"] if message["role"] == "assistant")[
+            "feedback"
+        ],
+        next(message for message in events[2]["content"]["delta"]["messages"] if message["role"] == "assistant")[
+            "feedback"
+        ],
     ]
     assert feedback_values == [None, "thumbs_up", "thumbs_up"]
+    assert events[1]["content"]["delta"]["changed_parts"][0]["id"] == "p_agent"
+    assert events[1]["content"]["delta"]["changed_parts"][0]["feedback"] == "thumbs_up"
+    assert "input_data" not in events[1]["content"]["delta"]["changed_parts"][0]
+    assert "output_data" not in events[1]["content"]["delta"]["changed_parts"][0]
+    assert "error_info" not in events[1]["content"]["delta"]["changed_parts"][0]
     assert [
-        event["content"]["cursor"]["conversation_replay_version"]
-        for event in events
-        if event["type"] != "conversation_stream_complete"
+        events[0]["content"]["cursor"]["conversation_replay_version"],
+        events[1]["content"]["delta"]["cursor"]["conversation_replay_version"],
+        events[2]["content"]["delta"]["cursor"]["conversation_replay_version"],
     ] == [1, 2, 3]
-    assert [event["event_id"] for event in events if event["type"] != "conversation_stream_complete"] == [
-        "conversation:conv_stream_feedback:seq:1:replay:1",
-        "conversation:conv_stream_feedback:seq:1:replay:2",
-        "conversation:conv_stream_feedback:seq:1:replay:3",
-    ]
+    event_ids = [event["event_id"] for event in events if event["type"] != "conversation_stream_complete"]
+    assert event_ids[0].startswith("conversation:conv_stream_feedback:seq:1:replay:1:state:")
+    assert event_ids[1].startswith("conversation:conv_stream_feedback:seq:1:replay:2:state:")
+    assert event_ids[2].startswith("conversation:conv_stream_feedback:seq:1:replay:3:state:")
+    assert len(event_ids) == len(set(event_ids))
 
 
 @pytest.mark.asyncio
@@ -1998,8 +2259,8 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
             conversation_id="conv_stream_route",
             current_user=_test_user(),
             poll_interval=0.5,
-            cursor="conversation:conv_stream_route:seq:3",
-            last_event_id="conversation:conv_stream_route:seq:2",
+            cursor="conversation:conv_stream_route:seq:3:replay:0:state:query",
+            last_event_id="conversation:conv_stream_route:seq:2:replay:0:state:last",
         )
 
     assert actual is response
@@ -2009,10 +2270,39 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
         "auth0|user_test",
         poll_interval=0.5,
         initial_snapshot=snapshot,
-        resume_cursor="conversation:conv_stream_route:seq:3",
+        resume_cursor="conversation:conv_stream_route:seq:3:replay:0:state:query",
+        resume_seq=3,
     )
     create_sse_response_mock.assert_called_once()
     assert create_sse_response_mock.call_args.kwargs["cancel_on_disconnect"] is False
+
+
+@pytest.mark.asyncio
+async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_sse_handoff():
+    build_snapshot_mock = AsyncMock()
+    acquire_slot_mock = AsyncMock(return_value=True)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations,
+            "_build_conversation_stream_snapshot",
+            new=build_snapshot_mock,
+        ),
+        patch.object(conversations, "try_acquire_sse_slot", new=acquire_slot_mock),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await conversations.stream_conversation_updates(
+            conversation_id="conv_stream_route",
+            current_user=_test_user(),
+            poll_interval=0.5,
+            cursor="conversation:other_route:seq:3:replay:0:state:query",
+            last_event_id="conversation:conv_stream_route:seq:2:replay:0:state:last",
+        )
+
+    assert exc_info.value.status_code == 400
+    build_snapshot_mock.assert_not_awaited()
+    acquire_slot_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

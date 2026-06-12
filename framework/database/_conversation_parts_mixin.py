@@ -657,7 +657,9 @@ class _ConversationPartsMixin:
                                             CAST(:field_separator AS text),
                                             COALESCE(stream_state, ''),
                                             CAST(:field_separator AS text),
-                                            octet_length(COALESCE(content, ''))::text
+                                            octet_length(COALESCE(content, ''))::text,
+                                            CAST(:field_separator AS text),
+                                            md5(COALESCE(content, ''))
                                         ),
                                         CAST(:row_separator AS text)
                                         ORDER BY seq ASC, id ASC
