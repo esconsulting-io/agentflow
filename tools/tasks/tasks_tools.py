@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, TypeVar
 from pydantic import Field
 
 from framework.base_client import depends_on_client
+from framework.context.tool_context import get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -16,6 +17,7 @@ DueAtOperator = Literal["before", "after", "on", "between"]
 TaskPriority = Literal["high", "medium", "low"]
 TaskSortField = Literal["name", "createdAt", "record", "dueDate", "priority"]
 SortOrder = Literal["asc", "desc"]
+TaskUserScope = Literal["assigned_or_created_by_me", "assigned_to_me", "created_by_me"]
 
 logger = get_logger()
 
@@ -40,6 +42,12 @@ ALLOWED_RECORD_TYPES: tuple[Literal["Account", "Opportunity", "Contact", "Lead"]
 ALLOWED_DUE_AT_OPERATORS: tuple[DueAtOperator, ...] = ("before", "after", "on", "between")
 ALLOWED_TASK_SORT_FIELDS: tuple[TaskSortField, ...] = ("name", "createdAt", "record", "dueDate", "priority")
 ALLOWED_SORT_ORDERS: tuple[SortOrder, ...] = ("asc", "desc")
+ALLOWED_TASK_USER_SCOPES: tuple[TaskUserScope, ...] = (
+    "assigned_or_created_by_me",
+    "assigned_to_me",
+    "created_by_me",
+)
+DEFAULT_TASK_USER_SCOPE: TaskUserScope = "assigned_or_created_by_me"
 
 TaskName = Annotated[str, Field(min_length=1, max_length=MAX_TASK_NAME_CHARS)]
 TaskDescription = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DESCRIPTION_CHARS)]
@@ -176,6 +184,39 @@ def _validate_id_list(
     return validated
 
 
+def _current_user_id(*, tool_name: str) -> str:
+    user_id = get_user_id()
+    if not isinstance(user_id, str) or not user_id:
+        raise ToolError(
+            "Current user context is required for task user scoping.",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+    return user_id
+
+
+def _current_user_scope_filters(current_user_scope: TaskUserScope, *, tool_name: str) -> dict[str, list[str]]:
+    current_user_id = _current_user_id(tool_name=tool_name)
+    filters: dict[str, list[str]] = {}
+    if current_user_scope in {"assigned_or_created_by_me", "assigned_to_me"}:
+        filters["assignees"] = [current_user_id]
+    if current_user_scope in {"assigned_or_created_by_me", "created_by_me"}:
+        filters["createdBy"] = [current_user_id]
+    return filters
+
+
+def _visible_task_query(uuid: str, *, tool_name: str) -> dict[str, Any]:
+    # Exact task reads and mutations use the broad default Tasks page scope so
+    # tasks found through either narrower list scope remain actionable by UUID.
+    return {
+        "offset": 0,
+        "limit": 1,
+        "uuids": [uuid],
+        **_current_user_scope_filters(DEFAULT_TASK_USER_SCOPE, tool_name=tool_name),
+    }
+
+
 def _validate_record_pair(
     record_type: str | None,
     record_uuid: str | None,
@@ -274,23 +315,25 @@ mutation NewTask($input: NewTaskInput!) {
 
 
 GET_TASK_QUERY = """
-query Task($uuid: ID!) {
-  task(uuid: $uuid) {
-    uuid
-    order
-    name
-    description
-    hasDescription
-    completedAt
-    dueAt
-    priority
-    isAgenda
-    isFollowUp
-    dueMeeting { uuid name startDateTime }
-    record { id name type }
-    assignees { userId firstName lastName email }
-    createdAt
-    updatedAt
+query TaskLookup($query: QueryPayload) {
+  tasks(query: $query) {
+    data {
+      uuid
+      order
+      name
+      description
+      hasDescription
+      completedAt
+      dueAt
+      priority
+      isAgenda
+      isFollowUp
+      dueMeeting { uuid name startDateTime }
+      record { id name type }
+      assignees { userId firstName lastName email }
+      createdAt
+      updatedAt
+    }
   }
 }
 """
@@ -424,6 +467,61 @@ query TasksQuery($query: QueryPayload) {
 # ---------- Tools ----------
 
 
+async def _fetch_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any] | None:
+    data = await execute_graphql(
+        "TaskLookup",
+        GET_TASK_QUERY,
+        {"query": _visible_task_query(uuid, tool_name=tool_name)},
+        tool_name=tool_name,
+    )
+    if not isinstance(data, dict):
+        raise ToolError(
+            "Task lookup response is malformed.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    tasks_payload = data.get("tasks")
+    if not isinstance(tasks_payload, dict):
+        raise ToolError(
+            "Task lookup response is missing tasks payload.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    rows = tasks_payload.get("data")
+    if not isinstance(rows, list):
+        raise ToolError(
+            "Task lookup response is missing tasks.data.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    if not rows:
+        return None
+    task = rows[0]
+    if not isinstance(task, dict):
+        raise ToolError(
+            "Task lookup response contained a malformed task.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    return task
+
+
+async def _require_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any]:
+    task = await _fetch_visible_task(uuid, tool_name=tool_name)
+    if task is None:
+        raise ToolError(
+            "Task is not visible in the current user's Syncly Tasks page scope.",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+            is_retryable=False,
+        )
+    return task
+
+
 @depends_on_client("graphql")
 @tool(
     agent=["MainAgent"],
@@ -551,8 +649,9 @@ async def create_task(
     name="get_task",
     label="Get Task",
     description=(
-        "Get detailed information about a specific task by its UUID. Returns the task "
-        "with id, name, status, dueAt, assignees, linked records, and meeting."
+        "Get detailed information about a specific task by UUID when it is visible in the current user's "
+        "Syncly Tasks page scope. Returns the task with id, name, status, dueAt, assignees, linked records, "
+        "and meeting."
     ),
     tags=["tasks", "read", "graphql"],
     group="Tasks",
@@ -560,7 +659,7 @@ async def create_task(
 )
 async def get_task(uuid: TaskId) -> dict[str, Any]:
     """
-    Fetch a single task by UUID.
+    Fetch a single task by UUID from the current user's Tasks page scope.
 
     Use this when the user references one specific task and you need the latest
     canonical task state (name, completion status, due date, assignees, and links).
@@ -569,12 +668,7 @@ async def get_task(uuid: TaskId) -> dict[str, Any]:
     interactive card that opens the task sidebar.
     """
     uuid = _require_id(uuid, field_name="uuid", tool_name="get_task")
-    return await execute_graphql(
-        "Task",
-        GET_TASK_QUERY,
-        {"uuid": uuid},
-        tool_name="get_task",
-    )
+    return {"task": await _require_visible_task(uuid, tool_name="get_task")}
 
 
 @depends_on_client("graphql")
@@ -583,8 +677,8 @@ async def get_task(uuid: TaskId) -> dict[str, Any]:
     name="update_task",
     label="Update Task",
     description=(
-        "Update task details such as name, description, due date, or assignees. "
-        "Only provided fields are changed. Returns the updated task fields."
+        "Update a task visible in the current user's Syncly Tasks page scope. Supports details such as name, "
+        "description, due date, or assignees. Only provided fields are changed. Returns the updated task fields."
     ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
@@ -677,6 +771,8 @@ async def update_task(
             error_type="VALIDATION_ERROR",
         )
 
+    await _require_visible_task(uuid, tool_name=tool_name)
+
     results = []
     applied_fields: list[str] = []
     for field_name, operation_name, mutation, variables in updates:
@@ -705,7 +801,10 @@ async def update_task(
     agent="TasksAgent",
     name="delete_task",
     label="Delete Task",
-    description="Permanently delete a task. Use when the user wants to remove a task.",
+    description=(
+        "Permanently delete a task visible in the current user's Syncly Tasks page scope. Use when the user wants "
+        "to remove a task."
+    ),
     tags=["tasks", "delete", "graphql"],
     group="Tasks",
     icon="trash",
@@ -719,6 +818,7 @@ async def delete_task(uuid: TaskId) -> dict[str, Any]:
     is destructive and cannot be undone.
     """
     uuid = _require_id(uuid, field_name="uuid", tool_name="delete_task")
+    await _require_visible_task(uuid, tool_name="delete_task")
     return await execute_graphql(
         "DeleteTask",
         DELETE_TASK_MUTATION,
@@ -733,9 +833,9 @@ async def delete_task(uuid: TaskId) -> dict[str, Any]:
     name="toggle_task",
     label="Toggle Task Complete",
     description=(
-        "Toggle task completion status between complete and incomplete when appropriate. Be sure to keep this up "
-        "to date as you work through tasks. Only close out a task when the work is fully done. Returns the updated "
-        "task."
+        "Toggle completion status for a task visible in the current user's Syncly Tasks page scope. Be sure to "
+        "keep this up to date as you work through tasks. Only close out a task when the work is fully done. "
+        "Returns the updated task."
     ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
@@ -751,6 +851,7 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
     and only close out a task when the work is fully done.
     """
     uuid = _require_id(uuid, field_name="uuid", tool_name="toggle_task")
+    await _require_visible_task(uuid, tool_name="toggle_task")
     return await execute_graphql(
         "ToggleTask",
         TOGGLE_TASK_MUTATION,
@@ -765,8 +866,9 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
     name="list_tasks",
     label="List Tasks",
     description=(
-        "Retrieve tasks from Syncly. Call without parameters to get the first page of tasks. "
-        "Use completed=false to filter for outstanding/incomplete tasks only. "
+        "Retrieve tasks from Syncly. By default, returns the first page from the current user's Tasks page "
+        "(tasks assigned to or created by the current user). Use current_user_scope to choose assigned-only, "
+        "or created-only. Use completed=false to filter for outstanding tasks. "
         "Returns paginated tasks. Each task has uuid, name, status, dueAt, priority, and assignees."
     ),
     tags=["tasks", "list", "graphql"],
@@ -775,8 +877,7 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
 )
 async def list_tasks(
     completed: bool | None = None,
-    assignee_user_ids: TaskAssigneeIds | None = None,
-    created_by_user_ids: TaskAssigneeIds | None = None,
+    current_user_scope: TaskUserScope = DEFAULT_TASK_USER_SCOPE,
     task_uuids: TaskUuidFilters | None = None,
     meeting_uuid: TaskId | None = None,
     account_id: TaskId | None = None,
@@ -801,8 +902,9 @@ async def list_tasks(
 
     Args:
         completed: Filter by completion status. false=incomplete, true=completed, null=all.
-        assignee_user_ids: Filter by assignee user IDs.
-        created_by_user_ids: Filter by creator user IDs.
+        current_user_scope: Current-user assignment scope matching the Syncly Tasks page. Defaults to
+            "assigned_or_created_by_me". Use "assigned_to_me" or "created_by_me" for narrower current-user
+            filters.
         task_uuids: Restrict to an exact set of task UUIDs. Intersects with all other filters.
         meeting_uuid: Filter to tasks linked to a specific meeting.
         account_id: Filter to tasks linked to a specific account.
@@ -818,6 +920,13 @@ async def list_tasks(
     """
     tool_name = "list_tasks"
     completed = _validate_optional_bool(completed, field_name="completed", tool_name=tool_name)
+    current_user_scope = _validate_choice(
+        current_user_scope,
+        field_name="current_user_scope",
+        tool_name=tool_name,
+        allowed=ALLOWED_TASK_USER_SCOPES,
+        required=True,
+    )
     if isinstance(offset, bool) or not isinstance(offset, int):
         raise ToolError("offset must be an integer", tool_name=tool_name, error_type="VALIDATION_ERROR")
     if offset < 0:
@@ -828,18 +937,6 @@ async def list_tasks(
         tool_name=tool_name,
         minimum=1,
         maximum=MAX_TASK_LIMIT,
-    )
-    assignee_user_ids = _validate_id_list(
-        assignee_user_ids,
-        field_name="assignee_user_ids",
-        tool_name=tool_name,
-        max_items=MAX_TASK_ASSIGNEES,
-    )
-    created_by_user_ids = _validate_id_list(
-        created_by_user_ids,
-        field_name="created_by_user_ids",
-        tool_name=tool_name,
-        max_items=MAX_TASK_ASSIGNEES,
     )
     task_uuids = _validate_id_list(
         task_uuids,
@@ -879,10 +976,7 @@ async def list_tasks(
 
     if completed is not None:
         query_payload["completed"] = completed
-    if assignee_user_ids is not None:
-        query_payload["assignees"] = assignee_user_ids
-    if created_by_user_ids is not None:
-        query_payload["createdBy"] = created_by_user_ids
+    query_payload.update(_current_user_scope_filters(current_user_scope, tool_name=tool_name))
     if task_uuids is not None:
         query_payload["uuids"] = task_uuids
     if meeting_uuid is not None:

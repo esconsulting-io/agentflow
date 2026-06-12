@@ -20,13 +20,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
-def _bind_block_name_context() -> object:
+def _bind_block_name_context(monkeypatch: pytest.MonkeyPatch) -> object:
     """Mirror ``_run_builder_timed`` by binding the block name contextvar.
 
     The pipeline auto-detects the wrap tag from the contextvar that the
     registry sets around builder invocations. Tests call ``tasks.render()``
     directly, so the fixture establishes the same binding.
     """
+    monkeypatch.setattr(tasks, "get_user_id", lambda: "user-1")
     with prompt_block_name_context("tasks_overview"):
         yield
 
@@ -82,6 +83,12 @@ async def test_render_returns_wrapped_counts_when_both_succeed(
     assert body == "<tasks_overview>\n  outstanding: 7\n  overdue: 2\n</tasks_overview>"
     assert {call["tool_name"] for call in captured["calls"]} == {"tasks_overview"}
     assert {call["operation_name"] for call in captured["calls"]} == {"TasksQuery"}
+    assert all(
+        (call["variables"] or {}).get("query", {}).get("assignees") == ["user-1"]
+        and (call["variables"] or {}).get("query", {}).get("createdBy") == ["user-1"]
+        and (call["variables"] or {}).get("query", {}).get("limit") == 1
+        for call in captured["calls"]
+    )
 
 
 async def test_render_omits_overdue_line_when_overdue_is_zero(
@@ -128,10 +135,23 @@ async def test_overdue_query_uses_before_operator(monkeypatch: pytest.MonkeyPatc
         "query": {
             "completed": False,
             "offset": 0,
+            "limit": 1,
+            "assignees": ["user-1"],
+            "createdBy": ["user-1"],
             "dueAt": "2026-03-31T22:29:50.000Z",
             "dueAtOperator": "before",
         }
     }
+
+
+async def test_render_raises_prompt_block_empty_without_user_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tasks, "get_user_id", lambda: None)
+    _stub_execute_graphql(monkeypatch, outstanding_total=4, overdue_total=1)
+
+    with pytest.raises(PromptBlockEmpty):
+        await tasks.render()
 
 
 async def test_render_raises_skip_cache_with_degraded_body_on_overdue_failure(

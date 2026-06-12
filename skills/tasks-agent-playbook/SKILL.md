@@ -42,13 +42,15 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
 ## Tool Contracts
 
 1. `list_tasks(...)` is the primary query tool.
-   - No parameters returns the first page of tasks.
+   - No parameters returns the first page of the current user's default Syncly Tasks page scope: tasks assigned to or created by the current user.
    - `completed=false` returns the first page of outstanding tasks only.
    - `limit` and `offset` page through results.
    - If the caller asks for all matching tasks or completeness matters, continue paging until the result set is exhausted.
    - `sort_field` + `sort_order` sort by `name`, `createdAt`, `record`, `dueDate`, or `priority`.
    - `task_uuids` restricts the result to exact task UUIDs when provided.
-   - `assignee_user_ids` for tasks assigned to specific users.
+   - `current_user_scope="assigned_or_created_by_me"` matches the Syncly Tasks page default.
+   - `current_user_scope="assigned_to_me"` returns tasks assigned to the current user.
+   - `current_user_scope="created_by_me"` returns tasks created by the current user.
    - `meeting_uuid` for tasks linked to a specific meeting.
    - `account_id` or `opportunity_uuid` for record-scoped tasks.
    - `due_at`, `due_at_end`, and `due_at_operator` for date and date-range filtering.
@@ -60,12 +62,13 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
    - `meeting_uuid` links a task to a meeting.
    - `is_agenda=true` marks it as a meeting agenda item.
    - `is_follow_up=true` marks it as a post-meeting follow-up.
-3. `get_task(uuid=...)` fetches full task detail for a single task.
-4. `update_task(uuid=..., ...)` updates specific fields. Only provided fields change.
+3. `get_task(uuid=...)` fetches full task detail for a single task visible in the current user's default Syncly Tasks page scope.
+   - The default visibility scope is broad: assigned to or created by the current user. Narrower `list_tasks` scopes are discovery filters; exact UUID reads and mutations still allow either default visibility path.
+4. `update_task(uuid=..., ...)` updates specific fields on a visible task. Only provided fields change.
    - `priority` can be changed to `high`, `medium`, or `low`.
    - `assignee_user_ids` replaces all existing assignees — include everyone who should remain.
-5. `toggle_task(uuid=...)` flips completion status. Use for "mark done" or "mark incomplete."
-6. `delete_task(uuid=...)` permanently removes a task. Destructive and irreversible.
+5. `toggle_task(uuid=...)` flips completion status on a visible task. Use for "mark done" or "mark incomplete."
+6. `delete_task(uuid=...)` permanently removes a visible task. Destructive and irreversible.
 
 ## Decision Order
 
@@ -83,7 +86,7 @@ Stay grounded in the delegated request. The caller owns prioritization and follo
 Preferred path:
 1. `list_tasks(completed=false, limit=...)` for the first page of incomplete tasks.
 2. Page with `offset` when the caller needs a complete outstanding-task sweep.
-3. Add `assignee_user_ids` if the request is about "my tasks."
+3. Use the default `current_user_scope="assigned_or_created_by_me"` for "my tasks"; use `assigned_to_me` or `created_by_me` only when the user asks for that narrower Tasks page scope.
 4. Add `account_id` if the request is scoped to a specific account.
 5. Present results concisely: name, status, priority, due date, assignees, UUID.
 

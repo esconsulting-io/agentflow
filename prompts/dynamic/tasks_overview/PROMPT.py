@@ -8,7 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
-from framework.prompts.block_registry import prompt_block
+from framework.context.tool_context import get_user_id
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.data import gql, pipeline
 
 _TASKS_COUNT_QUERY = """\
@@ -23,6 +24,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def _current_user_task_query() -> dict[str, object]:
+    user_id = get_user_id()
+    if not isinstance(user_id, str) or not user_id:
+        raise PromptBlockEmpty()
+    return {
+        "completed": False,
+        "offset": 0,
+        "limit": 1,
+        "assignees": [user_id],
+        "createdBy": [user_id],
+    }
+
+
 @prompt_block(
     name="tasks_overview",
     agents=[MAIN_AGENT_NAME, "TasksAgent"],
@@ -30,12 +44,13 @@ def _now_iso() -> str:
 )
 async def render() -> str:
     """Outstanding and overdue task counts for the current user."""
+    base_query = _current_user_task_query()
     return await pipeline(
         sources={
             "outstanding": gql(
                 _TASKS_COUNT_QUERY,
                 operation_name="TasksQuery",
-                variables={"query": {"completed": False, "offset": 0}},
+                variables={"query": {**base_query}},
                 path="tasks.pagination.total",
                 tool_name="tasks_overview",
             ),
@@ -44,8 +59,7 @@ async def render() -> str:
                 operation_name="TasksQuery",
                 variables={
                     "query": {
-                        "completed": False,
-                        "offset": 0,
+                        **base_query,
                         "dueAt": _now_iso(),
                         "dueAtOperator": "before",
                     }
