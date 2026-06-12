@@ -494,6 +494,123 @@ class _PublicTextProtocolGate:
         return released
 
 
+def _thinking_tag_partial_suffix_length(text: str, tag: str) -> int:
+    max_suffix_length = min(len(tag) - 1, len(text))
+    for suffix_length in range(max_suffix_length, 0, -1):
+        if text.endswith(tag[:suffix_length]):
+            return suffix_length
+    return 0
+
+
+@dataclass(frozen=True)
+class _ThinkingTagSplit:
+    public_text: str
+    reasoning_text: str
+
+
+class _ThinkingTagSplitter:
+    """Split Bedrock/Nova literal thinking tags out of the public text stream."""
+
+    _OPEN_TAG = "<thinking>"
+    _CLOSE_TAG = "</thinking>"
+
+    def __init__(self, *, enabled: bool) -> None:
+        self._enabled = enabled
+        self._inside_thinking = False
+        self._pending = ""
+
+    @property
+    def inside_thinking(self) -> bool:
+        return self._inside_thinking
+
+    def push(self, text: str) -> _ThinkingTagSplit:
+        if not self._enabled:
+            return _ThinkingTagSplit(public_text=text, reasoning_text="")
+
+        candidate = f"{self._pending}{text}"
+        self._pending = ""
+        public_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        cursor = 0
+
+        while cursor < len(candidate):
+            if self._inside_thinking:
+                close_index = candidate.find(self._CLOSE_TAG, cursor)
+                if close_index < 0:
+                    keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._CLOSE_TAG)
+                    emit_end = len(candidate) - keep
+                    if emit_end > cursor:
+                        reasoning_parts.append(candidate[cursor:emit_end])
+                    self._pending = candidate[emit_end:]
+                    break
+                reasoning_parts.append(candidate[cursor:close_index])
+                cursor = close_index + len(self._CLOSE_TAG)
+                self._inside_thinking = False
+                continue
+
+            open_index = candidate.find(self._OPEN_TAG, cursor)
+            if open_index < 0:
+                keep = _thinking_tag_partial_suffix_length(candidate[cursor:], self._OPEN_TAG)
+                emit_end = len(candidate) - keep
+                if emit_end > cursor:
+                    public_parts.append(candidate[cursor:emit_end])
+                self._pending = candidate[emit_end:]
+                break
+            public_parts.append(candidate[cursor:open_index])
+            cursor = open_index + len(self._OPEN_TAG)
+            self._inside_thinking = True
+
+        return _ThinkingTagSplit(public_text="".join(public_parts), reasoning_text="".join(reasoning_parts))
+
+    def flush(self) -> _ThinkingTagSplit:
+        if not self._enabled or not self._pending:
+            self._pending = ""
+            return _ThinkingTagSplit(public_text="", reasoning_text="")
+        pending = self._pending
+        self._pending = ""
+        if self._inside_thinking:
+            self._inside_thinking = False
+            return _ThinkingTagSplit(public_text="", reasoning_text=pending)
+        return _ThinkingTagSplit(public_text=pending, reasoning_text="")
+
+
+def _should_split_thinking_tags_from_public_text(model: str) -> bool:
+    # Bedrock models with native thinking (thinking_mechanism="budget") emit
+    # reasoning as dedicated reasoning blocks, so literal <thinking> tags in
+    # their public text are genuine answer content — never split those. Models
+    # without a thinking mechanism instead narrate reasoning inline as literal
+    # <thinking> tags; litellm's Converse non-stream transformation already
+    # extracts a *leading closed* tag into reasoning_content, so this splitter
+    # is the backstop for streaming and for mid-text/unclosed tags. Unknown
+    # (BYO) Bedrock models have no spec and may lack thinking, so they split
+    # too — leaking reasoning to users is worse than the false positive of a
+    # quoted literal tag, and llm.bedrock.thinking_tags_split marks every
+    # rerouted response.
+    if get_model_provider(model, default=None) != BEDROCK_PROVIDER_ID:
+        return False
+    spec = get_model_spec(model)
+    return spec is None or spec.thinking_mechanism is None
+
+
+def _split_complete_thinking_tags_from_public_text(text: str, *, model: str) -> _ThinkingTagSplit:
+    splitter = _ThinkingTagSplitter(enabled=_should_split_thinking_tags_from_public_text(model))
+    current = splitter.push(text)
+    if splitter.inside_thinking:
+        # Matches streaming: an unterminated <thinking> span is routed to
+        # reasoning, so the same provider output renders identically whether
+        # or not it was streamed.
+        logger.warning(
+            "Bedrock thinking tag never closed; unterminated remainder routed to reasoning",
+            event="llm.bedrock.thinking_tag_unclosed",
+            data={"model": model},
+        )
+    trailing = splitter.flush()
+    return _ThinkingTagSplit(
+        public_text=f"{current.public_text}{trailing.public_text}",
+        reasoning_text=f"{current.reasoning_text}{trailing.reasoning_text}",
+    )
+
+
 def _assert_responses_nonstream_output_contract(
     response: Any,
     *,
@@ -3270,6 +3387,12 @@ class LiteLLMService:
             model=model,
             operation=llmobs_operation,
         )
+        thinking_tag_splitter = _ThinkingTagSplitter(
+            enabled=_should_split_thinking_tags_from_public_text(model),
+        )
+        strip_next_public_text_after_thinking = False
+        last_stream_chunk_for_protocol_gate = None
+        logged_thinking_tag_split = False
 
         # ``asyncio.wait_for`` around ``create_response`` only bounds stream
         # *opening*. Once the provider starts streaming, a wedged connection
@@ -3306,6 +3429,7 @@ class LiteLLMService:
                 except StopAsyncIteration:
                     break
                 seen_first_chunk = True
+                last_stream_chunk_for_protocol_gate = chunk
 
                 # Check cancellation on each chunk for responsive cancellation
                 if (
@@ -3338,10 +3462,48 @@ class LiteLLMService:
                         reasoning = getattr(delta, "reasoning_content", None)
                         tool_calls = getattr(delta, "tool_calls", None)
                         if isinstance(content, str) and content:
-                            released_content = public_text_gate.push(content, event=chunk)
-                            if released_content != content:
-                                delta.content = released_content or None
-                                suppress_withheld_content_chunk = not released_content
+                            original_content = content
+                            split_content = thinking_tag_splitter.push(content)
+                            content = split_content.public_text
+                            split_changed_public_text = content != original_content
+                            if split_changed_public_text:
+                                delta.content = content or None
+                            if split_changed_public_text and not logged_thinking_tag_split:
+                                logger.info(
+                                    "Split Bedrock thinking tags out of streaming public assistant text",
+                                    event="llm.bedrock.thinking_tags_split",
+                                    data={"model": model, "operation": llmobs_operation},
+                                )
+                                logged_thinking_tag_split = True
+                            if split_content.reasoning_text:
+                                reasoning = (
+                                    f"{reasoning}{split_content.reasoning_text}"
+                                    if isinstance(reasoning, str)
+                                    else split_content.reasoning_text
+                                )
+                                delta.reasoning_content = reasoning
+                            if split_changed_public_text and not collected_content:
+                                strip_next_public_text_after_thinking = True
+                            if content and strip_next_public_text_after_thinking and not collected_content:
+                                content = content.lstrip()
+                                if content:
+                                    strip_next_public_text_after_thinking = False
+                            if content:
+                                released_content = public_text_gate.push(content, event=chunk)
+                                if released_content != content:
+                                    delta.content = released_content or None
+                                    suppress_withheld_content_chunk = not released_content
+                                else:
+                                    delta.content = content
+                            else:
+                                # The whole chunk was consumed (reasoning span,
+                                # buffered partial tag, or stripped separator) —
+                                # nothing public to emit. The reasoning/tool_calls
+                                # checks below clear the flag when the delta still
+                                # carries those fields.
+                                delta.content = None
+                                released_content = ""
+                                suppress_withheld_content_chunk = True
                             if released_content:
                                 collected_content.append(released_content)
                         if isinstance(reasoning, str) and reasoning:
@@ -3429,6 +3591,29 @@ class LiteLLMService:
             if flushed_content:
                 collected_content.append(flushed_content)
                 yield self._make_stream_chunk(content=flushed_content)
+
+            if thinking_tag_splitter.inside_thinking:
+                # Everything after the unmatched <thinking> already streamed out
+                # as reasoning deltas, so the visible answer ends where the tag
+                # opened — surface that instead of failing silently.
+                logger.warning(
+                    "Bedrock thinking tag never closed before stream end; remainder streamed as reasoning",
+                    event="llm.bedrock.thinking_tag_unclosed",
+                    data={"model": model, "operation": llmobs_operation},
+                )
+            trailing_split = thinking_tag_splitter.flush()
+            if trailing_split.public_text:
+                released_content = public_text_gate.push(
+                    trailing_split.public_text,
+                    event=last_stream_chunk_for_protocol_gate,
+                )
+                flushed_content = f"{released_content}{public_text_gate.flush()}"
+                if flushed_content:
+                    collected_content.append(flushed_content)
+                    yield self._make_stream_chunk(content=flushed_content)
+            if trailing_split.reasoning_text:
+                collected_reasoning.append(trailing_split.reasoning_text)
+                yield self._make_stream_chunk(reasoning_content=trailing_split.reasoning_text)
 
             completed = True
         except OperationCancelled as exc:
@@ -4122,6 +4307,27 @@ class LiteLLMService:
                         _msg = getattr(_choice, "message", None)
                         if _msg is not None:
                             _nonstream_content = getattr(_msg, "content", None)
+                            if isinstance(_nonstream_content, str) and _nonstream_content:
+                                original_content = _nonstream_content
+                                split_content = _split_complete_thinking_tags_from_public_text(
+                                    _nonstream_content,
+                                    model=target_model,
+                                )
+                                if split_content.public_text != original_content:
+                                    logger.info(
+                                        "Split Bedrock thinking tags out of non-stream public assistant text",
+                                        event="llm.bedrock.thinking_tags_split",
+                                        data={"model": target_model, "operation": "chat_completion"},
+                                    )
+                                    _nonstream_content = split_content.public_text.lstrip()
+                                    _msg.content = _nonstream_content
+                                if split_content.reasoning_text:
+                                    existing_reasoning = getattr(_msg, "reasoning_content", None)
+                                    _msg.reasoning_content = (
+                                        f"{existing_reasoning}{split_content.reasoning_text}"
+                                        if isinstance(existing_reasoning, str)
+                                        else split_content.reasoning_text
+                                    )
                     if isinstance(_nonstream_content, str) and _nonstream_content:
                         _assert_public_text_delta(
                             _nonstream_content,
@@ -4245,12 +4451,14 @@ class LiteLLMService:
                     if _cc_llmobs_span_handle is not None:
                         try:
                             _result_content = None
+                            _result_reasoning = None
                             _result_tool_calls = None
                             if hasattr(result, "choices") and result.choices:
                                 _choice = result.choices[0]
                                 _msg = getattr(_choice, "message", None)
                                 if _msg:
                                     _result_content = getattr(_msg, "content", None)
+                                    _result_reasoning = getattr(_msg, "reasoning_content", None)
                                     _raw_tc = getattr(_msg, "tool_calls", None)
                                     if isinstance(_raw_tc, list) and _raw_tc:
                                         _result_tool_calls = [_serialize_tool_call(tc) for tc in _raw_tc]
@@ -4258,7 +4466,9 @@ class LiteLLMService:
                                 span=_cc_llmobs_span_handle.span,
                                 output_data=build_output_data(
                                     content=_result_content,
-                                    reasoning_summary=None,
+                                    reasoning_summary=(
+                                        _result_reasoning if isinstance(_result_reasoning, str) else None
+                                    ),
                                     tool_calls=_result_tool_calls,
                                 ),
                                 metrics=build_metrics(
