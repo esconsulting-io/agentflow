@@ -1,0 +1,39 @@
+{
+  "models": [
+    {
+      "id": "grok-3",
+      "fingerprint": "fp_a91ce5bbf9",
+      "created": 1743724800,
+      "object": "model",
+      "owned_by": "xai",
+      "version": "1.0.0",
+      "input_modalities": ["text"],
+      "output_modalities": ["text"],
+      "prompt_text_token_price": 30000,
+      "cached_prompt_text_token_price": 7500,
+      "prompt_image_token_price": 0,
+      "completion_text_token_price": 150000,
+      "search_price": 25000,
+      "aliases": ["grok-3-latest", "grok-3-beta"]
+    },
+    {
+      "id": "grok-4-1-fast-reasoning",
+      "fingerprint": "fp_c2f8d10a44",
+      "created": 1763424000,
+      "object": "model",
+      "owned_by": "xai",
+      "version": "1.0.0",
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "prompt_text_token_price": 2000,
+      "cached_prompt_text_token_price": 500,
+      "prompt_image_token_price": 2000,
+      "completion_text_token_price": 5000,
+      "prompt_text_token_price_long_context": 4000,
+      "completion_text_token_price_long_context": 10000,
+      "long_context_threshold": 128000,
+      "search_price": 25000,
+      "aliases": ["grok-4-1-fast", "grok-4-1-fast-reasoning-latest"]
+    }
+  ]
+}

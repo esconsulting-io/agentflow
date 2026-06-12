@@ -27,6 +27,7 @@ from app.endpoints.mcp import router as mcp_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.mention_types import router as mention_types_router
 from app.endpoints.meta import router as meta_router
+from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.s3_management import router as s3_management_router
@@ -51,6 +52,7 @@ __all__ = [
     "meta_router",
     "memory_router",
     "mention_types_router",
+    "model_catalog_router",
     "mcp_router",
     "execution_router",
     "internal_execution_router",

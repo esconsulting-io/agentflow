@@ -21,6 +21,14 @@ load_dotenv()
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 
+def _positive_int_env(name: str, default: str) -> int:
+    """Read a positive integer environment setting, failing fast on bad values."""
+    value = int(os.getenv(name, default))
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
@@ -204,6 +212,21 @@ HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 LLM_BUDGET_PER_TENANT = float(os.getenv("LLM_BUDGET_PER_TENANT", "100.0"))
 LLM_BUDGET_PER_USER = float(os.getenv("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT)))
 LLM_BUDGET_RESERVATION_USD = float(os.getenv("LLM_BUDGET_RESERVATION_USD", "1.0"))
+
+# ============ MODEL CATALOG AUTO-REFRESH ============
+# Periodic refresh of model pricing / context-limit facts from external
+# catalogs (LiteLLM raw map as primary, xAI first-party API for xai/* models,
+# models.dev as a warn-only cross-check), overlaid onto the code-owned model
+# registry via framework.llm.model_catalog. Kill switch: when false, no
+# background refresh task runs, refreshes are rejected, and the code registry
+# serves unmodified specs.
+MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"

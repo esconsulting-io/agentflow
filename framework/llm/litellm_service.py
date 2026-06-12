@@ -77,7 +77,7 @@ from config.settings import (
     LLM_STREAM_RETRY_MAX_TOTAL,
     REDIS_URL,
 )
-from framework.billing.pricing import PRICING_VERSION, CostBreakdown, compute_cost
+from framework.billing.pricing import CostBreakdown, compute_cost, get_pricing_version
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -1863,7 +1863,7 @@ async def record_llm_usage_event(
     cached_cost_usd: float = 0.0,
     cache_write_cost_usd: float = 0.0,
     total_cost_usd: float = 0.0,
-    pricing_version: str = PRICING_VERSION,
+    pricing_version: str | None = None,
     pricing_basis: dict[str, Any] | None = None,
     duration_ms: int | None = None,
     success: bool,
@@ -1874,6 +1874,10 @@ async def record_llm_usage_event(
         return
     if total_cost_usd <= 0:
         await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
+    if pricing_version is None:
+        # No precomputed cost breakdown (failure paths, zero-token calls):
+        # stamp the rate snapshot in effect when the row is written.
+        pricing_version = get_pricing_version()
     canonical_model = get_canonical_model_id(model) or model
     payload = {
         "usage_event_key": f"llm_usage_{uuid.uuid4().hex}",
@@ -3489,7 +3493,7 @@ class LiteLLMService:
             usage_input_cost = 0.0
             cached_cost = 0.0
             cache_write_cost = 0.0
-            pricing_version = PRICING_VERSION
+            pricing_version = get_pricing_version()
             pricing_basis: dict[str, Any] = {}
             cost_accounting_failed = False
             if self.enable_cost_tracking and total_tokens > 0 and model:
@@ -4144,7 +4148,7 @@ class LiteLLMService:
                     usage_input_cost = 0.0
                     cached_cost = 0.0
                     cache_write_cost = 0.0
-                    pricing_version = PRICING_VERSION
+                    pricing_version = get_pricing_version()
                     pricing_basis: dict[str, Any] = {}
                     cost_accounting_failed = False
                     if self.enable_cost_tracking and result and total_tokens > 0:
@@ -5419,7 +5423,7 @@ class LiteLLMService:
                     usage_input_cost = 0.0
                     cached_cost = 0.0
                     cache_write_cost = 0.0
-                    pricing_version = PRICING_VERSION
+                    pricing_version = get_pricing_version()
                     pricing_basis: dict[str, Any] = {}
                     cost_accounting_failed = False
                     if self.enable_cost_tracking and total_tokens > 0:

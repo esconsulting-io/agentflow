@@ -885,6 +885,7 @@ async def test_temperature_normalization_applied():
 async def test_non_stream_completion_enqueues_usage_event(service):
     """Successful non-stream calls write both live spend and durable usage telemetry."""
     from framework.observability.usage_context import request_principal_type, request_user_id
+    from framework.utils.async_tasks import drain_background_tasks
 
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
@@ -904,11 +905,16 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
     }
 
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
     user_token = request_user_id.set("auth0|alice")
     principal_token = request_principal_type.set("human")
     try:
         with (
             patch("framework.llm.litellm_service.litellm") as mock_litellm,
+            patch("framework.database.connection.tenant_context", fake_tenant_context),
             patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -941,6 +947,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 tenant_id="tenant-123",
                 service_tier="priority",
             )
+            await drain_background_tasks(timeout=1.0)
     finally:
         request_principal_type.reset(principal_token)
         request_user_id.reset(user_token)
@@ -1038,6 +1045,8 @@ async def test_non_stream_completion_pricing_drift_bills_requested_model_floor(s
 @pytest.mark.asyncio
 async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service):
     """Provider-style dated OpenAI model IDs should pass pricing preflight and group usage canonically."""
+    from framework.utils.async_tasks import drain_background_tasks
+
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000),
@@ -1083,6 +1092,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
             stream=False,
             tenant_id="tenant-123",
         )
+        await drain_background_tasks(timeout=1.0)
 
     assert result is fake_response
     tenant_spend.assert_awaited_once_with("tenant-123", pytest.approx(0.00525, abs=1e-10))

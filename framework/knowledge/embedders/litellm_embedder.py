@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 
 import litellm
 
-from framework.billing.pricing import PRICING_VERSION
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
 from framework.llm.litellm_errors import is_litellm_exception
@@ -190,7 +189,6 @@ class LiteLLMEmbedder(BaseEmbedder):
             cache_write_tokens=0,
             input_cost_usd=cost,
             total_cost_usd=cost,
-            pricing_version=PRICING_VERSION,
             duration_ms=duration_ms,
             success=success,
             error_type=error_type,

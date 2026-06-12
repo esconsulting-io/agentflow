@@ -88,6 +88,19 @@ async def lifespan(app: FastAPI):
     worker_mode = resolve_worker_mode()
 
     app.state.worker_tasks = []
+
+    # Model catalog refresh runs in every worker mode: the applied snapshot is
+    # in-process memory, so each replica must refresh its own overlay. The
+    # first attempt runs immediately in the background — the code registry
+    # serves until the first snapshot lands, so startup never blocks on it.
+    from config.settings import MODEL_CATALOG_AUTO_REFRESH
+
+    if MODEL_CATALOG_AUTO_REFRESH:
+        app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
+        logger.info("Model catalog refresh task started")
+    else:
+        logger.info("Model catalog auto-refresh disabled (MODEL_CATALOG_AUTO_REFRESH=false)")
+
     if worker_mode in ("both", "worker"):
         app.state.worker_tasks.append(asyncio.create_task(_run_batch_worker()))
         logger.info("Background batch worker started")
@@ -378,6 +391,33 @@ async def _run_batch_worker() -> None:
                 *(worker.shutdown_background_tasks() for worker in workers.values()),
                 return_exceptions=True,
             )
+
+
+async def _run_model_catalog_refresh() -> None:
+    """Periodically refresh the model-catalog overlay (pricing/context facts).
+
+    A failed refresh keeps the previously applied snapshot (or the pure code
+    registry before the first success) and must never kill the loop. Expected
+    refresh failures are logged and metered inside ``refresh()``; anything
+    else logs with traceback and emits a metric. The next interval retries.
+    """
+    from config.settings import MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
+    from framework.llm.model_catalog import ModelCatalogRefreshError, get_model_catalog_service
+    from framework.observability.metrics import safe_increment
+
+    service = get_model_catalog_service()
+    while True:
+        try:
+            await service.refresh()
+        except asyncio.CancelledError:
+            raise
+        except ModelCatalogRefreshError:
+            # Already logged and metered inside refresh(); the next interval retries.
+            pass
+        except Exception:
+            logger.error("Model catalog refresh failed unexpectedly; previous snapshot stays active", exc_info=True)
+            safe_increment("model_catalog.refresh_loop_error")
+        await asyncio.sleep(MODEL_CATALOG_REFRESH_INTERVAL_SECONDS)
 
 
 async def _run_stale_calls_cleanup() -> None:

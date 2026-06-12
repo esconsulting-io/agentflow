@@ -4,8 +4,12 @@ Rates live in :mod:`framework.llm.model_registry` as ``ModelSpec.cost_per_1k_tok
 — the same source that feeds the ``/api/v1/models`` UI endpoint. This module
 only computes per-call cost; it does not maintain a second rate table.
 
-Update ``PRICING_VERSION`` any time a rate in ``model_registry`` changes so
-rows in ``llm_usage_events`` remain auditable against a known rate snapshot.
+When the model-catalog overlay (:mod:`framework.llm.model_catalog`) is active,
+``get_model_spec`` serves catalog-refreshed rates and :func:`get_pricing_version`
+returns the catalog snapshot id. ``PRICING_VERSION`` is the fallback stamped
+when no catalog snapshot is active — update it any time a code rate in
+``model_registry`` changes so rows in ``llm_usage_events`` remain auditable
+against a known rate snapshot.
 
 The lookup in :func:`compute_cost` raises ``KeyError`` on unknown models by
 design — silently defaulting to zero would under-bill customers and hide
@@ -22,9 +26,24 @@ Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 
 from typing import TypedDict
 
-from framework.llm.model_registry import get_canonical_model_id, get_model_spec
+from framework.llm.model_registry import (
+    get_active_catalog_snapshot_id,
+    get_canonical_model_id,
+    get_code_model_spec,
+    get_model_spec,
+)
 
 PRICING_VERSION = "2026-05-28"
+
+
+def get_pricing_version() -> str:
+    """Return the identifier of the rate snapshot currently in effect.
+
+    The active catalog snapshot id when the model-catalog overlay is applied,
+    else the code ``PRICING_VERSION`` constant.
+    """
+    snapshot_id = get_active_catalog_snapshot_id()
+    return snapshot_id if snapshot_id is not None else PRICING_VERSION
 
 
 def has_model_pricing(model_name: str) -> bool:
@@ -36,7 +55,9 @@ class CostBreakdown(TypedDict):
     """Typed return for :func:`compute_cost` so callers don't have to cast.
 
     All cost fields are ``float`` USD. ``pricing_version`` stamps which
-    rate snapshot produced the numbers.
+    rate snapshot produced the numbers. ``pricing_basis.pricing_source``
+    records whether this model's rates came from the catalog overlay
+    (``"catalog"``) or the code registry (``"code"``).
     """
 
     input_cost_usd: float
@@ -102,7 +123,15 @@ def compute_cost(
     cache_write_cost = (cache_write_tokens / 1000) * rates["cache_write"]
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
 
-    canonical_model_name = get_canonical_model_id(model_name) or model_name
+    canonical_id = get_canonical_model_id(model_name)
+    canonical_model_name = canonical_id or model_name
+    pricing_version = get_pricing_version()
+    # Per-model source: a spec object differing from the code-owned spec can
+    # only be a catalog override. Models the catalog didn't cover bill code
+    # rates and are stamped "code" even while a snapshot is active.
+    pricing_source = "code"
+    if canonical_id is not None and spec is not get_code_model_spec(canonical_id):
+        pricing_source = "catalog"
 
     return {
         "input_cost_usd": input_cost,
@@ -110,7 +139,7 @@ def compute_cost(
         "cached_cost_usd": cached_cost,
         "cache_write_cost_usd": cache_write_cost,
         "total_cost_usd": total_cost,
-        "pricing_version": PRICING_VERSION,
+        "pricing_version": pricing_version,
         "pricing_basis": {
             "model_name": canonical_model_name,
             "provider": spec.provider,
@@ -118,6 +147,7 @@ def compute_cost(
             "service_tier": service_tier or "default",
             "billable_input_tokens": billable_input_tokens,
             "long_context_token_threshold": spec.long_context_token_threshold,
-            "pricing_version": PRICING_VERSION,
+            "pricing_version": pricing_version,
+            "pricing_source": pricing_source,
         },
     }

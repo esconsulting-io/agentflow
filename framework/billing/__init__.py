@@ -8,10 +8,12 @@ from framework.billing.pricing import (
     PRICING_VERSION,
     CostBreakdown,
     compute_cost,
+    get_pricing_version,
 )
 
 __all__ = [
     "PRICING_VERSION",
     "CostBreakdown",
     "compute_cost",
+    "get_pricing_version",
 ]

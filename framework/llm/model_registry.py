@@ -706,6 +706,59 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
         _MODEL_ID_ALIASES.setdefault(_alias, _key)
 
 
+# Catalog overlay installed by framework.llm.model_catalog: refreshed numeric
+# facts (pricing, long-context tiers, context limits) as full ModelSpec
+# replacements keyed by canonical id. get_model_spec consults it after alias
+# resolution, so bare and snapshot aliases see the overlaid spec too.
+# Identity/display/capability fields stay code-owned, and the allowlist
+# (get_supported_model_ids, is_supported_model, SupportedModelId) never reads
+# the overlay.
+_SPEC_OVERRIDES: dict[str, ModelSpec] = {}
+_OVERRIDE_SNAPSHOT_ID: str | None = None
+
+
+def set_spec_overrides(overrides: dict[str, ModelSpec], *, snapshot_id: str) -> None:
+    """Install catalog-refreshed specs, replacing any previously installed set.
+
+    Args:
+        overrides: Full ``ModelSpec`` replacements keyed by canonical id.
+        snapshot_id: Identifier of the catalog snapshot the overrides came
+            from; surfaced via :func:`get_active_catalog_snapshot_id` so
+            billing can stamp it as the pricing version.
+
+    Raises:
+        ValueError: If a key is not a canonical registry id. Fail loud — an
+            unknown key means the catalog normalized against a stale registry.
+    """
+    unknown = sorted(set(overrides) - set(_CANONICAL_REGISTRY))
+    if unknown:
+        raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown)}")
+    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    _SPEC_OVERRIDES = dict(overrides)
+    _OVERRIDE_SNAPSHOT_ID = snapshot_id
+
+
+def clear_spec_overrides() -> None:
+    """Remove the catalog overlay so lookups serve the code registry only."""
+    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    _SPEC_OVERRIDES = {}
+    _OVERRIDE_SNAPSHOT_ID = None
+
+
+def get_active_catalog_snapshot_id() -> str | None:
+    """Return the snapshot id of the installed catalog overlay, if any."""
+    return _OVERRIDE_SNAPSHOT_ID
+
+
+def get_code_model_spec(canonical_id: str) -> ModelSpec:
+    """Return the code-owned spec for a canonical id, ignoring any overlay.
+
+    Raises:
+        KeyError: If ``canonical_id`` is not a canonical registry key.
+    """
+    return _CANONICAL_REGISTRY[canonical_id]
+
+
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
     """Return the application/provider-key owner for a model.
 
@@ -932,16 +985,15 @@ def get_model_spec(model: str) -> ModelSpec | None:
     Returns:
         ModelSpec object or None if model not found
     """
-    # Try exact match (handles canonical provider/model and bare model keys).
-    spec = MODEL_REGISTRY.get(model)
-    if spec:
-        return spec
-
-    canonical_model = _MODEL_ID_ALIASES.get(model)
-    if canonical_model:
-        return _CANONICAL_REGISTRY[canonical_model]
-
-    return None
+    # Resolve canonical/bare/snapshot-alias forms to the canonical id, then
+    # serve the catalog override when one is installed for that model.
+    canonical_model = get_canonical_model_id(model)
+    if canonical_model is None:
+        return None
+    override = _SPEC_OVERRIDES.get(canonical_model)
+    if override is not None:
+        return override
+    return _CANONICAL_REGISTRY[canonical_model]
 
 
 def normalize_temperature_for_model(model: str, temperature: float | None) -> float:
