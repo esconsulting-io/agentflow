@@ -13,6 +13,7 @@ import asyncio
 from collections import OrderedDict
 import json
 import re
+import time
 from typing import Any, cast
 from xml.parsers.expat import ExpatError
 
@@ -25,6 +26,7 @@ from framework.artifacts.defaults import load_artifact_defaults
 from framework.context.tool_context import get_tenant_context
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -45,7 +47,8 @@ _default_artifact_types_cache: dict[str, bool] | None = None
 #
 # Bounded LRU caps memory growth at MAX_TENANT_CACHE_ENTRIES distinct tenants.
 MAX_TENANT_CACHE_ENTRIES = 512
-_tenant_artifact_types_cache: OrderedDict[str, dict[str, bool]] = OrderedDict()
+TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS = 60.0
+_tenant_artifact_types_cache: OrderedDict[str, tuple[dict[str, bool], float]] = OrderedDict()
 
 # Per-tenant locks so concurrent ``refresh_tenant_artifact_types`` calls for
 # the same tenant don't race each other (last-write-wins is benign but the
@@ -64,7 +67,8 @@ def _merged_types(streaming_only: bool) -> set[str]:
     """Return default + current-tenant artifact names, filtered by streaming flag."""
     defaults = _load_defaults()
     tenant_id, _ = get_tenant_context()
-    tenant_types = _tenant_artifact_types_cache.get(tenant_id) if tenant_id else None
+    cache_entry = _tenant_artifact_types_cache.get(tenant_id) if tenant_id else None
+    tenant_types = cache_entry[0] if cache_entry else None
     merged = {**defaults, **tenant_types} if tenant_types else defaults
     if streaming_only:
         return {name for name, streaming in merged.items() if streaming}
@@ -97,7 +101,11 @@ async def refresh_tenant_artifact_types(tenant_id: str) -> None:
             )
             rows = result.all()
 
-        _set_lru(_tenant_artifact_types_cache, tenant_id, {row.name: bool(row.supports_streaming) for row in rows})
+        _set_lru(
+            _tenant_artifact_types_cache,
+            tenant_id,
+            ({row.name: bool(row.supports_streaming) for row in rows}, time.monotonic()),
+        )
         _invalidate_middleware_tag_caches_for(tenant_id)
 
 
@@ -109,6 +117,15 @@ async def prime_tenant_artifact_types_best_effort(tenant_id: str) -> None:
     propagate to the request lifecycle.
     """
     try:
+        cache_entry = _tenant_artifact_types_cache.get(tenant_id)
+        if cache_entry is not None:
+            _tenant_artifact_types_cache.move_to_end(tenant_id)
+            if time.monotonic() - cache_entry[1] > TENANT_ARTIFACT_TYPES_REFRESH_TTL_SECONDS:
+                fire_and_forget(
+                    refresh_tenant_artifact_types(tenant_id),
+                    description="tenant artifact type cache refresh",
+                )
+            return
         await refresh_tenant_artifact_types(tenant_id)
     except (RuntimeError, OSError, asyncpg.PostgresError, SQLAlchemyError) as exc:
         logger.warning(f"Failed to prime artifact-type cache for tenant {tenant_id!r}: {exc}")
@@ -130,7 +147,11 @@ def invalidate_artifact_type_caches() -> None:
     _invalidate_all_middleware_tag_caches()
 
 
-def _set_lru(cache: OrderedDict[str, dict[str, bool]], key: str, value: dict[str, bool]) -> None:
+def _set_lru(
+    cache: OrderedDict[str, tuple[dict[str, bool], float]],
+    key: str,
+    value: tuple[dict[str, bool], float],
+) -> None:
     """Insert/refresh an entry in an LRU OrderedDict, evicting the oldest
     when capacity is exceeded. Evicted tenants also lose their middleware
     tag caches so a re-warm rebuilds cleanly."""

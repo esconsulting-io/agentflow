@@ -72,7 +72,6 @@ class TestToolSelectionWorkflow:
         # Create execution context
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )
@@ -114,7 +113,6 @@ class TestToolSelectionWorkflow:
         """Test that agent uses all tools when selected_tools is None."""
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )
@@ -157,7 +155,6 @@ class TestToolSelectionWorkflow:
         """Test that agent handles empty tool selection gracefully."""
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )
@@ -194,7 +191,6 @@ class TestToolSelectionWorkflow:
         """Test that agent can filter tools by ID as well as name."""
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )
@@ -235,7 +231,6 @@ class TestToolSelectionWorkflow:
         """Test that selected-tool entries outside the registered catalog fail fast."""
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )
@@ -355,7 +350,6 @@ class TestRealToolSelectionScenarios:
         # Test selecting only internal tools
         context = ExecutionContext(
             call_id=self.factory.create_unique_id("call"),
-            conversation_id=self.factory.create_unique_id("conv"),
             message_id=self.factory.create_unique_id("msg"),
             conversation_history=[],
         )

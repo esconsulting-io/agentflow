@@ -19,8 +19,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import declarative_base, relationship as orm_relationship
+from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
+
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    VISIBILITY_SUPPRESSING_FLAGS,
+    VISIBILITY_TRUTHY_STRING_FLAG_VALUES,
+)
 
 Base = declarative_base()
 
@@ -616,9 +622,11 @@ class ConversationPart(Base):
     content = Column(Text)  # Transcript text only (user/system/agent)
     # content may be NULL for tool/system parts; coalesce keeps the generated
     # column total so the GIN index covers every row.
-    content_tsvector = Column(
-        TSVECTOR,
-        sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
+    content_tsvector = deferred(
+        Column(
+            TSVECTOR,
+            sa.Computed("to_tsvector('english', coalesce(content, ''))", persisted=True),
+        )
     )
     enrichment_data = Column(JSONB)  # User-turn enrichment and hidden replay input
 
@@ -726,6 +734,46 @@ def active_parts_filter():
     filter so superseded turns remain auditable.
     """
     return ConversationPart.replaced_at.is_(None)
+
+
+_VISIBLE_MESSAGE_PART_TYPES = ("user", AGENT_TEXT_PART_TYPE)
+_VISIBILITY_TRUTHY_VALUES_SQL = repr(VISIBILITY_TRUTHY_STRING_FLAG_VALUES)
+
+
+def visible_message_flag_predicates(table_name: str = "conversation_parts") -> list[sa.TextClause]:
+    """SQL predicates matching framework.database.base.is_user_visible_part flag decoding."""
+    return [
+        sa.text(
+            f"NOT COALESCE(LOWER(TRIM({table_name}.extra_metadata->>'{flag}')) "
+            f"IN {_VISIBILITY_TRUTHY_VALUES_SQL}, false)"
+        )
+        for flag in VISIBILITY_SUPPRESSING_FLAGS
+    ]
+
+
+def visible_root_message_part_filter() -> tuple[sa.ColumnElement[bool] | sa.TextClause, ...]:
+    """SQLAlchemy filters for active root user/assistant messages visible to users."""
+    return (
+        active_parts_filter(),
+        ConversationPart.parent_call_id.is_(None),
+        ConversationPart.part_type.in_(_VISIBLE_MESSAGE_PART_TYPES),
+        *visible_message_flag_predicates(),
+    )
+
+
+def visible_root_message_sql(table_alias: str) -> str:
+    """Raw SQL fragment for visible root user/assistant messages."""
+    flag_predicates = "\n".join(
+        f"AND NOT COALESCE(LOWER(TRIM({table_alias}.extra_metadata->>'{flag}')) "
+        f"IN {_VISIBILITY_TRUTHY_VALUES_SQL}, false)"
+        for flag in VISIBILITY_SUPPRESSING_FLAGS
+    )
+    return (
+        f"{table_alias}.replaced_at IS NULL\n"
+        f"AND {table_alias}.parent_call_id IS NULL\n"
+        f"AND {table_alias}.part_type IN {_VISIBLE_MESSAGE_PART_TYPES!r}\n"
+        f"{flag_predicates}"
+    )
 
 
 class Attachment(Base):
@@ -943,9 +991,11 @@ class KBDocumentModel(Base):
     content = Column(Text, nullable=False)
     chunk_metadata = Column(postgresql.JSONB)
     embedding = Column(VECTOR)
-    content_tsvector = Column(
-        TSVECTOR,
-        sa.Computed("to_tsvector('english', content)", persisted=True),
+    content_tsvector = deferred(
+        Column(
+            TSVECTOR,
+            sa.Computed("to_tsvector('english', content)", persisted=True),
+        )
     )
 
     # File tracking for incremental updates
@@ -1115,9 +1165,11 @@ class Memory(Base):
     agent_id = Column(String(255), nullable=True)
     kind = Column(String(50), nullable=False)
     content = Column(Text, nullable=False)
-    content_tsvector = Column(
-        TSVECTOR,
-        sa.Computed("to_tsvector('english', content)", persisted=True),
+    content_tsvector = deferred(
+        Column(
+            TSVECTOR,
+            sa.Computed("to_tsvector('english', content)", persisted=True),
+        )
     )
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)

@@ -76,6 +76,21 @@ async def _render_in_task(
 
 
 class TestAvailableSkillsConcurrency:
+    def test_scope_key_separates_agent_catalogs_when_scope_unset(self, _bind_tenant):
+        from framework.prompts.block_registry import prompt_block_registry
+
+        registration = prompt_block_registry.get_block("available_skills")
+        assert registration is not None
+        assert registration.scope_key is not None
+        set_agent_id("agent-a")
+        agent_a_key = registration.scope_key()
+        set_agent_id("agent-b")
+        agent_b_key = registration.scope_key()
+
+        assert agent_a_key != agent_b_key
+        assert agent_a_key.startswith("agent:agent-a:")
+        assert agent_b_key.startswith("agent:agent-b:")
+
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block
@@ -134,6 +149,21 @@ class TestAvailableSkillsConcurrency:
 
 
 class TestAvailableArtifactsConcurrency:
+    def test_scope_key_separates_agent_catalogs_when_scope_unset(self, _bind_tenant):
+        from framework.prompts.block_registry import prompt_block_registry
+
+        registration = prompt_block_registry.get_block("available_artifacts")
+        assert registration is not None
+        assert registration.scope_key is not None
+        set_agent_id("agent-a")
+        agent_a_key = registration.scope_key()
+        set_agent_id("agent-b")
+        agent_b_key = registration.scope_key()
+
+        assert agent_a_key != agent_b_key
+        assert agent_a_key.startswith("agent:agent-a:")
+        assert agent_b_key.startswith("agent:agent-b:")
+
     @pytest.mark.asyncio
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
         from framework.prompts import catalog_block

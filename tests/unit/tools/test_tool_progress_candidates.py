@@ -19,6 +19,7 @@ def _as_dict(chunk: Any) -> dict[str, Any]:
 
 async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     search_web_module = importlib.import_module("tools.research.search_web")
+    search_web_module._http_clients_by_loop.clear()
 
     class _FakeResponse:
         status_code = 200
@@ -73,6 +74,20 @@ async def test_search_web_rejects_invalid_result_count() -> None:
 
     with pytest.raises(ValueError, match="num_results must be between 1 and 10"):
         await search_web_module.search_web_text("agentflow", num_results=0)
+
+
+async def test_search_web_closes_pooled_perplexity_clients() -> None:
+    search_web_module = importlib.import_module("tools.research.search_web")
+    search_web_module._http_clients_by_loop.clear()
+
+    client = search_web_module._get_perplexity_http_client()
+    assert not client.is_closed
+    assert search_web_module._http_clients_by_loop
+
+    await search_web_module.close_perplexity_http_clients()
+
+    assert client.is_closed
+    assert not search_web_module._http_clients_by_loop
 
 
 async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis() -> None:
@@ -169,6 +184,7 @@ async def test_search_web_text_degrades_malformed_optional_provider_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     search_web_module = importlib.import_module("tools.research.search_web")
+    search_web_module._http_clients_by_loop.clear()
 
     class _FakeResponse:
         status_code = 200
@@ -201,6 +217,7 @@ async def test_search_web_text_degrades_malformed_optional_provider_fields(
 
 async def test_search_web_text_skips_malformed_individual_results(monkeypatch: pytest.MonkeyPatch) -> None:
     search_web_module = importlib.import_module("tools.research.search_web")
+    search_web_module._http_clients_by_loop.clear()
 
     class _FakeResponse:
         status_code = 200
@@ -246,6 +263,7 @@ async def test_search_web_text_skips_malformed_individual_results(monkeypatch: p
 
 async def test_search_web_text_labels_split_synthesis_sections_as_ai(monkeypatch: pytest.MonkeyPatch) -> None:
     search_web_module = importlib.import_module("tools.research.search_web")
+    search_web_module._http_clients_by_loop.clear()
     long_one = "First section " + ("covers launch timing and customer impact. " * 8)
     long_two = "Second section " + ("covers rollout details and operational risk. " * 8)
 

@@ -170,6 +170,11 @@ class SearchParams:
     freshness_boost: bool | None = None
     freshness_half_life_days: float | None = None
 
+    # Explicitly supplied by multi-KB search after shared query processing.
+    precomputed_queries: list[str] | None = None
+    precomputed_query_embeddings: dict[str, list[float]] | None = None
+    precomputed_primary_query: str | None = None
+
     def __post_init__(self):
         """Validate and normalize parameters after initialization."""
         # Handle deprecated 'limit' alias -> 'top_k'
@@ -204,6 +209,28 @@ class SearchParams:
 
         if self.metadata_filters:
             _validate_metadata_filters(self.metadata_filters)
+
+        if self.precomputed_queries is not None:
+            if not isinstance(self.precomputed_queries, list) or not self.precomputed_queries:
+                raise ValueError("precomputed_queries must be a non-empty list")
+            if any(not isinstance(query, str) or not query for query in self.precomputed_queries):
+                raise ValueError("precomputed_queries must contain non-empty strings")
+            if self.precomputed_primary_query is not None and (
+                not isinstance(self.precomputed_primary_query, str) or not self.precomputed_primary_query
+            ):
+                raise ValueError("precomputed_primary_query must be a non-empty string")
+        elif self.precomputed_query_embeddings is not None:
+            raise ValueError("precomputed_query_embeddings requires precomputed_queries")
+
+        if self.precomputed_query_embeddings is not None:
+            for query in self.precomputed_queries or []:
+                if query not in self.precomputed_query_embeddings:
+                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
+                embedding = self.precomputed_query_embeddings[query]
+                if not isinstance(embedding, list) or not embedding:
+                    raise ValueError(f"Precomputed embedding for query {query!r} must be a non-empty list")
+                if any(isinstance(value, bool) or not isinstance(value, int | float) for value in embedding):
+                    raise ValueError(f"Precomputed embedding for query {query!r} must contain only numbers")
 
         # Apply YAML config validation (None → uses YAML default)
         config = {

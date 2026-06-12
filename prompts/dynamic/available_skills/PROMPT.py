@@ -34,6 +34,7 @@ def _render_xml(skills: Sequence[Skill]) -> str:
     category="capabilities",
     scope_key=make_scope_key(get_skills),
     configurable=True,
+    cache_scope="tenant",
 )
 async def render() -> str:
     return await render_catalog_block(

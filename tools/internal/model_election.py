@@ -706,37 +706,57 @@ async def model_election(
             status_label=content["status_label"],
         )
 
-        votes: list[dict[str, Any]] = []
-        for member in cast:
-            vote = await _cast_vote(
-                llm_service=llm_service,
-                member=member,
-                question=question,
-                ballot_type=ballot_type,
-                options=options_list,
-                cast=cast,
-                transcript=_finalized_transcript(content["turns"]),
-                tenant_id=tenant_id,
-            )
-            votes.append(vote)
-            content["votes"] = votes
-            content["tally"] = _tally_votes(options_list, votes)
-            artifact = await _update_artifact(artifact_id, content, message_id)
-            yield _model_election_result_delta(
-                artifact_id,
-                content,
-                artifact=artifact,
-                state={"stream_status": "executing"},
-                conversation_id=conversation_id,
-            )
-            yield _model_election_progress(
-                artifact_id,
-                "vote_cast",
-                speaker=member["name"],
-                votes_cast=len(votes),
-                total_votes=len(cast),
-                status_label=content["status_label"],
-            )
+        vote_semaphore = asyncio.Semaphore(4)
+        transcript = _finalized_transcript(content["turns"])
+
+        async def _cast_member_vote(index: int, member: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, Any]]:
+            async with vote_semaphore:
+                vote = await _cast_vote(
+                    llm_service=llm_service,
+                    member=member,
+                    question=question,
+                    ballot_type=ballot_type,
+                    options=options_list,
+                    cast=cast,
+                    transcript=transcript,
+                    tenant_id=tenant_id,
+                )
+                return index, member, vote
+
+        vote_tasks = [asyncio.create_task(_cast_member_vote(index, member)) for index, member in enumerate(cast)]
+        completed_votes: list[tuple[int, dict[str, Any]]] = []
+        try:
+            for vote_task in asyncio.as_completed(vote_tasks):
+                index, member, vote = await vote_task
+                completed_votes.append((index, vote))
+                votes = [completed_vote for _index, completed_vote in completed_votes]
+                content["votes"] = votes
+                content["tally"] = _tally_votes(options_list, votes)
+                artifact = await _update_artifact(artifact_id, content, message_id)
+                yield _model_election_result_delta(
+                    artifact_id,
+                    content,
+                    artifact=artifact,
+                    state={"stream_status": "executing"},
+                    conversation_id=conversation_id,
+                )
+                yield _model_election_progress(
+                    artifact_id,
+                    "vote_cast",
+                    speaker=member["name"],
+                    votes_cast=len(completed_votes),
+                    total_votes=len(cast),
+                    status_label=content["status_label"],
+                )
+        except Exception:
+            for vote_task in vote_tasks:
+                vote_task.cancel()
+            await asyncio.gather(*vote_tasks, return_exceptions=True)
+            raise
+
+        votes = [vote for _index, vote in sorted(completed_votes, key=lambda item: item[0])]
+        content["votes"] = votes
+        content["tally"] = _tally_votes(options_list, votes)
 
         tally = _tally_votes(options_list, votes)
         if tally["cast_ballots"] == 0:

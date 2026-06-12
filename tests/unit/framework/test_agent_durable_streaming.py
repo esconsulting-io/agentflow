@@ -249,6 +249,39 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2)
+
+    terminal_error = RuntimeError("durable checkpoint failed")
+    begin = AsyncMock()
+    checkpoint = AsyncMock(side_effect=[terminal_error, None])
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    with pytest.raises(RuntimeError, match="durable checkpoint failed"):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    assert checkpoint.await_count == 2
+    first_call, second_call = checkpoint.await_args_list
+    assert first_call.kwargs["stream_state"] == "streaming"
+    assert second_call.kwargs["stream_state"] == "failed_partial"
+    errors = context.get_custom_metrics().get("persistence_errors") or []
+    assert errors[0]["op"] == "Agent.checkpoint assistant message (streaming)"
+    assert errors[0]["error_message"] == "durable checkpoint failed"
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapper(monkeypatch):
     """An ``EventType.ERROR`` is checkpointed with the provider's accurate
     error_message/error_type, then re-raised as ``RuntimeError`` to abort the
@@ -334,8 +367,9 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
         message_id="message_1",
     )
 
-    async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=3)
+    async def fake_chat(**kwargs):
+        active_context = kwargs["context"]
+        yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=active_context.next_seq())
 
     begin = AsyncMock()
     checkpoint = AsyncMock()
@@ -352,7 +386,48 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
     part_ids = [call.kwargs["part_id"] for call in begin.await_args_list]
     assert len(part_ids) == 2
     assert part_ids[0] != part_ids[1]
+    assert part_ids[0].startswith("seg_stream_text_0_")
+    assert part_ids[1].startswith("seg_stream_text_1_")
     assert [result.durable_text_part_id for result in results] == part_ids
+
+
+@pytest.mark.asyncio
+async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    turn_result = ChatTurnResult(
+        content="visible text",
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=7,
+        reasoning_start_seq=None,
+    )
+    enqueued: list[dict] = []
+
+    async def _enqueue(_handler: str, payload: dict):
+        enqueued.append(payload)
+
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _enqueue)
+
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="pre-tool",
+        use_outbox=True,
+    )
+    await agent._complete_or_record_turn_text(
+        context=context,
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="pre-tool",
+        use_outbox=True,
+    )
+
+    part_ids = [payload["part_id"] for payload in enqueued]
+    assert len(part_ids) == 2
+    assert part_ids[0] == part_ids[1]
+    assert part_ids[0].startswith("seg_outbox_text_7_")
 
 
 @pytest.mark.asyncio

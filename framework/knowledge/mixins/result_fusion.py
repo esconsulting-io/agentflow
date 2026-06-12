@@ -27,8 +27,17 @@ async def apply_maximal_marginal_relevance(
     Apply MMR to balance relevance and diversity.
     lambda_param: 1.0 = all relevance, 0.0 = all diversity
     """
-    if not results or len(results) <= 1 or not embedder:
-        return results[:top_k] if top_k else results
+
+    def _strip_embeddings(items: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
+        for doc, _score in items:
+            doc.metadata.pop("embedding", None)
+        return items
+
+    if not results or len(results) <= 1:
+        return _strip_embeddings(results[:top_k] if top_k else results)
+
+    if not embedder:
+        return _strip_embeddings(results[:top_k] if top_k else results)
 
     docs = [doc for doc, _ in results]
     embedding_dim = len(query_embedding)
@@ -42,21 +51,10 @@ async def apply_maximal_marginal_relevance(
         else:
             doc_embeddings.append(None)
 
-    # Batch-embed all documents that lack cached embeddings
-    docs_to_embed_indices = [i for i, emb in enumerate(doc_embeddings) if emb is None]
-    if docs_to_embed_indices:
-        texts = [docs[i].content[:10000] for i in docs_to_embed_indices]
-        batch_embeddings = await embedder.embed_documents(texts)
-        for idx, emb in zip(docs_to_embed_indices, batch_embeddings, strict=False):
-            doc_embeddings[idx] = emb
-        for i in range(len(doc_embeddings)):
-            if doc_embeddings[i] is None:
-                doc_embeddings[i] = [0.0] * embedding_dim
-
     query_emb = np.array(query_embedding)
     query_norm = np.linalg.norm(query_emb)
     if query_norm == 0:
-        return results[:top_k] if top_k else results
+        return _strip_embeddings(results[:top_k] if top_k else results)
 
     selected_docs = []
     remaining_indices = list(range(len(results)))
@@ -67,6 +65,12 @@ async def apply_maximal_marginal_relevance(
         best_idx = None
 
         for idx in remaining_indices:
+            if doc_embeddings[idx] is None:
+                mmr_score = 0.0
+                if mmr_score > best_score:
+                    best_score = mmr_score
+                    best_idx = idx
+                continue
             doc_emb = np.array(doc_embeddings[idx])
             doc_norm = np.linalg.norm(doc_emb)
             relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
@@ -74,6 +78,8 @@ async def apply_maximal_marginal_relevance(
             max_similarity = 0.0
             if selected_docs:
                 for s in selected_docs:
+                    if doc_embeddings[s] is None:
+                        continue
                     s_emb = np.array(doc_embeddings[s])
                     s_norm = np.linalg.norm(s_emb)
                     if doc_norm > 0 and s_norm > 0:

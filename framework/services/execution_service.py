@@ -69,15 +69,26 @@ async def _create_conversation_part_with_seq_recovery(
     part: ConversationPartData,
     *,
     operation: str,
+    session: Any | None = None,
 ) -> ConversationPartData:
     db = await get_database()
+
+    async def _create(candidate: ConversationPartData) -> ConversationPartData:
+        if session is None:
+            return await db.create_conversation_part(candidate)
+        async with session.begin_nested():
+            return await db.create_conversation_part(candidate, session=session)
+
     try:
-        return await db.create_conversation_part(part)
+        return await _create(part)
     except IntegrityError as exc:
         if not _is_conversation_part_seq_collision(exc):
             raise
 
-        existing = await db.get_conversation_part(part.id)
+        if session is None:
+            existing = await db.get_conversation_part(part.id)
+        else:
+            existing = await db.get_conversation_part(part.id, session=session)
         if existing is not None:
             if _same_agent_segment(existing, part):
                 logger.debug(f"{operation} idempotent no-op after seq collision (part_id={part.id!r})")
@@ -86,22 +97,33 @@ async def _create_conversation_part_with_seq_recovery(
 
         repair_counter = getattr(db, "repair_conversation_part_seq_counter", None)
         if repair_counter is not None:
-            await repair_counter(part.conversation_id)
-        recovered_seq = await db.reserve_conversation_part_seq_block(part.conversation_id, block_size=1)
+            if session is None:
+                await repair_counter(part.conversation_id)
+            else:
+                await repair_counter(part.conversation_id, session=session)
+        if session is None:
+            recovered_seq = await db.reserve_conversation_part_seq_block(part.conversation_id, block_size=1)
+        else:
+            recovered_seq = await db.reserve_conversation_part_seq_block(
+                part.conversation_id,
+                block_size=1,
+                session=session,
+            )
         recovered_part = part.model_copy(update={"seq": recovered_seq})
         logger.warning(
             f"{operation} recovered from duplicate conversation seq "
             f"by reserving seq={recovered_seq} for part_id={part.id!r}"
         )
-        return await db.create_conversation_part(recovered_part)
+        return await _create(recovered_part)
 
 
 async def _create_agent_segment_with_seq_recovery(
     part: ConversationPartData,
     *,
     operation: str,
+    session: Any | None = None,
 ) -> ConversationPartData:
-    return await _create_conversation_part_with_seq_recovery(part, operation=operation)
+    return await _create_conversation_part_with_seq_recovery(part, operation=operation, session=session)
 
 
 class ExecutionService:
@@ -250,6 +272,8 @@ class ExecutionService:
         status: str = "completed",
         seq: int | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        *,
+        session: Any | None = None,
     ) -> ConversationPartData | None:
         """Finalize an execution request row and persist a terminal response row.
 
@@ -281,12 +305,15 @@ class ExecutionService:
         if extra_metadata is not None:
             response_updates["extra_metadata"] = json_object_arg(extra_metadata, "extra_metadata")
 
-        return await db.complete_execution_part_atomic(
-            request_part_id=part_id,
-            response_part_id=response_part_id,
-            request_updates=request_updates,
-            response_updates=response_updates,
-        )
+        complete_kwargs: dict[str, Any] = {
+            "request_part_id": part_id,
+            "response_part_id": response_part_id,
+            "request_updates": request_updates,
+            "response_updates": response_updates,
+        }
+        if session is not None:
+            complete_kwargs["session"] = session
+        return await db.complete_execution_part_atomic(**complete_kwargs)
 
     @staticmethod
     async def record_agent_text_segment(
@@ -301,6 +328,8 @@ class ExecutionService:
         status: str | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
+        *,
+        session: Any | None = None,
     ) -> ConversationPartData:
         """Write a visible assistant text segment as a conversation_part."""
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
@@ -320,6 +349,7 @@ class ExecutionService:
                 status=status,
             ),
             operation="record_agent_text_segment",
+            session=session,
         )
 
     @staticmethod
@@ -334,6 +364,8 @@ class ExecutionService:
         part_id: str | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
+        *,
+        session: Any | None = None,
     ) -> ConversationPartData:
         """Write a reasoning-summary segment as a first-class conversation_part."""
         generated_part_id = part_id or f"seg_{uuid.uuid4().hex[:12]}"
@@ -354,6 +386,7 @@ class ExecutionService:
                 extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
             ),
             operation="record_agent_reasoning_segment",
+            session=session,
         )
 
     @staticmethod
@@ -424,7 +457,12 @@ class ExecutionService:
             metadata.update(classification_from_error_info(error_info))
         if stream_state in {"completed", "failed_partial", "cancelled_partial"}:
             updates["completed_at"] = _database_datetime(completed_at, "completed_at") or utc_now_naive()
-        return await db.update_conversation_part(part_id, updates, touch_conversation=True)
+        return await db.update_conversation_part(
+            part_id,
+            updates,
+            touch_conversation=True,
+            bump_replay_version=stream_state != "streaming",
+        )
 
     @staticmethod
     async def supersede_assistant_message_state(part_id: str) -> ConversationPartData | None:

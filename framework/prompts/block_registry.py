@@ -47,6 +47,7 @@ PromptMessage = Literal["system", "user"]
 PromptBlockType = Literal["static", "dynamic"]
 PromptMode = Literal["cached", "real_time"]
 PromptScope = Literal["conversation", "turn"]
+PromptBlockCacheScope = Literal["user", "tenant"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
 ScopeKeyGetter = Callable[[], str]
 
@@ -54,6 +55,7 @@ _VALID_CATEGORIES: frozenset[str] = frozenset(get_args(Category))
 _VALID_MESSAGES: frozenset[str] = frozenset(get_args(PromptMessage))
 _VALID_MODES: frozenset[str] = frozenset(get_args(PromptMode))
 _VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
+_VALID_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockCacheScope))
 _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
@@ -286,6 +288,7 @@ class PromptBlockRegistration:
     key so blocks that vary with request-scoped allowlists can still be cached
     without returning stale content for a differently-scoped call. Cannot be
     combined with ``no_cache=True`` (registration raises)."""
+    cache_scope: PromptBlockCacheScope = "user"
 
     def __post_init__(self) -> None:
         self.name = _validate_prompt_block_tag_name(self.name)
@@ -299,6 +302,11 @@ class PromptBlockRegistration:
         elif self.scope not in _VALID_SCOPES:
             raise ValueError(
                 f"Invalid scope {self.scope!r} for block {self.name!r}. Expected one of: {sorted(_VALID_SCOPES)}"
+            )
+        if self.cache_scope not in _VALID_CACHE_SCOPES:
+            raise ValueError(
+                f"Invalid cache_scope {self.cache_scope!r} for block {self.name!r}. "
+                f"Expected one of: {sorted(_VALID_CACHE_SCOPES)}"
             )
         if self.message is None:
             self.message = "user" if self.scope == "turn" else "system"
@@ -563,25 +571,13 @@ class PromptBlockRegistry:
 
     @staticmethod
     async def _distributed_cache_key(cache_key: PromptBlockCacheKey) -> PromptBlockCacheKey:
-        tenant_id = cache_key.tenant_id
-        user_id = cache_key.user_id
-        block_name = cache_key.block_name
-        try:
-            from framework.utils.redis_pool import get_shared_redis
+        distributed = await PromptBlockRegistry._distributed_cache_keys({"_": cache_key})
+        return distributed.get("_", cache_key)
 
-            redis = await get_shared_redis()
-            if redis is None:
-                return cache_key
-            tenant_key = f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}"
-            user_key = f"{_DISTRIBUTED_USER_INVALIDATION_PREFIX}{tenant_id}:{user_id}"
-            block_key = f"{_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX}{tenant_id}:{block_name}"
-            global_block_key = f"{_DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX}{block_name}"
-            tenant_version, user_version, block_version, global_block_version = await redis.mget(
-                [tenant_key, user_key, block_key, global_block_key]
-            )
-        except Exception as exc:  # noqa: BLE001 — local cache still has normal TTL bounds
-            logger.debug(f"Distributed prompt block cache key lookup failed: {exc}")
-            return cache_key
+    @staticmethod
+    async def _distributed_cache_keys(cache_keys: Mapping[str, PromptBlockCacheKey]) -> dict[str, PromptBlockCacheKey]:
+        if not cache_keys:
+            return {}
 
         def _decode(value: Any) -> str:
             if value is None:
@@ -590,12 +586,46 @@ class PromptBlockRegistry:
                 return value.decode("utf-8", errors="replace")
             return str(value)
 
-        generation = (
-            f"distributed=v{_decode(tenant_version)}.{_decode(user_version)}."
-            f"{_decode(block_version)}.{_decode(global_block_version)}"
-        )
-        scope_key = f"{cache_key.scope_key}|{generation}" if cache_key.scope_key is not None else generation
-        return replace(cache_key, scope_key=scope_key)
+        redis_keys: list[str] = []
+        seen_redis_keys: set[str] = set()
+        lookup_keys: dict[str, tuple[str, str, str, str]] = {}
+
+        def _add_redis_key(key: str) -> None:
+            if key not in seen_redis_keys:
+                seen_redis_keys.add(key)
+                redis_keys.append(key)
+
+        for name, cache_key in cache_keys.items():
+            tenant_key = f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{cache_key.tenant_id}"
+            user_key = f"{_DISTRIBUTED_USER_INVALIDATION_PREFIX}{cache_key.tenant_id}:{cache_key.user_id}"
+            block_key = f"{_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX}{cache_key.tenant_id}:{cache_key.block_name}"
+            global_block_key = f"{_DISTRIBUTED_GLOBAL_BLOCK_INVALIDATION_PREFIX}{cache_key.block_name}"
+            lookup_keys[name] = (tenant_key, user_key, block_key, global_block_key)
+            for redis_key in lookup_keys[name]:
+                _add_redis_key(redis_key)
+
+        try:
+            from framework.utils.redis_pool import get_shared_redis
+
+            redis = await get_shared_redis()
+            if redis is None:
+                return dict(cache_keys)
+            values = await redis.mget(redis_keys)
+        except Exception as exc:  # noqa: BLE001 — local cache still has normal TTL bounds
+            logger.debug(f"Distributed prompt block cache key lookup failed: {exc}")
+            return dict(cache_keys)
+
+        value_by_key = dict(zip(redis_keys, values, strict=True))
+        distributed_keys: dict[str, PromptBlockCacheKey] = {}
+        for name, cache_key in cache_keys.items():
+            tenant_key, user_key, block_key, global_block_key = lookup_keys[name]
+            generation = (
+                f"distributed=v{_decode(value_by_key[tenant_key])}.{_decode(value_by_key[user_key])}."
+                f"{_decode(value_by_key[block_key])}.{_decode(value_by_key[global_block_key])}"
+            )
+            scope_key = f"{cache_key.scope_key}|{generation}" if cache_key.scope_key is not None else generation
+            distributed_keys[name] = replace(cache_key, scope_key=scope_key)
+        return distributed_keys
 
     def _evict_expired(self) -> None:
         now = time.monotonic()
@@ -647,13 +677,14 @@ class PromptBlockRegistry:
         from framework.context.tool_context import get_tenant_id, get_user_id
 
         user_id = get_user_id()
-        if not user_id:
+        if not user_id and reg.cache_scope == "user":
             return None
+        cache_user_id = "_" if reg.cache_scope == "tenant" else user_id
         tenant_id = get_tenant_id() or "_"
         if reg.scope_key is None:
             return PromptBlockCacheKey(
                 tenant_id=tenant_id,
-                user_id=user_id,
+                user_id=cache_user_id,
                 agent_name=agent_name,
                 block_name=reg.name,
             )
@@ -664,7 +695,7 @@ class PromptBlockRegistry:
             return None
         return PromptBlockCacheKey(
             tenant_id=tenant_id,
-            user_id=user_id,
+            user_id=cache_user_id,
             agent_name=agent_name,
             block_name=reg.name,
             scope_key=extra or None,
@@ -738,6 +769,24 @@ class PromptBlockRegistry:
         cache_keys: dict[str, PromptBlockCacheKey | None] = {}
         to_build: list[tuple[PromptBlockRegistration, Mapping[str, Any] | None]] = []
         now = time.monotonic()
+        local_cache_keys: dict[str, PromptBlockCacheKey] = {}
+
+        for reg, override in candidate_overrides:
+            if reg.content is not None and reg.builder is None:
+                continue
+            if reg.builder is None:
+                continue
+            effective_mode = _metadata_override_mode(reg, override)
+            if reg.no_cache or effective_mode == "real_time":
+                continue
+            cache_key = self._cache_key(reg, agent_name)
+            if cache_key is None:
+                cache_keys[reg.name] = None
+                continue
+            local_cache_keys[reg.name] = cache_key
+
+        if local_cache_keys:
+            cache_keys.update(await self._distributed_cache_keys(local_cache_keys))
 
         for reg, override in candidate_overrides:
             if reg.content is not None and reg.builder is None:
@@ -755,9 +804,7 @@ class PromptBlockRegistry:
                 to_build.append((reg, override))
                 continue
 
-            cache_key = self._cache_key(reg, agent_name)
-            if cache_key:
-                cache_key = await self._distributed_cache_key(cache_key)
+            cache_key = cache_keys.get(reg.name)
             cache_keys[reg.name] = cache_key
             if cache_key:
                 cached = self._cache.get(cache_key)
@@ -949,6 +996,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.tags == incoming.tags
         and existing.enabled == incoming.enabled
         and existing.no_cache == incoming.no_cache
+        and existing.cache_scope == incoming.cache_scope
     )
 
 
@@ -1058,6 +1106,7 @@ def prompt_block(
     no_cache: bool = False,
     scope_key: ScopeKeyGetter | None = None,
     configurable: bool = False,
+    cache_scope: PromptBlockCacheScope = "user",
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -1110,6 +1159,7 @@ def prompt_block(
             no_cache=no_cache,
             scope_key=scope_key,
             configurable=configurable,
+            cache_scope=cache_scope,
         )
         prompt_block_registry._register(registration)
         return fn

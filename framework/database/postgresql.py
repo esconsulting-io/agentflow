@@ -16,11 +16,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from inspect import isawaitable
 import json
+from types import SimpleNamespace
 from typing import Any, cast as typing_cast
 import uuid
 
-from sqlalchemy import Integer, String, and_, case, cast, desc, exists, func, or_, select, text
-from sqlalchemy.dialects.postgresql import aggregate_order_by, insert as pg_insert
+from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -29,7 +30,6 @@ from framework.artifacts.specs import normalize_artifact_state
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
-    ASYNCPG_PGBOUNCER_CONNECT_ARGS,
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -64,6 +64,7 @@ from framework.database.base import (
     WikiPageData,
     WikiPageSummaryData,
     WikiTreeEntryData,
+    asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
     is_execution_request_part_type,
     is_user_visible_part,
@@ -91,6 +92,8 @@ from framework.database.migration_models import (
     UserSettings,
     WikiPage,
     active_parts_filter,
+    visible_root_message_part_filter,
+    visible_root_message_sql,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import ARCHIVAL_RECALL_SQL, FTS_QUERY_TSQUERY_SQL, ArchivalMemoryMatch
@@ -197,14 +200,13 @@ class PostgreSQLDatabase(DatabaseInterface):
         """Initialize the PostgreSQL connection and schema."""
         try:
             self.engine = create_async_engine(
-                with_pgbouncer_dialect_args(self.config.connection_string),
+                with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode),
                 pool_size=self.config.pool_size,
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
                 pool_recycle=self.config.pool_recycle,
-                pool_pre_ping=True,
                 echo=self.config.echo,
-                connect_args=ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+                connect_args=asyncpg_pgbouncer_connect_args(self.config.pgbouncer_mode),
             )
 
             # Create session factory
@@ -1132,60 +1134,85 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
             raise
 
-    async def reserve_conversation_part_seq_block(self, conversation_id: str, block_size: int) -> int:
+    async def reserve_conversation_part_seq_block(
+        self,
+        conversation_id: str,
+        block_size: int,
+        *,
+        session: AsyncSession | None = None,
+    ) -> int:
         """Atomically reserve a contiguous seq block for a conversation."""
         if type(block_size) is not int:
             raise ValueError("block_size must be an integer")
         if block_size <= 0:
             raise ValueError("block_size must be > 0")
+
+        async def _reserve(active_session: AsyncSession, *, commit: bool) -> int:
+            stmt = text(
+                """
+                UPDATE conversations
+                SET next_conversation_part_seq = next_conversation_part_seq + :block_size
+                WHERE id = :conversation_id
+                RETURNING next_conversation_part_seq - :block_size AS start_seq
+                """
+            )
+            result = await active_session.execute(
+                stmt,
+                {"conversation_id": conversation_id, "block_size": block_size},
+            )
+            row = result.first()
+            if row is None:
+                raise ValueError(f"Conversation not found: {conversation_id}")
+            if commit:
+                await active_session.commit()
+            return int(row.start_seq)
+
         try:
+            if session is not None:
+                return await _reserve(session, commit=False)
             async with self.async_session_factory() as session:
-                stmt = text(
-                    """
-                    UPDATE conversations
-                    SET next_conversation_part_seq = next_conversation_part_seq + :block_size
-                    WHERE id = :conversation_id
-                    RETURNING next_conversation_part_seq - :block_size AS start_seq
-                    """
-                )
-                result = await session.execute(
-                    stmt,
-                    {"conversation_id": conversation_id, "block_size": block_size},
-                )
-                row = result.first()
-                if row is None:
-                    raise ValueError(f"Conversation not found: {conversation_id}")
-                await session.commit()
-                return int(row.start_seq)
+                return await _reserve(session, commit=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to reserve seq block for conversation {conversation_id}: {e}")
             raise
 
-    async def repair_conversation_part_seq_counter(self, conversation_id: str) -> int:
+    async def repair_conversation_part_seq_counter(
+        self,
+        conversation_id: str,
+        *,
+        session: AsyncSession | None = None,
+    ) -> int:
         """Advance a conversation's seq counter past the persisted high-water mark."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = text(
-                    """
-                    UPDATE conversations
-                    SET next_conversation_part_seq = GREATEST(
-                        next_conversation_part_seq,
-                        (
-                            SELECT COALESCE(MAX(seq), -1) + 1
-                            FROM conversation_parts
-                            WHERE conversation_id = :conversation_id
-                        )
-                    )
-                    WHERE id = :conversation_id
-                    RETURNING next_conversation_part_seq
-                    """
+        stmt = text(
+            """
+            UPDATE conversations
+            SET next_conversation_part_seq = GREATEST(
+                next_conversation_part_seq,
+                (
+                    SELECT COALESCE(MAX(seq), -1) + 1
+                    FROM conversation_parts
+                    WHERE conversation_id = :conversation_id
                 )
-                result = await session.execute(stmt, {"conversation_id": conversation_id})
-                row = result.first()
-                if row is None:
-                    raise ValueError(f"Conversation not found: {conversation_id}")
-                await session.commit()
-                return int(row.next_conversation_part_seq)
+            )
+            WHERE id = :conversation_id
+            RETURNING next_conversation_part_seq
+            """
+        )
+
+        async def _repair(active_session: AsyncSession, *, commit: bool) -> int:
+            result = await active_session.execute(stmt, {"conversation_id": conversation_id})
+            row = result.first()
+            if row is None:
+                raise ValueError(f"Conversation not found: {conversation_id}")
+            if commit:
+                await active_session.commit()
+            return int(row.next_conversation_part_seq)
+
+        try:
+            if session is not None:
+                return await _repair(session, commit=False)
+            async with self.async_session_factory() as session:
+                return await _repair(session, commit=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to repair seq counter for conversation {conversation_id}: {e}")
             raise
@@ -1583,7 +1610,28 @@ class PostgreSQLDatabase(DatabaseInterface):
                 f"{stored_ver!r}, expected {expected_version} (concurrent update?)"
             )
 
-    async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
+    async def _create_conversation_part_in_session(
+        self,
+        session: AsyncSession,
+        part: ConversationPartData,
+        *,
+        commit: bool,
+    ) -> ConversationPartData:
+        db_part = self._conversation_part_model_from_data(part)
+        session.add(db_part)
+        await self._touch_conversation_for_part(session, part)
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
+        return self._conversation_part_to_data(db_part)
+
+    async def create_conversation_part(
+        self,
+        part: ConversationPartData,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData:
         """Create a new conversation part record.
 
         Also bumps the parent conversation's ``updated_at`` so the sidebar's
@@ -1594,12 +1642,10 @@ class PostgreSQLDatabase(DatabaseInterface):
         comparison ignores tool/system/sub-agent churn.
         """
         try:
+            if session is not None:
+                return await self._create_conversation_part_in_session(session, part, commit=False)
             async with self.async_session_factory() as session:
-                db_part = self._conversation_part_model_from_data(part)
-                session.add(db_part)
-                await self._touch_conversation_for_part(session, part)
-                await session.commit()
-                return self._conversation_part_to_data(db_part)
+                return await self._create_conversation_part_in_session(session, part, commit=True)
         except IntegrityError as e:
             # PK collisions (outbox idempotent retry) and FK violations
             # (missing conversation) are both absorbed by the upstream
@@ -1667,6 +1713,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         updates: dict[str, Any],
         *,
         touch_conversation: bool = False,
+        bump_replay_version: bool = True,
     ) -> ConversationPartData | None:
         """Update an existing conversation part record."""
         try:
@@ -1707,6 +1754,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                     # GREATEST + COALESCE-to-epoch keeps both timestamps
                     # monotonic under concurrent commits — see the same
                     # pattern in ``create_conversation_part``.
+                    replay_clause = ", replay_version = replay_version + 1" if bump_replay_version else ""
                     await session.execute(
                         text(
                             "UPDATE conversations "
@@ -1715,8 +1763,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             "        WHEN :is_visible "
                             "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
                             "        ELSE last_message_at "
-                            "    END, "
-                            "    replay_version = replay_version + 1 "
+                            f"    END{replay_clause} "
                             "WHERE id = :conversation_id"
                         ),
                         {
@@ -1725,7 +1772,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                             "conversation_id": db_part.conversation_id,
                         },
                     )
-                else:
+                elif bump_replay_version:
                     await session.execute(
                         text(
                             "UPDATE conversations SET replay_version = replay_version + 1 WHERE id = :conversation_id"
@@ -1746,6 +1793,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         response_part_id: str,
         request_updates: dict[str, Any],
         response_updates: dict[str, Any],
+        session: AsyncSession | None = None,
     ) -> ConversationPartData | None:
         """Apply request UPDATE + response UPSERT in a single transaction.
 
@@ -1761,139 +1809,148 @@ class PostgreSQLDatabase(DatabaseInterface):
                     continue
                 setattr(row, key, self._conversation_part_update_value(key, value))
 
-        try:
-            async with self.async_session_factory() as session:
-                conversation_id_result = await session.execute(
-                    select(ConversationPart.conversation_id).where(ConversationPart.id == request_part_id)
+        async def _complete(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
+            conversation_id_result = await active_session.execute(
+                select(ConversationPart.conversation_id).where(ConversationPart.id == request_part_id)
+            )
+            request_conversation_id = conversation_id_result.scalar_one_or_none()
+            if request_conversation_id is None:
+                return None
+            await active_session.execute(
+                text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                {"conversation_id": request_conversation_id},
+            )
+            request_row = await active_session.get(ConversationPart, request_part_id, with_for_update=True)
+            if request_row is None:
+                return None
+            if not is_execution_request_part_type(request_row.part_type):
+                raise ValueError(
+                    f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
                 )
-                request_conversation_id = conversation_id_result.scalar_one_or_none()
-                if request_conversation_id is None:
-                    return None
-                await session.execute(
-                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
-                    {"conversation_id": request_conversation_id},
-                )
-                request_row = await session.get(ConversationPart, request_part_id, with_for_update=True)
-                if request_row is None:
-                    return None
-                if not is_execution_request_part_type(request_row.part_type):
-                    raise ValueError(
-                        f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
-                    )
-                if is_terminal_status(request_row.status):
-                    response_row = await session.get(ConversationPart, response_part_id)
-                    return self._conversation_part_to_data(response_row) if response_row is not None else None
+            if is_terminal_status(request_row.status):
+                response_row = await active_session.get(ConversationPart, response_part_id)
+                return self._conversation_part_to_data(response_row) if response_row is not None else None
 
-                request_values = dict(request_updates)
-                response_values = dict(response_updates)
+            request_values = dict(request_updates)
+            response_values = dict(response_updates)
 
-                completed_at = response_values.get("completed_at") or request_values.get("completed_at")
-                if completed_at is None:
-                    completed_at = utc_now_naive()
-                elif not isinstance(completed_at, datetime):
-                    raise ValueError("Execution completion completed_at must be a datetime")
+            completed_at = response_values.get("completed_at") or request_values.get("completed_at")
+            if completed_at is None:
+                completed_at = utc_now_naive()
+            elif not isinstance(completed_at, datetime):
+                raise ValueError("Execution completion completed_at must be a datetime")
 
-                if "completed_at" not in request_values:
-                    request_values["completed_at"] = completed_at
-                if "completed_at" not in response_values:
-                    response_values["completed_at"] = completed_at
+            if "completed_at" not in request_values:
+                request_values["completed_at"] = completed_at
+            if "completed_at" not in response_values:
+                response_values["completed_at"] = completed_at
 
-                duration_ms = response_values.get("duration_ms", request_values.get("duration_ms"))
-                if duration_ms is None and request_row.started_at:
-                    duration_ms = int((completed_at - request_row.started_at).total_seconds() * 1000)
-                if duration_ms is not None:
-                    request_values["duration_ms"] = duration_ms
-                    response_values["duration_ms"] = duration_ms
+            duration_ms = response_values.get("duration_ms", request_values.get("duration_ms"))
+            started_at = request_row.started_at
+            if duration_ms is None and isinstance(started_at, datetime):
+                duration_ms = int((completed_at - started_at).total_seconds() * 1000)
+            if duration_ms is not None:
+                request_values["duration_ms"] = duration_ms
+                response_values["duration_ms"] = duration_ms
 
-                response_row = await session.get(ConversationPart, response_part_id)
-                if "seq" in response_values:
-                    self._conversation_part_update_value("seq", response_values["seq"])
-                    response_seq = response_values["seq"]
-                else:
-                    response_seq = None
-                if response_row is None and response_seq is None:
-                    reserved_seq_result = await session.execute(
-                        text(
-                            """
-                            UPDATE conversations
-                            SET next_conversation_part_seq = next_conversation_part_seq + 1
-                            WHERE id = :conversation_id
-                            RETURNING next_conversation_part_seq - 1 AS seq
-                            """
-                        ),
-                        {"conversation_id": request_row.conversation_id},
-                    )
-                    reserved_seq_row = reserved_seq_result.first()
-                    if reserved_seq_row is None:
-                        raise ValueError(f"Conversation not found: {request_row.conversation_id}")
-                    response_seq = int(reserved_seq_row.seq)
-                    response_values["seq"] = response_seq
-
-                _apply_part_updates(request_row, request_values)
-                terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
-                if terminal_status and request_row.completed_at is None:
-                    request_row.completed_at = completed_at
-
-                response_terminal_status = response_values.get("status") in (
-                    "completed",
-                    "failed",
-                    "cancelled",
-                )
-                if response_row is not None:
-                    _apply_part_updates(response_row, response_values)
-                    if request_row.replaced_at is not None and response_row.replaced_at is None:
-                        response_row.replaced_at = request_row.replaced_at
-                    if response_terminal_status and response_row.completed_at is None:
-                        response_row.completed_at = completed_at
-                else:
-                    if not isinstance(response_seq, int):
-                        raise ValueError("Execution response seq must be an int")
-                    response_row = ConversationPart(
-                        id=response_part_id,
-                        conversation_id=request_row.conversation_id,
-                        part_type=response_part_type_for_request(request_row.part_type),
-                        seq=response_seq,
-                        content=None,
-                        enrichment_data=None,
-                        call_id=request_row.call_id,
-                        parent_call_id=request_row.parent_call_id,
-                        root_call_id=request_row.root_call_id,
-                        tool_name=request_row.tool_name,
-                        input_data=None,
-                        output_data=None,
-                        error_info=None,
-                        status=response_values.get("status"),
-                        started_at=completed_at,
-                        completed_at=None,
-                        duration_ms=None,
-                        replaced_at=request_row.replaced_at,
-                        display_metadata={},
-                        extra_metadata={},
-                        feedback=None,
-                        feedback_updated_at=None,
-                    )
-                    _apply_part_updates(response_row, response_values)
-                    if response_terminal_status and response_row.completed_at is None:
-                        _apply_part_updates(response_row, {"completed_at": completed_at})
-                    session.add(response_row)
-
-                # Bump parent conversation's ``updated_at`` so the sidebar
-                # sort + change detection see the tool completion. Tool /
-                # sub-agent responses are never user-visible, so
-                # ``last_message_at`` is intentionally left alone — that
-                # column drives the SPA's unread blue-dot.
-                await session.execute(
+            response_row = await active_session.get(ConversationPart, response_part_id)
+            if "seq" in response_values:
+                self._conversation_part_update_value("seq", response_values["seq"])
+                response_seq = response_values["seq"]
+            else:
+                response_seq = None
+            if response_row is None and response_seq is None:
+                reserved_seq_result = await active_session.execute(
                     text(
-                        "UPDATE conversations "
-                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-                        "    replay_version = replay_version + 1 "
-                        "WHERE id = :conversation_id"
+                        """
+                        UPDATE conversations
+                        SET next_conversation_part_seq = next_conversation_part_seq + 1
+                        WHERE id = :conversation_id
+                        RETURNING next_conversation_part_seq - 1 AS seq
+                        """
                     ),
-                    {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
+                    {"conversation_id": request_row.conversation_id},
                 )
+                reserved_seq_row = reserved_seq_result.first()
+                if reserved_seq_row is None:
+                    raise ValueError(f"Conversation not found: {request_row.conversation_id}")
+                response_seq = int(reserved_seq_row.seq)
+                response_values["seq"] = response_seq
 
-                await session.commit()
-                return self._conversation_part_to_data(response_row)
+            _apply_part_updates(request_row, request_values)
+            terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
+            if terminal_status and request_row.completed_at is None:
+                request_row.completed_at = completed_at
+
+            response_terminal_status = response_values.get("status") in (
+                "completed",
+                "failed",
+                "cancelled",
+            )
+            if response_row is not None:
+                _apply_part_updates(response_row, response_values)
+                if request_row.replaced_at is not None and response_row.replaced_at is None:
+                    response_row.replaced_at = request_row.replaced_at
+                if response_terminal_status and response_row.completed_at is None:
+                    response_row.completed_at = completed_at
+            else:
+                if not isinstance(response_seq, int):
+                    raise ValueError("Execution response seq must be an int")
+                response_row = ConversationPart(
+                    id=response_part_id,
+                    conversation_id=request_row.conversation_id,
+                    part_type=response_part_type_for_request(request_row.part_type),
+                    seq=response_seq,
+                    content=None,
+                    enrichment_data=None,
+                    call_id=request_row.call_id,
+                    parent_call_id=request_row.parent_call_id,
+                    root_call_id=request_row.root_call_id,
+                    tool_name=request_row.tool_name,
+                    input_data=None,
+                    output_data=None,
+                    error_info=None,
+                    status=response_values.get("status"),
+                    started_at=completed_at,
+                    completed_at=None,
+                    duration_ms=None,
+                    replaced_at=request_row.replaced_at,
+                    display_metadata={},
+                    extra_metadata={},
+                    feedback=None,
+                    feedback_updated_at=None,
+                )
+                _apply_part_updates(response_row, response_values)
+                if response_terminal_status and response_row.completed_at is None:
+                    _apply_part_updates(response_row, {"completed_at": completed_at})
+                active_session.add(response_row)
+
+            # Bump parent conversation's ``updated_at`` so the sidebar
+            # sort + change detection see the tool completion. Tool /
+            # sub-agent responses are never user-visible, so
+            # ``last_message_at`` is intentionally left alone — that
+            # column drives the SPA's unread blue-dot.
+            await active_session.execute(
+                text(
+                    "UPDATE conversations "
+                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                    "    replay_version = replay_version + 1 "
+                    "WHERE id = :conversation_id"
+                ),
+                {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
+            )
+
+            if commit:
+                await active_session.commit()
+            else:
+                await active_session.flush()
+            return self._conversation_part_to_data(response_row)
+
+        try:
+            if session is not None:
+                return await _complete(session, commit=False)
+            async with self.async_session_factory() as session:
+                return await _complete(session, commit=True)
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to atomically complete execution part "
@@ -1981,12 +2038,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         """List flat user/assistant message parts with database-level pagination."""
         message_filter = and_(
             ConversationPart.conversation_id == conversation_id,
-            active_parts_filter(),
-            ConversationPart.parent_call_id.is_(None),
-            ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-            text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),
-            text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
-            text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
+            *visible_root_message_part_filter(),
         )
         try:
             async with self.async_session_factory() as session:
@@ -2006,7 +2058,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             raise
 
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
-        """Get aggregate stats for a conversation's parts using lightweight aggregate queries.
+        """Get aggregate stats for a conversation's active parts in one round-trip.
 
         Stats describe the active conversation view: replaced parts (rows
         whose turn was superseded by a regenerate) are excluded from
@@ -2017,106 +2069,170 @@ class PostgreSQLDatabase(DatabaseInterface):
         """
         try:
             async with self.async_session_factory() as session:
-                type_counts_stmt = (
-                    select(
-                        ConversationPart.part_type,
-                        func.count().label("count"),
-                        func.max(ConversationPart.started_at).label("latest"),
-                    )
-                    .where(
-                        ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                    )
-                    .group_by(ConversationPart.part_type)
-                )
-                result = await session.execute(type_counts_stmt)
-                rows = result.all()
-
-                type_counts: dict[str, int] = {}
-                total = 0
-                latest_time = None
-                for part_type, count, latest in rows:
-                    type_counts[part_type] = count
-                    total += count
-                    if latest and (latest_time is None or latest > latest_time):
-                        latest_time = latest
-
-                stream_state = ConversationPart.extra_metadata["stream_state"].as_string()
-                streaming_text_filter = and_(
-                    ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
-                    or_(ConversationPart.status == "streaming", stream_state == "streaming"),
-                )
-                streaming_text_signature_value = func.concat(
-                    ConversationPart.id,
-                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
-                    cast(ConversationPart.seq, String),
-                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
-                    func.coalesce(ConversationPart.status, ""),
-                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
-                    func.coalesce(stream_state, ""),
-                    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
-                    func.coalesce(ConversationPart.content, ""),
-                )
-                pending_execution_filter = and_(
-                    ConversationPart.part_type.in_(tuple(EXECUTION_REQUEST_PART_TYPES)),
-                    ConversationPart.status.in_(tuple(PENDING_EXECUTION_STATUSES)),
-                )
-                ordered_streaming_text_signature = func.array_to_string(
-                    func.array_agg(
-                        aggregate_order_by(
-                            streaming_text_signature_value,
-                            ConversationPart.seq.asc(),
-                            ConversationPart.id.asc(),
+                row = (
+                    (
+                        await session.execute(
+                            text(
+                                """
+                            WITH active AS (
+                                SELECT
+                                    id,
+                                    part_type,
+                                    seq,
+                                    started_at,
+                                    status,
+                                    output_data,
+                                    content,
+                                    extra_metadata ->> 'stream_state' AS stream_state
+                                FROM conversation_parts
+                                WHERE conversation_id = :conversation_id
+                                  AND replaced_at IS NULL
+                            ),
+                            type_rows AS (
+                                SELECT part_type, count(*)::int AS count, max(started_at) AS latest
+                                FROM active
+                                GROUP BY part_type
+                            ),
+                            type_summary AS (
+                                SELECT
+                                    COALESCE(jsonb_object_agg(part_type, count), '{}'::jsonb) AS type_counts,
+                                    COALESCE(sum(count), 0)::int AS total,
+                                    max(latest) AS latest_time
+                                FROM type_rows
+                            ),
+                            aggregate_summary AS (
+                                SELECT
+                                    max(seq) AS max_seq,
+                                    count(*) FILTER (
+                                        WHERE part_type = :agent_text_type
+                                          AND (status = 'streaming' OR stream_state = 'streaming')
+                                    )::int AS streaming_text_count,
+                                    md5(COALESCE(string_agg(
+                                        concat(
+                                            id,
+                                            :field_separator,
+                                            COALESCE(seq::text, ''),
+                                            :field_separator,
+                                            COALESCE(status, ''),
+                                            :field_separator,
+                                            COALESCE(stream_state, ''),
+                                            :field_separator,
+                                            octet_length(COALESCE(content, ''))::text
+                                        ),
+                                        :row_separator
+                                        ORDER BY seq ASC, id ASC
+                                    ) FILTER (
+                                        WHERE part_type = :agent_text_type
+                                          AND (status = 'streaming' OR stream_state = 'streaming')
+                                    ), '')) AS streaming_text_signature,
+                                    count(*) FILTER (
+                                        WHERE part_type = ANY(CAST(:execution_request_types AS text[]))
+                                          AND status = ANY(CAST(:pending_statuses AS text[]))
+                                    )::int AS pending_execution_count
+                                FROM active
+                            ),
+                            pending_summary AS (
+                                SELECT COALESCE(jsonb_agg(
+                                    jsonb_build_object(
+                                        'id', id,
+                                        'seq', seq,
+                                        'status', status,
+                                        'output_data', output_data
+                                    )
+                                    ORDER BY seq IS NULL, seq ASC, id ASC
+                                ) FILTER (
+                                    WHERE part_type = ANY(CAST(:execution_request_types AS text[]))
+                                      AND status = ANY(CAST(:pending_statuses AS text[]))
+                                ), '[]'::jsonb) AS pending_rows
+                                FROM active
+                            )
+                            SELECT
+                                type_summary.type_counts,
+                                type_summary.total,
+                                type_summary.latest_time,
+                                aggregate_summary.max_seq,
+                                aggregate_summary.streaming_text_count,
+                                aggregate_summary.streaming_text_signature,
+                                aggregate_summary.pending_execution_count,
+                                pending_summary.pending_rows
+                            FROM type_summary
+                            CROSS JOIN aggregate_summary
+                            CROSS JOIN pending_summary
+                            """
+                            ),
+                            {
+                                "conversation_id": conversation_id,
+                                "agent_text_type": AGENT_TEXT_PART_TYPE,
+                                "execution_request_types": list(EXECUTION_REQUEST_PART_TYPES),
+                                "pending_statuses": list(PENDING_EXECUTION_STATUSES),
+                                "field_separator": CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                                "row_separator": CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+                            },
                         )
-                    ).filter(streaming_text_filter),
-                    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+                    )
+                    .mappings()
+                    .one()
                 )
-                aggregate_stmt = select(
-                    func.max(ConversationPart.seq).label("max_seq"),
-                    func.count().filter(streaming_text_filter).label("streaming_text_count"),
-                    func.md5(
-                        func.coalesce(
-                            ordered_streaming_text_signature,
-                            "",
-                        )
-                    ).label("streaming_text_signature"),
-                    func.count().filter(pending_execution_filter).label("pending_execution_count"),
-                ).where(
-                    ConversationPart.conversation_id == conversation_id,
-                    active_parts_filter(),
-                )
-                aggregate_row = (await session.execute(aggregate_stmt)).one()
-                streaming_text_count = aggregate_row.streaming_text_count or 0
-                pending_execution_count = aggregate_row.pending_execution_count or 0
+
+                type_counts = {
+                    str(part_type): int(count)
+                    for part_type, count in (row["type_counts"] or {}).items()
+                    if part_type is not None
+                }
+                streaming_text_count = int(row["streaming_text_count"] or 0)
+                pending_execution_count = int(row["pending_execution_count"] or 0)
                 pending_signature = None
                 if pending_execution_count:
-                    pending_stmt = select(
-                        ConversationPart.id,
-                        ConversationPart.seq,
-                        ConversationPart.status,
-                        ConversationPart.output_data,
-                    ).where(
-                        ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                        pending_execution_filter,
-                    )
-                    pending_rows = (await session.execute(pending_stmt)).all()
+                    pending_rows = [
+                        SimpleNamespace(
+                            id=part.get("id"),
+                            seq=part.get("seq"),
+                            status=part.get("status"),
+                            output_data=part.get("output_data"),
+                        )
+                        for part in (row["pending_rows"] or [])
+                        if isinstance(part, dict)
+                    ]
                     pending_signature = pending_execution_signature(pending_rows)
 
                 return {
                     "type_counts": type_counts,
-                    "total": total,
-                    "latest_time": latest_time,
-                    "max_seq": aggregate_row.max_seq,
+                    "total": int(row["total"] or 0),
+                    "latest_time": row["latest_time"],
+                    "max_seq": row["max_seq"],
                     "streaming_text_count": streaming_text_count,
-                    "streaming_text_signature": aggregate_row.streaming_text_signature
-                    if streaming_text_count
-                    else None,
+                    "streaming_text_signature": row["streaming_text_signature"] if streaming_text_count else None,
                     "pending_execution_count": pending_execution_count,
                     "pending_execution_signature": pending_signature,
                 }
         except SQLAlchemyError as e:
             logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
+        """Return cheap scalar fields that change when stream change state may need a refresh."""
+        try:
+            async with self.async_session_factory() as session:
+                row = (
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT c.replay_version, c.updated_at, "
+                                "       (SELECT max(cr.updated_at) FROM conversation_runs cr "
+                                "        WHERE cr.conversation_id = c.id) AS runs_updated_at, "
+                                "       (SELECT max(cm.updated_at) FROM conversation_markers cm "
+                                "        WHERE cm.conversation_id = c.id) AS markers_updated_at "
+                                "FROM conversations c WHERE c.id = :conversation_id"
+                            ),
+                            {"conversation_id": conversation_id},
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                return dict(row) if row is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation stream change token for {conversation_id}: {e}")
             raise
 
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
@@ -2266,9 +2382,17 @@ class PostgreSQLDatabase(DatabaseInterface):
             logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
             raise
 
-    async def get_conversation_part(self, part_id: str) -> ConversationPartData | None:
+    async def get_conversation_part(
+        self,
+        part_id: str,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData | None:
         """Fetch a single conversation part by id, regardless of replaced_at."""
         try:
+            if session is not None:
+                db_part = await session.get(ConversationPart, part_id)
+                return self._conversation_part_to_data(db_part) if db_part else None
             async with self.async_session_factory() as session:
                 db_part = await session.get(ConversationPart, part_id)
                 return self._conversation_part_to_data(db_part) if db_part else None
@@ -2958,6 +3082,7 @@ class PostgreSQLDatabase(DatabaseInterface):
         expected_version: int | None = None,
         merge_content: bool = False,
         merge_content_base: dict[str, Any] | None = None,
+        touch_conversation: bool = True,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -2987,7 +3112,8 @@ class PostgreSQLDatabase(DatabaseInterface):
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
-                await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
+                if touch_conversation:
+                    await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
@@ -4907,8 +5033,8 @@ class PostgreSQLDatabase(DatabaseInterface):
         Filters parts to the same visibility surface the legacy ILIKE search
         applied: active-view rows, root-level user/agent_text parts, with
         ``extra_metadata`` flags ``ui_hidden`` / ``hidden`` / ``injected`` not
-        set to ``true``. Within each conversation, the highest-scoring part
-        wins via ``DISTINCT ON``.
+        set to a runtime-truthy value. Within each conversation, the highest-
+        scoring part wins via ``DISTINCT ON``.
 
         Conversation-level filters (``c.is_active``, grant scope,
         agent scope, origin-type exclude) are pushed into the FTS JOIN so PG can
@@ -4940,12 +5066,7 @@ class PostgreSQLDatabase(DatabaseInterface):
                         ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) AS score
                     FROM conversation_parts cp
                     JOIN conversations c ON c.id = cp.conversation_id
-                    WHERE cp.replaced_at IS NULL
-                      AND cp.parent_call_id IS NULL
-                      AND cp.part_type IN ('user', :agent_text_type)
-                      AND COALESCE(cp.extra_metadata->>'ui_hidden', 'false') <> 'true'
-                      AND COALESCE(cp.extra_metadata->>'hidden', 'false') <> 'true'
-                      AND COALESCE(cp.extra_metadata->>'injected', 'false') <> 'true'
+                    WHERE {visible_root_message_sql("cp")}
                       AND cp.content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
                       AND ts_rank(cp.content_tsvector, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
                       AND c.is_active = TRUE
@@ -4978,7 +5099,6 @@ class PostgreSQLDatabase(DatabaseInterface):
             {
                 "query": query,
                 "min_score": min_score,
-                "agent_text_type": AGENT_TEXT_PART_TYPE,
                 "user_id": user_id,
                 "agent_id": agent_id,
                 "excluded_origin_types": excluded_origin_types or None,
@@ -5378,12 +5498,7 @@ class PostgreSQLDatabase(DatabaseInterface):
             return {}
         message_filter = and_(
             ConversationPart.conversation_id.in_(conversation_ids),
-            active_parts_filter(),
-            ConversationPart.parent_call_id.is_(None),
-            ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-            text("COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'"),
-            text("COALESCE(conversation_parts.extra_metadata->>'hidden', 'false') <> 'true'"),
-            text("COALESCE(conversation_parts.extra_metadata->>'injected', 'false') <> 'true'"),
+            *visible_root_message_part_filter(),
         )
         stmt = (
             select(ConversationPart.conversation_id, func.count().label("count"))

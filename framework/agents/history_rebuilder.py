@@ -33,6 +33,7 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.serialization import serialize_tool_result
 from framework.utils.shared_cache import SharedCache
@@ -218,15 +219,29 @@ async def rebuild(
                     rebuilder = _HistoryRebuilder(
                         conversation_id, parent_call_id, merged_parts, user_timezone=user_timezone
                     )
-                    history, seq_map = rebuilder.run()
+                    history, seq_map = await asyncio.to_thread(rebuilder.run)
                     if use_cache and history:
-                        await _write_cache_snapshot(
-                            conversation_id,
+                        cached_serialized_parts = snapshot.get("parts")
+                        _publish_local_cache_snapshot(
+                            cache_key,
                             merged_parts,
                             history,
                             seq_map,
                             replay_version=initial_replay_version,
-                            user_timezone=user_timezone,
+                        )
+                        fire_and_forget(
+                            _write_cache_snapshot(
+                                cache_key,
+                                merged_parts,
+                                history,
+                                seq_map,
+                                replay_version=initial_replay_version,
+                                serialized_prefix=cached_serialized_parts
+                                if isinstance(cached_serialized_parts, list)
+                                else None,
+                                serialized_prefix_count=len(cached_parts),
+                            ),
+                            description="history cache snapshot write",
                         )
                     if include_seq_map:
                         return history, seq_map
@@ -242,7 +257,7 @@ async def rebuild(
         return ([], []) if include_seq_map else []
 
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
-    history, seq_map = rebuilder.run()
+    history, seq_map = await asyncio.to_thread(rebuilder.run)
 
     if use_cache and history:
         final_replay_version = await _get_conversation_replay_version(conversation_id)
@@ -251,13 +266,23 @@ async def rebuild(
             or final_replay_version is None
             or initial_replay_version == final_replay_version
         ):
-            await _write_cache_snapshot(
-                conversation_id,
+            cache_key = _cache_key(conversation_id, user_timezone)
+            _publish_local_cache_snapshot(
+                cache_key,
                 all_parts,
                 history,
                 seq_map,
                 replay_version=final_replay_version,
-                user_timezone=user_timezone,
+            )
+            fire_and_forget(
+                _write_cache_snapshot(
+                    cache_key,
+                    all_parts,
+                    history,
+                    seq_map,
+                    replay_version=final_replay_version,
+                ),
+                description="history cache snapshot write",
             )
 
     if include_seq_map:
@@ -344,7 +369,7 @@ async def get_sub_agent_scoped_history_cached(
 
     if initial_replay_version is not None:
         final_replay_version = await _get_conversation_replay_version(conversation_id)
-        if final_replay_version == initial_replay_version:
+        if isinstance(final_replay_version, int) and final_replay_version == initial_replay_version:
             cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, final_replay_version, before_seq)
             payload: dict[str, Any] = {
                 "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
@@ -370,6 +395,8 @@ def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:
     """
     if not isinstance(raw, list):
         return None
+    if all(isinstance(entry, ConversationPartData) for entry in raw):
+        return list(raw)
     parts: list[ConversationPartData] = []
     for entry in raw:
         if not isinstance(entry, dict):
@@ -382,14 +409,64 @@ def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:
     return parts
 
 
-async def _write_cache_snapshot(
-    conversation_id: str,
+def _base_cache_snapshot(
     all_parts: list[Any],
     history: list[dict[str, Any]],
     seq_map: list[int | None],
     *,
     replay_version: int | None = None,
-    user_timezone: str | None = None,
+) -> dict[str, Any] | None:
+    max_seq_val = _compute_max_seq(all_parts)
+    if max_seq_val is None:
+        return None
+    snapshot: dict[str, Any] = {
+        "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
+        "history": list(history),
+        "seq_map": list(seq_map),
+        "max_seq": max_seq_val,
+    }
+    if replay_version is not None:
+        snapshot["replay_version"] = replay_version
+    return snapshot
+
+
+def _publish_local_cache_snapshot(
+    cache_key: str,
+    all_parts: list[Any],
+    history: list[dict[str, Any]],
+    seq_map: list[int | None],
+    *,
+    replay_version: int | None = None,
+) -> None:
+    snapshot = _base_cache_snapshot(all_parts, history, seq_map, replay_version=replay_version)
+    if snapshot is None:
+        return
+    if all(isinstance(part, ConversationPartData) for part in all_parts):
+        snapshot["parts"] = list(all_parts)
+    _history_cache.set_local(cache_key, snapshot)
+
+
+def _json_ready_cached_part_prefix(
+    serialized_prefix: list[Any] | None,
+    *,
+    expected_count: int,
+) -> list[dict[str, Any]] | None:
+    if serialized_prefix is None or len(serialized_prefix) != expected_count:
+        return None
+    if not all(isinstance(entry, dict) for entry in serialized_prefix):
+        return None
+    return list(serialized_prefix)
+
+
+async def _write_cache_snapshot(
+    cache_key: str,
+    all_parts: list[Any],
+    history: list[dict[str, Any]],
+    seq_map: list[int | None],
+    *,
+    replay_version: int | None = None,
+    serialized_prefix: list[Any] | None = None,
+    serialized_prefix_count: int = 0,
 ) -> None:
     """Persist raw parts + rebuilt history under the conversation cache key.
 
@@ -400,20 +477,19 @@ async def _write_cache_snapshot(
     new deltas then falls back to the full-requery path instead of the
     merge path, which is the pre-optimization behavior.
     """
-    max_seq_val = _compute_max_seq(all_parts)
-    if max_seq_val is None:
+    snapshot = _base_cache_snapshot(all_parts, history, seq_map, replay_version=replay_version)
+    if snapshot is None:
         return
-    snapshot: dict[str, Any] = {
-        "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
-        "history": list(history),
-        "seq_map": list(seq_map),
-        "max_seq": max_seq_val,
-    }
-    if replay_version is not None:
-        snapshot["replay_version"] = replay_version
     if all(isinstance(p, ConversationPartData) for p in all_parts):
-        snapshot["parts"] = [p.model_dump(mode="json") for p in all_parts]
-    await _history_cache.set(_cache_key(conversation_id, user_timezone), snapshot)
+        prefix = _json_ready_cached_part_prefix(serialized_prefix, expected_count=serialized_prefix_count)
+        if prefix is not None:
+            delta_parts = all_parts[serialized_prefix_count:]
+            snapshot["parts"] = prefix + await asyncio.to_thread(
+                lambda: [p.model_dump(mode="json") for p in delta_parts]
+            )
+        else:
+            snapshot["parts"] = await asyncio.to_thread(lambda: [p.model_dump(mode="json") for p in all_parts])
+    await _history_cache.set(cache_key, snapshot)
 
 
 # ---------------------------------------------------------------------------

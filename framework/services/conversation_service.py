@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
-    AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
@@ -1235,7 +1234,7 @@ class ConversationService:
         import sqlalchemy as sa
 
         from framework.database.connection import get_database
-        from framework.database.migration_models import ConversationPart, active_parts_filter
+        from framework.database.migration_models import ConversationPart, visible_root_message_part_filter
 
         limit = ConversationService.REWRITE_HISTORY_TURNS * 4
         try:
@@ -1245,12 +1244,7 @@ class ConversationService:
                     sa.select(ConversationPart.part_type, ConversationPart.content)
                     .where(
                         ConversationPart.conversation_id == conversation_id,
-                        active_parts_filter(),
-                        ConversationPart.parent_call_id.is_(None),
-                        ConversationPart.part_type.in_(("user", AGENT_TEXT_PART_TYPE)),
-                        sa.text("COALESCE(extra_metadata->>'ui_hidden', 'false') <> 'true'"),
-                        sa.text("COALESCE(extra_metadata->>'hidden', 'false') <> 'true'"),
-                        sa.text("COALESCE(extra_metadata->>'injected', 'false') <> 'true'"),
+                        *visible_root_message_part_filter(),
                     )
                     .order_by(ConversationPart.seq.desc())
                     .limit(limit)

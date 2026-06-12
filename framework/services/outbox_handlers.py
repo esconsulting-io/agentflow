@@ -183,7 +183,7 @@ def _legacy_usage_event_key(payload: dict[str, Any]) -> str:
     return f"legacy_llm_usage_{digest}"
 
 
-async def _complete_execution_part(payload: dict[str, Any]) -> None:
+async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> None:
     extra_metadata = None
     if payload.get("extra_metadata") is not None:
         extra_metadata = _outbox_json_object(payload["extra_metadata"], "extra_metadata")
@@ -193,10 +193,11 @@ async def _complete_execution_part(payload: dict[str, Any]) -> None:
         error_info=payload.get("error_info"),
         status=payload.get("status", "completed"),
         extra_metadata=extra_metadata,
+        session=session,
     )
 
 
-async def _record_agent_text_segment(payload: dict[str, Any]) -> None:
+async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
     # Defense in depth: empty content would insert a zero-length text row.
     # The agent.py call site already guards on ``turn_result.content`` but
     # the payload could get here via a broken enqueue. Short-circuit.
@@ -214,13 +215,14 @@ async def _record_agent_text_segment(payload: dict[str, Any]) -> None:
             part_id=payload.get("part_id"),
             started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
             completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
+            session=session,
         )
     except IntegrityError as exc:
         if not _absorb_integrity_error(exc, "record_agent_text_segment", payload):
             raise
 
 
-async def _record_agent_reasoning_segment(payload: dict[str, Any]) -> None:
+async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: Any | None = None) -> None:
     # Reasoning segments are first-class transcript parts. The original helper
     # lived on ``Agent`` and mirrored ``record_agent_text_segment`` one-to-one after
     # computing the seq fallback — replicate that resolution here so the outbox
@@ -245,20 +247,22 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any]) -> None:
             part_id=payload.get("part_id"),
             started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
             completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
+            session=session,
         )
     except IntegrityError as exc:
         if not _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):
             raise
 
 
-async def _record_llm_usage(payload: dict[str, Any]) -> None:
+async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = None) -> None:
     """Insert one row into ``llm_usage_events`` for the current tenant.
 
     The writer (landing in PR 3) calls ``enqueue_outbox`` once per LiteLLM
     call with the full column set (tokens, per-bucket cost, pricing_version,
     duration, success flag, optional attribution + metadata). This handler
-    opens a per-tenant session via ``get_database()`` — which reads the
-    request-scoped tenant ContextVar — and issues a thin raw SQL INSERT.
+    uses the caller's outbox transaction when one is supplied, otherwise opens
+    a per-tenant session via ``get_database()`` and issues a thin raw SQL
+    INSERT.
 
     Design choices:
     - No ORM model. The table is append-only, the writer must be cheap, and
@@ -355,10 +359,13 @@ async def _record_llm_usage(payload: dict[str, Any]) -> None:
         "ON CONFLICT (tenant_name, usage_event_key) WHERE usage_event_key IS NOT NULL DO NOTHING"
     )
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
+    if session is not None:
         await session.execute(sa.text(sql), params)
-        await session.commit()
+    else:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(sa.text(sql), params)
+            await session.commit()
 
     logger.debug(
         f"Recorded llm_usage_events row for {params['provider']}/{params['model_name']}",

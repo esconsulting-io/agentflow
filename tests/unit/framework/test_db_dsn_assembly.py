@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.database import connection as connection_module
+from framework.database import base as database_base, connection as connection_module
 from framework.database.connection import (
     _build_healthcheck_database_url,
     _build_tenant_database_url,
@@ -66,6 +66,28 @@ def test_build_tenant_url_aurora_simple(monkeypatch):
     assert parsed.host == "db.example.com"
     assert parsed.port == 5432
     assert parsed.database == "acme"
+
+
+def test_db_pgbouncer_mode_enabled_caches_parsed_env(monkeypatch):
+    monkeypatch.setattr(database_base, "_DB_PGBOUNCER_MODE", None)
+    monkeypatch.setenv("DB_PGBOUNCER_MODE", "true")
+
+    assert database_base.db_pgbouncer_mode_enabled() is True
+
+    monkeypatch.setenv("DB_PGBOUNCER_MODE", "false")
+    assert database_base.db_pgbouncer_mode_enabled() is True
+
+
+def test_asyncpg_pgbouncer_connect_args_preserves_public_constant_contract():
+    assert database_base.ASYNCPG_PGBOUNCER_CONNECT_ARGS == {"statement_cache_size": 0}
+
+    enabled_args = database_base.asyncpg_pgbouncer_connect_args(True)
+
+    assert enabled_args == database_base.ASYNCPG_PGBOUNCER_CONNECT_ARGS
+    assert enabled_args is not database_base.ASYNCPG_PGBOUNCER_CONNECT_ARGS
+    enabled_args["statement_cache_size"] = 100
+    assert database_base.ASYNCPG_PGBOUNCER_CONNECT_ARGS == {"statement_cache_size": 0}
+    assert database_base.asyncpg_pgbouncer_connect_args(False) == {}
 
 
 def test_build_tenant_url_aurora_password_special_chars(monkeypatch):

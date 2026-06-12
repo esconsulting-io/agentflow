@@ -28,6 +28,7 @@ Redis instance can back multiple caches without collisions.
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import json
 import time
@@ -220,7 +221,7 @@ class SharedCache:
         if redis_client is None:
             return
         try:
-            payload = json.dumps(value, default=str)
+            payload = await asyncio.to_thread(json.dumps, value, default=str)
         except (TypeError, ValueError) as e:
             logger.warning(
                 f"SharedCache[{self._cache_name}]: value for {key} is not JSON-serializable, Redis write skipped: {e}"
@@ -230,6 +231,14 @@ class SharedCache:
             await redis_client.set(self._redis_key(key), payload, ex=int(self._ttl_sec))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis write failed for {key}: {e}")
+
+    def set_local(self, key: str, value: Any) -> None:
+        """Store ``value`` in only the in-process fallback.
+
+        Hot paths can publish a cheap same-worker snapshot immediately and
+        defer expensive JSON serialization / Redis writes to a background task.
+        """
+        self._local.set(key, value)
 
     async def delete(self, key: str) -> None:
         """Evict ``key`` from both backends.

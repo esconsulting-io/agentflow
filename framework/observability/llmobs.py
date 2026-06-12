@@ -86,6 +86,11 @@ def llmobs_capture_content_enabled() -> bool:
     return _resolve_capture_content()
 
 
+def llmobs_active() -> bool:
+    """Return true when Datadog LLMObs can consume per-call payloads."""
+    return _load_llmobs() is not None
+
+
 def _load_llmobs() -> Any | None:
     global _LLMOBS, _LLMOBS_LOAD_ERROR
     if _LLMOBS_LOAD_ERROR is not None:

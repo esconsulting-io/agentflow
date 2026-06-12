@@ -7,7 +7,9 @@ Extracted from Agent._do() and Agent.chat() to keep orchestration code
 focused on its own concerns.
 """
 
+import asyncio
 from collections.abc import Mapping
+import contextlib
 from functools import cached_property
 from typing import Any
 
@@ -15,6 +17,7 @@ from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -56,6 +59,7 @@ class ResponseChainManager:
         self._context = context
         self._provider = provider
         self._scope_key = scope_key
+        self._persist_task: asyncio.Task[Any] | None = None
 
     @cached_property
     def _is_root(self) -> bool:
@@ -157,6 +161,27 @@ class ResponseChainManager:
             )
             return
         await ConversationService.clear_last_response_id(self._context.conversation_id)
+
+    def _schedule_persisted_id_update(self, response_id: str | None) -> None:
+        previous_task = self._persist_task
+
+        async def _persist() -> None:
+            if previous_task is not None:
+                with contextlib.suppress(Exception):
+                    await previous_task
+            try:
+                if response_id is None:
+                    await self._clear_persisted_id()
+                else:
+                    await self._set_persisted_id(response_id)
+            except (ConnectionError, RuntimeError, OSError) as exc:
+                action = "clear" if response_id is None else "persist"
+                logger.warning(
+                    f"Failed to {action} last_response_id",
+                    data={**self._log_data(), "error": str(exc)},
+                )
+
+        self._persist_task = fire_and_forget(_persist(), description="response-chain metadata persistence")
 
     # -- Load ------------------------------------------------------------------
 
@@ -260,23 +285,13 @@ class ResponseChainManager:
         if resp_id is not None:
             self._set_response_metrics(resp_id)
             if self._can_persist:
-                try:
-                    await self._set_persisted_id(resp_id)
-                except (ConnectionError, RuntimeError, OSError) as e:
-                    logger.warning(
-                        "Failed to persist last_response_id",
-                        data={**self._log_data(), "error": str(e)},
-                    )
+                self._schedule_persisted_id_update(resp_id)
+                await asyncio.sleep(0)
         else:
             self._clear_response_metrics()
             if self._can_persist:
-                try:
-                    await self._clear_persisted_id()
-                except (ConnectionError, RuntimeError, OSError) as e:
-                    logger.warning(
-                        "Failed to clear last_response_id",
-                        data={**self._log_data(), "error": str(e)},
-                    )
+                self._schedule_persisted_id_update(None)
+                await asyncio.sleep(0)
 
     # -- Error recovery --------------------------------------------------------
 

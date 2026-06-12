@@ -27,7 +27,11 @@ from framework.prompts.agent_blocks import (
     get_agent_static_content_overrides,
 )
 from framework.prompts.configuration import static_block_ids_with_custom_instructions
-from framework.prompts.db_blocks import load_db_prompt_blocks, registered_prompt_block_overrides
+from framework.prompts.db_blocks import (
+    filter_db_prompt_blocks_for_agent,
+    load_db_prompt_blocks,
+    registered_prompt_block_overrides,
+)
 from framework.prompts.runtime_blocks import (
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_registered_prompt_block_groups_to_request_context,
@@ -289,11 +293,19 @@ class PromptMixin:
                 snapshot = all_snapshots.get(self.name, _SNAPSHOT_MISSING)
             agent_prompt_block_overrides = prompt_block_overrides
             if snapshot is _SNAPSHOT_MISSING and self.role == ExecutionType.SUB_AGENT:
-                db_prompt_blocks = await load_db_prompt_blocks(
-                    self.name,
-                    include_disabled=True,
-                    include_all_dynamic_overrides=False,
-                )
+                if ctx.db_prompt_block_rows:
+                    db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+                        ctx.db_prompt_block_rows,
+                        self.name,
+                        include_disabled=True,
+                        include_all_dynamic_overrides=False,
+                    )
+                else:
+                    db_prompt_blocks = await load_db_prompt_blocks(
+                        self.name,
+                        include_disabled=True,
+                        include_all_dynamic_overrides=False,
+                    )
                 if db_prompt_blocks:
                     agent_prompt_block_overrides = {
                         **prompt_block_overrides,

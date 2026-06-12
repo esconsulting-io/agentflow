@@ -30,6 +30,8 @@ taking the stored payload dict and performing the write.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import contextlib
+from inspect import Parameter, signature
 import json
 from typing import Any
 
@@ -42,7 +44,7 @@ from framework.utils.async_tasks import fire_and_forget
 logger = get_logger()
 
 
-OutboxHandler = Callable[[dict[str, Any]], Awaitable[None]]
+OutboxHandler = Callable[..., Awaitable[None]]
 
 # Registry populated at import time. Single-process — each worker / request
 # handler imports the handler modules at startup so every replica agrees on
@@ -79,6 +81,33 @@ def register_outbox_handler(name: str, handler: OutboxHandler) -> None:
 def get_registered_handlers() -> dict[str, OutboxHandler]:
     """Expose the current registry — useful for tests and inspection."""
     return dict(_handlers)
+
+
+def _handler_accepts_session(handler: OutboxHandler) -> bool:
+    try:
+        sig = signature(handler)
+    except (TypeError, ValueError):
+        return False
+    for name, param in sig.parameters.items():
+        if param.kind == Parameter.VAR_KEYWORD:
+            return True
+        if name == "session" and param.kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+            return True
+    return False
+
+
+async def _invoke_handler(handler: OutboxHandler, payload: dict[str, Any], *, session: Any) -> None:
+    if _handler_accepts_session(handler):
+        await handler(payload, session=session)
+    else:
+        await handler(payload)
+
+
+def _handler_transaction_scope(session: Any) -> Any:
+    begin_nested = getattr(session, "begin_nested", None)
+    if callable(begin_nested):
+        return begin_nested()
+    return contextlib.nullcontext()
 
 
 async def enqueue_outbox(
@@ -185,7 +214,8 @@ async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str
             prev_attempts = int(row["attempts"])
 
             try:
-                await handler(payload)
+                async with _handler_transaction_scope(session):
+                    await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures must not escape fire_and_forget
                 attempts = await _park_and_commit(
                     session,
@@ -236,12 +266,10 @@ async def drain_outbox(limit: int = 50) -> int:
     ``next_retry_at`` pushed out via exponential backoff, so a transient
     DB hiccup doesn't permanently lose the write.
 
-    Each row is claimed, applied, and deleted/parked in its own
-    transaction so a failure on row N can't roll back the DELETEs for
-    rows 1..N-1. Handlers persist their side effects in independent
-    sessions — batching the DELETEs would risk re-running a handler
-    whose write already committed, duplicating ``conversation_parts``
-    (each ``record_agent_text_segment`` call mints a fresh ``seg_{uuid4}``).
+    Each row is claimed, applied, and deleted/parked in its own transaction so
+    a failure on row N can't roll back the DELETEs for rows 1..N-1. Session-
+    aware handlers run their side effects inside the row transaction; legacy
+    handlers still run without a session argument.
 
     ``FOR UPDATE SKIP LOCKED`` lets multiple workers drain concurrently
     without double-processing; rows in flight on one worker are invisible
@@ -308,7 +336,8 @@ async def drain_outbox(limit: int = 50) -> int:
                 continue
 
             try:
-                await handler(payload)
+                async with session.begin_nested():
+                    await _invoke_handler(handler, payload, session=session)
             except Exception as exc:  # noqa: BLE001 — handler failures MUST NOT raise to the worker loop
                 attempts = await _park_and_commit(
                     session,

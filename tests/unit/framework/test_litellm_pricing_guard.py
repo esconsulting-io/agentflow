@@ -597,9 +597,44 @@ async def test_record_spend_after_usage_threads_user_id_and_reports_counter_fail
     assert tenant_spend_calls == [("tenant-a", 0.42)]
     assert user_spend_calls == [("tenant-a", "user-1", 0.42)]
     log_error.assert_called_once()
-    assert log_error.call_args.kwargs["data"]["durable_usage_written"] is True
+    assert log_error.call_args.kwargs["data"]["usage_event_enqueue_started"] is True
     emit_histograms.assert_called_once_with(
         model="openai/gpt-4o",
         histograms={},
         counters={"llm.spend_record.failed": 1},
     )
+
+
+async def test_record_spend_after_usage_settles_budget_reservations_in_caller_context():
+    from framework.llm import litellm_service
+
+    tenant_key = litellm_service._budget_key("tenant-a")
+    user_key = litellm_service._user_budget_key("tenant-a", "user-1")
+    tenant_token = litellm_service._tenant_budget_reservations.set(
+        (litellm_service._BudgetReservation(key=tenant_key, amount=1.0),)
+    )
+    user_token = litellm_service._user_budget_reservations.set(
+        (litellm_service._BudgetReservation(key=user_key, amount=1.0),)
+    )
+    adjustments: list[tuple[str, float]] = []
+
+    async def _adjust_budget_counter(key: str, delta: float) -> None:
+        adjustments.append((key, delta))
+
+    try:
+        with patch("framework.llm.litellm_service._adjust_budget_counter", new=_adjust_budget_counter):
+            await litellm_service._record_spend_after_usage(
+                tenant_id="tenant-a",
+                user_id="user-1",
+                cost=0.42,
+                model="openai/gpt-4o",
+                operation="chat",
+            )
+
+        assert litellm_service._tenant_budget_reservations.get() == ()
+        assert litellm_service._user_budget_reservations.get() == ()
+        assert adjustments[0] == (tenant_key, pytest.approx(-0.58))
+        assert adjustments[1] == (user_key, pytest.approx(-0.58))
+    finally:
+        litellm_service._tenant_budget_reservations.reset(tenant_token)
+        litellm_service._user_budget_reservations.reset(user_token)

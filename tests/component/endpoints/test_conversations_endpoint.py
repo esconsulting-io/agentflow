@@ -7,6 +7,7 @@ with mocked ConversationService and database dependencies.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import hashlib
 from types import SimpleNamespace
@@ -886,47 +887,6 @@ def test_list_conversation_messages_returns_flat_user_and_assistant_rows():
     ]
 
 
-def test_add_conversation_message_persists_user_part():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    part = _make_part(
-        part_id="msg_123",
-        conversation_id="conv_msgs",
-        part_type="user",
-        seq=7,
-        content="Hello",
-    )
-
-    with (
-        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch.object(
-            conversations.ConversationService,
-            "reserve_conversation_part_seq_block",
-            new=AsyncMock(return_value=7),
-        ) as reserve_mock,
-        patch.object(
-            conversations.ConversationService,
-            "add_user_message_part",
-            new=AsyncMock(return_value=part),
-        ) as add_mock,
-        patch.object(
-            conversations.ConversationService,
-            "get_conversation_part",
-            new=AsyncMock(return_value=part),
-        ),
-    ):
-        response = client.post(
-            "/conversations/conv_msgs/messages",
-            json={"role": "user", "content": "Hello", "message_id": "msg_123"},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["id"] == "msg_123"
-    reserve_mock.assert_awaited_once_with("conv_msgs")
-    add_mock.assert_awaited_once()
-    assert add_mock.await_args.kwargs["part_id"] == "msg_123"
-
-
 def test_get_conversation_returns_404_for_nonexistent():
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -1414,6 +1374,92 @@ async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_run
         and call.get("limit") == active_run_limit
         for call in list_run_calls
     )
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_snapshot_reuses_probe_runs_and_markers():
+    conv = _make_conversation(conversation_id="conv_stream_probe_reuse")
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_stream_probe_reuse",
+        part_type="user",
+        seq=0,
+        content="Hi",
+    )
+    completed_run = _make_run(
+        run_id="run_recent",
+        conversation_id="conv_stream_probe_reuse",
+        status="completed",
+    )
+    active_run = _make_run(
+        run_id="run_active",
+        conversation_id="conv_stream_probe_reuse",
+        status="waiting_for_user",
+    )
+    marker = _make_marker(marker_id="cm_probe", conversation_id="conv_stream_probe_reuse")
+    list_runs_mock = AsyncMock(side_effect=AssertionError("snapshot should reuse probe runs"))
+    list_markers_mock = AsyncMock(side_effect=AssertionError("snapshot should reuse probe markers"))
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+        patch.object(conversations.ConversationService, "list_runs", new=list_runs_mock),
+        patch.object(conversations.ConversationService, "list_markers", new=list_markers_mock),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        snapshot = await conversations._build_conversation_stream_snapshot(
+            "conv_stream_probe_reuse",
+            "auth0|user_test",
+            run_result=([completed_run, active_run], [active_run]),
+            markers=[marker],
+        )
+
+    assert snapshot["active_run_ids"] == ["run_active"]
+    assert [run["id"] for run in snapshot["runs"]] == ["run_recent", "run_active"]
+    assert [item["id"] for item in snapshot["markers"]] == ["cm_probe"]
+    list_runs_mock.assert_not_awaited()
+    list_markers_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_conversation_stream_snapshot_waits_for_parallel_reads_before_reraising():
+    conv = _make_conversation(conversation_id="conv_stream_parallel_failure")
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    attention_completed = asyncio.Event()
+
+    async def _slow_attention_status(conversation_id: str, user_id: str) -> str:
+        await asyncio.sleep(0.01)
+        attention_completed.set()
+        return "needs_reply"
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(side_effect=RuntimeError("parts unavailable")),
+        ),
+        patch.object(conversations.ConversationService, "get_attention_status", new=_slow_attention_status),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        pytest.raises(RuntimeError, match="parts unavailable"),
+    ):
+        await conversations._build_conversation_stream_snapshot(
+            "conv_stream_parallel_failure",
+            "auth0|user_test",
+            run_result=([], []),
+            markers=[],
+        )
+
+    assert attention_completed.is_set()
 
 
 @pytest.mark.asyncio
@@ -2881,7 +2927,7 @@ def test_list_conversations_exposes_last_message_at():
     assert body["conversations"][1]["last_message_at"] is None
 
 
-def test_snapshot_fingerprint_ignores_run_freshness_churn() -> None:
+def test_snapshot_signature_ignores_run_freshness_churn() -> None:
     """Routine run freshness updates should not emit duplicate stream updates."""
     base = {
         "conversation": {"id": "c1"},
@@ -2918,13 +2964,13 @@ def test_snapshot_fingerprint_ignores_run_freshness_churn() -> None:
         ],
     }
 
-    assert conversations._conversation_snapshot_fingerprint(base) == conversations._conversation_snapshot_fingerprint(
+    assert conversations._conversation_snapshot_signature(base) == conversations._conversation_snapshot_signature(
         bumped
     )
 
 
-def test_snapshot_fingerprint_changes_on_status_transition() -> None:
-    """The fingerprint MUST flip when a run's ``status`` changes — that's the
+def test_snapshot_signature_changes_on_status_transition() -> None:
+    """The signature MUST flip when a run's ``status`` changes — that's the
     user-visible signal the dedup is supposed to surface."""
     running = {
         "conversation": {"id": "c1"},
@@ -2936,6 +2982,6 @@ def test_snapshot_fingerprint_changes_on_status_transition() -> None:
         "cursor": {"max_seq": 0},
     }
     completed = {**running, "runs": [{"id": "r1", "status": "completed", "updated_at": "t0"}]}
-    assert conversations._conversation_snapshot_fingerprint(
-        running
-    ) != conversations._conversation_snapshot_fingerprint(completed)
+    assert conversations._conversation_snapshot_signature(running) != conversations._conversation_snapshot_signature(
+        completed
+    )

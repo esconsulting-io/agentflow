@@ -22,7 +22,7 @@ import uuid
 
 import asyncpg
 
-from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
+from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import _build_tenant_database_url, get_current_tenant
 from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
@@ -209,7 +209,7 @@ class PGVectorDB(HybridSearchMixin):
                 dsn=dsn,
                 min_size=1,
                 max_size=_SHARED_POOL_MAX_SIZE,
-                **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+                **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
             )
             _shared_pools[dsn] = pool
             _shared_pool_loops[dsn] = current_loop
@@ -1203,7 +1203,7 @@ class PGVectorDB(HybridSearchMixin):
         blended_expr = " + ".join(blend_terms)
         sql_final = (
             f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, "
-            f"t.embedding, ({blended_expr}) AS similarity "
+            f"({blended_expr}) AS similarity "
             f"FROM {self.table_name} AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
             f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
@@ -1238,6 +1238,33 @@ class PGVectorDB(HybridSearchMixin):
                 raise
 
         return results
+
+    async def fetch_embeddings_by_ids(self, ids: list[str]) -> dict[str, list[float]]:
+        """Fetch stored vector embeddings for final result ids."""
+        if not ids:
+            return {}
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT id, embedding FROM {self.table_name} WHERE id = ANY($1::text[])",
+                ids,
+            )
+
+        embeddings: dict[str, list[float]] = {}
+        for row in rows:
+            raw_embedding = row["embedding"]
+            if raw_embedding is None:
+                continue
+            if isinstance(raw_embedding, str):
+                parsed = json.loads(raw_embedding)
+            elif isinstance(raw_embedding, list):
+                parsed = raw_embedding
+            else:
+                parsed = list(raw_embedding)
+            if not isinstance(parsed, list):
+                raise ValueError(f"Stored embedding for document {row['id']!r} is not a list")
+            embeddings[str(row["id"])] = [float(value) for value in parsed]
+        return embeddings
 
     async def _keyword_search(
         self, query: str, top_k: int, metadata_filters: dict | None = None, filters_sql: str | None = None

@@ -24,6 +24,7 @@ import asyncio
 import html
 import json
 import re
+import time
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
@@ -186,6 +187,7 @@ PARTIAL_OPEN_WITH_ATTRS_PATTERN = re.compile(r"<([a-z_]+)(?:\s+[^<>]*)?$")
 MAX_BUFFER_SIZE = 512 * 1024  # 512KB - generous limit for large tables/data
 BUFFER_WARNING_SIZE = 256 * 1024  # 256KB - log warning when exceeded
 PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES = 2048
+PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS = 0.75
 ID_ATTR_PATTERN = re.compile(r'(?:^|\s)id=["\']([^"\']+)["\']')
 ARTIFACT_ID_PATTERN = re.compile(r"^art_[A-Za-z0-9_-]{1,128}$")
 
@@ -377,6 +379,7 @@ class ArtifactMiddleware:
         self.last_partial_content_signature: str | None = None
         self.last_partial_parsed_body_size = 0
         self.last_partial_persisted_body_size = 0
+        self.last_partial_persisted_at = 0.0
         self.current_artifact_stream_status: str | None = None
         self._queued_live_stream_payloads: list[dict[str, Any]] = []
         self._artifact_progress_index = -1
@@ -1721,6 +1724,13 @@ class ArtifactMiddleware:
             and body_size - self.last_partial_persisted_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
         ):
             return ""
+        now = time.monotonic()
+        if (
+            self.last_partial_persisted_at > 0
+            and body_size - self.last_partial_persisted_body_size >= PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+            and now - self.last_partial_persisted_at < PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS
+        ):
+            return ""
 
         try:
             artifact = await ArtifactService.update_artifact_content(
@@ -1728,6 +1738,7 @@ class ArtifactMiddleware:
                 content=partial_content,
                 updated_by_part_id=self.message_id,
                 validate_content=False,
+                touch_conversation=False,
             )
             if not artifact:
                 return ""
@@ -1735,6 +1746,7 @@ class ArtifactMiddleware:
             self.last_partial_renderable_unit_count = renderable_unit_count
             self.last_partial_content_signature = partial_content_signature
             self.last_partial_persisted_body_size = body_size
+            self.last_partial_persisted_at = now
             self._queue_artifact_result_delta(
                 artifact,
                 content=partial_content,
@@ -2021,6 +2033,7 @@ class ArtifactMiddleware:
         self.last_partial_content_signature = None
         self.last_partial_parsed_body_size = 0
         self.last_partial_persisted_body_size = 0
+        self.last_partial_persisted_at = 0.0
         self.current_artifact_stream_status = None
         self._artifact_progress_index = -1
         self._close_scan_start = 0

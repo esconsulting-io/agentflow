@@ -27,6 +27,7 @@ from framework.services.brand_profile_service import get_tenant_overview
     ttl=1800,
     category="context",
     configurable=True,
+    cache_scope="tenant",
     description="Tenant company name and overview from the brand settings page.",
 )
 async def render() -> str:

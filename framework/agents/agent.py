@@ -7,15 +7,15 @@ All execution follows the Executable protocol (run() → _do() → events).
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 import contextlib
 from datetime import datetime
 from functools import cached_property
+import hashlib
 import json
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
-import uuid
 
 import litellm.exceptions
 
@@ -110,6 +110,12 @@ logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
+
+
+def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
+    seq_value = "none" if seq is None else str(seq)
+    digest = hashlib.sha256(f"{context.call_id}:{segment}:{seq_value}".encode()).hexdigest()[:16]
+    return f"seg_{segment}_{seq_value}_{digest}"
 
 
 class AgentStreamEventError(RuntimeError):
@@ -1222,14 +1228,32 @@ class Agent(PromptMixin, Executable):
         normal_chat_done = False
         last_durable_checkpoint_at = 0.0
         last_durable_checkpoint_len = 0
+        durable_write_task: asyncio.Task[Any] | None = None
+
+        async def _run_durable_write(coro: Awaitable[Any], stream_state: str) -> None:
+            try:
+                await coro
+            except Exception as exc:  # noqa: BLE001 — record durable write failures before caller propagation
+                _record_context_error(context, f"Agent.checkpoint assistant message ({stream_state})", exc)
+                raise
+
+        async def _await_durable_write_task() -> None:
+            nonlocal durable_write_task
+            if durable_write_task is None:
+                return
+            task = durable_write_task
+            durable_write_task = None
+            await task
 
         async def _checkpoint_durable_text(
             stream_state: str = "streaming",
             error_info: dict[str, Any] | None = None,
             *,
             force: bool = False,
+            raise_on_failure: bool = True,
         ) -> None:
             nonlocal durable_text_part_id, durable_finalized, last_durable_checkpoint_at, last_durable_checkpoint_len
+            nonlocal durable_write_task
             if not durable_stream or not context.conversation_id or context.parent_call_id is not None:
                 return
             if not content_buffer:
@@ -1237,9 +1261,13 @@ class Agent(PromptMixin, Executable):
             try:
                 created = False
                 checkpoint_at = time.monotonic()
+                terminal_checkpoint = stream_state != "streaming" or force
                 if durable_text_part_id is None:
-                    new_part_id = f"seg_{uuid.uuid4().hex[:12]}"
-                    await ExecutionService.begin_assistant_message_state(
+                    new_part_id = _segment_part_id(context, "stream_text", content_segment_start_seq)
+                    durable_text_part_id = new_part_id
+                    context.assistant_message_state_part_id = durable_text_part_id
+                    context.assistant_message_state = "streaming"
+                    begin_coro = ExecutionService.begin_assistant_message_state(
                         conversation_id=context.conversation_id,
                         call_id=context.call_id,
                         parent_call_id=None,
@@ -1249,12 +1277,19 @@ class Agent(PromptMixin, Executable):
                         content=content_buffer,
                         started_at=content_started_at,
                     )
-                    durable_text_part_id = new_part_id
+                    if terminal_checkpoint:
+                        await _run_durable_write(begin_coro, "streaming")
+                    else:
+                        durable_write_task = fire_and_forget(
+                            _run_durable_write(begin_coro, "streaming"),
+                            description="assistant message streaming begin",
+                            on_error=lambda _exc: None,
+                        )
                     created = True
                     last_durable_checkpoint_at = checkpoint_at
                     last_durable_checkpoint_len = len(content_buffer)
 
-                should_checkpoint = stream_state != "streaming" or force
+                should_checkpoint = terminal_checkpoint
                 if not should_checkpoint and not created:
                     chars_since_checkpoint = len(content_buffer) - last_durable_checkpoint_len
                     seconds_since_checkpoint = checkpoint_at - last_durable_checkpoint_at
@@ -1264,20 +1299,36 @@ class Agent(PromptMixin, Executable):
                     )
 
                 if should_checkpoint:
-                    await ExecutionService.checkpoint_assistant_message_state(
+                    if terminal_checkpoint and durable_write_task is not None:
+                        await _await_durable_write_task()
+                    elif not terminal_checkpoint:
+                        if durable_write_task is not None and durable_write_task.done():
+                            await _await_durable_write_task()
+                        if durable_write_task is not None:
+                            return
+                    checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,
                         stream_state=stream_state,
                         error_info=error_info,
                         completed_at=content_completed_at,
                     )
+                    if terminal_checkpoint:
+                        await _run_durable_write(checkpoint_coro, stream_state)
+                    else:
+                        durable_write_task = fire_and_forget(
+                            _run_durable_write(checkpoint_coro, stream_state),
+                            description="assistant message streaming checkpoint",
+                            on_error=lambda _exc: None,
+                        )
                     last_durable_checkpoint_at = checkpoint_at
                     last_durable_checkpoint_len = len(content_buffer)
                 context.assistant_message_state_part_id = durable_text_part_id
                 context.assistant_message_state = stream_state
                 durable_finalized = stream_state != "streaming"
-            except Exception as exc:  # noqa: BLE001 — persistence must not break event streaming
-                _record_context_error(context, f"Agent.checkpoint assistant message ({stream_state})", exc)
+            except Exception:  # noqa: BLE001 — streaming checkpoints stay best-effort until the terminal flush
+                if terminal_checkpoint and raise_on_failure:
+                    raise
 
         try:
             async for event in self.chat(
@@ -1387,6 +1438,7 @@ class Agent(PromptMixin, Executable):
                         "failed_partial",
                         {"error_message": error_message, "error_type": error_type},
                         force=True,
+                        raise_on_failure=False,
                     )
                     raise AgentStreamEventError(str(error_type), str(error_message))
                 else:
@@ -1408,6 +1460,7 @@ class Agent(PromptMixin, Executable):
                     "cancelled_partial",
                     {"error_message": "Operation cancelled by user request", "error_type": "OperationCancelled"},
                     force=True,
+                    raise_on_failure=False,
                 )
             raise
         except Exception as exc:
@@ -1418,6 +1471,7 @@ class Agent(PromptMixin, Executable):
                     "failed_partial",
                     {"error_message": str(error_message), "error_type": str(error_type)},
                     force=True,
+                    raise_on_failure=False,
                 )
             raise
         finally:
@@ -1426,6 +1480,7 @@ class Agent(PromptMixin, Executable):
                     "cancelled_partial",
                     {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
                     force=True,
+                    raise_on_failure=False,
                 )
 
         yield (
@@ -2187,25 +2242,36 @@ class Agent(PromptMixin, Executable):
         # re-claim) land on the same row; unique-constraint collision
         # means "already applied," preserving at-least-once delivery
         # without duplicate rows.
+        persistence_tasks: list[Awaitable[Any]] = []
         if context.conversation_id and turn_result.reasoning:
-            try:
-                await enqueue_outbox(
-                    HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-                    {
-                        "conversation_id": context.conversation_id,
-                        "call_id": context.call_id,
-                        "parent_call_id": text_parent,
-                        "root_call_id": context.root_call_id,
-                        "content": turn_result.reasoning,
-                        "seq": turn_result.reasoning_start_seq,
-                        "fallback_content_seq": turn_result.content_start_seq,
-                        "started_at": iso_or_none(turn_result.reasoning_started_at),
-                        "completed_at": iso_or_none(turn_result.reasoning_completed_at),
-                        "part_id": f"seg_{uuid.uuid4().hex[:12]}",
-                    },
-                )
-            except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
-                _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
+
+            async def _persist_pre_tool_reasoning() -> None:
+                try:
+                    await enqueue_outbox(
+                        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+                        {
+                            "conversation_id": context.conversation_id,
+                            "call_id": context.call_id,
+                            "parent_call_id": text_parent,
+                            "root_call_id": context.root_call_id,
+                            "content": turn_result.reasoning,
+                            "seq": turn_result.reasoning_start_seq,
+                            "fallback_content_seq": turn_result.content_start_seq,
+                            "started_at": iso_or_none(turn_result.reasoning_started_at),
+                            "completed_at": iso_or_none(turn_result.reasoning_completed_at),
+                            "part_id": _segment_part_id(
+                                context,
+                                "pre_tool_reasoning",
+                                turn_result.reasoning_start_seq
+                                if turn_result.reasoning_start_seq is not None
+                                else turn_result.content_start_seq,
+                            ),
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
+                    _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
+
+            persistence_tasks.append(_persist_pre_tool_reasoning())
         if turn_result.content:
             # Remember the last substantive text the agent streamed to the
             # user (pre-tool preamble). If the run later exhausts max_turns
@@ -2218,13 +2284,17 @@ class Agent(PromptMixin, Executable):
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id
             run_state.turn_state.last_assistant_content_streamed = not will_reflect
             if context.conversation_id:
-                await self._complete_or_record_turn_text(
-                    context=context,
-                    parent_call_id=text_parent,
-                    turn_result=turn_result,
-                    phase="pre-tool",
-                    use_outbox=True,
+                persistence_tasks.append(
+                    self._complete_or_record_turn_text(
+                        context=context,
+                        parent_call_id=text_parent,
+                        turn_result=turn_result,
+                        phase="pre-tool",
+                        use_outbox=True,
+                    )
                 )
+        if persistence_tasks:
+            await asyncio.gather(*persistence_tasks)
 
         kw = run_state.chat_kwargs
         async for tool_event in run_state.executor.execute(
@@ -2408,16 +2478,19 @@ class Agent(PromptMixin, Executable):
     ) -> None:
         """Persist the final reasoning + text segments and update conversation history."""
         text_parent = context.call_id if context.parent_call_id else None
-        await self._record_agent_reasoning_segment_safe(
-            context=context,
-            parent_call_id=text_parent,
-            content=turn_result.reasoning,
-            seq=turn_result.reasoning_start_seq,
-            fallback_content_seq=turn_result.content_start_seq,
-            phase=phase_reasoning,
-            started_at=turn_result.reasoning_started_at,
-            completed_at=turn_result.reasoning_completed_at,
-        )
+        persistence_tasks: list[Awaitable[Any]] = [
+            self._record_agent_reasoning_segment_safe(
+                context=context,
+                parent_call_id=text_parent,
+                content=turn_result.reasoning,
+                seq=turn_result.reasoning_start_seq,
+                fallback_content_seq=turn_result.content_start_seq,
+                phase=phase_reasoning,
+                started_at=turn_result.reasoning_started_at,
+                completed_at=turn_result.reasoning_completed_at,
+            )
+        ]
+        reflection_metadata: dict[str, Any] | None = None
         if turn_result.content:
             reflection_metadata = _reflection_summary_metadata(
                 run_state.reflection_history,
@@ -2427,30 +2500,25 @@ class Agent(PromptMixin, Executable):
                     and not will_reflect
                 ),
             )
-            # ``final_response`` marks the agent_text row that holds this run's
-            # final answer to the user. The marker is set ONLY for
-            # ``phase_text == "final"`` — pre-tool rows still have an
-            # associated tool call, ``parent_message_reply`` rows are
-            # intermediate side-channel responses, and ``final_no_tools`` is
-            # the max_turns escape hatch (an incomplete answer, not a
-            # deliberate run termination). Merging into ``reflection_metadata``
-            # preserves any existing keys (reflection_history, etc.).
             extra_metadata: dict[str, Any] | None = dict(reflection_metadata) if reflection_metadata else None
             if phase_text == "final":
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
-            await self._complete_or_record_turn_text(
-                context=context,
-                parent_call_id=text_parent,
-                turn_result=turn_result,
-                phase=phase_text,
-                extra_metadata=extra_metadata,
+            persistence_tasks.append(
+                self._complete_or_record_turn_text(
+                    context=context,
+                    parent_call_id=text_parent,
+                    turn_result=turn_result,
+                    phase=phase_text,
+                    extra_metadata=extra_metadata,
+                )
             )
-            if reflection_metadata:
-                if context.metadata is None:
-                    context.metadata = EventMetadata()
-                context.metadata.additional_data.update(reflection_metadata)
+        await asyncio.gather(*persistence_tasks)
+        if turn_result.content and reflection_metadata:
+            if context.metadata is None:
+                context.metadata = EventMetadata()
+            context.metadata.additional_data.update(reflection_metadata)
 
         # The forced-final fallback re-surfaces the pre-tool answer the
         # agent already streamed; ToolExecutor already appended that exact
@@ -2925,7 +2993,7 @@ class Agent(PromptMixin, Executable):
                         "seq": turn_result.content_start_seq,
                         "started_at": iso_or_none(turn_result.content_started_at),
                         "completed_at": iso_or_none(turn_result.content_completed_at),
-                        "part_id": f"seg_{uuid.uuid4().hex[:12]}",
+                        "part_id": _segment_part_id(context, "outbox_text", turn_result.content_start_seq),
                         "extra_metadata": extra_metadata,
                     },
                 )

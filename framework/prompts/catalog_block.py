@@ -36,13 +36,15 @@ def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[],
     """
 
     def _key() -> str:
+        agent_token = get_agent_id() or "_"
         scope = scope_getter()
         if scope is None:
-            return ""
+            return f"agent:{agent_token}:scope:all"
         # Stable order so the same scope-set always maps to the same key
         # regardless of ordering on the way in.
         token = "|".join(sorted(str(s) for s in scope))
-        return hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
+        scope_token = hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
+        return f"agent:{agent_token}:scope:{scope_token}"
 
     return _key
 

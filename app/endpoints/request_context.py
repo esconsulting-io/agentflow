@@ -8,19 +8,21 @@ from framework.context.tool_context import AuthPrincipal, set_full_context
 from framework.database.connection import set_current_tenant
 
 
-async def set_request_tool_context(
+async def resolve_request_tool_context_admin(current_user: Auth0User) -> bool:
+    """Resolve the tenant-admin flag for the current principal."""
+    return await is_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required for this operation.",
+    )
+
+
+def set_resolved_request_tool_context(
     *,
     current_user: Auth0User,
     credentials: HTTPAuthorizationCredentials | None,
+    is_tenant_admin: bool,
 ) -> None:
-    """Set bearer/tenant/user context for downstream tools and services.
-
-    Async because the ``is_tenant_admin`` flag is now resolved against the
-    Syncly Core API on cache miss; downstream sync consumers
-    (``framework.context.tool_context.get_is_tenant_admin``) read the flag
-    from a ContextVar so the lookup happens once per request, not per tool
-    invocation.
-    """
+    """Set bearer/tenant/user context for downstream tools and services."""
     principal_type = getattr(current_user, "principal_type", "user")
     tenant_name = current_user.tenant_name
     user_id = current_user.auth0_user_id
@@ -29,15 +31,11 @@ async def set_request_tool_context(
 
     set_current_tenant(tenant_name)
     bearer_token = None if principal_type == "machine" else (credentials.credentials if credentials else None)
-    is_admin = await is_tenant_admin_principal(
-        current_user,
-        detail="Tenant admin permission required for this operation.",
-    )
     set_full_context(
         bearer_token=bearer_token,
         tenant_id=tenant_name,
         user_id=user_id,
-        is_tenant_admin=is_admin,
+        is_tenant_admin=is_tenant_admin,
         auth_principal=AuthPrincipal(
             principal_type=principal_type,
             subject=getattr(current_user, "token_subject", None) or user_id,
@@ -56,4 +54,18 @@ async def set_request_tool_context(
             raw_token=bearer_token,
             claims=dict(token_claims),
         ),
+    )
+
+
+async def set_request_tool_context(
+    *,
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    """Set bearer/tenant/user context for downstream tools and services."""
+    is_tenant_admin = await resolve_request_tool_context_admin(current_user)
+    set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=credentials,
+        is_tenant_admin=is_tenant_admin,
     )

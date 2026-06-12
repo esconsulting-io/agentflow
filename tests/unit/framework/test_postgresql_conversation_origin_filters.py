@@ -8,7 +8,13 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
-from framework.database.migration_models import Conversation
+from framework.database.migration_models import (
+    Conversation,
+    ConversationPart,
+    KBDocumentModel,
+    Memory,
+    visible_root_message_part_filter,
+)
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -50,6 +56,23 @@ class _SessionContext:
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         return None
+
+
+def test_visible_root_message_part_filter_matches_runtime_truthy_flags() -> None:
+    stmt = select(ConversationPart.id).where(*visible_root_message_part_filter())
+    sql = compile_postgresql_sql(stmt)
+
+    assert "conversation_parts.parent_call_id IS NULL" in sql
+    assert "conversation_parts.part_type IN ('user', 'agent_text')" in sql
+    for flag in ("ui_hidden", "hidden", "injected"):
+        assert f"LOWER(TRIM(conversation_parts.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in sql
+    assert "COALESCE(conversation_parts.extra_metadata->>'ui_hidden', 'false') <> 'true'" not in sql
+
+
+def test_generated_tsvector_columns_are_deferred_from_default_orm_loads() -> None:
+    for model in (ConversationPart, KBDocumentModel, Memory):
+        select_list = compile_postgresql_sql(select(model)).split(" FROM ", maxsplit=1)[0]
+        assert "content_tsvector" not in select_list
 
 
 @pytest.mark.asyncio
@@ -139,9 +162,9 @@ async def test_search_conversations_filters_to_visible_flat_messages() -> None:
     assert "content_tsvector" in fts_sql
     assert "plainto_tsquery('english'" in fts_sql
     assert "cp.parent_call_id IS NULL" in fts_sql
-    assert "cp.extra_metadata->>'ui_hidden'" in fts_sql
-    assert "cp.extra_metadata->>'hidden'" in fts_sql
-    assert "cp.extra_metadata->>'injected'" in fts_sql
+    for flag in ("ui_hidden", "hidden", "injected"):
+        assert f"LOWER(TRIM(cp.extra_metadata->>'{flag}')) IN ('true', '1', 'yes')" in fts_sql
+    assert "COALESCE(cp.extra_metadata->>'ui_hidden', 'false') <> 'true'" not in fts_sql
     assert "c.is_active = TRUE" in fts_sql
     assert "c.origin_type" in fts_sql
     assert "cg.grantee_type = 'tenant' AND cg.grantee_id = '*'" in fts_sql
@@ -167,7 +190,6 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
     assert fts_params == {
         "query": "renewal",
         "min_score": 0.0,
-        "agent_text_type": "agent_text",
         "user_id": "auth0|user_test",
         "agent_id": None,
         "excluded_origin_types": None,
@@ -192,7 +214,6 @@ async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> 
     assert fts_params == {
         "query": "renewal",
         "min_score": 0.05,
-        "agent_text_type": "agent_text",
         "user_id": "auth0|user_test",
         "agent_id": "MainAgent",
         "excluded_origin_types": None,

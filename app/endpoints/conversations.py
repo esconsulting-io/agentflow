@@ -8,11 +8,11 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta, timezone
 import hashlib
 import json
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
@@ -87,6 +87,7 @@ from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
 
 logger = get_logger()
+_T = TypeVar("_T")
 
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
@@ -826,8 +827,8 @@ def _is_pending_execution_part(part: ConversationPartData) -> bool:
     return is_execution_request_part_type(part.part_type) and part.status in PENDING_EXECUTION_STATUSES
 
 
-_RUN_FINGERPRINT_VOLATILE_FIELDS = frozenset({"updated_at"})
-_CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
+_RUN_SIGNATURE_VOLATILE_FIELDS = frozenset({"updated_at"})
+_CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS = frozenset(
     {
         "max_seq",
         "part_count",
@@ -848,28 +849,39 @@ _CONVERSATION_STREAM_PROBE_CURSOR_KEYS = frozenset(
 )
 
 
-def _conversation_snapshot_fingerprint(snapshot: dict[str, Any]) -> str:
-    """Stable fingerprint for change detection between persisted snapshots.
+def _conversation_snapshot_signature(snapshot: dict[str, Any]) -> str:
+    """Stable signature for change detection between persisted snapshots.
 
     Excludes ``updated_at`` from each run payload so routine lifecycle
-    freshness updates do not flip the fingerprint when no user-visible state
+    freshness updates do not flip the signature when no user-visible state
     has changed. The full snapshot (with timestamps) still flows to clients
     via the SSE payload.
     """
     runs_signature = [
-        {k: v for k, v in run.items() if k not in _RUN_FINGERPRINT_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
+        {k: v for k, v in run.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS} for run in snapshot.get("runs", [])
     ]
-    fingerprint_view = {**snapshot, "runs": runs_signature}
-    return json.dumps(fingerprint_view, default=str, separators=(",", ":"), sort_keys=True)
+    signature_view = {**snapshot, "runs": runs_signature}
+    return json.dumps(signature_view, default=str, separators=(",", ":"), sort_keys=True)
 
 
-def _conversation_run_probe_signature(run: ConversationRunData) -> dict[str, Any]:
+def _conversation_run_change_signature(run: ConversationRunData) -> dict[str, Any]:
     payload = _conversation_run_to_response(run).model_dump()
-    return {k: v for k, v in payload.items() if k not in _RUN_FINGERPRINT_VOLATILE_FIELDS}
+    return {k: v for k, v in payload.items() if k not in _RUN_SIGNATURE_VOLATILE_FIELDS}
 
 
-def _conversation_stream_probe_fingerprint(probe: dict[str, Any]) -> str:
-    return json.dumps(probe, default=str, separators=(",", ":"), sort_keys=True)
+def _conversation_stream_change_signature(change_state: dict[str, Any]) -> str:
+    signature_state = {key: value for key, value in change_state.items() if not key.startswith("_")}
+    return json.dumps(signature_state, default=str, separators=(",", ":"), sort_keys=True)
+
+
+async def _ready_result(value: _T) -> _T:
+    return value
+
+
+def _unwrap_gathered_result(value: _T | BaseException) -> _T:
+    if isinstance(value, BaseException):
+        raise value
+    return value
 
 
 def _streaming_text_signature(parts: list[Any]) -> str | None:
@@ -885,7 +897,7 @@ def _streaming_text_signature(parts: list[Any]) -> str | None:
                     str(part.seq),
                     part.status or "",
                     str(extra.get("stream_state") or ""),
-                    part.content or "",
+                    str(len((part.content or "").encode("utf-8"))),
                 ]
             )
         )
@@ -895,11 +907,11 @@ def _streaming_text_signature(parts: list[Any]) -> str | None:
     return hashlib.md5(signature_payload.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
-def _conversation_stream_probe_from_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+def _conversation_stream_change_state_from_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     cursor = snapshot.get("cursor", {})
     return {
         "is_active": bool(snapshot.get("is_active")),
-        "cursor": {key: cursor.get(key) for key in _CONVERSATION_STREAM_PROBE_CURSOR_KEYS},
+        "cursor": {key: cursor.get(key) for key in _CONVERSATION_STREAM_CHANGE_STATE_CURSOR_KEYS},
     }
 
 
@@ -969,8 +981,8 @@ async def _mark_conversation_run_stale(run: ConversationRunData) -> None:
     )
 
 
-async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -> dict[str, Any]:
-    """Build the lightweight change signature used between full stream snapshots."""
+async def _build_conversation_stream_change_state(conversation_id: str, user_id: str) -> dict[str, Any]:
+    """Build the lightweight state used to decide whether a full stream snapshot changed."""
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
@@ -997,6 +1009,8 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
 
     return {
         "is_active": is_active,
+        "_run_result": run_result,
+        "_markers": markers,
         "cursor": {
             "max_seq": parts_stats.get("max_seq") or 0,
             "part_count": parts_stats.get("total") or 0,
@@ -1005,7 +1019,7 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
             "marker_count": len(markers),
             "conversation_updated_at": _to_iso(conversation.updated_at),
             "run_statuses": {run.id: run.status for run in runs},
-            "run_signatures": [_conversation_run_probe_signature(run) for run in runs],
+            "run_signatures": [_conversation_run_change_signature(run) for run in runs],
             "active_run_ids": active_run_ids,
             "streaming_text_count": parts_stats.get("streaming_text_count") or 0,
             "streaming_text_signature": parts_stats.get("streaming_text_signature"),
@@ -1017,26 +1031,57 @@ async def _build_conversation_stream_probe(conversation_id: str, user_id: str) -
     }
 
 
-async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str) -> dict[str, Any]:
+async def _build_conversation_stream_snapshot(
+    conversation_id: str,
+    user_id: str,
+    *,
+    run_result: tuple[list[ConversationRunData], list[ConversationRunData]] | None = None,
+    markers: list[ConversationMarkerData] | None = None,
+) -> dict[str, Any]:
     """Build a durable, UI-ready snapshot for stream resume/reconnect clients."""
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, parts, run_result, markers, attention_status = await asyncio.gather(
-        db.get_conversation_metrics(conversation_id),
-        db.get_conversation_attachments(conversation_id),
-        ConversationService.get_conversation_parts(conversation_id, limit=None),
-        _list_conversation_stream_runs(conversation_id),
-        ConversationService.list_markers(
+    run_result_source: Awaitable[tuple[list[ConversationRunData], list[ConversationRunData]]]
+    if run_result is None:
+        run_result_source = _list_conversation_stream_runs(conversation_id)
+    else:
+        run_result_source = _ready_result(run_result)
+    marker_source: Awaitable[list[ConversationMarkerData]]
+    if markers is None:
+        marker_source = ConversationService.list_markers(
             conversation_id,
             user_id=user_id,
             state="active",
             limit=CONVERSATION_STREAM_MARKER_LIMIT,
-        ),
+        )
+    else:
+        marker_source = _ready_result(markers)
+
+    (
+        metrics_result,
+        attachments_result,
+        parts_result,
+        run_result_value,
+        markers_result,
+        attention_status_result,
+    ) = await asyncio.gather(
+        db.get_conversation_metrics(conversation_id),
+        db.get_conversation_attachments(conversation_id),
+        ConversationService.get_conversation_parts(conversation_id, limit=None),
+        run_result_source,
+        marker_source,
         ConversationService.get_attention_status(conversation_id, user_id),
+        return_exceptions=True,
     )
+    metrics = _unwrap_gathered_result(metrics_result)
+    attachments = _unwrap_gathered_result(attachments_result)
+    parts = _unwrap_gathered_result(parts_result)
+    run_result = _unwrap_gathered_result(run_result_value)
+    markers = _unwrap_gathered_result(markers_result)
+    attention_status = _unwrap_gathered_result(attention_status_result)
     runs, active_runs = run_result
 
     messages = _build_timeline_from_parts(
@@ -1080,7 +1125,7 @@ async def _build_conversation_stream_snapshot(conversation_id: str, user_id: str
             "marker_count": len(markers),
             "conversation_updated_at": _to_iso(conversation.updated_at),
             "run_statuses": {run.id: run.status for run in runs},
-            "run_signatures": [_conversation_run_probe_signature(run) for run in runs],
+            "run_signatures": [_conversation_run_change_signature(run) for run in runs],
             "active_run_ids": active_run_ids,
             "streaming_part_ids": streaming_part_ids,
             "streaming_text_count": len(streaming_parts),
@@ -1153,8 +1198,9 @@ async def _conversation_stream_events(
     browser's ``Last-Event-ID`` or a ``cursor`` query value, and the first event
     is still the current full snapshot so clients can replace local state.
     """
-    last_fingerprint: str | None = None
-    last_probe_fingerprint: str | None = None
+    last_snapshot_signature: str | None = None
+    last_change_state_signature: str | None = None
+    last_change_token: dict[str, Any] | None = None
     snapshot = initial_snapshot
     resume_seq = _conversation_stream_cursor_seq(resume_cursor)
 
@@ -1188,26 +1234,52 @@ async def _conversation_stream_events(
                 attached_root_call_ids.append(root_call_id)
 
     try:
+        db = None
         while True:
             if snapshot is None:
-                probe = await _build_conversation_stream_probe(conversation_id, user_id)
-                probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
-                if probe_fingerprint == last_probe_fingerprint:
+                if db is None:
+                    db = await get_database()
+                change_token: dict[str, Any] | None = None
+                change_token_available = False
+                change_token_method = getattr(db, "get_conversation_stream_change_token", None)
+                if callable(change_token_method):
+                    typed_change_token_method = cast(Callable[[str], Awaitable[Any]], change_token_method)
+                    change_token_value = await typed_change_token_method(conversation_id)
+                    if change_token_value is None:
+                        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+                    if isinstance(change_token_value, dict):
+                        change_token = change_token_value
+                        change_token_available = True
+                if change_token_available and change_token == last_change_token:
                     await asyncio.sleep(poll_interval)
                     continue
-                snapshot = await _build_conversation_stream_snapshot(conversation_id, user_id)
+                change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
+                change_state_signature = _conversation_stream_change_signature(change_state)
+                if change_state_signature == last_change_state_signature:
+                    if change_token_available:
+                        last_change_token = change_token
+                    await asyncio.sleep(poll_interval)
+                    continue
+                snapshot = await _build_conversation_stream_snapshot(
+                    conversation_id,
+                    user_id,
+                    run_result=change_state.get("_run_result"),
+                    markers=change_state.get("_markers"),
+                )
+                if change_token_available:
+                    last_change_token = change_token
             else:
-                probe = _conversation_stream_probe_from_snapshot(snapshot)
-                probe_fingerprint = _conversation_stream_probe_fingerprint(probe)
+                change_state = _conversation_stream_change_state_from_snapshot(snapshot)
+                change_state_signature = _conversation_stream_change_signature(change_state)
 
-            fingerprint = _conversation_snapshot_fingerprint(snapshot)
-            if fingerprint != last_fingerprint:
+            snapshot_signature = _conversation_snapshot_signature(snapshot)
+            if snapshot_signature != last_snapshot_signature:
                 event = _conversation_stream_event(
-                    "conversation_snapshot" if last_fingerprint is None else "conversation_update",
+                    "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
                     conversation_id,
                     snapshot,
                 )
-                if last_fingerprint is None:
+                if last_snapshot_signature is None:
                     recovery: dict[str, Any] = {}
                     if resume_cursor:
                         recovery.update(
@@ -1226,8 +1298,8 @@ async def _conversation_stream_events(
                     if recovery:
                         event["recovery"] = recovery
                 yield event
-                last_fingerprint = fingerprint
-            last_probe_fingerprint = probe_fingerprint
+                last_snapshot_signature = snapshot_signature
+            last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"]:
                 max_seq = snapshot["cursor"]["max_seq"]

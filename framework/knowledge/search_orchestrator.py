@@ -322,6 +322,7 @@ class SearchExecutor:
 
         embedding_cache: dict[str, list[float]] = {}
         deduplicated_queries: list[str]
+        precomputed_embeddings = request.precomputed_query_embeddings
 
         if is_keyword_only:
             # Keyword search does not need embeddings. Keep only exact normalized
@@ -343,11 +344,17 @@ class SearchExecutor:
             # falls back to per-query only on failure.
             import numpy as np
 
-            try:
-                query_embeddings_list: list[list[float] | None] = list(await self.kb.embedder.embed_queries(queries))
-            except Exception as e:  # noqa: BLE001 — pre-embed for dedup; queries are re-embedded in run_single if needed
-                logger.warning(f"Failed to batch-embed queries for deduplication: {e}")
-                query_embeddings_list = [None] * len(queries)
+            if precomputed_embeddings is not None:
+                missing = [query for query in queries if query not in precomputed_embeddings]
+                if missing:
+                    raise ValueError(f"Missing precomputed embeddings for queries: {missing}")
+                query_embeddings_list: list[list[float] | None] = [precomputed_embeddings[query] for query in queries]
+            else:
+                try:
+                    query_embeddings_list = list(await self.kb.embedder.embed_queries(queries))
+                except Exception as e:  # noqa: BLE001 — pre-embed for dedup; queries are re-embedded in run_single if needed
+                    logger.warning(f"Failed to batch-embed queries for deduplication: {e}")
+                    query_embeddings_list = [None] * len(queries)
 
             # Build embedding cache and semantically deduplicate queries (cosine > 0.95)
             deduplicated_queries = []
@@ -392,6 +399,8 @@ class SearchExecutor:
             async with semaphore:
                 # Use cached embedding if available, otherwise embed
                 query_embedding = embedding_cache.get(query)
+                if query_embedding is None and precomputed_embeddings is not None and not is_keyword_only:
+                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
                 if query_embedding is None and not is_keyword_only:
                     query_embedding = await self.kb.embedder.embed_query(query)
 
@@ -658,7 +667,15 @@ class SearchOrchestrator:
 
         await self._ensure_initialized()
 
-        processed_query, search_queries = await self.query_processor.process_query(request)
+        if request.precomputed_queries is not None:
+            processed_query = ProcessedQuery(
+                original_query=request.query,
+                processed_query=request.precomputed_primary_query or request.query,
+            )
+            processed_query.add_processing_step("precomputed_queries", {"count": len(request.precomputed_queries)})
+            search_queries = list(request.precomputed_queries)
+        else:
+            processed_query, search_queries = await self.query_processor.process_query(request)
 
         search_results, primary_embedding = await self.search_executor.execute_searches(
             search_queries, request, primary_query=processed_query.processed_query

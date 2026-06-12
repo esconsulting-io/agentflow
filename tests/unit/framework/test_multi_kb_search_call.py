@@ -33,6 +33,22 @@ class _FakeKB:
         return []
 
 
+class _FakeEmbedder:
+    def __init__(self) -> None:
+        self.embed_queries_calls = 0
+
+    async def embed_queries(self, queries: list[str]) -> list[list[float]]:
+        self.embed_queries_calls += 1
+        return [[float(index + 1)] for index, _query in enumerate(queries)]
+
+
+class _FakeSearchKB(_FakeKB):
+    def __init__(self, name: str, embedder: _FakeEmbedder) -> None:
+        super().__init__(name)
+        self.query_rewriter = None
+        self.embedder = embedder
+
+
 @pytest.mark.asyncio
 async def test_kb_search_called_without_timeout_kwarg() -> None:
     kb = _FakeKB()
@@ -47,3 +63,28 @@ async def test_kb_search_called_without_timeout_kwarg() -> None:
     # search_multiple_kbs would silently mask it as a per-KB failure.
     assert set(call) <= {"query", "params"}
     assert call["query"] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_multi_kb_search_does_not_share_embeddings_across_different_embedders() -> None:
+    first_embedder = _FakeEmbedder()
+    second_embedder = _FakeEmbedder()
+    first_kb = _FakeSearchKB("first", first_embedder)
+    second_kb = _FakeSearchKB("second", second_embedder)
+
+    await search_multiple_kbs(
+        knowledge_bases=[first_kb, second_kb],
+        params=SearchParams(query="hello", top_k=5),
+        limit=5,
+    )
+
+    assert first_embedder.embed_queries_calls == 0
+    assert second_embedder.embed_queries_calls == 0
+    assert len(first_kb.search_calls) == 1
+    assert len(second_kb.search_calls) == 1
+    first_params = first_kb.search_calls[0]["params"]
+    second_params = second_kb.search_calls[0]["params"]
+    assert first_params.precomputed_queries == ["hello"]
+    assert second_params.precomputed_queries == ["hello"]
+    assert first_params.precomputed_query_embeddings is None
+    assert second_params.precomputed_query_embeddings is None

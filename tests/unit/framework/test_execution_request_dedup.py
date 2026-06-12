@@ -1,7 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -791,7 +791,6 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
         monkeypatch.setattr(exec_mod, "build_context_snapshot_map", Mock(return_value={}))
         monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=0))
-        monkeypatch.setattr(exec_mod, "_ensure_runtime_call_id_available", AsyncMock(return_value=None))
         monkeypatch.setattr(
             exec_mod.agent_chat_runtime,
             "start_conversation_run_best_effort",
@@ -1223,8 +1222,9 @@ async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_replay_does_not_auto_skip_pending_question(monkeypatch):
+async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
     from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
 
     _patch_common_chat_dependencies(
         monkeypatch,
@@ -1240,7 +1240,22 @@ async def test_chat_replay_does_not_auto_skip_pending_question(monkeypatch):
         "conversation_id": "conv-lock",
         "message_id": "msg-lock",
     }
-    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=existing_response))
+    existing_response_mock = AsyncMock(side_effect=[None, existing_response])
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", existing_response_mock)
+    monkeypatch.setattr(
+        exec_mod,
+        "_reserve_seq_and_persist_user_message",
+        AsyncMock(
+            side_effect=HTTPException(
+                status_code=409,
+                detail=(
+                    "Message has already been processed. Reconnect to "
+                    "/api/v1/conversations/conv-lock/stream or fetch conversation history."
+                ),
+            )
+        ),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
 
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod, stream=False),
@@ -1250,11 +1265,18 @@ async def test_chat_replay_does_not_auto_skip_pending_question(monkeypatch):
     )
 
     assert response is existing_response
-    _patch_common_chat_dependencies.last_auto_skip.assert_not_awaited()
+    assert existing_response_mock.await_args_list == [
+        call("conv-lock", "msg-lock"),
+        call("conv-lock", "msg-lock"),
+    ]
+    _patch_common_chat_dependencies.last_auto_skip.assert_awaited_once_with(
+        conversation_id="conv-lock",
+        user_id="test-user",
+    )
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_replay_returns_recovery_event_without_relinking_attachments(monkeypatch):
+async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading_attachments(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -1267,9 +1289,24 @@ async def test_chat_stream_replay_returns_recovery_event_without_relinking_attac
         "in_progress": True,
         "run_status": "running",
     }
-    existing_response_mock = AsyncMock(return_value=existing_response)
-    persist_user_message_mock = AsyncMock(side_effect=AssertionError("stream replay must not persist the turn again"))
-    gather_attachments_mock = AsyncMock(side_effect=AssertionError("stream replay must not reload attachments"))
+    existing_response_mock = AsyncMock(side_effect=[None, existing_response])
+    persist_user_message_mock = AsyncMock(
+        side_effect=HTTPException(
+            status_code=409,
+            detail=(
+                "Message has already been processed. Reconnect to "
+                "/api/v1/conversations/conv-lock/stream or fetch conversation history."
+            ),
+        )
+    )
+    gather_attachments_mock = AsyncMock(
+        return_value=[
+            {
+                "metadata": {"file_id": "file-1", "original_name": "notes.md", "file_type": ".md"},
+                "content": {"text": "notes"},
+            }
+        ]
+    )
     start_run_mock = AsyncMock(side_effect=AssertionError("stream replay must not start a second run"))
     captured: dict[str, Any] = {}
 
@@ -1293,10 +1330,13 @@ async def test_chat_stream_replay_returns_recovery_event_without_relinking_attac
     )
 
     assert response == {"stream": True}
-    existing_response_mock.assert_awaited_once_with("conv-lock", "msg-lock")
+    assert existing_response_mock.await_args_list == [
+        call("conv-lock", "msg-lock"),
+        call("conv-lock", "msg-lock"),
+    ]
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
-    persist_user_message_mock.assert_not_awaited()
-    gather_attachments_mock.assert_not_awaited()
+    persist_user_message_mock.assert_awaited_once()
+    gather_attachments_mock.assert_awaited_once()
     start_run_mock.assert_not_awaited()
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     events = [event async for event in captured["event_generator"]]
@@ -1387,8 +1427,8 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     try_lock_mock.assert_not_awaited()
     release_lock_mock.assert_not_awaited()
     assert existing_response_mock.await_args_list == [
-        (("conv_test", "msg-lock"),),
-        (("conv_test", "msg-lock"),),
+        call("conv_test", "msg-lock"),
+        call("conv_test", "msg-lock"),
     ]
     persist_user_message_mock.assert_awaited_once()
     start_run_mock.assert_not_awaited()
@@ -1434,11 +1474,7 @@ async def test_chat_does_not_preload_child_sub_agent_prompt_blocks(monkeypatch):
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     fake_agent.list_sub_agent_ids.assert_not_called()
     fake_agent.get_sub_agent.assert_not_awaited()
-    load_db_prompt_blocks.assert_awaited_once_with(
-        "TestAgent",
-        include_disabled=True,
-        include_all_dynamic_overrides=False,
-    )
+    load_db_prompt_blocks.assert_awaited_once_with(None, include_disabled=True, include_all_dynamic_overrides=False)
 
 
 @pytest.mark.asyncio

@@ -1111,6 +1111,7 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
     from framework.llm.litellm_service import record_llm_usage_event
+    from framework.utils.async_tasks import drain_background_tasks
 
     scoped_tenants: list[str] = []
 
@@ -1133,6 +1134,7 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
             cache_write_tokens=0,
             success=True,
         )
+        await drain_background_tasks(timeout=1.0)
 
     assert scoped_tenants == ["tenant-a"]
     enqueue.assert_awaited_once()
@@ -1143,6 +1145,7 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_grouping():
     from framework.llm.litellm_service import record_llm_usage_event
+    from framework.utils.async_tasks import drain_background_tasks
 
     @contextlib.asynccontextmanager
     async def fake_tenant_context(_tenant_id: str):
@@ -1163,10 +1166,42 @@ async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_group
             total_cost_usd=0.01,
             success=True,
         )
+        await drain_background_tasks(timeout=1.0)
 
     payload = enqueue.await_args.args[1]
     assert payload["provider"] == "openai"
     assert payload["model_name"] == "openai/gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_event_releases_zero_cost_budget_before_background_enqueue():
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    captured_coros = []
+
+    def capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        captured_coros.append(coro)
+        coro.close()
+        return SimpleNamespace()
+
+    with (
+        patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
+        patch("framework.llm.litellm_service.fire_and_forget", new=capture_fire_and_forget),
+    ):
+        await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(user_id="auth0|alice"),
+            model="openai/gpt-5.4",
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            total_cost_usd=0.0,
+            success=False,
+        )
+
+    release_budget.assert_awaited_once_with("tenant-a", "auth0|alice")
+    assert len(captured_coros) == 1
 
 
 @pytest.mark.asyncio

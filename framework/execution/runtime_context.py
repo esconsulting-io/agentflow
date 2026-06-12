@@ -32,6 +32,7 @@ class RuntimeContext:
     sub_agent_model: str | None = None
     sub_agent_reasoning_effort: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
     context_blocks_injected: list[str] = field(default_factory=list)
     user_prompt_prefix_blocks: list[str] = field(default_factory=list)
@@ -63,6 +64,7 @@ class RuntimeContext:
             "sub_agent_reasoning_effort",
         )
         self.set_prompt_block_overrides(self.prompt_block_overrides)
+        self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
         self.set_context_blocks_injected(self.context_blocks_injected)
         self.user_prompt_prefix_blocks = _clean_string_list(
@@ -161,6 +163,14 @@ class RuntimeContext:
 
     def set_prompt_block_overrides(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> None:
         self.prompt_block_overrides = _nested_mapping_copy(overrides, "prompt_block_overrides")
+
+    def set_db_prompt_block_rows(self, rows: list[Mapping[str, Any]] | None) -> None:
+        if rows is None:
+            self.db_prompt_block_rows = []
+            return
+        if not isinstance(rows, list):
+            raise ValueError("Runtime context field 'db_prompt_block_rows' must be a list")
+        self.db_prompt_block_rows = [dict(row) for row in rows]
 
     def set_context_snapshots(self, snapshots: Mapping[str, Mapping[str, str] | None] | None) -> None:
         self.context_snapshots = _snapshot_mapping(snapshots, "context_snapshots")

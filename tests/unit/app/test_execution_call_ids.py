@@ -4,12 +4,10 @@ import pytest
 
 from app.endpoints.execution import (
     _direct_tool_idempotency_key,
-    _ensure_runtime_call_id_available,
     _http_exception_error_info,
     _http_exception_message,
 )
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
-from framework.cancellation import ACTIVE_CALLS, deregister_call, register_call
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -74,16 +72,3 @@ def test_http_exception_message_preserves_explicit_empty_detail():
     assert error_info["error_message"] == ""
     assert error_info["error_category"] == "access_denied"
     assert error_info["request_id"] == "agent_123"
-
-
-@pytest.mark.asyncio
-async def test_ensure_runtime_call_id_available_rejects_active_call():
-    ACTIVE_CALLS.clear()
-    await register_call("client-call_1")
-    try:
-        with pytest.raises(HTTPException) as exc:
-            await _ensure_runtime_call_id_available("client-call_1")
-        assert exc.value.status_code == 409
-    finally:
-        await deregister_call("client-call_1")
-        ACTIVE_CALLS.clear()

@@ -343,6 +343,43 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
 return 1
 """
 
+_DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT = """
+local now = tonumber(ARGV[1])
+local stale_before = ARGV[2]
+local ttl = tonumber(ARGV[3])
+local acquired = {}
+
+for i, key in ipairs(KEYS) do
+    local limit = tonumber(ARGV[3 + ((i - 1) * 2) + 1])
+    local lease_id = ARGV[3 + ((i - 1) * 2) + 2]
+    redis.call('ZREMRANGEBYSCORE', key, '-inf', stale_before)
+    local count = redis.call('ZCARD', key)
+    if count >= limit then
+        for acquired_index, acquired_lease_id in ipairs(acquired) do
+            local acquired_key = KEYS[acquired_index]
+            redis.call('ZREM', acquired_key, acquired_lease_id)
+            local active_count = redis.call('ZCARD', acquired_key)
+            if active_count <= 0 then
+                redis.call('DEL', acquired_key)
+            else
+                redis.call('EXPIRE', acquired_key, ttl)
+            end
+        end
+        if count == 0 then
+            redis.call('DEL', key)
+        else
+            redis.call('EXPIRE', key, ttl)
+        end
+        return {0}
+    end
+    redis.call('ZADD', key, now, lease_id)
+    redis.call('EXPIRE', key, ttl)
+    acquired[i] = lease_id
+end
+
+return {1}
+"""
+
 
 async def _try_acquire_distributed_sse_slot_for_key(key: str, limit: int) -> tuple[bool, _SSELeaseToken | None]:
     """Return (allowed, lease_id)."""
@@ -398,15 +435,48 @@ async def _try_acquire_distributed_sse_slot(
             (f"{_DISTRIBUTED_SSE_SLOT_KEY}:tenant:{tenant_id}:user:{user_id}", _MAX_SSE_CONNECTIONS_PER_USER)
         )
 
-    lease_tokens: list[_SSELeaseToken] = []
-    for key, limit in keys_and_limits:
-        allowed, lease_token = await _try_acquire_distributed_sse_slot_for_key(key, limit)
-        if not allowed:
-            for token in lease_tokens:
-                await _release_distributed_sse_slot(token)
-            return False, None
-        if lease_token is not None:
-            lease_tokens.append(lease_token)
+    redis = await _get_sse_redis()
+    if redis is None:
+        return True, None
+    if not hasattr(redis, "register_script"):
+        acquired_tokens: list[_SSELeaseToken] = []
+        try:
+            for key, limit in keys_and_limits:
+                allowed, token = await _try_acquire_distributed_sse_slot_for_key(key, limit)
+                if not allowed:
+                    for acquired_token in acquired_tokens:
+                        await _release_distributed_sse_slot(acquired_token)
+                    return False, None
+                if token is not None:
+                    acquired_tokens.append(token)
+        except asyncio.CancelledError:
+            for acquired_token in acquired_tokens:
+                await _release_distributed_sse_slot(acquired_token)
+            raise
+        return True, tuple(acquired_tokens) if acquired_tokens else None
+
+    now = time.time()
+    stale_before = now - _DISTRIBUTED_SSE_SLOT_TTL_SECONDS
+    lease_tokens = [(key, uuid.uuid4().hex) for key, _limit in keys_and_limits]
+    script_args: list[Any] = [now, stale_before, _DISTRIBUTED_SSE_SLOT_TTL_SECONDS]
+    for (_key, limit), (_lease_key, lease_id) in zip(keys_and_limits, lease_tokens, strict=True):
+        script_args.extend((limit, lease_id))
+    try:
+        keys = [key for key, _limit in keys_and_limits]
+        script = redis.register_script(_DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT)
+        result = await script(keys=keys, args=script_args)
+    except asyncio.CancelledError:
+        for token in lease_tokens:
+            await _release_distributed_sse_slot(token)
+        raise
+    except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process capacity mirror
+        for token in lease_tokens:
+            await _release_distributed_sse_slot(token)
+        logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
+        return True, None
+    allowed = (result[0] if result else 0) if isinstance(result, (list, tuple)) else result
+    if int(allowed or 0) != 1:
+        return False, None
     return True, tuple(lease_tokens) if lease_tokens else None
 
 

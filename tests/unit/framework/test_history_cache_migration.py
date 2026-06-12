@@ -412,6 +412,43 @@ async def test_cache_keys_are_timezone_scoped(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_background_cache_write_serializes_model_prefixes(monkeypatch, _isolate_history_cache):
+    """Local cache entries keep raw models, but Redis payloads must stay JSON-shaped."""
+    from framework.database.base import ConversationPartData
+
+    class CaptureRedis:
+        def __init__(self) -> None:
+            self.payload: str | None = None
+
+        async def set(self, key, payload, ex=None):  # noqa: ANN001, ARG002
+            self.payload = payload
+
+    cache = _isolate_history_cache
+    redis = CaptureRedis()
+    cache._redis = redis
+    cache._redis_checked = True
+
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    prefix_part = ConversationPartData(id="p1", conversation_id="conv-1", part_type="user", seq=1, content="hello")
+    delta_part = ConversationPartData(id="p2", conversation_id="conv-1", part_type="user", seq=2, content="again")
+
+    await history_rebuilder._write_cache_snapshot(
+        "tenant-a:conv-1:tz:UTC",
+        [prefix_part, delta_part],
+        [{"role": "user", "content": "hello"}, {"role": "user", "content": "again"}],
+        [1, 2],
+        replay_version=7,
+        serialized_prefix=[prefix_part],
+        serialized_prefix_count=1,
+    )
+
+    assert redis.payload is not None
+    payload = json.loads(redis.payload)
+    assert payload["replay_version"] == 7
+    assert [part["id"] for part in payload["parts"]] == ["p1", "p2"]
+
+
+@pytest.mark.asyncio
 async def test_merge_path_skips_full_requery_when_parts_are_cached(monkeypatch):
     """When raw ``ConversationPartData`` rows are cached, a second call
     with new deltas should merge cached + delta and rebuild locally —
@@ -594,8 +631,9 @@ async def test_merge_path_output_matches_full_rebuild(monkeypatch):
         # 2nd rebuild hits cache + delta → merge path
         merged_history, merged_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True)
 
-    # Now compute the "ground truth" via a fresh rebuild on the full set
-    # (bypass cache by using a different tenant).
+    # Now compute the "ground truth" via a fresh rebuild on the full set.
+    # Use an explicit min_seq rather than a different tenant key so Redis-backed
+    # CI cannot observe a delayed background write from the merge-path setup.
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-b")
 
     async def _get_all(conversation_id, *, limit=None, min_seq=None):  # noqa: ARG001
@@ -605,7 +643,7 @@ async def test_merge_path_output_matches_full_rebuild(monkeypatch):
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=_get_all,
     ):
-        truth_history, truth_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True)
+        truth_history, truth_seq_map = await history_rebuilder.rebuild("conv-1", include_seq_map=True, min_seq=0)
 
     assert merged_history == truth_history, (
         f"Merge-path history diverges from full-rebuild history:\n  merged: {merged_history}\n  truth:  {truth_history}"

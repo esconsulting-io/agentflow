@@ -30,6 +30,8 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.context.tool_context import get_tenant_id
+
 # Import knowledge base components
 from framework.knowledge.base import (
     BaseEmbedder,
@@ -43,8 +45,6 @@ from framework.knowledge.constants import (
     DEFAULT_CONTEXT_MAX_CHARS,
     DEFAULT_EMBEDDING_DIMENSION,
 )
-
-# Import Embedder types
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_config import KBConfig
 
@@ -66,6 +66,8 @@ from framework.services import ServiceRegistry
 # KBPersistence and KBIngestion removed - all methods are on KnowledgeBase directly
 
 logger = get_logger()
+
+_shared_embedders: dict[tuple[str, str, int | None], LiteLLMEmbedder] = {}
 
 # Use the Document class from the base module
 Document = BaseDocument
@@ -484,18 +486,33 @@ class KnowledgeBase:
     def embedder(self) -> BaseEmbedder:
         """Get the embedder, creating if needed."""
         if self._embedder is None:
-            import os
-
             from config.settings import DEFAULT_EMBEDDING_MODEL
 
             model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
             supports_dimensions = "text-embedding-3" in model
-            self._embedder = LiteLLMEmbedder(
-                model=model,
-                dimensions=DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None,
-            )
+            dimensions = DEFAULT_EMBEDDING_DIMENSION if supports_dimensions else None
+            tenant_key = self._tenant or get_tenant_id() or "_default"
+            key = (tenant_key, model, dimensions)
+            embedder = _shared_embedders.get(key)
+            if embedder is None:
+                embedder = LiteLLMEmbedder(model=model, dimensions=dimensions)
+                _shared_embedders[key] = embedder
+            self._embedder = embedder
 
         return self._embedder
+
+    async def _attach_stored_embeddings(self, documents: list[BaseDocument]) -> None:
+        """Attach stored vector embeddings for final MMR candidates."""
+        if not documents:
+            return
+        fetch_embeddings = getattr(self.vector_db, "fetch_embeddings_by_ids", None)
+        if fetch_embeddings is None:
+            return
+        embeddings = await fetch_embeddings([str(doc.id) for doc in documents if doc.id])
+        for doc in documents:
+            embedding = embeddings.get(str(doc.id))
+            if embedding is not None:
+                doc.metadata["embedding"] = embedding
 
     @property
     def source(self) -> BaseKnowledgeSource:
@@ -1442,6 +1459,7 @@ class KnowledgeBase:
                 # Reuse the embedding from the search executor instead of re-embedding
                 query_embedding = response.query_embedding or await self.embedder.embed_query(query)
                 if query_embedding:
+                    await self._attach_stored_embeddings(final_documents)
                     document_score_tuples = []
                     for doc in final_documents:
                         score = doc.metadata.get("score")
@@ -1460,6 +1478,8 @@ class KnowledgeBase:
                         final_documents = [doc for doc, _ in mmr_results]
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"MMR reranking failed, returning unranked results: {e}")
+            for doc in final_documents:
+                doc.metadata.pop("embedding", None)
 
             _kb_search_duration = _time.perf_counter() - _kb_search_start
             try:
@@ -1822,40 +1842,63 @@ class KnowledgeBase:
         offset: int = 0,
         sort_by: str | None = None,
         sort_order: str = "asc",
+        include_content: bool = True,
     ) -> list[Document]:
         """List documents with optional metadata filtering."""
         if not self._initialized:
             await self.initialize()
 
-        all_docs = []
+        documents: list[Document] = []
         vdb = self.vector_db
 
         if hasattr(vdb, "_pool"):
             await vdb._ensure_pool()
+            params: list[Any] = [self.id]
+            where_parts = ["kb_id = $1::uuid"]
+            if metadata_filters:
+                filters_sql, filter_params = vdb._compile_filters(metadata_filters, start_param=2)
+                if filters_sql:
+                    where_parts.append(filters_sql)
+                    params.extend(filter_params)
+
+            sort_direction = sort_order.lower()
+            if sort_direction not in {"asc", "desc"}:
+                raise ValueError("sort_order must be 'asc' or 'desc'")
+            if sort_by:
+                if not vdb._VALID_FIELD_RE.match(sort_by):
+                    raise ValueError(f"Invalid sort field {sort_by!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+                order_clause = f"ORDER BY chunk_metadata->> '{sort_by}' {sort_direction.upper()}, id ASC"
+            else:
+                order_clause = "ORDER BY id ASC"
+
+            limit_clause = ""
+            if limit is not None:
+                if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+                    raise ValueError("limit must be a non-negative integer")
+                params.append(limit)
+                limit_clause = f" LIMIT ${len(params)}"
+            offset_clause = ""
+            if offset:
+                if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                    raise ValueError("offset must be a non-negative integer")
+                params.append(offset)
+                offset_clause = f" OFFSET ${len(params)}"
 
             async with vdb._pool.acquire() as conn:
+                selected_columns = "id, content, chunk_metadata" if include_content else "id, chunk_metadata"
                 rows = await conn.fetch(
-                    f"SELECT id, content, chunk_metadata FROM {vdb.table_name} WHERE kb_id = $1::uuid", self.id
+                    f"SELECT {selected_columns} FROM {vdb.table_name} "
+                    f"WHERE {' AND '.join(where_parts)} {order_clause}{limit_clause}{offset_clause}",
+                    *params,
                 )
                 for row in rows:
                     metadata = row["chunk_metadata"] or {}
                     if isinstance(metadata, str):
                         metadata = json.loads(metadata)
-                    all_docs.append(Document(id=row["id"], content=row["content"], metadata=metadata))
+                    content = row["content"] if include_content else ""
+                    documents.append(Document(id=row["id"], content=content, metadata=metadata))
 
-        if metadata_filters and hasattr(vdb, "filter_documents_by_metadata"):
-            all_docs = vdb.filter_documents_by_metadata(all_docs, metadata_filters)
-
-        if sort_by and all_docs:
-            reverse = sort_order.lower() == "desc"
-            all_docs.sort(key=lambda d: d.metadata.get(sort_by, ""), reverse=reverse)
-
-        if offset > 0:
-            all_docs = all_docs[offset:]
-        if limit is not None:
-            all_docs = all_docs[:limit]
-
-        return all_docs
+        return documents
 
     @property
     def is_public(self) -> bool:

@@ -255,13 +255,19 @@ async def _prewarm_llm_providers() -> None:
 
 
 async def _close_shared_http_client() -> None:
-    """Close the shared LiteLLM httpx client at shutdown."""
+    """Close shared httpx clients at shutdown."""
     try:
         from framework.llm.http_client import close_shared_http_client
 
         await close_shared_http_client()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing shared HTTP client: {e}")
+        logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
+    try:
+        from tools.research.search_web import close_perplexity_http_clients
+
+        await close_perplexity_http_clients()
+    except Exception as e:  # noqa: BLE001 — shutdown path must not raise
+        logger.debug(f"Error closing shared Perplexity HTTP client: {e}")
 
 
 async def _close_snowflake_connections() -> None:

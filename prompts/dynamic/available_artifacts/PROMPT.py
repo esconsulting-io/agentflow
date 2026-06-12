@@ -44,6 +44,7 @@ def _render_xml(specs: Sequence[Artifact]) -> str:
     category="capabilities",
     scope_key=make_scope_key(get_artifacts),
     configurable=True,
+    cache_scope="tenant",
 )
 async def render() -> str:
     return await render_catalog_block(

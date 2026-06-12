@@ -111,6 +111,7 @@ from framework.observability.llmobs import (
     build_output_data,
     build_prompt_metadata,
     finish_llm_span,
+    llmobs_active,
     resolve_ml_app,
     start_llm_span,
 )
@@ -861,6 +862,13 @@ _budget_redis_checked = False
 _BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
 _BUDGET_LOCK_MAX_KEYS = 4096
 _RATE_LIMIT_WINDOW_SECONDS = 60
+_RATE_LIMIT_INCREMENT_SCRIPT = """
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+  redis.call("EXPIRE", KEYS[1], ARGV[1])
+end
+return count
+"""
 
 
 def _alert_inmemory_budget_fallback(*, operation: str, reason: str) -> None:
@@ -937,6 +945,10 @@ async def close_budget_redis() -> None:
 def _budget_no_client_fallback_reason() -> str:
     """Reason tag for in-memory fallback when no Redis client is available."""
     return "redis_error" if REDIS_URL else "no_redis"
+
+
+def _llmobs_payloads_enabled() -> bool:
+    return llmobs_active() or getattr(annotation_context, "__module__", "") != "framework.observability.llmobs"
 
 
 def _budget_key(tenant_id: str) -> str:
@@ -1710,19 +1722,19 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
         # and `_decrement_rate_limit_counter` only rolls back Redis so
         # the in-memory leak would persist until the window expired.
         try:
-            count = int(await r.incr(key))
+            if hasattr(r, "eval"):
+                count = int(await r.eval(_RATE_LIMIT_INCREMENT_SCRIPT, 1, key, _RATE_LIMIT_WINDOW_SECONDS + 5))
+            else:
+                count = int(await r.incr(key))
+                if count == 1:
+                    try:
+                        await r.expire(key, _RATE_LIMIT_WINDOW_SECONDS + 5)
+                    except Exception as ttl_error:  # noqa: BLE001 - Redis counter already committed
+                        logger.warning(f"Redis LLM rate-limit TTL refresh failed: {ttl_error}")
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.warning(f"Redis LLM rate-limit incr failed, using in-memory fallback: {e}")
             reason = "redis_error"
         else:
-            try:
-                if count == 1:
-                    await r.expire(key, _RATE_LIMIT_WINDOW_SECONDS + 5)
-                ttl = int(await r.ttl(key))
-                if ttl > 0:
-                    retry_after = max(1, ttl)
-            except Exception as e:  # noqa: BLE001 - best-effort TTL refresh; counter is already valid
-                logger.warning(f"Redis LLM rate-limit ttl/expire failed (counter still committed): {e}")
             return count, retry_after
 
     _alert_inmemory_budget_fallback(operation="rate_limit_incr", reason=reason)
@@ -1736,6 +1748,20 @@ async def _increment_rate_limit_counter(key: str, *, now: float | None = None) -
     count += 1
     _rate_limit_counts[key] = (count, expires_at)
     return count, max(1, int(expires_at - current_time))
+
+
+async def _rate_limit_retry_after_from_redis(key: str, fallback: int) -> int:
+    r = _get_budget_redis()
+    if r is None:
+        return fallback
+    try:
+        ttl = int(await r.ttl(key))
+    except Exception as e:  # noqa: BLE001 - retry-after refinement must not break rollback
+        logger.warning(f"Redis LLM rate-limit ttl lookup failed for over-limit key: {e}")
+        return fallback
+    if ttl > 0:
+        return max(1, ttl)
+    return fallback
 
 
 async def _decrement_rate_limit_counter(key: str, *, now: float | None = None) -> None:
@@ -1775,6 +1801,7 @@ async def _reserve_rate_limit_counter(
     if count <= limit:
         return key
 
+    retry_after = await _rate_limit_retry_after_from_redis(key, retry_after)
     await _decrement_rate_limit_counter(key)
     raise LLMRateLimitExceeded(
         scope=scope,
@@ -1875,6 +1902,13 @@ async def record_llm_usage_event(
         "error_type": error_type,
         "metadata": metadata or {},
     }
+    fire_and_forget(
+        _enqueue_llm_usage_event_payload(tenant_id=tenant_id, model=model, payload=payload),
+        description="llm usage outbox enqueue",
+    )
+
+
+async def _enqueue_llm_usage_event_payload(*, tenant_id: str, model: str, payload: dict[str, Any]) -> None:
     try:
         from framework.database.connection import tenant_context
 
@@ -2009,15 +2043,18 @@ async def _record_spend_after_usage(
     model: str,
     operation: str,
 ) -> None:
-    """Record advisory spend counters after the caller writes the durable usage event."""
+    """Settle budget reservations and record advisory spend counters."""
     if cost is None:
         return
     try:
+        # Keep these sequential: both helpers mutate ContextVar-backed
+        # reservations that must be popped from the caller's context, not from
+        # child task copies created by asyncio.gather/create_task.
         await record_tenant_spend(tenant_id, cost)
         await record_user_spend(tenant_id, user_id, cost)
-    except Exception as exc:  # noqa: BLE001 - durable usage has already been written.
+    except Exception as exc:  # noqa: BLE001 - usage enqueue already started; preserve the provider response.
         logger.error(
-            f"Failed to record advisory LLM spend counters for model '{model}' after durable usage event; "
+            f"Failed to record advisory LLM spend counters for model '{model}' after usage event enqueue; "
             f"preserving successful provider response: {exc}",
             exc_info=True,
             event="llm.spend_record.failed",
@@ -2026,7 +2063,7 @@ async def _record_spend_after_usage(
                 "user_id": user_id,
                 "operation": operation,
                 "cost": cost,
-                "durable_usage_written": True,
+                "usage_event_enqueue_started": True,
             },
         )
         _emit_llm_histograms_async(
@@ -4762,10 +4799,15 @@ class LiteLLMService:
                 if idx not in tool_calls_by_index:
                     tool_calls_by_index[idx] = {
                         "id": getattr(event, "item_id", ""),
-                        "function": {"name": "", "arguments": ""},
+                        "function": {"name": "", "arguments": "", "_argument_parts": []},
                     }
                 delta = _responses_string_attr(event, "delta", "function-call argument delta")
-                tool_calls_by_index[idx]["function"]["arguments"] += delta
+                function_payload = tool_calls_by_index[idx]["function"]
+                argument_parts = function_payload.setdefault("_argument_parts", [])
+                if not argument_parts and function_payload.get("arguments"):
+                    argument_parts.append(function_payload["arguments"])
+                    function_payload["arguments"] = ""
+                argument_parts.append(delta)
 
             # --- New output item (capture tool call name + call_id) ---
             elif et == _RESPONSES_OUTPUT_ITEM_ADDED:
@@ -4791,11 +4833,13 @@ class LiteLLMService:
                         _existing["id"] = _call_id or _existing["id"]
                         _existing["function"]["name"] = _name or _existing["function"]["name"]
                     else:
+                        arguments = item_dict.get("arguments", "")
                         tool_calls_by_index[idx] = {
                             "id": _call_id,
                             "function": {
                                 "name": _name,
-                                "arguments": item_dict.get("arguments", ""),
+                                "arguments": arguments,
+                                "_argument_parts": [arguments] if arguments else [],
                             },
                         }
 
@@ -4812,6 +4856,7 @@ class LiteLLMService:
                 if idx in tool_calls_by_index:
                     arguments = _responses_string_attr(event, "arguments", "function-call arguments.done")
                     tool_calls_by_index[idx]["function"]["arguments"] = arguments
+                    tool_calls_by_index[idx]["function"].pop("_argument_parts", None)
 
             # --- Response completed (capture metadata) ---
             elif et == _RESPONSES_COMPLETED:
@@ -4853,6 +4898,13 @@ class LiteLLMService:
             yield self._make_stream_chunk(content=flushed_text)
 
         if tool_calls_by_index:
+            materialized_tool_calls: list[tuple[int, dict[str, Any]]] = []
+            for idx, tc in sorted(tool_calls_by_index.items()):
+                function_payload = dict(tc["function"])
+                argument_parts = function_payload.pop("_argument_parts", None)
+                if argument_parts is not None:
+                    function_payload["arguments"] = "".join(argument_parts)
+                materialized_tool_calls.append((idx, {**tc, "function": function_payload}))
             tc_list = [
                 SimpleNamespace(
                     index=idx,
@@ -4863,7 +4915,7 @@ class LiteLLMService:
                         arguments=tc["function"]["arguments"],
                     ),
                 )
-                for idx, tc in sorted(tool_calls_by_index.items())
+                for idx, tc in materialized_tool_calls
             ]
             yield self._make_stream_chunk(tool_calls=tc_list, finish_reason="tool_calls")
 

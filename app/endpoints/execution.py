@@ -39,9 +39,13 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
+    resolve_request_tool_context_admin as _resolve_request_tool_context_admin,
     set_request_tool_context as _set_request_tool_context,
+    set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
+    CALL_ID_MAX_LENGTH,
+    CALL_ID_PATTERN,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -98,7 +102,7 @@ from framework.database.base import (
     AttachmentLinkingError,
     ConversationData,
 )
-from framework.database.connection import get_database
+from framework.database.connection import get_database, set_current_tenant
 from framework.execution.attachments import (
     build_user_content,
 )
@@ -361,10 +365,16 @@ async def _init_authenticated_request(
 
     Returns (user_settings, agent).
     """
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings, agent = await asyncio.gather(
+    set_current_tenant(current_user.tenant_name)
+    user_settings, agent, is_tenant_admin = await asyncio.gather(
         _load_user_settings(current_user.auth0_user_id),
         get_agent_by_id(agent_id),
+        _resolve_request_tool_context_admin(current_user),
+    )
+    _set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=credentials,
+        is_tenant_admin=is_tenant_admin,
     )
     return user_settings, agent
 
@@ -634,6 +644,31 @@ def _build_runtime_kwargs(
 async def _ensure_runtime_call_id_available(call_id: str) -> None:
     if await is_call_active(call_id):
         raise HTTPException(status_code=409, detail=f"Active call_id already exists: {call_id}")
+
+
+def _runtime_call_id(request: Any, prefix: str) -> str:
+    """Generate a server-side runtime call id for cancellation tracking.
+
+    Client-supplied ``request.call_id`` values are validated for shape but
+    never used as the runtime cancellation handle — they are treated as
+    informational ``client_call_id`` only. This keeps the cancellation
+    namespace under server control so a malicious client cannot collide
+    with another in-flight execution's handle.
+    """
+    requested_call_id = getattr(request, "call_id", None)
+    if requested_call_id is not None:
+        if not isinstance(requested_call_id, str):
+            raise HTTPException(status_code=422, detail="call_id must be a string")
+        if not requested_call_id:
+            raise HTTPException(status_code=422, detail="call_id must be a non-empty string")
+        if len(requested_call_id) > CALL_ID_MAX_LENGTH:
+            raise HTTPException(status_code=422, detail=f"call_id must be {CALL_ID_MAX_LENGTH} characters or fewer")
+        if not CALL_ID_PATTERN.fullmatch(requested_call_id):
+            raise HTTPException(
+                status_code=422,
+                detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
+            )
+    return build_call_id(prefix)
 
 
 def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:
@@ -1625,7 +1660,7 @@ async def _prepare_agent_chat_run(
     ]
     all_db_prompt_blocks_task = asyncio.create_task(
         _with_timeout(
-            load_db_prompt_blocks(agent.name, include_disabled=True, include_all_dynamic_overrides=False),
+            load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
             timeout_label("prompt_block_rows"),
@@ -1775,6 +1810,7 @@ async def _prepare_agent_chat_run(
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
+    request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
     request_context.set_context_snapshots(context_snapshot_map)
 
     initial_seq = await _reserve_seq_and_persist_user_message(
@@ -2985,8 +3021,7 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        # Client call_id is validated by the request model but never used as the cancellation handle.
-        lifecycle.runtime_call_id = build_call_id("agent")
+        lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         if request.stream:
             lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
@@ -3678,8 +3713,7 @@ async def run_sub_agent_directly(
         )
         _persisted_conversation_id = conversation_id
 
-        # Client call_id is validated by the request model but never used as the cancellation handle.
-        lifecycle.runtime_call_id = build_call_id("subagent")
+        lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         if request.stream:
             lifecycle.run_id = await agent_chat_runtime.start_conversation_run(

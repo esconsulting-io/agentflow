@@ -16,6 +16,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_models import SearchParams
+from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.knowledge.website_refresh_guard import raise_if_any_website_requires_refresh
 from framework.logging.enhanced_logger import get_logger
 
@@ -28,7 +29,19 @@ def _get_kb_search_timeout() -> float:
 
 
 def _search_type_value(params: SearchParams) -> str:
-    return params.search_type.value if hasattr(params.search_type, "value") else str(params.search_type)
+    search_type = params.search_type
+    return search_type if isinstance(search_type, str) else search_type.value
+
+
+def _all_kbs_share_embedder(knowledge_bases: list[Any], shared_embedder: Any) -> bool:
+    for kb in knowledge_bases:
+        try:
+            embedder = kb.embedder
+        except AttributeError:
+            return False
+        if embedder is not shared_embedder:
+            return False
+    return True
 
 
 async def search_knowledge_bases_by_ids(
@@ -133,6 +146,33 @@ async def search_multiple_kbs(
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
     search_params = replace(params, top_k=effective_per_kb_limit, limit=None)
+    processing_kb = knowledge_bases[0]
+    can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
+        search_type == "keyword" or hasattr(processing_kb, "embedder")
+    )
+    if can_precompute_queries:
+        if not processing_kb._initialized:
+            await processing_kb.initialize()
+        processed_query, precomputed_queries = await QueryProcessor(processing_kb).process_query(search_params)
+        precomputed_embeddings: dict[str, list[float]] | None = None
+        shared_embedder = None
+        if search_type != "keyword":
+            shared_embedder = processing_kb.embedder
+        if shared_embedder is not None and _all_kbs_share_embedder(knowledge_bases, shared_embedder):
+            embeddings = list(await shared_embedder.embed_queries(precomputed_queries))
+            if len(embeddings) != len(precomputed_queries):
+                raise ValueError("Precomputed query embedding count does not match query count")
+            precomputed_embeddings = {}
+            for query, embedding in zip(precomputed_queries, embeddings, strict=True):
+                if embedding is None:
+                    raise ValueError(f"Missing precomputed embedding for query {query!r}")
+                precomputed_embeddings[query] = embedding
+        search_params = replace(
+            search_params,
+            precomputed_queries=precomputed_queries,
+            precomputed_query_embeddings=precomputed_embeddings,
+            precomputed_primary_query=processed_query.processed_query,
+        )
 
     # Track per-KB results and errors
     per_kb_errors: list[dict[str, Any]] = []
@@ -305,7 +345,9 @@ def _format_search_results(
         kb_name = metadata.get("kb_name")
         if not kb_name and fusion_sources:
             kb_name = fusion_sources[0]
-        kb_id = metadata.get("kb_id") or kb_name_to_id.get(kb_name)
+        kb_id = metadata.get("kb_id")
+        if not kb_id and isinstance(kb_name, str):
+            kb_id = kb_name_to_id.get(kb_name)
 
         document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
 

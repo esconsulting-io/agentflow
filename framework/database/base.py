@@ -9,6 +9,7 @@ to add backend abstractions without a second concrete implementation.
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+import os
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias
 
 from pydantic import BaseModel, Field
@@ -27,9 +28,39 @@ if TYPE_CHECKING:
 # per-connection prepared-statement cache can land on a backend that has
 # never seen the cached name (or has an unrelated one under the same name)
 # and fail with 'prepared statement "__asyncpg_stmt_xxx" already exists'.
-# Pass as connect_args for SQLAlchemy's create_async_engine, or splat into
-# asyncpg.connect() / asyncpg.create_pool() as kwargs.
+# Keep this constant importable for existing callers. Use
+# asyncpg_pgbouncer_connect_args(...) when the caller needs to decide whether
+# the deployment is actually behind pgbouncer.
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
+_DB_PGBOUNCER_MODE: bool | None = None
+
+
+def _parse_env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "t", "yes", "y", "on"}:
+        return True
+    if value in {"0", "false", "f", "no", "n", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value")
+
+
+def db_pgbouncer_mode_enabled() -> bool:
+    """Return whether this deployment uses pgbouncer transaction pooling."""
+    global _DB_PGBOUNCER_MODE
+    if _DB_PGBOUNCER_MODE is None:
+        _DB_PGBOUNCER_MODE = _parse_env_bool("DB_PGBOUNCER_MODE", False)
+    return _DB_PGBOUNCER_MODE
+
+
+def asyncpg_pgbouncer_connect_args(enabled: bool) -> dict[str, int]:
+    """Return asyncpg connect args required only for pgbouncer mode."""
+    if enabled:
+        return dict(ASYNCPG_PGBOUNCER_CONNECT_ARGS)
+    return {}
+
 
 CONVERSATION_RUN_OPEN_STATUSES = ("queued", "running", "waiting_for_user")
 CONVERSATION_RUN_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
@@ -221,7 +252,7 @@ def validate_conversation_grant_source(grant_source: str | None) -> str | None:
     return grant_source
 
 
-def with_pgbouncer_dialect_args(url: str) -> str:
+def with_pgbouncer_dialect_args(url: str, enabled: bool = True) -> str:
     """Append SQLAlchemy's asyncpg-dialect prepared-statement cache disable to a URL.
 
     SQLAlchemy maintains its own prepared-statement cache (default 100) on
@@ -231,6 +262,8 @@ def with_pgbouncer_dialect_args(url: str) -> str:
     ``create_async_engine(...)`` kwarg gets silently absorbed by ``**kwargs``
     in the dialect ctor and has no effect, so the URL is the safe channel.
     """
+    if not enabled:
+        return url
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}prepared_statement_cache_size=0"
 
@@ -245,6 +278,7 @@ class DatabaseConfig(BaseModel):
     pool_timeout: int = 30
     pool_recycle: int = 3600
     echo: bool = False  # SQLAlchemy echo for debugging
+    pgbouncer_mode: bool = False
 
 
 class ConversationData(BaseModel):
@@ -507,8 +541,9 @@ def response_part_type_for_request(part_type: str) -> str:
 
 
 USER_VISIBLE_PART_TYPES = frozenset({"user", AGENT_TEXT_PART_TYPE})
-_VISIBILITY_SUPPRESSING_FLAGS = ("ui_hidden", "hidden", "injected")
-_TRUTHY_STRING_FLAG_VALUES = frozenset({"true", "yes", "1"})
+VISIBILITY_SUPPRESSING_FLAGS = ("ui_hidden", "hidden", "injected")
+VISIBILITY_TRUTHY_STRING_FLAG_VALUES = ("true", "1", "yes")
+_TRUTHY_STRING_FLAG_VALUES = frozenset(VISIBILITY_TRUTHY_STRING_FLAG_VALUES)
 
 
 def is_user_visible_part(
@@ -536,7 +571,7 @@ def is_user_visible_part(
     if parent_call_id is not None:
         return False
     if extra_metadata:
-        for key in _VISIBILITY_SUPPRESSING_FLAGS:
+        for key in VISIBILITY_SUPPRESSING_FLAGS:
             value = extra_metadata.get(key)
             if (
                 value is True
@@ -901,7 +936,13 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def reserve_conversation_part_seq_block(self, conversation_id: str, block_size: int) -> int:
+    async def reserve_conversation_part_seq_block(
+        self,
+        conversation_id: str,
+        block_size: int,
+        *,
+        session: Any | None = None,
+    ) -> int:
         """Atomically reserve a contiguous seq block and return its starting seq."""
         pass
 
@@ -986,7 +1027,12 @@ class DatabaseInterface(ABC):
 
     # Conversation parts operations
     @abstractmethod
-    async def create_conversation_part(self, part: ConversationPartData) -> ConversationPartData:
+    async def create_conversation_part(
+        self,
+        part: ConversationPartData,
+        *,
+        session: Any | None = None,
+    ) -> ConversationPartData:
         """Create a new conversation part record."""
         pass
 
@@ -1006,6 +1052,7 @@ class DatabaseInterface(ABC):
         updates: dict[str, Any],
         *,
         touch_conversation: bool = False,
+        bump_replay_version: bool = True,
     ) -> ConversationPartData | None:
         """Update an existing conversation part record."""
         pass
@@ -1018,6 +1065,7 @@ class DatabaseInterface(ABC):
         response_part_id: str,
         request_updates: dict[str, Any],
         response_updates: dict[str, Any],
+        session: Any | None = None,
     ) -> "ConversationPartData | None":
         """Finalize an execution request and persist its terminal response in one transaction.
 
@@ -1074,6 +1122,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
+        """Get cheap scalar fields that determine whether stream change state should refresh."""
+        pass
+
+    @abstractmethod
     async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
         """Get parts produced within a given call_id scope ordered by seq ASC."""
         pass
@@ -1101,7 +1154,12 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
-    async def get_conversation_part(self, part_id: str) -> "ConversationPartData | None":
+    async def get_conversation_part(
+        self,
+        part_id: str,
+        *,
+        session: Any | None = None,
+    ) -> "ConversationPartData | None":
         """Fetch a single conversation part by id (regardless of replaced_at).
 
         Used by regenerate to validate the target user message exists
@@ -1900,6 +1958,7 @@ class DatabaseInterface(ABC):
         expected_version: int | None = None,
         merge_content: bool = False,
         merge_content_base: dict[str, Any] | None = None,
+        touch_conversation: bool = True,
     ) -> "ArtifactData | None":
         """Update an artifact's content (agent updating an existing artifact).
 

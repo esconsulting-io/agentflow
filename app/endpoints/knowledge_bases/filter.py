@@ -205,7 +205,7 @@ async def get_kb_metadata_schema(
     kb = await get_authorized_kb_from_database(id, current_user)
 
     # Sample documents to analyze metadata
-    sample_docs = await kb.list_documents(limit=sample_size)
+    sample_docs = await kb.list_documents(limit=sample_size, include_content=False)
 
     if not sample_docs:
         return {"fields": [], "total_documents_analyzed": 0, "enrichment_enabled": bool(kb.enrichment_schema)}

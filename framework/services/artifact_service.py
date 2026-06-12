@@ -559,6 +559,7 @@ class ArtifactService:
         updated_by_part_id: str,
         expected_version: int | None = None,
         validate_content: bool = True,
+        touch_conversation: bool = True,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -588,7 +589,13 @@ class ArtifactService:
             if current is None:
                 return None
             content = _normalize_content_for_persistence(current.artifact_type, content)
-        artifact = await db.update_artifact_content(artifact_id, content, updated_by_part_id, expected_version)
+        artifact = await db.update_artifact_content(
+            artifact_id,
+            content,
+            updated_by_part_id,
+            expected_version,
+            touch_conversation=touch_conversation,
+        )
         await ArtifactService._sync_review_marker(artifact)
         return artifact
 

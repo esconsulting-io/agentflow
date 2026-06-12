@@ -15,7 +15,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, DatabaseInterface
+from framework.database.base import DatabaseConfig, DatabaseInterface, db_pgbouncer_mode_enabled
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.logging.enhanced_logger import get_logger
 
@@ -188,6 +188,7 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
         pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
         pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "3600")),
         echo=os.getenv("DB_ECHO", "false").lower() == "true",
+        pgbouncer_mode=db_pgbouncer_mode_enabled(),
     )
 
 

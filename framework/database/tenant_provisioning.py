@@ -22,7 +22,7 @@ import sys
 import asyncpg
 from sqlalchemy.engine.url import URL, make_url
 
-from framework.database.base import ASYNCPG_PGBOUNCER_CONNECT_ARGS
+from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
 from framework.database.connection import tenant_context, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -106,7 +106,7 @@ class TenantProvisioner:
             user=self.username,
             password=self.password,
             database=self.admin_database,
-            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
         )
         try:
             result = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", tenant)
@@ -139,7 +139,7 @@ class TenantProvisioner:
             user=self.username,
             password=self.password,
             database=self.admin_database,
-            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
         )
         try:
             # Create database with proper escaping
@@ -331,7 +331,7 @@ class TenantProvisioner:
             user=self.username,
             password=self.password,
             database=self.admin_database,
-            **ASYNCPG_PGBOUNCER_CONNECT_ARGS,
+            **asyncpg_pgbouncer_connect_args(db_pgbouncer_mode_enabled()),
         )
         try:
             if force:

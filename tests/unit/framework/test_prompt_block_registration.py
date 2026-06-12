@@ -16,6 +16,7 @@ from framework.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,
     SkipPromptBlockCache,
+    _is_same_prompt_block_source,
     wrap_prompt_block,
 )
 
@@ -51,6 +52,15 @@ class TestPromptBlockMetadataDefaults:
     def test_invalid_name_raises(self):
         with pytest.raises(ValueError, match="Invalid prompt block name"):
             PromptBlockRegistration(name="Bad-Name")
+
+    def test_same_source_comparison_includes_cache_scope(self):
+        async def builder() -> str:
+            return "value"
+
+        user_scoped = PromptBlockRegistration(name="catalog", builder=builder, cache_scope="user")
+        tenant_scoped = PromptBlockRegistration(name="catalog", builder=builder, cache_scope="tenant")
+
+        assert not _is_same_prompt_block_source(user_scoped, tenant_scoped)
 
 
 class TestTTLValidation:

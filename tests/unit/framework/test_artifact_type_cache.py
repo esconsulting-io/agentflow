@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+import time
 
 import asyncpg
 import pytest
@@ -47,6 +48,10 @@ def _set_defaults(monkeypatch, defaults: dict[str, bool]) -> None:
     monkeypatch.setattr(artifact_parsers, "_load_defaults", lambda: defaults)
 
 
+def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:
+    artifact_parsers._tenant_artifact_types_cache[tenant_id] = (types, time.monotonic())
+
+
 def test_tenant_supports_streaming_false_overrides_default_true(isolated_cache, monkeypatch):
     """Regression: the single-dict cache MUST let a tenant row flip a default
     artifact's ``supports_streaming`` from True to False. The old set-union
@@ -54,7 +59,7 @@ def test_tenant_supports_streaming_false_overrides_default_true(isolated_cache, 
     """
     _set_defaults(monkeypatch, {"draft_email": True})
     # Tenant overrides the default to disable streaming.
-    artifact_parsers._tenant_artifact_types_cache["t1"] = {"draft_email": False}
+    _set_tenant_types("t1", {"draft_email": False})
 
     assert artifact_parsers.get_artifact_types() == {"draft_email"}
     assert artifact_parsers.get_streaming_artifact_types() == set()
@@ -64,7 +69,7 @@ def test_tenant_supports_streaming_true_overrides_default_false(isolated_cache, 
     """Symmetric: a tenant can also enable streaming on an artifact whose
     code default is non-streaming."""
     _set_defaults(monkeypatch, {"plan": False})
-    artifact_parsers._tenant_artifact_types_cache["t1"] = {"plan": True}
+    _set_tenant_types("t1", {"plan": True})
 
     assert artifact_parsers.get_artifact_types() == {"plan"}
     assert artifact_parsers.get_streaming_artifact_types() == {"plan"}
@@ -72,7 +77,7 @@ def test_tenant_supports_streaming_true_overrides_default_false(isolated_cache, 
 
 def test_tenant_adds_new_type(isolated_cache, monkeypatch):
     _set_defaults(monkeypatch, {"draft_email": True})
-    artifact_parsers._tenant_artifact_types_cache["t1"] = {"custom_report": True}
+    _set_tenant_types("t1", {"custom_report": True})
 
     assert artifact_parsers.get_artifact_types() == {"draft_email", "custom_report"}
     assert artifact_parsers.get_streaming_artifact_types() == {"draft_email", "custom_report"}
@@ -88,7 +93,7 @@ def test_no_tenant_cache_returns_defaults_only(isolated_cache, monkeypatch):
 
 def test_invalidate_tenant_drops_entry_next_call_returns_defaults(isolated_cache, monkeypatch):
     _set_defaults(monkeypatch, {"draft_email": True})
-    artifact_parsers._tenant_artifact_types_cache["t1"] = {"draft_email": False, "tenant_only": True}
+    _set_tenant_types("t1", {"draft_email": False, "tenant_only": True})
 
     artifact_parsers.invalidate_tenant_artifact_type_cache("t1")
 
