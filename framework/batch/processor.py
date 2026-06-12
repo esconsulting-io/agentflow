@@ -765,6 +765,9 @@ async def process_async_job(
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
+                skip_initial_pending_injection_check=(
+                    request_payload.get("skip_initial_pending_injection_check") is True
+                ),
                 mcp_use_user_credential=_mcp_use_user_credential_from_payload(
                     request_payload.get("mcp_use_user_credential")
                 ),
@@ -1654,6 +1657,7 @@ async def process_sub_agent_job(
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
+    skip_initial_pending_injection_check: bool = False,
     mcp_use_user_credential: bool = False,
     request_context: RuntimeContext | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -1687,6 +1691,7 @@ async def process_sub_agent_job(
             voice=voice,
             style=style,
             verbosity=verbosity,
+            skip_initial_pending_injection_check=skip_initial_pending_injection_check,
             mcp_use_user_credential=mcp_use_user_credential,
             request_context=request_context,
             cancellation_token=cancellation_token,

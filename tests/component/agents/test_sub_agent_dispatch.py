@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import inspect
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from pydantic import BaseModel, ConfigDict
 import pytest
@@ -320,6 +322,69 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     # The sub-agent's END event must appear on the tool_call id.
     ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
     assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progress(monkeypatch):
+    master = Agent(name="FastPathDispatchMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="FastPathDispatchSub")
+    master.register_sub_agent(sub)
+
+    get_scoped_history = AsyncMock(return_value=([{"role": "user", "content": "old"}], [1]))
+    start_part = AsyncMock(return_value=object())
+    record_query = AsyncMock(return_value=SimpleNamespace(id="delegated_part"))
+    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_scoped_history)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        start_part,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        record_query,
+    )
+
+    tool_calls = [
+        {
+            "id": "tc_fast_path_1",
+            "type": "function",
+            "function": {
+                "name": "FastPathDispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=False,
+        conversation_id="conv-fast-path",
+        conversation_history=[{"role": MessageRole.USER, "content": "go"}],
+        conversation_history_seq_map=[None],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    get_scoped_history.assert_not_awaited()
+    assert sub.run_kwargs["conversation_history"] == []
+    assert sub.run_kwargs["conversation_history_seq_map"] == []
+    assert sub.run_kwargs["skip_initial_pending_injection_check"] is True
+    assert context.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
+    progress_events = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and isinstance(event.content, dict)
+        and event.content.get("type") == "tool_progress"
+    ]
+    assert [event.content["phase"] for event in progress_events] == ["running", "completed"]
+    assert all(event.call_id == "tc_fast_path_1" for event in progress_events)
+    assert all(event.metadata.additional_data["live_output"] is True for event in progress_events)
+    assert not any(event.type == EventType.END and event.call_id == "tc_fast_path_1" for event in events)
 
 
 @pytest.mark.asyncio

@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
+from framework.agents import _prompt_mixin as prompt_mixin_mod
+from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.metadata_overrides import effective_prompt_block_override
 from framework.prompts.runtime_blocks import (
@@ -327,3 +332,25 @@ def test_build_user_turn_input_with_runtime_context_preserves_content_parts():
         {"type": "image_url", "image_url": {"url": "https://x"}},
         {"type": "text", "text": "<system_context>\n<page_context>Sheet</page_context>\n</system_context>"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
+    async def _slow_build_blocks(*_args, **_kwargs):
+        await asyncio.sleep(1)
+        return {"slow_context": "<slow_context>late</slow_context>"}
+
+    monkeypatch.setattr(prompt_mixin_mod, "_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+
+    sub_agent = SubAgent(name="RecordsAgent", llm_service=object())
+    execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
+    request_context = RuntimeContext(
+        db_prompt_block_rows=[{"name": "crm_context", "type": "dynamic", "agents": ["RecordsAgent"]}]
+    )
+
+    prepared = await sub_agent._prepare_request_context(request_context, execution_context)
+
+    assert prepared.runtime_prompt_blocks == {}
+    assert prepared.context_snapshots["RecordsAgent"] is None
+    assert execution_context.get_custom_metrics()["sub_agent_prompt_block_build_timeout"] is True

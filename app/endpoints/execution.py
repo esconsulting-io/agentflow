@@ -355,6 +355,45 @@ async def _build_prompt_block_sources_for_agent(
         return None, fallback_db_prompt_blocks
 
 
+async def _build_prompt_block_sources_for_agent_and_children(
+    agent: Any,
+    *,
+    prompt_configs: Any,
+    preload_only: bool,
+    label: str,
+    db_prompt_blocks: list[dict[str, Any]],
+) -> tuple[tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]]:
+    root_source = await _build_prompt_block_sources_for_agent(
+        agent,
+        prompt_configs=prompt_configs,
+        preload_only=preload_only,
+        label=label,
+        db_prompt_blocks=db_prompt_blocks,
+    )
+    child_agents = await _load_child_sub_agents(agent)
+    if not child_agents:
+        return root_source, []
+
+    child_tasks = [
+        asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs=prompt_configs,
+                preload_only=preload_only,
+                label=f"{label}:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+            )
+        )
+        for _sub_agent_id, sub_agent in child_agents
+    ]
+    child_results = await asyncio.gather(*child_tasks)
+    child_snapshots = [
+        (sub_agent, sub_agent_id, child_source[0])
+        for (sub_agent_id, sub_agent), child_source in zip(child_agents, child_results, strict=False)
+    ]
+    return root_source, child_snapshots
+
+
 async def _init_authenticated_request(
     *,
     current_user: Auth0User,
@@ -1713,7 +1752,7 @@ async def _prepare_agent_chat_run(
     prompt_config = _prompt_config_for_agent(prompt_configs, agent)
     all_db_prompt_blocks = await all_db_prompt_blocks_task
     prompt_blocks_task = asyncio.create_task(
-        _build_prompt_block_sources_for_agent(
+        _build_prompt_block_sources_for_agent_and_children(
             agent,
             prompt_configs=prompt_configs,
             preload_only=False,
@@ -1751,11 +1790,17 @@ async def _prepare_agent_chat_run(
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     schedule_memory = not _resolve_automated_turn(request, conversation_origin_type)
-    context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+    root_prompt_block_sources, child_prompt_block_sources = prompt_block_sources  # type: ignore[misc]
+    context_blocks_snapshot, db_prompt_blocks = root_prompt_block_sources
     all_entities = context_resolution.entities
     kb_results = kb_search.results
     context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
-    context_snapshot_map = build_context_snapshot_map(agent, request_agent_id, context_blocks_snapshot)
+    context_snapshot_map = build_context_snapshot_map(
+        agent,
+        request_agent_id,
+        context_blocks_snapshot,
+        registered_agent_snapshots=child_prompt_block_sources,
+    )
 
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")

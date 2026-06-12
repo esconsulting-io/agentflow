@@ -129,3 +129,4 @@ class _RunState:
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
     mcp_use_user_credential: bool = False
+    skip_initial_pending_injection_check: bool = False

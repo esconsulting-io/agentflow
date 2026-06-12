@@ -72,6 +72,40 @@ def _assert_non_stream_response(response: dict, *, conversation_id: str, message
 
 
 @pytest.mark.asyncio
+async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    child_agent = SimpleNamespace(name="RecordsAgent", _db_agent_id="records-db-id")
+
+    class _ParentAgent:
+        name = "MainAgent"
+        _db_agent_id = "main-db-id"
+
+        def list_sub_agent_ids(self):
+            return ["records-db-id"]
+
+        async def get_sub_agent(self, sub_agent_id):
+            assert sub_agent_id == "records-db-id"
+            return child_agent
+
+    async def _fake_build_registered_prompt_blocks(agent_name, **_kwargs):
+        return {f"{agent_name}_context": f"<{agent_name}_context />"}, [{"name": agent_name}]
+
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+
+    root_source, child_sources = await exec_mod._build_prompt_block_sources_for_agent_and_children(
+        _ParentAgent(),
+        prompt_configs={},
+        preload_only=False,
+        label="test_prompt_blocks",
+        db_prompt_blocks=[],
+    )
+
+    assert root_source == ({"MainAgent_context": "<MainAgent_context />"}, [{"name": "MainAgent"}])
+    assert child_sources == [(child_agent, "records-db-id", {"RecordsAgent_context": "<RecordsAgent_context />"})]
+
+
+@pytest.mark.asyncio
 async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     from app.endpoints import execution as exec_mod
 

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -60,13 +61,34 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
 
     context.add_user_prompt_blocks(prefixes=["<prefix>a</prefix>"], reminders=["<reminder>b</reminder>"])
     context.set_prompt_block_overrides({"company_context": {"enabled": False}})
+    context.set_db_prompt_block_rows(
+        [
+            {
+                "name": "crm_context",
+                "type": "dynamic",
+                "agents": ["RecordsAgent"],
+                "updated_at": datetime(2026, 6, 12, 12, 0, tzinfo=timezone.utc),
+            }
+        ]
+    )
     context.set_context_snapshots({"MainAgent": {"company_context": "<company>Acme</company>"}, "timeout": None})
     context.set_agent_response_preferences({"voice": "warm"})
+    copied = context.copy()
+    restored = RuntimeContext.from_payload(context.to_payload())
 
     assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
     assert context.user_prompt_prefix_blocks == ["<prefix>a</prefix>"]
     assert context.user_prompt_reminder_blocks == ["<reminder>b</reminder>"]
     assert context.prompt_block_overrides == {"company_context": {"enabled": False}}
+    assert copied.db_prompt_block_rows == [
+        {
+            "name": "crm_context",
+            "type": "dynamic",
+            "agents": ["RecordsAgent"],
+            "updated_at": "2026-06-12T12:00:00+00:00",
+        }
+    ]
+    assert restored.db_prompt_block_rows == copied.db_prompt_block_rows
     assert context.context_snapshots["MainAgent"] == {"company_context": "<company>Acme</company>"}
     assert context.context_snapshots["timeout"] is None
     assert context.agent_response_preferences == {"voice": "warm"}

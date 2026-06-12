@@ -67,6 +67,7 @@ from framework.tools.clean_validation import (
 )
 from framework.tools.progress import (
     DeclarativeProgressEmitter,
+    ToolProgress,
     get_live_stream_content_type,
     persist_live_stream_delta,
 )
@@ -1904,6 +1905,9 @@ class Tool(Executable):
             execution_timeout_override=execution_timeout_override,
         )
         next_work_task: asyncio.Task[Event] | None = asyncio.create_task(_next_event(work_iter))
+        queue_task: asyncio.Task[ToolProgress] | None = None
+        if emitter is not None:
+            queue_task = asyncio.create_task(emitter.queue.get())
         try:
             while next_work_task is not None:
                 if emitter is None:
@@ -1918,7 +1922,8 @@ class Tool(Executable):
                     next_work_task = asyncio.create_task(_next_event(work_iter))
                     continue
 
-                queue_task = asyncio.create_task(emitter.queue.get())
+                if queue_task is None:
+                    queue_task = asyncio.create_task(emitter.queue.get())
                 try:
                     done, _ = await asyncio.wait(
                         {next_work_task, queue_task},
@@ -1930,15 +1935,12 @@ class Tool(Executable):
                         await queue_task
                     raise
 
-                if queue_task in done:
+                if queue_task is not None and queue_task in done:
                     payload = queue_task.result()
                     progress_event = progress_delta_event(payload, context)
                     await self._persist_live_output_delta(progress_event, context)
                     yield progress_event
-                else:
-                    queue_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await queue_task
+                    queue_task = None
 
                 if next_work_task in done:
                     try:
@@ -1956,6 +1958,10 @@ class Tool(Executable):
                     yield event
                     next_work_task = asyncio.create_task(_next_event(work_iter))
         finally:
+            if queue_task is not None and not queue_task.done():
+                queue_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await queue_task
             if next_work_task is not None and not next_work_task.done():
                 next_work_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):

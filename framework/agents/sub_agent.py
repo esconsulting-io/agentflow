@@ -316,6 +316,7 @@ class SubAgent(Agent):
         initial_seq: int | None = None,
         conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
+        skip_initial_pending_injection_check: bool = False,
         depth: int = 0,
         **kwargs,
     ) -> AsyncIterator[Event]:
@@ -408,6 +409,7 @@ class SubAgent(Agent):
             "conversation_history": conversation_history,
             "conversation_history_seq_map": conversation_history_seq_map,
             "history_preloaded": history_preloaded,
+            "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "initial_seq": initial_seq,
             "model": model,
             "temperature": temperature,
@@ -458,48 +460,56 @@ class SubAgent(Agent):
         # parent signature widens it to ``AsyncIterator`` so cast back here
         # to keep ``aclose()`` callable without a type: ignore.
         inner_iter = cast(AsyncGenerator[Event, None], super()._do(message, context, **kwargs))
-        next_event_task: asyncio.Task[Event] | None = asyncio.create_task(inner_iter.__anext__())
+        output_queue: asyncio.Queue[Event | object] = asyncio.Queue()
+        inner_done = object()
+        inner_error: BaseException | None = None
+
+        async def _forward_inner_events() -> None:
+            nonlocal inner_error
+            try:
+                async for event in inner_iter:
+                    await output_queue.put(event)
+            except asyncio.CancelledError as exc:
+                inner_error = exc
+            except Exception as exc:  # noqa: BLE001 - forward inner generator failures through the wrapper stream.
+                inner_error = exc
+            finally:
+                await output_queue.put(inner_done)
+
+        async def _forward_progress_events() -> None:
+            while True:
+                payload = await emitter.queue.get()
+                await output_queue.put(progress_delta_event(payload, context))
+
+        inner_task = asyncio.create_task(_forward_inner_events(), name=f"sub_agent_inner_{context.call_id}")
+        progress_task = asyncio.create_task(_forward_progress_events(), name=f"sub_agent_progress_{context.call_id}")
         try:
             while True:
-                queue_task = asyncio.create_task(emitter.queue.get())
-                try:
-                    done, _ = await asyncio.wait(
-                        {next_event_task, queue_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                except BaseException:
-                    queue_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await queue_task
-                    raise
-
-                if queue_task in done:
-                    payload = queue_task.result()
-                    yield progress_delta_event(payload, context)
-                else:
-                    queue_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await queue_task
-
-                if next_event_task in done:
-                    try:
-                        event = next_event_task.result()
-                    except StopAsyncIteration:
-                        next_event_task = None
-                        # Drain any queued progress published just before the
-                        # inner iterator finished so late ticks still reach the
-                        # consumer instead of being dropped on teardown.
-                        while not emitter.queue.empty():
-                            payload = emitter.queue.get_nowait()
-                            yield progress_delta_event(payload, context)
-                        break
-                    yield event
-                    next_event_task = asyncio.create_task(inner_iter.__anext__())
+                queued = await output_queue.get()
+                if queued is inner_done:
+                    if inner_error is not None:
+                        raise inner_error
+                    while not output_queue.empty():
+                        pending = output_queue.get_nowait()
+                        if pending is not inner_done:
+                            yield cast(Event, pending)
+                    # Drain any queued progress published just before the
+                    # inner iterator finished so late ticks still reach the
+                    # consumer instead of being dropped on teardown.
+                    while not emitter.queue.empty():
+                        payload = emitter.queue.get_nowait()
+                        yield progress_delta_event(payload, context)
+                    break
+                yield cast(Event, queued)
         finally:
-            if next_event_task is not None and not next_event_task.done():
-                next_event_task.cancel()
+            if not progress_task.done():
+                progress_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await next_event_task
+                    await progress_task
+            if not inner_task.done():
+                inner_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await inner_task
             await emitter.stop()
             with contextlib.suppress(Exception):
                 await inner_iter.aclose()

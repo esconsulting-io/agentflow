@@ -50,7 +50,7 @@ from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import parse_tool_input_to_args
-from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES
+from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_summarizers import cache_large_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.serialization import serialize_tool_result
@@ -92,6 +92,54 @@ def _is_live_stream_event(event: Event) -> bool:
     if metadata is None:
         return False
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
+    if tool_obj is None:
+        return False
+    if is_sub_agent:
+        return bool(getattr(type(tool_obj), "_sub_agent_progress_phrases", ()))
+    progress_updates = getattr(tool_obj, "progress_updates", None)
+    if progress_updates is None:
+        # Lightweight test doubles or custom executable shims may stream their
+        # own live progress without exposing Tool's declarative attribute. Treat
+        # unknown non-Tool surfaces as self-managed; real Tool instances always
+        # define ``progress_updates``.
+        return True
+    return bool(progress_updates)
+
+
+def _synthetic_progress_event(
+    *,
+    context: ExecutionContext,
+    tool_call_id: str,
+    tool_name: str,
+    phase: str,
+    status: str,
+    display_metadata: dict[str, Any] | None,
+) -> Event:
+    payload = ToolProgress(phase=phase, status=status)
+    metadata = EventMetadata(
+        icon=(display_metadata or {}).get("icon"),
+        icon_color=(display_metadata or {}).get("icon_color"),
+        animation_type=(display_metadata or {}).get("animation_type"),
+        display_name=(display_metadata or {}).get("display_name") or tool_name,
+        description=(display_metadata or {}).get("description"),
+        content_type=TOOL_PROGRESS_CONTENT_TYPE,
+        show_prompt_to_user=(display_metadata or {}).get("show_prompt_to_user", False),
+        show_in_timeline=(display_metadata or {}).get("show_in_timeline", True),
+        show_in_panel=False,
+        source_type=(display_metadata or {}).get("source_type"),
+        additional_data={"live_output": True, "synthetic_progress": True},
+    )
+    return Event.delta(
+        call_id=tool_call_id,
+        content=payload.model_dump(),
+        parent_call_id=context.call_id,
+        root_call_id=context.root_call_id,
+        metadata=metadata,
+        seq=context.next_seq(),
+    )
 
 
 def _read_max_concurrent_tools_from_env() -> int:
@@ -148,6 +196,7 @@ class _ToolCallBatch:
     history_cutoff_seq: int
     completed_count: int
     expected_tools: int
+    assistant_tool_turn_index: int = 0
 
 
 # --- Pure helpers extracted from ToolExecutor.execute() for testability ---
@@ -239,6 +288,56 @@ def _is_well_formed_tool_call(tool_call: dict[str, Any]) -> bool:
     raw_id = tool_call.get("id")
     name = (tool_call.get("function") or {}).get("name")
     return isinstance(raw_id, str) and bool(raw_id.strip()) and isinstance(name, str) and bool(name.strip())
+
+
+def _message_role(message: dict[str, Any]) -> str:
+    role = message.get("role")
+    if hasattr(role, "value"):
+        role = role.value
+    return str(role)
+
+
+def _message_references_tool(message: dict[str, Any], tool_name: str) -> bool:
+    if _message_role(message) == MessageRole.TOOL:
+        return message.get("name") == tool_name
+    tool_calls = message.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return False
+    for tool_call in tool_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        if _tool_call_function_name(tool_call) == tool_name:
+            return True
+    return False
+
+
+def _sub_agent_scoped_history_known_empty(
+    context: ExecutionContext,
+    *,
+    tool_name: str,
+    before_seq: int,
+    assistant_tool_turn_index: int,
+) -> bool:
+    """Return True only when in-memory root history proves this sub-agent has no prior segment."""
+    seq_map = context.conversation_history_seq_map
+    if not isinstance(seq_map, list) or len(seq_map) != len(context.conversation_history):
+        return False
+
+    prior_messages = context.conversation_history[:assistant_tool_turn_index]
+    prior_seqs = seq_map[:assistant_tool_turn_index]
+    if not prior_messages:
+        return True
+
+    if all(seq is None for seq in prior_seqs):
+        return len(prior_messages) == 1 and _message_role(prior_messages[0]) == MessageRole.USER
+
+    if any(seq is None for seq in prior_seqs):
+        return False
+
+    return not any(
+        isinstance(seq, int) and seq < before_seq and _message_references_tool(message, tool_name)
+        for message, seq in zip(prior_messages, prior_seqs, strict=True)
+    )
 
 
 def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
@@ -466,6 +565,7 @@ class ToolExecutor:
             tool_request_part_seqs={},
             tool_response_part_seqs={},
             history_cutoff_seq=context.seq_counter,
+            assistant_tool_turn_index=assistant_tool_turn_index,
             completed_count=0,
             expected_tools=len(tool_calls),
         )
@@ -877,6 +977,101 @@ class ToolExecutor:
         _record_background_task(context, result, tool_name)
         return result
 
+    async def _persist_sub_agent_setup(
+        self,
+        *,
+        context: ExecutionContext,
+        conversation_id: str,
+        tool_call_id: str,
+        delegated_query: str,
+        delegated_query_seq: int,
+        start_part_coro: Any | None,
+        execution_part_started: bool,
+    ) -> tuple[bool, list[tuple[str, BaseException]]]:
+        write_coros: list[tuple[str, Any]] = []
+        if start_part_coro is not None:
+            write_coros.append(("ExecutionService.start_execution_part", start_part_coro))
+        write_coros.append(
+            (
+                "ExecutionService.record_delegated_query",
+                ExecutionService.record_delegated_query(
+                    conversation_id=conversation_id,
+                    parent_call_id=tool_call_id,
+                    root_call_id=context.root_call_id,
+                    content=delegated_query,
+                    seq=delegated_query_seq,
+                ),
+            )
+        )
+        results = await asyncio.gather(
+            *(coro for _label, coro in write_coros),
+            return_exceptions=True,
+        )
+        start_ok = execution_part_started
+        errors: list[tuple[str, BaseException]] = []
+        for (label, _coro), result in zip(write_coros, results, strict=False):
+            if isinstance(result, BaseException):
+                errors.append((label, result))
+            elif label == "ExecutionService.start_execution_part":
+                start_ok = True
+        return start_ok, errors
+
+    async def _prepare_sub_agent_history(
+        self,
+        batch: _ToolCallBatch,
+        *,
+        tool_name: str,
+        tool_call_id: str,
+        delegated_query: str,
+        delegated_query_seq: int,
+        history_before_seq: int,
+        start_part_coro: Any | None,
+        execution_part_started: bool,
+    ) -> tuple[
+        list[dict[str, Any]],
+        list[int | None] | None,
+        asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
+    ]:
+        context = batch.context
+        conversation_id = context.conversation_id
+        if not conversation_id:
+            return [], None, None
+
+        setup_task = asyncio.create_task(
+            self._persist_sub_agent_setup(
+                context=context,
+                conversation_id=conversation_id,
+                tool_call_id=tool_call_id,
+                delegated_query=delegated_query,
+                delegated_query_seq=delegated_query_seq,
+                start_part_coro=start_part_coro,
+                execution_part_started=execution_part_started,
+            )
+        )
+
+        if _sub_agent_scoped_history_known_empty(
+            context,
+            tool_name=tool_name,
+            before_seq=history_before_seq,
+            assistant_tool_turn_index=batch.assistant_tool_turn_index,
+        ):
+            context.add_custom_metric("sub_agent_scoped_history_empty_fast_path", True)
+            return [], [], setup_task
+
+        scoped_history: list[dict[str, Any]] = []
+        scoped_history_seq_map: list[int | None] | None = None
+        try:
+            history_result = await get_sub_agent_scoped_history_cached(
+                conversation_id=conversation_id,
+                tool_name=tool_name,
+                before_seq=history_before_seq,
+                include_seq_map=True,
+            )
+            scoped_history, scoped_history_seq_map = history_result
+        except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
+            _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
+        return scoped_history, scoped_history_seq_map, setup_task
+
     async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
         context = batch.context
@@ -1057,26 +1252,22 @@ class ToolExecutor:
                         if request_extra_metadata is None:
                             request_extra_metadata = {}
                         request_extra_metadata["thought_signature"] = thought_signature
-                    _start_part_coro = ExecutionService.start_execution_part(
-                        call_id=tool_call_id,
-                        conversation_id=context.conversation_id,
-                        tool_name=tool_name,
-                        part_type=part_type,
-                        input_data=tool_args,
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        display_metadata=display_metadata,
-                        seq=tool_request_seq,
-                        status="queued" if not tool_blocking else "running",
-                        extra_metadata=request_extra_metadata,
+                    _start_part_coro = asyncio.create_task(
+                        ExecutionService.start_execution_part(
+                            call_id=tool_call_id,
+                            conversation_id=context.conversation_id,
+                            tool_name=tool_name,
+                            part_type=part_type,
+                            input_data=tool_args,
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            display_metadata=display_metadata,
+                            seq=tool_request_seq,
+                            status="queued" if not tool_blocking else "running",
+                            extra_metadata=request_extra_metadata,
+                        ),
+                        name=f"start_execution_part_{tool_call_id}",
                     )
-                    if not is_sub_agent:
-                        # Persistence-before-execution: synthetic conversation
-                        # ids (direct executor tests, internal callers) are
-                        # recorded as errors but do not suppress execution.
-                        await _start_part_coro
-                        execution_part_started = True
-                        _start_part_coro = None
                 except Exception as e:  # noqa: BLE001 — persistence projection must not suppress execution
                     _record_context_error(context, "ExecutionService.start_execution_part", e)
                     _start_part_coro = None
@@ -1110,50 +1301,16 @@ class ToolExecutor:
                 # putting the history rebuild behind setup I/O.
                 scoped_history: list[dict[str, Any]] = []
                 scoped_history_seq_map: list[int | None] | None = None
-                conversation_id = context.conversation_id
-                if conversation_id:
-
-                    async def _persist_sub_agent_setup() -> tuple[bool, list[tuple[str, BaseException]]]:
-                        write_coros: list[tuple[str, Any]] = []
-                        if _start_part_coro is not None:
-                            write_coros.append(("ExecutionService.start_execution_part", _start_part_coro))
-                        write_coros.append(
-                            (
-                                "ExecutionService.record_delegated_query",
-                                ExecutionService.record_delegated_query(
-                                    conversation_id=conversation_id,
-                                    parent_call_id=tool_call_id,
-                                    root_call_id=context.root_call_id,
-                                    content=delegated_query,
-                                    seq=delegated_query_seq,
-                                ),
-                            )
-                        )
-                        results = await asyncio.gather(
-                            *(coro for _label, coro in write_coros),
-                            return_exceptions=True,
-                        )
-                        start_ok = execution_part_started
-                        errors: list[tuple[str, BaseException]] = []
-                        for (label, _coro), result in zip(write_coros, results, strict=False):
-                            if isinstance(result, BaseException):
-                                errors.append((label, result))
-                            elif label == "ExecutionService.start_execution_part":
-                                start_ok = True
-                        return start_ok, errors
-
-                    sub_agent_setup_task = asyncio.create_task(_persist_sub_agent_setup())
-
-                    try:
-                        history_result = await get_sub_agent_scoped_history_cached(
-                            conversation_id=conversation_id,
-                            tool_name=tool_name,
-                            before_seq=history_before_seq,
-                            include_seq_map=True,
-                        )
-                        scoped_history, scoped_history_seq_map = history_result
-                    except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
-                        _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
+                scoped_history, scoped_history_seq_map, sub_agent_setup_task = await self._prepare_sub_agent_history(
+                    batch,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    delegated_query=delegated_query,
+                    delegated_query_seq=delegated_query_seq,
+                    history_before_seq=history_before_seq,
+                    start_part_coro=_start_part_coro,
+                    execution_part_started=execution_part_started,
+                )
 
                 # The model control is intentionally hidden from the LLM-facing
                 # sub-agent schema. Honor only user/request-level defaults or
@@ -1222,6 +1379,7 @@ class ToolExecutor:
                             "voice": sa_voice_override,
                             "style": sa_style_override,
                             "verbosity": sa_verbosity_override,
+                            "skip_initial_pending_injection_check": True,
                         },
                     )
                     return
@@ -1252,6 +1410,7 @@ class ToolExecutor:
                         request_context=self._request_context,
                         mcp_use_user_credential=self._mcp_use_user_credential,
                         cancellation_token=context.cancellation_token,
+                        skip_initial_pending_injection_check=True,
                         depth=context.depth + 1,
                     )
             elif tool_obj is not None:
@@ -1319,6 +1478,25 @@ class ToolExecutor:
 
                 _runner_iter = runner.__aiter__()
                 _event_timeout = _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
+                emit_synthetic_progress = not context.verbose and not _has_declared_progress(
+                    tool_obj,
+                    is_sub_agent=is_sub_agent,
+                )
+                if emit_synthetic_progress:
+                    await batch.event_queue.put(
+                        _synthetic_progress_event(
+                            context=context,
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name,
+                            phase="running",
+                            status=(
+                                f"Delegating to {(display_metadata or {}).get('display_name') or tool_name}..."
+                                if is_sub_agent
+                                else f"Running {(display_metadata or {}).get('display_name') or tool_name}..."
+                            ),
+                            display_metadata=display_metadata,
+                        )
+                    )
                 while True:
                     try:
                         event = await await_with_cancellation(
@@ -1419,6 +1597,22 @@ class ToolExecutor:
                     elif event_with_seq.type == EventType.ERROR:
                         final_result = event_with_seq.content
                         terminal_part_seq = event_with_seq.seq
+                if emit_synthetic_progress:
+                    failed = isinstance(final_result, dict) and "error_message" in final_result
+                    await batch.event_queue.put(
+                        _synthetic_progress_event(
+                            context=context,
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name,
+                            phase="failed" if failed else "completed",
+                            status=(
+                                f"{(display_metadata or {}).get('display_name') or tool_name} failed."
+                                if failed
+                                else f"{(display_metadata or {}).get('display_name') or tool_name} finished."
+                            ),
+                            display_metadata=display_metadata,
+                        )
+                    )
 
             # Record result
             is_error_result = isinstance(final_result, dict) and "error_message" in final_result
@@ -1457,6 +1651,19 @@ class ToolExecutor:
                     "result": error_result,
                     "success": False,
                 }
+                if not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
+                    progress_name = (display_metadata or {}).get("display_name") or tool_name or "Tool"
+                    with contextlib.suppress(asyncio.QueueFull):
+                        batch.event_queue.put_nowait(
+                            _synthetic_progress_event(
+                                context=context,
+                                tool_call_id=tool_call_id,
+                                tool_name=tool_name or "<unknown>",
+                                phase="failed",
+                                status=f"{progress_name} failed.",
+                                display_metadata=display_metadata,
+                            )
+                        )
 
             with contextlib.suppress(Exception):
                 terminal_part_seq = context.next_seq()

@@ -1582,6 +1582,7 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
+        skip_initial_pending_injection_check: bool = False,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: thin wrapper that wires together the
@@ -1653,6 +1654,7 @@ class Agent(PromptMixin, Executable):
             preloaded_last_response=preloaded_last_response,
             last_response_prechecked=last_response_prechecked,
             allow_background_cold_start_summary=allow_background_cold_start_summary,
+            skip_initial_pending_injection_check=skip_initial_pending_injection_check,
         )
 
         try:
@@ -1721,6 +1723,7 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None,
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
+        skip_initial_pending_injection_check: bool = False,
     ) -> _RunState:
         """Assemble request context, history, ResponseChain, memory, and
         per-_do() caches into a single ``_RunState`` value.
@@ -1932,6 +1935,7 @@ class Agent(PromptMixin, Executable):
                 turn_state=TurnState(),
                 llmobs_handle=llmobs_handle,
                 execution_start=execution_start,
+                skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
             )
         except Exception:
             llmobs_handle.close()
@@ -2067,7 +2071,12 @@ class Agent(PromptMixin, Executable):
             raise OperationCancelled(context.call_id)
         ts.turn += 1
 
-        if context.parent_call_id and context.conversation_id:
+        should_check_pending_injections = bool(context.parent_call_id and context.conversation_id)
+        if should_check_pending_injections and ts.turn == 1 and run_state.skip_initial_pending_injection_check:
+            context.add_custom_metric("pending_injections_initial_skip", True)
+            should_check_pending_injections = False
+
+        if should_check_pending_injections:
             try:
                 injected_parts = await ConversationService.get_pending_injections(
                     conversation_id=context.conversation_id,

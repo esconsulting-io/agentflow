@@ -1,6 +1,7 @@
 # pyright: reportAttributeAccessIssue=false, reportOptionalMemberAccess=false
 """System prompt building, personalization, reminders, and datetime injection."""
 
+import asyncio
 from datetime import datetime, timezone
 from functools import cached_property
 from html import escape
@@ -44,6 +45,7 @@ from framework.utils.datetime_utils import format_datetime_block
 logger = get_logger()
 
 _SNAPSHOT_MISSING = object()
+_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 
 
 def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
@@ -331,13 +333,31 @@ class PromptMixin:
                         f"Context block snapshot cache miss for root agent '{self.name}' "
                         f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
                     )
-                registry_blocks = await prompt_block_registry.build_blocks(
+                build_blocks_coro = prompt_block_registry.build_blocks(
                     self.name,
                     block_type="dynamic",
                     names=session_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
                 )
-                all_snapshots[snapshot_key] = registry_blocks
+                if self.role == ExecutionType.SUB_AGENT:
+                    try:
+                        registry_blocks = await asyncio.wait_for(
+                            build_blocks_coro,
+                            timeout=_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                        )
+                    except asyncio.TimeoutError:
+                        logger.warning(
+                            f"Prompt block registry timed out for sub-agent '{self.name}' after "
+                            f"{_SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s"
+                        )
+                        context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
+                        registry_blocks = {}
+                        all_snapshots[snapshot_key] = None
+                    else:
+                        all_snapshots[snapshot_key] = registry_blocks
+                else:
+                    registry_blocks = await build_blocks_coro
+                    all_snapshots[snapshot_key] = registry_blocks
 
             routed_blocks = route_configured_registered_prompt_blocks(
                 registry_blocks,

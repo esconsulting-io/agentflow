@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from datetime import date, datetime
 from typing import Any
 
 
@@ -121,6 +122,7 @@ class RuntimeContext:
             "sub_agent_model",
             "sub_agent_reasoning_effort",
             "prompt_block_overrides",
+            "db_prompt_block_rows",
             "context_snapshots",
             "context_blocks_injected",
             "user_prompt_prefix_blocks",
@@ -170,7 +172,9 @@ class RuntimeContext:
             return
         if not isinstance(rows, list):
             raise ValueError("Runtime context field 'db_prompt_block_rows' must be a list")
-        self.db_prompt_block_rows = [dict(row) for row in rows]
+        self.db_prompt_block_rows = [
+            _json_safe_mapping(row, f"db_prompt_block_rows[{index}]") for index, row in enumerate(rows)
+        ]
 
     def set_context_snapshots(self, snapshots: Mapping[str, Mapping[str, str] | None] | None) -> None:
         self.context_snapshots = _snapshot_mapping(snapshots, "context_snapshots")
@@ -248,6 +252,29 @@ def _runtime_prompt_block_name(value: Any) -> str:
 def _optional_mapping_copy(value: Any, field_name: str) -> dict[str, Any] | None:
     copied = _mapping_copy(value, field_name)
     return copied or None
+
+
+def _json_safe_value(value: Any, field_name: str) -> Any:
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_json_safe_value(item, f"{field_name}[{index}]") for index, item in enumerate(value)]
+    if isinstance(value, Mapping):
+        return _json_safe_mapping(value, field_name)
+    raise ValueError(f"Runtime context field '{field_name}' must be JSON-serializable")
+
+
+def _json_safe_mapping(value: Mapping[str, Any], field_name: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Runtime context field '{field_name}' must be an object")
+    copied: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ValueError(f"Runtime context field '{field_name}' keys must be strings")
+        copied[key] = _json_safe_value(item, f"{field_name}.{key}")
+    return copied
 
 
 def _tool_approval_policies(value: Any) -> str | dict[str, list[str]] | None:

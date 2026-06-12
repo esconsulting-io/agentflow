@@ -608,6 +608,84 @@ async def test_normal_tool_run_receives_conversation_history():
 
 
 @pytest.mark.asyncio
+async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypatch):
+    start_entered = asyncio.Event()
+    tool_started = asyncio.Event()
+    allow_start_finish = asyncio.Event()
+    start_finished = asyncio.Event()
+    completion_persisted = asyncio.Event()
+
+    async def _start_execution_part(**_kwargs):
+        start_entered.set()
+        await tool_started.wait()
+        await allow_start_finish.wait()
+        start_finished.set()
+
+    async def _enqueue_outbox(_handler, _payload):
+        assert start_finished.is_set()
+        completion_persisted.set()
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        _start_execution_part,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
+
+    class _OverlapProbeTool:
+        id = "tool_overlap_probe"
+        name = "overlap_probe"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            async def _events():
+                await start_entered.wait()
+                assert not start_finished.is_set()
+                tool_started.set()
+                yield Event.end(call_id=kwargs["call_id"], result="ok")
+
+            return _events()
+
+    class _OverlapToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _OverlapProbeTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    executor = ToolExecutor(
+        tool_manager=_OverlapToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_1", verbose=True)
+    tool_call = {"id": "call_1", "type": "function", "function": {"name": "overlap_probe", "arguments": "{}"}}
+
+    async def _drain_execution() -> list[Event]:
+        return [event async for event in executor.execute(tool_calls=[tool_call], context=ctx)]
+
+    drain_task = asyncio.create_task(_drain_execution())
+    await asyncio.wait_for(start_entered.wait(), timeout=1)
+    await asyncio.wait_for(tool_started.wait(), timeout=1)
+    assert not start_finished.is_set()
+
+    allow_start_finish.set()
+    events = await asyncio.wait_for(drain_task, timeout=1)
+
+    assert [event.type for event in events] == [EventType.END]
+    assert start_finished.is_set()
+    assert completion_persisted.is_set()
+
+
+@pytest.mark.asyncio
 async def test_execute_emits_tool_progress_when_not_verbose():
     class _ProgressTool:
         id = "tool_progress_probe"

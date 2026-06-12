@@ -74,6 +74,44 @@ async def _collect_outcomes(sub_agent: SubAgent, context: ExecutionContext, run_
 
 
 @pytest.mark.asyncio
+async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_knows_empty(monkeypatch):
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    run_state.skip_initial_pending_injection_check = True
+
+    async def _get_pending_injections(**_kwargs):
+        raise AssertionError("initial pending-injection DB query should be skipped")
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Task complete.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+
+    assert outcomes == [TurnOutcome.COMPLETED]
+    assert context.get_custom_metrics()["pending_injections_initial_skip"] is True
+
+
+@pytest.mark.asyncio
 async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     """A background parent-message reply must not accidentally terminate the child task."""
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
