@@ -751,6 +751,33 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
 
 
 @pytest.mark.asyncio
+async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_checkpoint():
+    captured: list[dict[str, Any]] = []
+    part_row = _FakePartRow(part_id="part_stream", conversation_id="conv_stream")
+    part_row.part_type = "agent_text"
+    part_row.parent_call_id = None
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=part_row)
+
+    await db.update_conversation_part(
+        "part_stream",
+        {
+            "content": "partial",
+            "status": "streaming",
+            "extra_metadata": {"stream_state": "streaming", "partial": True},
+        },
+        touch_conversation=True,
+        bump_replay_version=False,
+    )
+
+    bumps = _bump_executes(captured)
+    assert len(bumps) == 1
+    assert bumps[0]["params"]["conversation_id"] == "conv_stream"
+    assert "replay_version = replay_version + 1" not in str(bumps[0]["stmt"])
+    assert _replay_version_executes(captured) == []
+
+
+@pytest.mark.asyncio
 async def test_get_sub_agent_history_filters_children_by_conversation_id():
     session = _SubAgentHistorySession()
     db = make_postgresql_db()

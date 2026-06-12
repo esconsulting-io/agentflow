@@ -1,0 +1,1049 @@
+# pyright: reportCallIssue=false, reportArgumentType=false
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
+from inspect import isawaitable
+from types import SimpleNamespace
+from typing import Any
+
+from sqlalchemy import and_, func, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database._postgresql_helpers import _attachment_link_conflicts
+from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+    CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+    EXECUTION_REQUEST_PART_TYPES,
+    AttachmentLinkingError,
+    ConversationPartData,
+    is_execution_request_part_type,
+    is_user_visible_part,
+    response_part_type_for_request,
+)
+from framework.database.migration_models import (
+    ArtifactInstance,
+    Attachment,
+    ConversationPart,
+    active_parts_filter,
+    visible_root_message_part_filter,
+)
+from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_stream_signatures import pending_execution_signature
+from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_terminal_status
+from framework.utils.datetime_utils import utc_now_naive
+
+logger = get_logger()
+
+
+class _ConversationPartsMixin:
+    def _conversation_part_model_from_data(self, part: ConversationPartData) -> ConversationPart:
+        return ConversationPart(
+            id=part.id,
+            conversation_id=part.conversation_id,
+            part_type=part.part_type,
+            seq=part.seq,
+            content=part.content,
+            enrichment_data=part.enrichment_data,
+            call_id=part.call_id,
+            parent_call_id=part.parent_call_id,
+            root_call_id=part.root_call_id,
+            tool_name=part.tool_name,
+            input_data=part.input_data,
+            output_data=part.output_data,
+            error_info=part.error_info,
+            status=part.status,
+            started_at=part.started_at or utc_now_naive(),
+            completed_at=part.completed_at,
+            duration_ms=part.duration_ms,
+            display_metadata=part.display_metadata,
+            extra_metadata=part.extra_metadata,
+            feedback=part.feedback,
+            feedback_updated_at=part.feedback_updated_at,
+        )
+
+    async def _touch_conversation_for_part(self, session: AsyncSession, part: ConversationPartData) -> None:
+        is_visible = is_user_visible_part(
+            part.part_type,
+            parent_call_id=part.parent_call_id,
+            extra_metadata=part.extra_metadata,
+        )
+        # ``GREATEST`` clamps both timestamps monotonically — two concurrent
+        # inserts that capture ``now`` in Python may commit in the opposite
+        # order, and a naked SET would let the later commit drag
+        # ``last_message_at`` / ``updated_at`` backwards. ``COALESCE`` covers
+        # the row-with-NULL case (no prior bump) so the first writer wins.
+        await session.execute(
+            text(
+                "UPDATE conversations "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "    last_message_at = CASE "
+                "        WHEN :is_visible "
+                "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                "        ELSE last_message_at "
+                "    END, "
+                "    replay_version = replay_version + 1 "
+                "WHERE id = :conversation_id"
+            ),
+            {
+                "now": utc_now_naive(),
+                "is_visible": is_visible,
+                "conversation_id": part.conversation_id,
+            },
+        )
+
+    async def _touch_conversation_for_artifact(self, session: AsyncSession, conversation_id: str) -> None:
+        """Bump durable stream/replay cursors after an artifact row changes."""
+        await session.execute(
+            text(
+                "UPDATE conversations "
+                "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                "    replay_version = replay_version + 1 "
+                "WHERE id = :conversation_id"
+            ),
+            {"now": utc_now_naive(), "conversation_id": conversation_id},
+        )
+
+    async def _upsert_system_events_or_touch(
+        self,
+        session: AsyncSession,
+        *,
+        conversation_id: str,
+        system_events: Sequence[dict[str, Any]],
+    ) -> None:
+        if system_events:
+            await self._upsert_system_event_parts(
+                session,
+                conversation_id=conversation_id,
+                system_events=system_events,
+            )
+        else:
+            await self._touch_conversation_for_artifact(session, conversation_id)
+
+    @staticmethod
+    async def _build_system_events(
+        builder: Callable[..., Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]]] | None,
+        *args: Any,
+    ) -> Sequence[dict[str, Any]]:
+        if builder is None:
+            return ()
+        result = builder(*args)
+        if isawaitable(result):
+            return await result
+        return result
+
+    @staticmethod
+    def _raise_if_artifact_version_mismatch(
+        db_artifact: ArtifactInstance,
+        artifact_id: str,
+        expected_version: int | None,
+    ) -> None:
+        if expected_version is None:
+            return
+        stored = db_artifact.content
+        stored_ver = stored.get("version") if isinstance(stored, dict) else None
+        if stored_ver != expected_version:
+            raise ValueError(
+                f"Optimistic lock failed: artifact {artifact_id} version is "
+                f"{stored_ver!r}, expected {expected_version} (concurrent update?)"
+            )
+
+    async def _create_conversation_part_in_session(
+        self,
+        session: AsyncSession,
+        part: ConversationPartData,
+        *,
+        commit: bool,
+    ) -> ConversationPartData:
+        db_part = self._conversation_part_model_from_data(part)
+        session.add(db_part)
+        await self._touch_conversation_for_part(session, part)
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
+        return self._conversation_part_to_data(db_part)
+
+    async def create_conversation_part(
+        self,
+        part: ConversationPartData,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData:
+        """Create a new conversation part record.
+
+        Also bumps the parent conversation's ``updated_at`` so the sidebar's
+        most-recently-active sort sees new-message activity (a pure INSERT on
+        ``conversation_parts`` would leave the parent's ``onupdate=now()``
+        untouched). ``last_message_at`` is bumped only when the part is
+        user-visible (see ``is_user_visible_part``) so the SPA's unread-dot
+        comparison ignores tool/system/sub-agent churn.
+        """
+        try:
+            if session is not None:
+                return await self._create_conversation_part_in_session(session, part, commit=False)
+            async with self.async_session_factory() as session:
+                return await self._create_conversation_part_in_session(session, part, commit=True)
+        except IntegrityError as e:
+            # PK collisions (outbox idempotent retry) and FK violations
+            # (missing conversation) are both absorbed by the upstream
+            # outbox handler so the row DELETEs cleanly. DEBUG, not ERROR
+            # — a per-row stack trace flooded logs whenever a crashed
+            # stream left behind dead outbox rows.
+            logger.debug(f"Integrity error creating conversation part {part.id}: {e}")
+            raise
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create conversation part {part.id}: {e}")
+            raise
+
+    async def create_conversation_part_with_attachments(
+        self,
+        part: ConversationPartData,
+        attachment_ids: Sequence[str],
+    ) -> ConversationPartData:
+        """Create a conversation part and link uploaded attachments atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    select(Attachment).where(Attachment.id.in_(attachment_ids)).with_for_update()
+                )
+                attachments_by_id = {attachment.id: attachment for attachment in result.scalars().all()}
+                unlinked_ids = [
+                    attachment_id
+                    for attachment_id in attachment_ids
+                    if attachment_id not in attachments_by_id
+                    or _attachment_link_conflicts(
+                        attachments_by_id[attachment_id],
+                        part_id=part.id,
+                        conversation_id=part.conversation_id,
+                    )
+                ]
+                if unlinked_ids:
+                    raise AttachmentLinkingError(unlinked_ids)
+
+                db_part = self._conversation_part_model_from_data(part)
+                session.add(db_part)
+                await self._touch_conversation_for_part(session, part)
+                # The attachment FK targets this row; flush before mutating attachments
+                # so SQLAlchemy cannot emit attachment UPDATEs before the part INSERT.
+                await session.flush()
+
+                for attachment_id in attachment_ids:
+                    attachment = attachments_by_id[attachment_id]
+                    attachment.part_id = part.id
+                    if attachment.conversation_id is None:
+                        attachment.conversation_id = part.conversation_id
+
+                await session.commit()
+                return self._conversation_part_to_data(db_part)
+        except IntegrityError as e:
+            logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {e}")
+            raise
+        except AttachmentLinkingError:
+            raise
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to create conversation part {part.id} with attachments: {e}")
+            raise
+
+    async def update_conversation_part(
+        self,
+        part_id: str,
+        updates: dict[str, Any],
+        *,
+        touch_conversation: bool = False,
+        bump_replay_version: bool = True,
+    ) -> ConversationPartData | None:
+        """Update an existing conversation part record."""
+        try:
+            async with self.async_session_factory() as session:
+                db_part = await session.get(ConversationPart, part_id)
+                if not db_part:
+                    logger.debug(f"Conversation part {part_id} not found")
+                    return None
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": db_part.conversation_id},
+                )
+
+                for key, value in updates.items():
+                    column = self._FIELD_TO_COLUMN.get(key, key)
+                    if not hasattr(db_part, column):
+                        raise ValueError(f"Unknown conversation part update field {key!r}")
+                    setattr(db_part, column, self._conversation_part_update_value(column, value))
+
+                if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
+                    db_part.completed_at = utc_now_naive()
+                if touch_conversation:
+                    # Visibility is computed against the POST-setattr ORM
+                    # state, so this answers "does the part look visible
+                    # AFTER this write?" — the semantics are: a write that
+                    # makes a part newly visible bumps ``last_message_at``;
+                    # a write that retroactively hides an already-bumped
+                    # part (e.g. moderation flips ``ui_hidden=True``) does
+                    # NOT roll the column back. ``last_message_at`` answers
+                    # "was there ever visible activity?", not "is the
+                    # latest activity visible right now?" — a roll-back
+                    # would also race with concurrent visible writes.
+                    is_visible = is_user_visible_part(
+                        db_part.part_type,
+                        parent_call_id=db_part.parent_call_id,
+                        extra_metadata=db_part.extra_metadata,
+                    )
+                    # GREATEST + COALESCE-to-epoch keeps both timestamps
+                    # monotonic under concurrent commits — see the same
+                    # pattern in ``create_conversation_part``.
+                    replay_clause = ", replay_version = replay_version + 1" if bump_replay_version else ""
+                    await session.execute(
+                        text(
+                            "UPDATE conversations "
+                            "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                            "    last_message_at = CASE "
+                            "        WHEN :is_visible "
+                            "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
+                            "        ELSE last_message_at "
+                            f"    END{replay_clause} "
+                            "WHERE id = :conversation_id"
+                        ),
+                        {
+                            "now": utc_now_naive(),
+                            "is_visible": is_visible,
+                            "conversation_id": db_part.conversation_id,
+                        },
+                    )
+                elif bump_replay_version:
+                    await session.execute(
+                        text(
+                            "UPDATE conversations SET replay_version = replay_version + 1 WHERE id = :conversation_id"
+                        ),
+                        {"conversation_id": db_part.conversation_id},
+                    )
+
+                await session.commit()
+                return self._conversation_part_to_data(db_part)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update conversation part {part_id}: {e}")
+            raise
+
+    async def complete_execution_part_atomic(
+        self,
+        *,
+        request_part_id: str,
+        response_part_id: str,
+        request_updates: dict[str, Any],
+        response_updates: dict[str, Any],
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData | None:
+        """Apply request UPDATE + response UPSERT in a single transaction.
+
+        Wrapping the request UPDATE and the response INSERT/UPDATE in one
+        session makes completion all-or-nothing: a connection drop between
+        the two operations can't leave the request marked ``completed``
+        with no matching response.
+        """
+
+        def _apply_part_updates(row: ConversationPart, updates: dict[str, Any]) -> None:
+            for key, value in updates.items():
+                if not hasattr(row, key):
+                    continue
+                setattr(row, key, self._conversation_part_update_value(key, value))
+
+        async def _complete(active_session: AsyncSession, *, commit: bool) -> ConversationPartData | None:
+            conversation_id_result = await active_session.execute(
+                select(ConversationPart.conversation_id).where(ConversationPart.id == request_part_id)
+            )
+            request_conversation_id = conversation_id_result.scalar_one_or_none()
+            if request_conversation_id is None:
+                return None
+            await active_session.execute(
+                text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                {"conversation_id": request_conversation_id},
+            )
+            request_row = await active_session.get(ConversationPart, request_part_id, with_for_update=True)
+            if request_row is None:
+                return None
+            if not is_execution_request_part_type(request_row.part_type):
+                raise ValueError(
+                    f"Execution completion requires a request row, got part_type={request_row.part_type!r}"
+                )
+            if is_terminal_status(request_row.status):
+                response_row = await active_session.get(ConversationPart, response_part_id)
+                return self._conversation_part_to_data(response_row) if response_row is not None else None
+
+            request_values = dict(request_updates)
+            response_values = dict(response_updates)
+
+            completed_at = response_values.get("completed_at") or request_values.get("completed_at")
+            if completed_at is None:
+                completed_at = utc_now_naive()
+            elif not isinstance(completed_at, datetime):
+                raise ValueError("Execution completion completed_at must be a datetime")
+
+            if "completed_at" not in request_values:
+                request_values["completed_at"] = completed_at
+            if "completed_at" not in response_values:
+                response_values["completed_at"] = completed_at
+
+            duration_ms = response_values.get("duration_ms", request_values.get("duration_ms"))
+            started_at = request_row.started_at
+            if duration_ms is None and isinstance(started_at, datetime):
+                duration_ms = int((completed_at - started_at).total_seconds() * 1000)
+            if duration_ms is not None:
+                request_values["duration_ms"] = duration_ms
+                response_values["duration_ms"] = duration_ms
+
+            response_row = await active_session.get(ConversationPart, response_part_id)
+            if "seq" in response_values:
+                self._conversation_part_update_value("seq", response_values["seq"])
+                response_seq = response_values["seq"]
+            else:
+                response_seq = None
+            if response_row is None and response_seq is None:
+                reserved_seq_result = await active_session.execute(
+                    text(
+                        """
+                        UPDATE conversations
+                        SET next_conversation_part_seq = next_conversation_part_seq + 1
+                        WHERE id = :conversation_id
+                        RETURNING next_conversation_part_seq - 1 AS seq
+                        """
+                    ),
+                    {"conversation_id": request_row.conversation_id},
+                )
+                reserved_seq_row = reserved_seq_result.first()
+                if reserved_seq_row is None:
+                    raise ValueError(f"Conversation not found: {request_row.conversation_id}")
+                response_seq = int(reserved_seq_row.seq)
+                response_values["seq"] = response_seq
+
+            _apply_part_updates(request_row, request_values)
+            terminal_status = request_values.get("status") in ("completed", "failed", "cancelled")
+            if terminal_status and request_row.completed_at is None:
+                request_row.completed_at = completed_at
+
+            response_terminal_status = response_values.get("status") in (
+                "completed",
+                "failed",
+                "cancelled",
+            )
+            if response_row is not None:
+                _apply_part_updates(response_row, response_values)
+                if request_row.replaced_at is not None and response_row.replaced_at is None:
+                    response_row.replaced_at = request_row.replaced_at
+                if response_terminal_status and response_row.completed_at is None:
+                    response_row.completed_at = completed_at
+            else:
+                if not isinstance(response_seq, int):
+                    raise ValueError("Execution response seq must be an int")
+                response_row = ConversationPart(
+                    id=response_part_id,
+                    conversation_id=request_row.conversation_id,
+                    part_type=response_part_type_for_request(request_row.part_type),
+                    seq=response_seq,
+                    content=None,
+                    enrichment_data=None,
+                    call_id=request_row.call_id,
+                    parent_call_id=request_row.parent_call_id,
+                    root_call_id=request_row.root_call_id,
+                    tool_name=request_row.tool_name,
+                    input_data=None,
+                    output_data=None,
+                    error_info=None,
+                    status=response_values.get("status"),
+                    started_at=completed_at,
+                    completed_at=None,
+                    duration_ms=None,
+                    replaced_at=request_row.replaced_at,
+                    display_metadata={},
+                    extra_metadata={},
+                    feedback=None,
+                    feedback_updated_at=None,
+                )
+                _apply_part_updates(response_row, response_values)
+                if response_terminal_status and response_row.completed_at is None:
+                    _apply_part_updates(response_row, {"completed_at": completed_at})
+                active_session.add(response_row)
+
+            # Bump parent conversation's ``updated_at`` so the sidebar
+            # sort + change detection see the tool completion. Tool /
+            # sub-agent responses are never user-visible, so
+            # ``last_message_at`` is intentionally left alone — that
+            # column drives the SPA's unread blue-dot.
+            await active_session.execute(
+                text(
+                    "UPDATE conversations "
+                    "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                    "    replay_version = replay_version + 1 "
+                    "WHERE id = :conversation_id"
+                ),
+                {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
+            )
+
+            if commit:
+                await active_session.commit()
+            else:
+                await active_session.flush()
+            return self._conversation_part_to_data(response_row)
+
+        try:
+            if session is not None:
+                return await _complete(session, commit=False)
+            async with self.async_session_factory() as session:
+                return await _complete(session, commit=True)
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to atomically complete execution part "
+                f"request={request_part_id} response={response_part_id}: {e}"
+            )
+            raise
+
+    async def get_conversation_parts(
+        self,
+        conversation_id: str,
+        parent_call_id: str | None = "__unset__",
+        limit: int | None = None,
+        offset: int = 0,
+        min_seq: int | None = None,
+        part_type: str | None = None,
+        root_call_id: str | None = None,
+        include_replaced: bool = False,
+    ) -> list[ConversationPartData]:
+        """Get conversation parts ordered by seq.
+
+        Args:
+            conversation_id: The conversation ID.
+            parent_call_id: If "__unset__" (default), return all parts.
+                If None, return only root-level parts (parent_call_id IS NULL).
+                If a string, return parts with that specific parent_call_id.
+            limit: Max number of parts to return. `None` returns all parts.
+            offset: Offset for pagination.
+            min_seq: If provided, only return parts with seq > min_seq
+                (strict greater, matching the ``DatabaseBackend`` contract
+                and the "parts newer than what's cached" semantics the
+                history rebuilder and memory-checkpoint callers expect).
+            part_type: If provided, only return parts with this exact type.
+            root_call_id: If provided, only return parts for this root call.
+            include_replaced: If true, bypass the active-view filter and
+                return rows whose turn has been superseded. Cancellation
+                cares about runtime execution state regardless of UI
+                visibility — replaced rows still in ``running`` /
+                ``processing`` need their cancel tokens flipped.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ConversationPart).where(
+                    ConversationPart.conversation_id == conversation_id,
+                )
+                if not include_replaced:
+                    stmt = stmt.where(active_parts_filter())
+                if min_seq is not None:
+                    # Strict greater: ``min_seq = max_covered_seq``, so
+                    # ``>=`` would re-return the boundary part — duplicating
+                    # the last summarised part in the checkpoint window and
+                    # always falling the rebuilder through to a full rebuild.
+                    stmt = stmt.where(ConversationPart.seq > min_seq)
+                if part_type is not None:
+                    stmt = stmt.where(ConversationPart.part_type == part_type)
+                if root_call_id is not None:
+                    stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
+                if parent_call_id != "__unset__":
+                    if parent_call_id is None:
+                        stmt = stmt.where(ConversationPart.parent_call_id.is_(None))
+                    else:
+                        stmt = stmt.where(ConversationPart.parent_call_id == parent_call_id)
+                stmt = stmt.order_by(
+                    ConversationPart.seq,
+                    ConversationPart.started_at,
+                    ConversationPart.id,
+                )
+                if limit is not None:
+                    stmt = stmt.limit(limit)
+                if offset:
+                    stmt = stmt.offset(offset)
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation parts for {conversation_id}: {e}")
+            raise
+
+    async def list_conversation_message_parts(
+        self,
+        conversation_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[ConversationPartData], int]:
+        """List flat user/assistant message parts with database-level pagination."""
+        message_filter = and_(
+            ConversationPart.conversation_id == conversation_id,
+            *visible_root_message_part_filter(),
+        )
+        try:
+            async with self.async_session_factory() as session:
+                total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
+                stmt = (
+                    select(ConversationPart)
+                    .where(message_filter)
+                    .order_by(ConversationPart.seq, ConversationPart.started_at, ConversationPart.id)
+                    .limit(limit)
+                    .offset(offset)
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation messages for {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
+        """Get aggregate stats for a conversation's active parts in one round-trip.
+
+        Stats describe the active conversation view: replaced parts (rows
+        whose turn was superseded by a regenerate) are excluded from
+        counts, max_seq, latest_time, streaming-text counts, and pending-
+        execution counts. The conversation stream probe uses these stats
+        to drive cursor and active-state detection, so they must reflect
+        only what the user can see.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                row = (
+                    (
+                        await session.execute(
+                            text(
+                                """
+                            WITH active AS (
+                                SELECT
+                                    id,
+                                    part_type,
+                                    seq,
+                                    started_at,
+                                    status,
+                                    output_data,
+                                    content,
+                                    extra_metadata ->> 'stream_state' AS stream_state
+                                FROM conversation_parts
+                                WHERE conversation_id = :conversation_id
+                                  AND replaced_at IS NULL
+                            ),
+                            type_rows AS (
+                                SELECT part_type, count(*)::int AS count, max(started_at) AS latest
+                                FROM active
+                                GROUP BY part_type
+                            ),
+                            type_summary AS (
+                                SELECT
+                                    COALESCE(jsonb_object_agg(part_type, count), '{}'::jsonb) AS type_counts,
+                                    COALESCE(sum(count), 0)::int AS total,
+                                    max(latest) AS latest_time
+                                FROM type_rows
+                            ),
+                            aggregate_summary AS (
+                                SELECT
+                                    max(seq) AS max_seq,
+                                    count(*) FILTER (
+                                        WHERE part_type = :agent_text_type
+                                          AND (status = 'streaming' OR stream_state = 'streaming')
+                                    )::int AS streaming_text_count,
+                                    md5(COALESCE(string_agg(
+                                        concat(
+                                            id,
+                                            :field_separator,
+                                            COALESCE(seq::text, ''),
+                                            :field_separator,
+                                            COALESCE(status, ''),
+                                            :field_separator,
+                                            COALESCE(stream_state, ''),
+                                            :field_separator,
+                                            octet_length(COALESCE(content, ''))::text
+                                        ),
+                                        :row_separator
+                                        ORDER BY seq ASC, id ASC
+                                    ) FILTER (
+                                        WHERE part_type = :agent_text_type
+                                          AND (status = 'streaming' OR stream_state = 'streaming')
+                                    ), '')) AS streaming_text_signature,
+                                    count(*) FILTER (
+                                        WHERE part_type = ANY(CAST(:execution_request_types AS text[]))
+                                          AND status = ANY(CAST(:pending_statuses AS text[]))
+                                    )::int AS pending_execution_count
+                                FROM active
+                            ),
+                            pending_summary AS (
+                                SELECT COALESCE(jsonb_agg(
+                                    jsonb_build_object(
+                                        'id', id,
+                                        'seq', seq,
+                                        'status', status,
+                                        'output_data', output_data
+                                    )
+                                    ORDER BY seq IS NULL, seq ASC, id ASC
+                                ) FILTER (
+                                    WHERE part_type = ANY(CAST(:execution_request_types AS text[]))
+                                      AND status = ANY(CAST(:pending_statuses AS text[]))
+                                ), '[]'::jsonb) AS pending_rows
+                                FROM active
+                            )
+                            SELECT
+                                type_summary.type_counts,
+                                type_summary.total,
+                                type_summary.latest_time,
+                                aggregate_summary.max_seq,
+                                aggregate_summary.streaming_text_count,
+                                aggregate_summary.streaming_text_signature,
+                                aggregate_summary.pending_execution_count,
+                                pending_summary.pending_rows
+                            FROM type_summary
+                            CROSS JOIN aggregate_summary
+                            CROSS JOIN pending_summary
+                            """
+                            ),
+                            {
+                                "conversation_id": conversation_id,
+                                "agent_text_type": AGENT_TEXT_PART_TYPE,
+                                "execution_request_types": list(EXECUTION_REQUEST_PART_TYPES),
+                                "pending_statuses": list(PENDING_EXECUTION_STATUSES),
+                                "field_separator": CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
+                                "row_separator": CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
+                            },
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+
+                type_counts = {
+                    str(part_type): int(count)
+                    for part_type, count in (row["type_counts"] or {}).items()
+                    if part_type is not None
+                }
+                streaming_text_count = int(row["streaming_text_count"] or 0)
+                pending_execution_count = int(row["pending_execution_count"] or 0)
+                pending_signature = None
+                if pending_execution_count:
+                    pending_rows = [
+                        SimpleNamespace(
+                            id=part.get("id"),
+                            seq=part.get("seq"),
+                            status=part.get("status"),
+                            output_data=part.get("output_data"),
+                        )
+                        for part in (row["pending_rows"] or [])
+                        if isinstance(part, dict)
+                    ]
+                    pending_signature = pending_execution_signature(pending_rows)
+
+                return {
+                    "type_counts": type_counts,
+                    "total": int(row["total"] or 0),
+                    "latest_time": row["latest_time"],
+                    "max_seq": row["max_seq"],
+                    "streaming_text_count": streaming_text_count,
+                    "streaming_text_signature": row["streaming_text_signature"] if streaming_text_count else None,
+                    "pending_execution_count": pending_execution_count,
+                    "pending_execution_signature": pending_signature,
+                }
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation parts stats for {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_stream_change_token(self, conversation_id: str) -> dict[str, Any] | None:
+        """Return cheap scalar fields that change when stream change state may need a refresh."""
+        try:
+            async with self.async_session_factory() as session:
+                row = (
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT c.replay_version, c.updated_at, "
+                                "       (SELECT max(cr.updated_at) FROM conversation_runs cr "
+                                "        WHERE cr.conversation_id = c.id) AS runs_updated_at, "
+                                "       (SELECT max(cm.updated_at) FROM conversation_markers cm "
+                                "        WHERE cm.conversation_id = c.id) AS markers_updated_at "
+                                "FROM conversations c WHERE c.id = :conversation_id"
+                            ),
+                            {"conversation_id": conversation_id},
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                return dict(row) if row is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation stream change token for {conversation_id}: {e}")
+            raise
+
+    async def get_parts_by_call_id(self, call_id: str) -> list[ConversationPartData]:
+        """Get parts produced within a given call_id scope ordered by seq ASC."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.call_id == call_id,
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get parts by call_id {call_id}: {e}")
+            raise
+
+    async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
+        """Get the active tool_response part for a call_id scoped to one conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.call_id == call_id,
+                        ConversationPart.part_type == "tool_response",
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                    .limit(1)
+                )
+                result = await session.execute(stmt)
+                part = result.scalar_one_or_none()
+                return self._conversation_part_to_data(part) if part is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get tool_response by call_id {call_id} conversation {conversation_id}: {e}")
+            raise
+
+    async def get_sub_agent_history_parts(
+        self,
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+        *,
+        limit: int | None = None,
+    ) -> list[ConversationPartData]:
+        """Get parts from previous invocations of a named sub-agent in a conversation.
+
+        Finds all prior sub_agent parts with the given tool_name, then loads
+        children before the same seq cutoff (parts whose parent_call_id is one of
+        those sub-agent call_ids), ordered by seq. Used to construct scoped
+        sub-agent memory.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                # Find prior sub-agent invocation call_ids. Replaced parents
+                # are excluded so a regenerate that supersedes a sub-agent
+                # invocation does not leak its history into the next call.
+                sub_agent_stmt = (
+                    select(ConversationPart.call_id)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.part_type == "sub_agent_request",
+                        ConversationPart.tool_name == tool_name,
+                        ConversationPart.seq < before_seq,
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                )
+                result = await session.execute(sub_agent_stmt)
+                prior_call_ids = [row[0] for row in result.all()]
+
+                if not prior_call_ids:
+                    return []
+
+                # Load all children of those invocations. Replaced children
+                # are filtered for the same reason as the parents above.
+                children_stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.parent_call_id.in_(prior_call_ids),
+                        ConversationPart.seq < before_seq,
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                )
+                if limit is not None:
+                    children_stmt = children_stmt.limit(limit)
+                result = await session.execute(children_stmt)
+                parts = result.scalars().all()
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get sub-agent history for {tool_name} in {conversation_id}: {e}")
+            raise
+
+    async def get_pending_injections(
+        self,
+        conversation_id: str,
+        parent_call_id: str,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Get injected user parts scoped to a sub-agent execution.
+
+        Returns user parts with extra_metadata.injected = true that have not
+        yet been processed (not in exclude_part_ids).
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.parent_call_id == parent_call_id,
+                        ConversationPart.part_type == "user",
+                        text("extra_metadata->>'injected' = 'true'"),
+                    )
+                    .order_by(ConversationPart.seq)
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                if exclude_part_ids:
+                    parts = [p for p in parts if p.id not in exclude_part_ids]
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
+            raise
+
+    async def get_conversation_part(
+        self,
+        part_id: str,
+        *,
+        session: AsyncSession | None = None,
+    ) -> ConversationPartData | None:
+        """Fetch a single conversation part by id, regardless of replaced_at."""
+        try:
+            if session is not None:
+                db_part = await session.get(ConversationPart, part_id)
+                return self._conversation_part_to_data(db_part) if db_part else None
+            async with self.async_session_factory() as session:
+                db_part = await session.get(ConversationPart, part_id)
+                return self._conversation_part_to_data(db_part) if db_part else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get conversation part {part_id}: {e}")
+            raise
+
+    async def mark_conversation_parts_replaced(
+        self,
+        conversation_id: str,
+        from_seq: int,
+        *,
+        clear_metadata_keys: Sequence[str] = (),
+    ) -> int:
+        """Mark active parts at or above ``from_seq`` as replaced.
+
+        Takes a row-level ``SELECT ... FOR UPDATE`` on the conversations
+        row before the cascade UPDATE so concurrent regenerates serialize
+        at the conversation level (not just at the per-(conversation,
+        message) request lock the API layer applies) and any in-flight
+        prior-turn part inserts queue behind us. Once we commit, those
+        inserts proceed and are caught by the cascade if their seq is at
+        or above ``from_seq`` — their own ``replaced_at IS NULL`` guard
+        sees the now-committed UPDATE in their snapshot.
+
+        Bumps the parent conversation's ``replay_version`` so streaming
+        subscribers see a probe change even when no new parts have been
+        written yet. Optionally strips JSONB metadata keys (e.g. the
+        cached LLM ``last_response_id``) atomically with the cascade so a
+        regenerate that fails before its assistant turn lands does not
+        leave a stale response_id seeded for the next request.
+        """
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                # Lock the conversations row first so concurrent regenerates
+                # AND in-flight part inserts on this conversation serialize
+                # against the cascade.
+                await session.execute(
+                    text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+                    {"conversation_id": conversation_id},
+                )
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_parts
+                           SET replaced_at = :now
+                         WHERE conversation_id = :conversation_id
+                           AND seq >= :from_seq
+                           AND replaced_at IS NULL
+                        """
+                    ),
+                    {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                        "from_seq": int(from_seq),
+                    },
+                )
+                rows_affected = int(result.rowcount or 0)
+                if rows_affected:
+                    params: dict[str, Any] = {
+                        "now": now,
+                        "conversation_id": conversation_id,
+                    }
+                    # ``ConversationData.metadata`` maps to the ``extra_metadata``
+                    # JSON column on ``conversations``. The ``-`` (key-strip)
+                    # operator is only defined on JSONB, so cast in/out around
+                    # the subtraction chain to keep the column type stable.
+                    if clear_metadata_keys:
+                        inner_expr = "extra_metadata::jsonb"
+                        for index, key in enumerate(clear_metadata_keys):
+                            placeholder = f"metadata_key_{index}"
+                            inner_expr = f"({inner_expr} - :{placeholder})"
+                            params[placeholder] = key
+                        metadata_assignment = f"extra_metadata = ({inner_expr})::json"
+                    else:
+                        metadata_assignment = None
+                    set_clauses = ["replay_version = replay_version + 1", "updated_at = :now"]
+                    if metadata_assignment is not None:
+                        set_clauses.append(metadata_assignment)
+                    update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
+                    await session.execute(text(update_sql), params)
+                return rows_affected
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
+            )
+            raise
+
+    def _conversation_part_to_data(self, db_part: ConversationPart) -> ConversationPartData:
+        return ConversationPartData(
+            id=db_part.id,
+            conversation_id=db_part.conversation_id,
+            part_type=db_part.part_type,
+            seq=db_part.seq,
+            content=db_part.content,
+            enrichment_data=db_part.enrichment_data,
+            call_id=db_part.call_id,
+            parent_call_id=db_part.parent_call_id,
+            root_call_id=db_part.root_call_id,
+            tool_name=db_part.tool_name,
+            input_data=db_part.input_data,
+            output_data=db_part.output_data,
+            error_info=db_part.error_info,
+            status=db_part.status,
+            started_at=db_part.started_at,
+            completed_at=db_part.completed_at,
+            duration_ms=db_part.duration_ms,
+            replaced_at=db_part.replaced_at,
+            display_metadata=db_part.display_metadata,
+            extra_metadata=db_part.extra_metadata,
+            feedback=db_part.feedback,
+            feedback_updated_at=db_part.feedback_updated_at,
+        )

@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.postgresql import _validate_agent_name
+from framework.database.base import DatabaseConfig
+from framework.database.postgresql import (
+    PostgreSQLDatabase,
+    _escape_like_pattern,
+    _validate_agent_name,
+    _validate_optional_scope_filter,
+    _validate_positive_query_limit,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -15,3 +22,21 @@ def test_validate_agent_name_preserves_exact_valid_name() -> None:
 def test_validate_agent_name_rejects_non_exact_names(value: object) -> None:
     with pytest.raises(ValueError, match="Agent name"):
         _validate_agent_name(value)
+
+
+def test_postgresql_helper_reexports_preserve_legacy_imports() -> None:
+    assert _validate_optional_scope_filter("auth0|user", "user_id") == "auth0|user"
+    assert _escape_like_pattern("a%b_c") == r"a\%b\_c"
+    assert _validate_positive_query_limit("lookup", 5) == 5
+
+
+def test_execution_metric_method_remains_bound_after_split() -> None:
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql://test",
+        )
+    )
+
+    assert not isinstance(PostgreSQLDatabase.__dict__["create_execution_metric"], staticmethod)
+    assert db.create_execution_metric.__self__ is db

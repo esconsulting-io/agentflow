@@ -1,0 +1,258 @@
+# pyright: reportCallIssue=false, reportArgumentType=false
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+import uuid
+
+from sqlalchemy import and_, desc, exists, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.base import (
+    CONVERSATION_GRANT_ACCESS_ORDER,
+    CONVERSATION_OWNER_GRANT_SOURCE,
+    CONVERSATION_TENANT_GRANTEE_ID,
+    ConversationGrantData,
+    validate_conversation_grant_source,
+    validate_conversation_grant_values,
+)
+from framework.database.migration_models import Conversation, ConversationGrant, ConversationUserState
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.datetime_utils import utc_now_naive
+
+logger = get_logger()
+
+
+class _GrantsMixin:
+    @staticmethod
+    def _levels_satisfying(required_access_level: str) -> list[str]:
+        if required_access_level not in CONVERSATION_GRANT_ACCESS_ORDER:
+            raise ValueError(f"Unsupported conversation access level: {required_access_level}")
+        required_rank = CONVERSATION_GRANT_ACCESS_ORDER[required_access_level]
+        return [level for level, rank in CONVERSATION_GRANT_ACCESS_ORDER.items() if rank >= required_rank]
+
+    def _conversation_grant_exists(self, *, user_id: str, required_access_level: str) -> Any:
+        allowed_levels = self._levels_satisfying(required_access_level)
+        return exists().where(
+            ConversationGrant.conversation_id == Conversation.id,
+            ConversationGrant.revoked_at.is_(None),
+            ConversationGrant.access_level.in_(allowed_levels),
+            or_(
+                and_(ConversationGrant.grantee_type == "user", ConversationGrant.grantee_id == user_id),
+                and_(
+                    ConversationGrant.grantee_type == "tenant",
+                    ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
+                ),
+            ),
+        )
+
+    @staticmethod
+    def _grant_id(conversation_id: str, grantee_type: str, grantee_id: str) -> str:
+        key = f"{conversation_id}:{grantee_type}:{grantee_id}"
+        return f"cg_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+    @staticmethod
+    def _user_state_id(conversation_id: str, user_id: str) -> str:
+        return f"cus_{uuid.uuid5(uuid.NAMESPACE_URL, f'{conversation_id}:{user_id}').hex[:24]}"
+
+    async def list_conversation_grants(self, conversation_id: str) -> list[ConversationGrantData]:
+        """List active access grants for a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationGrant)
+                    .where(
+                        ConversationGrant.conversation_id == conversation_id,
+                        ConversationGrant.revoked_at.is_(None),
+                    )
+                    .order_by(ConversationGrant.created_at.asc())
+                )
+                result = await session.execute(stmt)
+                return [self._conversation_grant_to_data(grant) for grant in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation grants for {conversation_id}: {e}")
+            raise
+
+    async def upsert_conversation_grant(self, grant: ConversationGrantData) -> ConversationGrantData:
+        """Create or update an active conversation grant."""
+        grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+            grant.grantee_type,
+            grant.grantee_id,
+            grant.access_level,
+        )
+        grant_source = validate_conversation_grant_source(grant.grant_source)
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationGrant)
+                    .where(
+                        ConversationGrant.conversation_id == grant.conversation_id,
+                        ConversationGrant.grantee_type == grantee_type,
+                        ConversationGrant.grantee_id == grantee_id,
+                    )
+                    .order_by(
+                        ConversationGrant.revoked_at.asc().nullsfirst(),
+                        desc(ConversationGrant.updated_at),
+                    )
+                    .limit(1)
+                )
+                db_grant = (await session.execute(stmt)).scalar_one_or_none()
+                if db_grant is None:
+                    db_grant = ConversationGrant(
+                        id=grant.id or self._grant_id(grant.conversation_id, grantee_type, grantee_id),
+                        conversation_id=grant.conversation_id,
+                        grantee_type=grantee_type,
+                        grantee_id=grantee_id,
+                        access_level=access_level,
+                        grant_source=grant_source,
+                        granted_by_user_id=grant.granted_by_user_id,
+                        created_at=grant.created_at or now,
+                        updated_at=grant.updated_at or now,
+                    )
+                    session.add(db_grant)
+                else:
+                    if db_grant.grant_source == CONVERSATION_OWNER_GRANT_SOURCE or db_grant.access_level == "owner":
+                        raise ValueError("Owner grants cannot be changed through conversation grant upserts")
+                    db_grant.access_level = access_level
+                    db_grant.grant_source = grant_source
+                    db_grant.granted_by_user_id = grant.granted_by_user_id
+                    db_grant.revoked_at = None
+                    db_grant.updated_at = now
+                await session.commit()
+                return self._conversation_grant_to_data(db_grant)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert conversation grant for {grant.conversation_id}: {e}")
+            raise
+
+    async def revoke_conversation_grant(self, conversation_id: str, grant_id: str) -> bool:
+        """Soft-revoke an active conversation grant."""
+        try:
+            async with self.async_session_factory() as session:
+                db_grant = await session.get(ConversationGrant, grant_id)
+                if db_grant is None or db_grant.conversation_id != conversation_id or db_grant.revoked_at is not None:
+                    return False
+                db_grant.revoked_at = utc_now_naive()
+                db_grant.updated_at = db_grant.revoked_at
+                await session.commit()
+                return True
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
+            raise
+
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str | None = None,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        """Verify a conversation exists and, when a user is supplied, has a sufficient grant."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(Conversation.id).where(Conversation.id == conversation_id)
+                if user_id:
+                    stmt = stmt.where(
+                        self._conversation_grant_exists(
+                            user_id=user_id,
+                            required_access_level=required_access_level,
+                        )
+                    )
+                result = await session.execute(stmt)
+                return result.scalar_one_or_none() is not None
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to verify conversation access conversation_id={conversation_id} user_id={user_id} error={e}"
+            )
+            raise
+
+    async def mark_conversation_read(self, conversation_id: str, user_id: str) -> datetime | None:
+        """Stamp per-user ``last_read_at`` for a grant-visible conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                now = utc_now_naive()
+                access_stmt = select(Conversation.id).where(
+                    Conversation.id == conversation_id,
+                    Conversation.is_active,
+                    self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"),
+                )
+                if (await session.execute(access_stmt)).scalar_one_or_none() is None:
+                    await session.commit()
+                    return None
+
+                await session.execute(
+                    pg_insert(ConversationUserState)
+                    .values(
+                        id=self._user_state_id(conversation_id, user_id),
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        last_read_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    .on_conflict_do_update(
+                        index_elements=[ConversationUserState.conversation_id, ConversationUserState.user_id],
+                        set_={
+                            "last_read_at": now,
+                            "updated_at": now,
+                        },
+                    )
+                )
+
+                await session.commit()
+                return now
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Failed to mark conversation read conversation_id={conversation_id} user_id={user_id} error={e}"
+            )
+            raise
+
+    async def _conversation_access_levels(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[str],
+        *,
+        user_id: str | None,
+    ) -> dict[str, str]:
+        if not conversation_ids or not user_id:
+            return {}
+        result = await session.execute(
+            select(ConversationGrant.conversation_id, ConversationGrant.access_level).where(
+                ConversationGrant.conversation_id.in_(conversation_ids),
+                ConversationGrant.revoked_at.is_(None),
+                or_(
+                    and_(ConversationGrant.grantee_type == "user", ConversationGrant.grantee_id == user_id),
+                    and_(
+                        ConversationGrant.grantee_type == "tenant",
+                        ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
+                    ),
+                ),
+            )
+        )
+        levels: dict[str, str] = {}
+        for conversation_id, access_level in result.all():
+            key = str(conversation_id)
+            existing = levels.get(key)
+            if (
+                existing is None
+                or CONVERSATION_GRANT_ACCESS_ORDER[str(access_level)] > CONVERSATION_GRANT_ACCESS_ORDER[existing]
+            ):
+                levels[key] = str(access_level)
+        return levels
+
+    @staticmethod
+    def _conversation_grant_to_data(db_grant: ConversationGrant) -> ConversationGrantData:
+        return ConversationGrantData(
+            id=db_grant.id,
+            conversation_id=db_grant.conversation_id,
+            grantee_type=db_grant.grantee_type,
+            grantee_id=db_grant.grantee_id,
+            access_level=db_grant.access_level,
+            grant_source=db_grant.grant_source,
+            granted_by_user_id=db_grant.granted_by_user_id,
+            created_at=db_grant.created_at,
+            updated_at=db_grant.updated_at,
+            revoked_at=db_grant.revoked_at,
+        )
