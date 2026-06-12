@@ -7,6 +7,7 @@ import pytest
 
 from framework.tools import result_summarizers
 from framework.tools.result_cache import CachedResultRef
+from framework.tools.tool import _ClientBoundedToolResult
 
 _CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
 _EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)
@@ -30,6 +31,83 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
 
     assert result is None
     assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_unregistered_oversized_result_gets_generic_cache_ref(monkeypatch):
+    large_result = {"rows": [{"id": i, "blob": "x" * 128} for i in range(120)]}
+    captured: dict[str, object] = {}
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            captured["conversation_id"] = conversation_id
+            captured["encoded_data"] = encoded_data
+            captured["encoded_byte_length"] = encoded_byte_length
+            captured["items_key"] = items_key
+            captured["ttl_seconds"] = ttl_seconds
+            return CachedResultRef(cache_id="cr_fedcba654321", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    real_dumps = json.dumps
+    payload_dumps_calls = 0
+
+    def _counting_dumps(obj, *args, **kwargs):
+        nonlocal payload_dumps_calls
+        if obj is large_result:
+            payload_dumps_calls += 1
+        return real_dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+    monkeypatch.setattr(result_summarizers.json, "dumps", _counting_dumps)
+
+    summary = await result_summarizers.cache_large_result(
+        result=large_result,
+        tool_name="unregistered_large_fixture",
+        conversation_id="conv_unregistered",
+    )
+
+    assert payload_dumps_calls == 1
+    assert captured["conversation_id"] == "conv_unregistered"
+    assert captured["items_key"] == "rows"
+    assert captured["ttl_seconds"] == result_summarizers.DEFAULT_TTL_SECONDS
+    assert captured["encoded_byte_length"] == len(str(captured["encoded_data"]).encode("utf-8"))
+    assert summary is not None
+    assert summary["cache_id"] == "cr_fedcba654321"
+    assert summary["tool_name"] == "unregistered_large_fixture"
+    assert summary["summary_type"] == "generic_large_result"
+    assert summary["summary"]["list_fields"] == {"rows": 120}
+
+
+@pytest.mark.asyncio
+async def test_unregistered_oversized_result_bounds_generic_nested_preview(monkeypatch):
+    large_text = "x" * 5_000
+    large_result = {
+        "name": "nested_fixture",
+        "details": {
+            "description": large_text,
+            "children": [{"id": "child_1", "notes": large_text}],
+        },
+    }
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            return CachedResultRef(cache_id="cr_nestedpreview", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+
+    result = await result_summarizers.cache_large_result(
+        result=large_result,
+        tool_name="unregistered_nested_fixture",
+        conversation_id="conv_unregistered",
+    )
+
+    assert result is not None
+    nested_preview = result["summary"]["nested_preview"]["details"]
+    assert len(nested_preview["description"]) < len(large_text)
+    assert nested_preview["description"].endswith("... [truncated]")
+    assert len(nested_preview["children"][0]["notes"]) < len(large_text)
+    assert nested_preview["children"][0]["notes"].endswith("... [truncated]")
 
 
 @pytest.mark.asyncio
@@ -298,8 +376,6 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     truncated preview for the wire. The cache/summary path must still see the
     full result, not the lossy preview.
     """
-    from framework.tools.tool import _ClientBoundedToolResult
-
     full_result = {"items": [{"id": i} for i in range(2500)]}
     preview = {"truncated": True, "preview": "...", "omitted_chars": 999}
     bounded = _ClientBoundedToolResult(preview, full_result)

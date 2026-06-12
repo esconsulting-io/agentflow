@@ -904,11 +904,21 @@ class _HistoryRebuilder:
 
         extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
         cached = extra.get("cached_tool_result")
-        if cached is not None:
-            return serialize_tool_result(cached, source.tool_name)
+        if isinstance(cached, dict) and cached:
+            return serialize_tool_result(
+                cached,
+                source.tool_name,
+                tool_call_id=tp.call_id,
+                include_retrieval_hint=True,
+            )
 
         if source.output_data:
-            return serialize_tool_result(source.output_data, source.tool_name)
+            return serialize_tool_result(
+                source.output_data,
+                source.tool_name,
+                tool_call_id=tp.call_id,
+                include_retrieval_hint=True,
+            )
         if source.error_info:
             return json.dumps(source.error_info) if isinstance(source.error_info, dict) else str(source.error_info)
         if tp.status in {"running", "queued"} and response_part is None:

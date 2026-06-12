@@ -54,6 +54,7 @@ from framework.streaming.plan_payload import (
     compute_plan_render_meta,
     parse_partial_draft_plan_xml,
 )
+from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -383,6 +384,8 @@ class ArtifactMiddleware:
         self.current_artifact_stream_status: str | None = None
         self._queued_live_stream_payloads: list[dict[str, Any]] = []
         self._artifact_progress_index = -1
+        self._partial_artifact_write_task: asyncio.Task[Any] | None = None
+        self._pending_partial_artifact_write: tuple[str, str, dict[str, Any]] | None = None
         # Lowest buffer index a closing tag could still start at. While inside a
         # tag the close tag can only appear straddling freshly-appended bytes, so
         # each delta rescans from here instead of from 0 — O(total) total work
@@ -423,21 +426,25 @@ class ArtifactMiddleware:
 
     def _queue_artifact_result_delta(
         self,
-        artifact: ArtifactData | Any,
+        artifact: ArtifactData | Any = None,
         *,
         content: dict[str, Any],
         state: dict[str, Any] | None = None,
+        artifact_id: str | None = None,
+        artifact_type: str | None = None,
     ) -> None:
-        artifact_id = getattr(artifact, "id", None)
-        artifact_type = getattr(artifact, "artifact_type", None) or self.tag_type
+        artifact_id = artifact_id or getattr(artifact, "id", None)
+        artifact_type = artifact_type or getattr(artifact, "artifact_type", None) or self.tag_type
         if not artifact_id or not artifact_type:
             return
 
         payload = artifact_result_delta_payload(
             artifact=artifact,
+            artifact_id=artifact_id,
             artifact_type=artifact_type,
             content=content,
             state=state,
+            conversation_id=self.conversation_id,
         )
         if payload:
             self._queued_live_stream_payloads.append(payload)
@@ -491,8 +498,10 @@ class ArtifactMiddleware:
         if not self.in_tag and len(self.buffer) > MAX_BUFFER_SIZE:
             logger.error(
                 f"Stream buffer exceeded max size ({MAX_BUFFER_SIZE} bytes) on an unresolved "
-                f"partial tag outside any tag. Dropping the malformed partial-tag prefix."
+                f"partial tag outside any tag. Releasing the malformed partial-tag prefix as text."
             )
+            output += self.buffer
+            self._advance_markdown_code_context(self.buffer)
             self.buffer = ""
             self._close_scan_start = 0
             self._clear_pending_partial_tag_scan()
@@ -1147,19 +1156,51 @@ class ArtifactMiddleware:
         return name_match.group(0)
 
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
-        if partial_tag == "<":
-            # A bare "<" could still be the start of any buffered tag.
-            return True
-        partial_name = self._partial_tag_name(partial_tag)
-        if partial_name is None:
-            return False
-        return self._is_buffered_tag_prefix(partial_name)
+        return self._partial_opener_text_is_viable(partial_tag)
 
     @staticmethod
     def _is_buffered_tag_prefix(partial_name: str) -> bool:
         if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
             return True
         return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
+
+    @staticmethod
+    def _partial_tag_candidates() -> set[str]:
+        return _get_buffered_tags() | {ARTIFACT_REF_TAG_NAME}
+
+    @staticmethod
+    def _partial_opener_text_is_viable(text: str) -> bool:
+        """Return True only while ``text`` can still become a buffered tag.
+
+        A prefix like ``<b`` is viable because ``badge`` starts with ``b``.
+        Once the model emits ``<b `` the tag name has ended, so it can no
+        longer become ``<badge ...>`` and should be released as prose.
+        """
+        if not text.startswith("<"):
+            return False
+        if text == "<":
+            return True
+
+        body = text[1:]
+        if not body or body.startswith("/"):
+            return False
+
+        name_match = re.match(r"[a-z_][a-z0-9_]*", body)
+        if not name_match:
+            return False
+
+        tag_name = name_match.group(0)
+        candidates = ArtifactMiddleware._partial_tag_candidates()
+        if name_match.end() == len(body):
+            return any(candidate.startswith(tag_name) for candidate in candidates)
+
+        terminator = body[name_match.end()]
+        if tag_name not in candidates:
+            return False
+        return terminator.isspace() or terminator == ">"
+
+    def _partial_opener_is_still_viable(self) -> bool:
+        return self._partial_opener_text_is_viable(self.buffer)
 
     def _remember_pending_partial_tag_scan(self, tag_name: str | None) -> None:
         self._pending_partial_tag_name = tag_name
@@ -1176,8 +1217,7 @@ class ArtifactMiddleware:
         if not self.buffer.startswith(f"<{tag_name}"):
             self._clear_pending_partial_tag_scan()
             return False
-        current_tag_name = self._partial_tag_name(self.buffer)
-        if current_tag_name is None or not self._is_buffered_tag_prefix(current_tag_name):
+        if not self._partial_opener_is_still_viable():
             self._clear_pending_partial_tag_scan()
             return False
 
@@ -1616,6 +1656,12 @@ class ArtifactMiddleware:
 
         return self._parse_partial_json_object(inner_content)
 
+    @staticmethod
+    def _has_incremental_partial_parse_boundary(artifact_type: str, body_delta: str) -> bool:
+        if artifact_type == "draft_plan":
+            return any(tag in body_delta for tag in ("</title>", "</step>", "</steps>"))
+        return False
+
     def _build_artifact_marker(
         self,
         *,
@@ -1683,7 +1729,11 @@ class ArtifactMiddleware:
             self.last_partial_parsed_body_size > 0
             and body_size - self.last_partial_parsed_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
         ):
-            return ""
+            body_start = len(self.tag_start or "")
+            body_delta_start = body_start + self.last_partial_parsed_body_size
+            body_delta = self.buffer[body_delta_start:]
+            if not self._has_incremental_partial_parse_boundary(artifact_type, body_delta):
+                return ""
 
         if not self.artifact_execution_marked:
             try:
@@ -1719,49 +1769,44 @@ class ArtifactMiddleware:
             and partial_content_signature == self.last_partial_content_signature
         ):
             return ""
-        if (
-            renderable_unit_count == self.last_partial_renderable_unit_count
-            and body_size - self.last_partial_persisted_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
-        ):
-            return ""
+        should_persist_partial = True
         now = time.monotonic()
         if (
             self.last_partial_persisted_at > 0
             and body_size - self.last_partial_persisted_body_size >= PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
             and now - self.last_partial_persisted_at < PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS
         ):
-            return ""
+            should_persist_partial = False
 
-        try:
-            artifact = await ArtifactService.update_artifact_content(
-                artifact_id=self.active_artifact_id,
-                content=partial_content,
-                updated_by_part_id=self.message_id,
-                validate_content=False,
-                touch_conversation=False,
-            )
-            if not artifact:
-                return ""
+        await self._consume_finished_partial_artifact_write()
+        if should_persist_partial:
+            if self._partial_artifact_write_task is None:
+                self._partial_artifact_write_task = self._schedule_partial_artifact_write(
+                    artifact_id=self.active_artifact_id,
+                    artifact_type=artifact_type,
+                    content=partial_content,
+                )
+            else:
+                self._pending_partial_artifact_write = (self.active_artifact_id, artifact_type, partial_content)
 
-            self.last_partial_renderable_unit_count = renderable_unit_count
-            self.last_partial_content_signature = partial_content_signature
+        self.last_partial_renderable_unit_count = renderable_unit_count
+        self.last_partial_content_signature = partial_content_signature
+        if should_persist_partial:
             self.last_partial_persisted_body_size = body_size
             self.last_partial_persisted_at = now
-            self._queue_artifact_result_delta(
-                artifact,
-                content=partial_content,
-                state={"stream_status": "executing"},
-            )
-            marker = self._emit_artifact_marker_if_changed(
-                artifact_type=artifact_type,
-                artifact_id=artifact.id,
-                stream_status="executing",
-                has_renderable_payload=has_renderable_payload,
-            )
-            return marker
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
-            return ""
+        self._queue_artifact_result_delta(
+            content=partial_content,
+            state={"stream_status": "executing"},
+            artifact_id=self.active_artifact_id,
+            artifact_type=artifact_type,
+        )
+        marker = self._emit_artifact_marker_if_changed(
+            artifact_type=artifact_type,
+            artifact_id=self.active_artifact_id,
+            stream_status="executing",
+            has_renderable_payload=has_renderable_payload,
+        )
+        return marker
 
     def _artifact_uses_progress_stream(self, artifact_default: ArtifactDefault | None = None) -> bool:
         return artifact_uses_progress_stream(self.tag_type, artifact_default=artifact_default)
@@ -1794,6 +1839,84 @@ class ArtifactMiddleware:
         """Record an artifact id this stream persisted, for reject cleanup."""
         if artifact_id:
             self._streamed_artifact_ids[artifact_id] = None
+
+    async def _persist_partial_artifact_update(
+        self,
+        *,
+        artifact_id: str,
+        artifact_type: str,
+        content: dict[str, Any],
+    ) -> None:
+        try:
+            await ArtifactService.update_artifact_content(
+                artifact_id=artifact_id,
+                content=content,
+                updated_by_part_id=self.message_id,
+                validate_content=False,
+                touch_conversation=False,
+            )
+        except (asyncio.CancelledError, ValueError, TypeError, RuntimeError) as e:
+            logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
+
+    def _schedule_partial_artifact_write(
+        self,
+        *,
+        artifact_id: str,
+        artifact_type: str,
+        content: dict[str, Any],
+    ) -> asyncio.Task[Any]:
+        def _log_partial_write_error(exc: Exception) -> None:
+            logger.warning(
+                f"Background partial {artifact_type}:{artifact_id} artifact update failed: {type(exc).__name__}: {exc}",
+                event="artifact.partial_update.background_failed",
+                data={
+                    "artifact_id": artifact_id,
+                    "artifact_type": artifact_type,
+                    "error_type": type(exc).__name__,
+                },
+            )
+
+        return fire_and_forget(
+            self._persist_partial_artifact_update(
+                artifact_id=artifact_id,
+                artifact_type=artifact_type,
+                content=content,
+            ),
+            description=f"partial {artifact_type} artifact update",
+            on_error=_log_partial_write_error,
+        )
+
+    async def _await_partial_artifact_write(self) -> None:
+        while self._partial_artifact_write_task is not None or self._pending_partial_artifact_write is not None:
+            task = self._partial_artifact_write_task
+            if task is not None:
+                self._partial_artifact_write_task = None
+                await task
+            pending = self._pending_partial_artifact_write
+            if pending is None:
+                continue
+            self._pending_partial_artifact_write = None
+            artifact_id, artifact_type, content = pending
+            await self._persist_partial_artifact_update(
+                artifact_id=artifact_id,
+                artifact_type=artifact_type,
+                content=content,
+            )
+
+    async def _consume_finished_partial_artifact_write(self) -> None:
+        task = self._partial_artifact_write_task
+        if task is not None and task.done():
+            self._partial_artifact_write_task = None
+            await task
+            pending = self._pending_partial_artifact_write
+            if pending is not None:
+                self._pending_partial_artifact_write = None
+                artifact_id, artifact_type, content = pending
+                self._partial_artifact_write_task = self._schedule_partial_artifact_write(
+                    artifact_id=artifact_id,
+                    artifact_type=artifact_type,
+                    content=content,
+                )
 
     @property
     def streamed_artifact_ids(self) -> list[str]:
@@ -1956,6 +2079,7 @@ class ArtifactMiddleware:
         existing non-artifact components can finish cleanly. Also resets the
         middleware tag state so subsequent chunks are treated as top-level text.
         """
+        await self._await_partial_artifact_write()
         await self._persist_partial_artifact_content(failure_reason)
         error_marker = await self._mark_incomplete_streaming_artifact_as_error(
             failure_reason,
@@ -2035,6 +2159,8 @@ class ArtifactMiddleware:
         self.last_partial_persisted_body_size = 0
         self.last_partial_persisted_at = 0.0
         self.current_artifact_stream_status = None
+        self._partial_artifact_write_task = None
+        self._pending_partial_artifact_write = None
         self._artifact_progress_index = -1
         self._close_scan_start = 0
 
@@ -2112,6 +2238,7 @@ class ArtifactMiddleware:
         )
 
     async def _finalize_streaming_artifact(self, artifact_xml: str) -> str:
+        await self._await_partial_artifact_write()
         artifact_type = self.tag_type
         if not artifact_type:
             return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
@@ -2177,6 +2304,7 @@ class ArtifactMiddleware:
         Returns:
             The artifact reference marker string
         """
+        await self._await_partial_artifact_write()
         if not self.tag_type:
             raise ValueError("Artifact tag type is required before create/update")
 

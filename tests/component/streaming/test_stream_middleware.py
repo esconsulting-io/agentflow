@@ -12,6 +12,7 @@ Tests cover:
 4. Edge cases (partial tags, buffer limits, malformed XML)
 """
 
+import asyncio
 import json
 import os
 import random
@@ -560,6 +561,18 @@ class TestPartialTagHandling:
         assert middleware.buffer == ""
 
     @pytest.mark.asyncio
+    async def test_partial_tag_prefix_releases_when_name_stops_being_viable(self, middleware):
+        """A prose fragment like '<b ' is not a future '<badge>' opener."""
+        result1 = await middleware.process_chunk("This is <b")
+        assert result1 == "This is "
+        assert middleware.buffer == "<b"
+
+        result2 = await middleware.process_chunk(" old text")
+
+        assert result2 == "<b old text"
+        assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
     async def test_partial_cite_tag_with_attributes_is_buffered(self, middleware):
         """Self-closing cite tags split at attribute boundaries should not leak partial XML."""
         chunk1 = 'Fact: <cite type="web" id="tc_123" url="https://example'
@@ -770,6 +783,57 @@ class TestStreamingArtifacts:
         middleware._reset_current_tag_state()
 
         assert middleware.last_partial_persisted_body_size == 0
+
+    @pytest.mark.asyncio
+    async def test_partial_artifact_write_background_error_logs_context(self, middleware, monkeypatch):
+        async def _raise_unexpected_error(**_kwargs):
+            raise OSError("database socket closed")
+
+        warnings: list[tuple[str, dict]] = []
+
+        def _record_warning(message, **kwargs):
+            warnings.append((message, kwargs))
+
+        monkeypatch.setattr(ArtifactService, "update_artifact_content", _raise_unexpected_error)
+        monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", _record_warning)
+
+        task = middleware._schedule_partial_artifact_write(
+            artifact_id="art_background_error_123",
+            artifact_type="draft_plan",
+            content={"title": "Partial"},
+        )
+
+        with pytest.raises(OSError):
+            await task
+        await asyncio.sleep(0)
+
+        assert any(
+            kwargs.get("event") == "artifact.partial_update.background_failed"
+            and kwargs.get("data", {}).get("artifact_id") == "art_background_error_123"
+            and kwargs.get("data", {}).get("error_type") == "OSError"
+            for _, kwargs in warnings
+        )
+
+    @pytest.mark.asyncio
+    async def test_partial_artifact_write_cancellation_is_logged_and_contained(self, middleware, monkeypatch):
+        async def _raise_cancelled(**_kwargs):
+            raise asyncio.CancelledError("write cancelled")
+
+        warnings: list[str] = []
+
+        monkeypatch.setattr(ArtifactService, "update_artifact_content", _raise_cancelled)
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.logger.warning",
+            lambda message, **_kwargs: warnings.append(message),
+        )
+
+        await middleware._persist_partial_artifact_update(
+            artifact_id="art_cancelled_123",
+            artifact_type="draft_plan",
+            content={"title": "Partial"},
+        )
+
+        assert warnings == ["Failed to persist partial draft_plan payload: write cancelled"]
 
     @pytest.mark.asyncio
     async def test_cache_ref_artifact_skips_redundant_replay_context(self, middleware, monkeypatch):
@@ -1005,6 +1069,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
+            touch_conversation: bool = True,
         ):
             updated_contents.append(
                 {
@@ -1190,6 +1255,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
+            touch_conversation: bool = True,
         ):
             updated_contents.append(
                 {
@@ -1280,6 +1346,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
+            touch_conversation: bool = True,
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1376,6 +1443,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
+            touch_conversation: bool = True,
         ):
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1611,6 +1679,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
+            touch_conversation: bool = True,
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1814,6 +1883,7 @@ class TestChunkBoundaryInvariants:
                 content: dict,
                 updated_by_part_id: str,
                 validate_content: bool = True,
+                touch_conversation: bool = True,
             ):
                 return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1937,7 +2007,12 @@ def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         return SimpleNamespace(id=artifact_id or captured["artifact_id"], content=content, state=state or {})
 
     async def fake_update_artifact_content(
-        *, artifact_id: str, content: dict, updated_by_part_id: str, validate_content: bool = True
+        *,
+        artifact_id: str,
+        content: dict,
+        updated_by_part_id: str,
+        validate_content: bool = True,
+        touch_conversation: bool = True,
     ):
         captured["content_updates"].append({"artifact_id": artifact_id, "content": content})
         captured["final_content"] = content
@@ -2190,12 +2265,12 @@ class TestArtifactHotPathFixes:
         monkeypatch,
     ):
         """A never-resolving partial-tag opener that blows the cap must be
-        dropped, not emitted as visible half-formed markup.
+        released as visible prose instead of silently dropped.
 
         ``_should_buffer_partial_tag`` holds back ``<draft_email ...`` while the
         ``>`` is awaited. If the attribute run grows past MAX_BUFFER_SIZE with
-        no ``>``/``<``, the buggy non-tag flush emitted the literal
-        ``<draft_email ...`` opener to the client as visible text.
+        no ``>``/``<``, the buffer cap should still preserve the model's text
+        rather than swallowing it.
         """
         monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 256)
 
@@ -2206,12 +2281,8 @@ class TestArtifactHotPathFixes:
         out = await middleware.process_chunk(prose + partial_open)
 
         assert middleware.in_tag is False
-        # Genuine prose before the opener is still delivered…
         assert prose in out
-        # …but the half-formed component opener must NOT leak as visible text.
-        assert "<draft_email" not in out
-        assert 'foo="' not in out
-        assert "a" * 400 not in out
+        assert partial_open in out
         # Buffer is bounded (not silently retained, not unbounded).
         assert middleware.buffer == ""
 

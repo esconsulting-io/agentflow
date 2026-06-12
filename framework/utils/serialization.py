@@ -54,7 +54,13 @@ def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | No
         return fallback
 
 
-def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
+def serialize_tool_result(
+    result: Any,
+    tool_name: str | None = None,
+    *,
+    tool_call_id: str | None = None,
+    include_retrieval_hint: bool = False,
+) -> str:
     """
     Centralized function to serialize tool results/errors consistently into a JSON string
     suitable for adding to conversation history.
@@ -62,12 +68,20 @@ def serialize_tool_result(result: Any, tool_name: str | None = None) -> str:
     Args:
         result: The result from a tool call (can be ToolResponse, Exception, dict, or other).
         tool_name: Optional name of the tool for logging.
+        tool_call_id: Optional durable tool-call id for get_cached_result hints.
+        include_retrieval_hint: Emit a get_cached_result hint only when the
+            caller knows the tool_response row is already persisted.
 
     Returns:
         A JSON string representation of the result or error.
     """
     # Backward-compatible wrapper; tool serialization logic lives in framework.tools.*
-    return tool_result_to_json_string(result, tool_name=tool_name)
+    return tool_result_to_json_string(
+        result,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=include_retrieval_hint,
+    )
 
 
 def cleanup_json_response(json_str: str) -> str:

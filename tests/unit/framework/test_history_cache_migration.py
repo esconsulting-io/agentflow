@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -20,8 +21,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from config import settings as config_settings
 from framework.agents import history_rebuilder
+from framework.database.base import ConversationPartData
 from framework.models.enums import MessageRole
+from framework.prompts.system_context import system_event_block
+from framework.tools import result_serialization
 from framework.utils.shared_cache import SharedCache
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -36,8 +41,6 @@ def _isolate_history_cache(monkeypatch):
     would persist cache entries across tests via the shared Redis
     namespace, poisoning later tests with earlier tests' data.
     """
-    from config import settings as config_settings
-
     monkeypatch.setattr(config_settings, "REDIS_URL", None, raising=False)
 
     fresh = SharedCache(cache_name="history_migration_test", ttl_sec=60)
@@ -47,21 +50,36 @@ def _isolate_history_cache(monkeypatch):
     yield fresh
 
 
-def _part(seq: int, part_type: str = "user", content: str = "msg", call_id: str | None = None) -> SimpleNamespace:
+def _part(
+    seq: int,
+    part_type: str = "user",
+    content: str = "msg",
+    call_id: str | None = None,
+    *,
+    parent_call_id: str | None = None,
+    root_call_id: str | None = None,
+    tool_name: str | None = None,
+    input_data: dict[str, Any] | None = None,
+    output_data: dict[str, Any] | None = None,
+    error_info: dict[str, Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+    status: str | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
         id=f"p{seq}",
         seq=seq,
         part_type=part_type,
         content=content,
         call_id=call_id,
-        parent_call_id=None,
-        tool_name=None,
-        input_data=None,
-        output_data=None,
-        error_info=None,
-        extra_metadata=None,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        tool_name=tool_name,
+        input_data=input_data,
+        output_data=output_data,
+        error_info=error_info,
+        extra_metadata=extra_metadata,
         enrichment_data={},
-        status=None,
+        status=status,
     )
 
 
@@ -414,7 +432,6 @@ async def test_cache_keys_are_timezone_scoped(monkeypatch):
 @pytest.mark.asyncio
 async def test_background_cache_write_serializes_model_prefixes(monkeypatch, _isolate_history_cache):
     """Local cache entries keep raw models, but Redis payloads must stay JSON-shaped."""
-    from framework.database.base import ConversationPartData
 
     class CaptureRedis:
         def __init__(self) -> None:
@@ -454,8 +471,6 @@ async def test_merge_path_skips_full_requery_when_parts_are_cached(monkeypatch):
     with new deltas should merge cached + delta and rebuild locally —
     the second DB query (full re-fetch) must never fire.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     def _pdata(seq: int, content: str) -> ConversationPartData:
@@ -510,7 +525,6 @@ def _realistic_parts_sequence() -> list:
     Exercises tool_request/tool_response pairing, multi-turn alternation,
     and agent-text fusion.
     """
-    from framework.database.base import ConversationPartData
 
     def _p(**kw) -> ConversationPartData:
         defaults = {"conversation_id": "conv-1"}
@@ -552,8 +566,6 @@ def _realistic_parts_sequence() -> list:
 
 @pytest.mark.asyncio
 async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypatch):
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     parts = [
@@ -594,6 +606,143 @@ async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypa
     assert history[1]["tool_calls"][0]["id"] == "tool_1"
     assert history[1]["tool_calls"][0]["function"]["name"] == "lookup"
     assert json.loads(history[2]["content"]) == {"answer": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_root_rebuild_empty_cached_tool_result_uses_no_output(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        _part(1, "user", "look this up"),
+        _part(
+            2,
+            "tool_request",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            input_data={"query": "x"},
+            status="running",
+        ),
+        _part(
+            3,
+            "tool_response",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            output_data={},
+            extra_metadata={"cached_tool_result": {}},
+            status="completed",
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=AsyncMock(return_value=parts),
+    ):
+        history = await history_rebuilder.rebuild("conv-1")
+
+    assert [message.get("role") for message in history] == [MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL]
+    assert history[1]["tool_calls"][0]["id"] == "tool_1"
+    assert history[2]["content"] == "No output"
+
+
+@pytest.mark.asyncio
+async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        _part(1, "user", "look this up"),
+        _part(
+            2,
+            "tool_request",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            input_data={"query": "x"},
+            status="running",
+        ),
+        _part(
+            3,
+            "tool_response",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            output_data={"answer": "ok"},
+            extra_metadata={"cached_tool_result": {}},
+            status="completed",
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new=AsyncMock(return_value=parts),
+    ):
+        history = await history_rebuilder.rebuild("conv-1")
+
+    assert [message.get("role") for message in history] == [MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL]
+    assert history[1]["tool_calls"][0]["id"] == "tool_1"
+    assert json.loads(history[2]["content"]) == {"answer": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    parts = [
+        _part(1, "user", "list records"),
+        _part(
+            2,
+            "tool_request",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            input_data={"query": "records"},
+            status="running",
+        ),
+        _part(
+            3,
+            "tool_response",
+            "",
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            output_data={"records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)]},
+            status="completed",
+        ),
+    ]
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        with patch(
+            "framework.services.conversation_service.ConversationService.get_conversation_parts",
+            new=AsyncMock(return_value=parts),
+        ):
+            history = await history_rebuilder.rebuild("conv-1")
+
+    decoded = json.loads(history[2]["content"])
+
+    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
+    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_truncated"] is True
+    assert decoded["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": "tool_response",
+        "tool_call_id": "tool_1",
+    }
+    assert decoded["preview"]["records"]["total_items"] == 100
 
 
 @pytest.mark.asyncio
@@ -662,8 +811,6 @@ async def test_merge_handles_tool_request_response_across_cache_boundary(monkeyp
     rebuilder must pair them correctly — the final history should show
     the completed tool result, NOT the 'running' placeholder.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     # Initial state: user + agent-with-tool-call, tool still running
@@ -738,8 +885,6 @@ async def test_merge_path_updates_cache_for_subsequent_calls(monkeypatch):
     """After a merge-path rebuild, the cache must be updated with the
     new max_seq + merged parts so a third call starts from there.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     def _pdata(seq: int, content: str) -> ConversationPartData:
@@ -789,8 +934,6 @@ async def test_current_cache_format_without_parts_falls_back_to_full_requery(mon
     """If a current-schema entry lacks raw parts, use it only for the delta
     check, then fall back to the full-requery path.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     # Manually write an old-format entry (no "parts" key)
@@ -833,8 +976,6 @@ async def test_current_cache_format_without_parts_falls_back_to_full_requery(mon
 @pytest.mark.asyncio
 async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkeypatch):
     """Legacy snapshots are ignored so old reasoning-bearing histories do not replay."""
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     await history_rebuilder._history_cache.set(
@@ -894,8 +1035,6 @@ async def test_corrupt_cached_parts_falls_back_to_full_requery(monkeypatch):
     required field), the read path must not crash — it should skip the
     merge path and fall back to a full re-query.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     # Corrupt entry: "parts" has a dict missing required fields
@@ -940,10 +1079,6 @@ async def test_conversation_part_data_roundtrips_through_json(monkeypatch):
     every field the rebuilder reads. A datetime field that fails to
     round-trip would silently strip the part.
     """
-    from datetime import datetime, timezone
-
-    from framework.database.base import ConversationPartData
-
     original = ConversationPartData(
         id="p1",
         conversation_id="conv-1",
@@ -991,8 +1126,6 @@ async def test_merge_handles_empty_initial_cache_with_only_new_parts(monkeypatch
     call with parts, we fall through to full rebuild via the miss path,
     not the merge path — no invalid state.
     """
-    from framework.database.base import ConversationPartData
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     call_log: list[int | None] = []
@@ -1037,8 +1170,6 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
     ``conversation_memory._is_system_event_message`` distinguishes it from a
     real user turn during pruning/summarization.
     """
-    from framework.prompts.system_context import system_event_block
-
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     cancellation_content = system_event_block(

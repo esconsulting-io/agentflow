@@ -1,0 +1,139 @@
+import json
+
+from framework.tools import result_serialization
+from framework.tools.result_serialization import tool_result_to_json_string
+
+
+def test_tool_history_serialization_truncates_oversized_success_result(monkeypatch):
+    payload = {
+        "records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)],
+        "next_page": "cursor_2",
+    }
+    log_calls = []
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        budget_patch.setattr(
+            result_serialization.logger,
+            "info",
+            lambda msg, **kwargs: log_calls.append((msg, kwargs)),
+        )
+        serialized = tool_result_to_json_string(
+            payload,
+            tool_name="oversized_fixture",
+            tool_call_id="call_oversized_fixture",
+            include_retrieval_hint=True,
+        )
+
+    decoded = json.loads(serialized)
+
+    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
+    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_truncated"] is True
+    assert decoded["tool_name"] == "oversized_fixture"
+    assert decoded["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": "tool_response",
+        "tool_call_id": "call_oversized_fixture",
+    }
+    assert decoded["preview"]["next_page"] == "cursor_2"
+    assert decoded["preview"]["records"]["total_items"] == 100
+    assert decoded["preview"]["records"]["omitted_items"] > 0
+    assert len(serialized) < 2000
+    assert log_calls == [
+        (
+            "Tool result for 'oversized_fixture' exceeded the LLM-history size limit; serialized a bounded preview",
+            {
+                "event": "tool_result.history_truncated",
+                "data": {
+                    "tool_name": "oversized_fixture",
+                    "tool_call_id": "call_oversized_fixture",
+                    "has_retrieval_hint": True,
+                    "max_history_chars": 2000,
+                    "budget_chars": 1000,
+                    "preview_chars": 300,
+                },
+            },
+        )
+    ]
+
+
+def test_tool_history_serialization_omits_retrieval_without_tool_call_id(monkeypatch):
+    payload = {"records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)]}
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        decoded = json.loads(tool_result_to_json_string(payload, tool_name="oversized_fixture"))
+
+    assert decoded["tool_result_truncated"] is True
+    assert "retrieval" not in decoded
+
+
+def test_tool_history_serialization_omits_retrieval_unless_enabled(monkeypatch):
+    payload = {"records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)]}
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        decoded = json.loads(
+            tool_result_to_json_string(
+                payload,
+                tool_name="oversized_fixture",
+                tool_call_id="call_oversized_fixture",
+            )
+        )
+
+    assert decoded["tool_result_truncated"] is True
+    assert "retrieval" not in decoded
+
+
+def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
+    payload = {"error_message": "x" * 5_000, "error_type": "ToolError"}
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        decoded = json.loads(
+            tool_result_to_json_string(
+                payload,
+                tool_name="oversized_error_fixture",
+                tool_call_id="call_oversized_error_fixture",
+                include_retrieval_hint=True,
+            )
+        )
+
+    assert decoded["tool_result_type"] == "tool_result_truncated_preview"
+    assert decoded["tool_result_schema_version"] == 1
+    assert decoded["tool_result_truncated"] is True
+    assert decoded["tool_name"] == "oversized_error_fixture"
+    assert decoded["preview"]["error_type"] == "ToolError"
+    assert len(decoded["preview"]["error_message"]) < 500
+    assert decoded["retrieval"]["tool_call_id"] == "call_oversized_error_fixture"
+
+
+def test_tool_history_serialization_counts_omitted_dict_keys(monkeypatch):
+    payload = {f"scalar_{index}": index for index in range(150)}
+    payload.update({f"container_{index}": [index] for index in range(10)})
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 20_000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+        decoded = json.loads(tool_result_to_json_string(payload, tool_name="many_keys_fixture"))
+
+    assert decoded["tool_result_truncated"] is True
+    assert decoded["preview"]["__omitted_keys__"] == 80
+    assert sum(1 for key in decoded["preview"] if key.startswith("scalar_")) == 80
+    assert not any(key.startswith("container_") for key in decoded["preview"])
+
+
+def test_tool_history_serialization_preserves_small_success_result():
+    payload = {"answer": 42, "items": [{"id": "one"}]}
+
+    assert json.loads(tool_result_to_json_string(payload, tool_name="small_fixture")) == payload

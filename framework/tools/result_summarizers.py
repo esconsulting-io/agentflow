@@ -30,11 +30,83 @@ TTL_COMMS = 3600  # 1 hour – emails, meetings
 TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
+GENERIC_SUMMARY_PREVIEW_ITEMS = 3
+GENERIC_SUMMARY_PREVIEW_KEYS = 20
+GENERIC_SUMMARY_PREVIEW_CHARS = 1200
+GENERIC_SUMMARY_PREVIEW_DEPTH = 3
 
 
 def _unbounded_result(result: Any) -> Any:
     """Recover the full tool result behind a client-bounded event preview."""
     return getattr(result, "_unbounded_tool_result", result)
+
+
+def _preview_value(value: Any, *, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value[:GENERIC_SUMMARY_PREVIEW_CHARS] + (
+            "... [truncated]" if len(value) > GENERIC_SUMMARY_PREVIEW_CHARS else ""
+        )
+    if not isinstance(value, (list, dict)):
+        return value
+    if depth >= GENERIC_SUMMARY_PREVIEW_DEPTH:
+        return f"<{type(value).__name__}>"
+    if isinstance(value, list):
+        return [_preview_value(item, depth=depth + 1) for item in value[:GENERIC_SUMMARY_PREVIEW_ITEMS]]
+    if isinstance(value, dict):
+        return {
+            str(key): _preview_value(value[key], depth=depth + 1) for key in list(value)[:GENERIC_SUMMARY_PREVIEW_KEYS]
+        }
+    return value
+
+
+def _generic_items_key(result: Any) -> str:
+    if isinstance(result, list):
+        return ""
+    if not isinstance(result, dict):
+        return ""
+    for preferred in ("items", "records", "data", "results", "rows"):
+        if isinstance(result.get(preferred), list):
+            return preferred
+    list_keys = [str(key) for key, value in result.items() if isinstance(value, list)]
+    return list_keys[0] if len(list_keys) == 1 else ""
+
+
+def _generic_large_result_summary(result: Any) -> dict[str, Any]:
+    """Build a compact, shape-preserving-enough preview for unregistered tools."""
+    if isinstance(result, list):
+        return {
+            "result_type": "list",
+            "total_items": len(result),
+            "preview": result[:GENERIC_SUMMARY_PREVIEW_ITEMS],
+        }
+
+    if not isinstance(result, dict):
+        return {"result_type": type(result).__name__, "preview": _preview_value(result)}
+
+    keys = [str(key) for key in result]
+    list_fields = {str(key): len(value) for key, value in result.items() if isinstance(value, list)}
+    scalar_preview = {
+        str(key): _preview_value(value)
+        for key, value in list(result.items())[:GENERIC_SUMMARY_PREVIEW_KEYS]
+        if not isinstance(value, (list, dict))
+    }
+    nested_preview = {
+        str(key): _preview_value(value)
+        for key, value in list(result.items())[:GENERIC_SUMMARY_PREVIEW_KEYS]
+        if isinstance(value, dict)
+    }
+    summary: dict[str, Any] = {
+        "result_type": "dict",
+        "keys": keys[:GENERIC_SUMMARY_PREVIEW_KEYS],
+        "key_count": len(keys),
+    }
+    if list_fields:
+        summary["list_fields"] = list_fields
+    if scalar_preview:
+        summary["scalar_preview"] = scalar_preview
+    if nested_preview:
+        summary["nested_preview"] = nested_preview
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -392,13 +464,13 @@ async def cache_large_result(
     ensure_artifact_result_summarizers_initialized()
 
     config = _REGISTRY.get(tool_name)
-    if config is None or not conversation_id:
+    if not conversation_id:
         return None
     full_result = _unbounded_result(result)
-    if not isinstance(full_result, dict):
+    if not isinstance(full_result, (dict, list)):
         return None
 
-    threshold = config.cache_threshold if config.cache_threshold is not None else CACHE_THRESHOLD
+    threshold = config.cache_threshold if config is not None and config.cache_threshold is not None else CACHE_THRESHOLD
     try:
         # Serialize the result exactly once for the whole cache path: the
         # threshold check below and ``ResultCache.store`` both consume this
@@ -414,7 +486,7 @@ async def cache_large_result(
         encoded_byte_length = len(encoded.encode("utf-8"))
         if threshold > ALWAYS_CACHE and len(encoded) < threshold:
             return None
-        summary = config.summarizer(full_result)
+        summary = config.summarizer(full_result) if config is not None else _generic_large_result_summary(full_result)
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache summary failed for {tool_name}, skipping cache",
@@ -428,8 +500,8 @@ async def cache_large_result(
             conversation_id,
             encoded,
             encoded_byte_length,
-            items_key=config.items_key,
-            ttl_seconds=config.ttl_seconds,
+            items_key=config.items_key if config is not None else _generic_items_key(full_result),
+            ttl_seconds=config.ttl_seconds if config is not None else DEFAULT_TTL_SECONDS,
         )
     except ValueError as exc:
         if "exceeds" in str(exc):
@@ -470,6 +542,7 @@ async def cache_large_result(
         "cache_id": cache_ref.cache_id,
         "tool_name": tool_name,
         "summary": summary,
+        **({"summary_type": "generic_large_result"} if config is None else {}),
         **cache_ref.as_summary_metadata(),
     }
 

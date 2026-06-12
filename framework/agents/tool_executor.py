@@ -760,6 +760,7 @@ class ToolExecutor:
                 content_for_history = serialize_tool_result(
                     _llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name,
+                    tool_call_id=tool_call_id,
                 )
                 self._append_history_message(
                     context,
