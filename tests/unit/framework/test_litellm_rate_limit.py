@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -148,10 +149,77 @@ async def test_user_budget_rejection_does_not_consume_rate_limit(monkeypatch):
     with pytest.raises(UserBudgetExceeded):
         await check_and_reserve_tenant_capacity("tenant-a", context=SimpleNamespace(user_id="auth0|alice"))
 
+    assert spend[litellm_service._budget_key("tenant-a")] == pytest.approx(0.0)
     tenant_key = litellm_service._rate_limit_key(scope="tenant", tenant_id="tenant-a")
     user_key = litellm_service._rate_limit_key(scope="user", tenant_id="tenant-a", user_id="auth0|alice")
     assert tenant_key not in litellm_service._rate_limit_counts
     assert user_key not in litellm_service._rate_limit_counts
+
+
+async def test_governance_preflight_releases_budget_when_credentials_fail(monkeypatch):
+    budget = AsyncMock(return_value=None)
+    credentials_error = RuntimeError("credential lookup failed")
+    credentials = AsyncMock(side_effect=credentials_error)
+    release = AsyncMock(return_value=None)
+    monkeypatch.setattr(litellm_service, "check_and_reserve_tenant_capacity", budget)
+    monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", credentials)
+    monkeypatch.setattr(litellm_service, "release_budget_reservation", release)
+
+    context = SimpleNamespace(user_id="auth0|alice")
+    with pytest.raises(RuntimeError, match="credential lookup failed"):
+        await litellm_service._resolve_litellm_credentials_with_governance(
+            "tenant-a",
+            context=context,
+            target_model="openai/gpt-5.4",
+        )
+
+    budget.assert_awaited_once_with("tenant-a", context=context)
+    credentials.assert_awaited_once_with("tenant-a", "openai/gpt-5.4")
+    release.assert_awaited_once_with("tenant-a", "auth0|alice")
+
+
+async def test_governance_preflight_preserves_budget_failure_precedence(monkeypatch):
+    budget_error = TenantBudgetExceeded(tenant_id="tenant-a", current_spend=5.0, limit=1.0)
+    budget = AsyncMock(side_effect=budget_error)
+    credentials = AsyncMock(side_effect=RuntimeError("credential lookup failed"))
+    release = AsyncMock(return_value=None)
+    monkeypatch.setattr(litellm_service, "check_and_reserve_tenant_capacity", budget)
+    monkeypatch.setattr(litellm_service, "resolve_tenant_litellm_credentials", credentials)
+    monkeypatch.setattr(litellm_service, "release_budget_reservation", release)
+
+    with pytest.raises(TenantBudgetExceeded):
+        await litellm_service._resolve_litellm_credentials_with_governance(
+            "tenant-a",
+            context=SimpleNamespace(user_id="auth0|alice"),
+            target_model="openai/gpt-5.4",
+        )
+
+    release.assert_not_awaited()
+
+
+async def test_governance_preflight_keeps_budget_reservation_in_caller_context(monkeypatch):
+    spend: dict[str, float] = {}
+    monkeypatch.setattr(litellm_service, "_tenant_spend", spend)
+    monkeypatch.setattr(litellm_service, "LLM_BUDGET_RESERVATION_USD", 1.0)
+
+    async def _fake_cap(_tenant_id: str) -> float:
+        return 100.0
+
+    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _fake_cap)
+    monkeypatch.setattr(
+        litellm_service,
+        "resolve_tenant_litellm_credentials",
+        AsyncMock(return_value=SimpleNamespace(params={})),
+    )
+
+    await litellm_service._resolve_litellm_credentials_with_governance(
+        "tenant-a",
+        context=None,
+        target_model="openai/gpt-5.4",
+    )
+    await record_tenant_spend("tenant-a", 0.25)
+
+    assert spend[litellm_service._budget_key("tenant-a")] == pytest.approx(0.25)
 
 
 async def test_suppressed_reservations_do_not_double_settle_child_tasks(monkeypatch):
@@ -215,6 +283,83 @@ async def test_redis_budget_mutation_failures_do_not_fall_back_to_memory(monkeyp
         await check_and_reserve_tenant_capacity("tenant-a")
 
     assert spend == {}
+
+
+async def test_redis_combined_budget_reservation_uses_one_eval_for_tenant_and_user(monkeypatch):
+    class _Redis:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, tuple[object, ...]]] = []
+
+        async def eval(self, _script, numkeys, *args):
+            self.calls.append((numkeys, args))
+            assert numkeys == 2
+            return [1, "1.0", "1.0", 1, "1.0", "1.0"]
+
+    redis = _Redis()
+    tenant_token = litellm_service._tenant_budget_reservations.set(())
+    user_token = litellm_service._user_budget_reservations.set(())
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: redis)
+    monkeypatch.setattr(litellm_service, "LLM_BUDGET_RESERVATION_USD", 1.0)
+
+    async def _fake_tenant_cap(_tenant_id: str) -> float:
+        return 100.0
+
+    async def _fake_user_cap(_tenant_id: str, _user_id: str) -> float | None:
+        return 25.0
+
+    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _fake_tenant_cap)
+    monkeypatch.setattr(litellm_service, "_effective_user_budget_cap", _fake_user_cap)
+    try:
+        await check_and_reserve_tenant_capacity("tenant-a", context=SimpleNamespace(user_id="auth0|alice"))
+
+        assert len(redis.calls) == 1
+        numkeys, args = redis.calls[0]
+        assert numkeys == 2
+        assert args[:2] == (
+            litellm_service._budget_key("tenant-a"),
+            litellm_service._user_budget_key("tenant-a", "auth0|alice"),
+        )
+        assert litellm_service._tenant_budget_reservations.get() == (
+            litellm_service._BudgetReservation(key=litellm_service._budget_key("tenant-a"), amount=1.0),
+        )
+        assert litellm_service._user_budget_reservations.get() == (
+            litellm_service._BudgetReservation(
+                key=litellm_service._user_budget_key("tenant-a", "auth0|alice"),
+                amount=1.0,
+            ),
+        )
+    finally:
+        litellm_service._user_budget_reservations.reset(user_token)
+        litellm_service._tenant_budget_reservations.reset(tenant_token)
+
+
+async def test_redis_combined_budget_reservation_user_rejection_does_not_reserve_tenant(monkeypatch):
+    class _Redis:
+        async def eval(self, _script, numkeys, *_args):
+            assert numkeys == 2
+            return [1, "7.5", "0", 0, "25.0", "0"]
+
+    tenant_token = litellm_service._tenant_budget_reservations.set(())
+    user_token = litellm_service._user_budget_reservations.set(())
+    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: _Redis())
+
+    async def _fake_tenant_cap(_tenant_id: str) -> float:
+        return 100.0
+
+    async def _fake_user_cap(_tenant_id: str, _user_id: str) -> float | None:
+        return 25.0
+
+    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _fake_tenant_cap)
+    monkeypatch.setattr(litellm_service, "_effective_user_budget_cap", _fake_user_cap)
+    try:
+        with pytest.raises(UserBudgetExceeded):
+            await check_and_reserve_tenant_capacity("tenant-a", context=SimpleNamespace(user_id="auth0|alice"))
+
+        assert litellm_service._tenant_budget_reservations.get() == ()
+        assert litellm_service._user_budget_reservations.get() == ()
+    finally:
+        litellm_service._user_budget_reservations.reset(user_token)
+        litellm_service._tenant_budget_reservations.reset(tenant_token)
 
 
 async def test_redis_tenant_spend_write_failure_does_not_fall_back_to_memory(monkeypatch):

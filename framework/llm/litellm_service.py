@@ -1190,8 +1190,91 @@ async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, 
         amount = _budget_reservation_amount(cap, current)
         if amount > 0:
             current += amount
-            _tenant_spend[key] = current
+        _tenant_spend[key] = current
         return True, current, amount
+
+
+async def _reserve_tenant_and_user_budget_amounts_redis(
+    *,
+    tenant_key: str,
+    tenant_cap: float,
+    user_key: str,
+    user_cap: float,
+) -> tuple[tuple[bool, float, float], tuple[bool, float, float]] | None:
+    r = _get_budget_redis()
+    if r is None:
+        return None
+    try:
+        result = await r.eval(
+            """
+            local tenant_key = KEYS[1]
+            local user_key = KEYS[2]
+            local tenant_cap = tonumber(ARGV[1])
+            local user_cap = tonumber(ARGV[2])
+            local desired = tonumber(ARGV[3])
+            local ttl = tonumber(ARGV[4])
+
+            local tenant_current = tonumber(redis.call('GET', tenant_key) or '0')
+            local user_current = tonumber(redis.call('GET', user_key) or '0')
+            if tenant_current >= tenant_cap then
+              return {0, tostring(tenant_current), '0', 1, tostring(user_current), '0'}
+            end
+            if user_current >= user_cap then
+              return {1, tostring(tenant_current), '0', 0, tostring(user_current), '0'}
+            end
+
+            local tenant_amount = desired
+            local tenant_remaining = tenant_cap - tenant_current
+            if tenant_amount > tenant_remaining then
+              tenant_amount = tenant_remaining
+            end
+            if tenant_amount < 0 then
+              tenant_amount = 0
+            end
+
+            local user_amount = desired
+            local user_remaining = user_cap - user_current
+            if user_amount > user_remaining then
+              user_amount = user_remaining
+            end
+            if user_amount < 0 then
+              user_amount = 0
+            end
+
+            if tenant_amount > 0 then
+              tenant_current = redis.call('INCRBYFLOAT', tenant_key, tenant_amount)
+              redis.call('EXPIRE', tenant_key, ttl)
+            end
+            if user_amount > 0 then
+              user_current = redis.call('INCRBYFLOAT', user_key, user_amount)
+              redis.call('EXPIRE', user_key, ttl)
+            end
+
+            return {
+              1, tostring(tenant_current), tostring(tenant_amount),
+              1, tostring(user_current), tostring(user_amount)
+            }
+            """,
+            2,
+            tenant_key,
+            user_key,
+            tenant_cap,
+            user_cap,
+            LLM_BUDGET_RESERVATION_USD,
+            _BUDGET_KEY_TTL,
+        )
+        return (
+            (bool(int(result[0])), float(result[1]), float(result[2])),
+            (bool(int(result[3])), float(result[4]), float(result[5])),
+        )
+    except Exception as e:  # noqa: BLE001 - Redis is optional, but a failed mutation is indeterminate.
+        logger.error(
+            f"Redis combined budget reservation failed for tenant key={tenant_key} user key={user_key}; "
+            f"refusing in-memory fallback after an indeterminate Redis mutation: {e}",
+            event="budget.reservation.combined_redis_failed",
+            data={"tenant_budget_key": tenant_key, "user_budget_key": user_key, "error": str(e)},
+        )
+        raise RuntimeError("Redis budget reservation failed") from e
 
 
 async def _adjust_budget_counter(key: str, delta: float) -> None:
@@ -1744,6 +1827,125 @@ async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
         _push_reservation(_user_budget_reservations, _BudgetReservation(key=key, amount=amount))
 
 
+async def _rollback_budget_reservation_amount(key: str | None, amount: float) -> None:
+    if key is not None and amount > 0:
+        await _adjust_budget_counter(key, -amount)
+
+
+async def _reserve_tenant_and_user_budget(tenant_id: str, user_id: str | None) -> None:
+    tenant_key = _budget_key(tenant_id)
+    tenant_cap_task = asyncio.create_task(_effective_budget_cap(tenant_id))
+    user_cap_task = asyncio.create_task(_effective_user_budget_cap(tenant_id, user_id)) if user_id is not None else None
+
+    if user_cap_task is None:
+        tenant_cap = await tenant_cap_task
+        user_cap: float | None = None
+        user_cap_error: BaseException | None = None
+    else:
+        tenant_cap_result, user_cap_result = await asyncio.gather(
+            tenant_cap_task,
+            user_cap_task,
+            return_exceptions=True,
+        )
+        if isinstance(tenant_cap_result, BaseException):
+            raise tenant_cap_result
+        tenant_cap = tenant_cap_result
+        user_cap = None if isinstance(user_cap_result, BaseException) else user_cap_result
+        user_cap_error = user_cap_result if isinstance(user_cap_result, BaseException) else None
+
+    user_key = _user_budget_key(tenant_id, user_id) if user_id is not None and user_cap is not None else None
+    if user_key is not None and user_id is not None and user_cap is not None:
+        combined_result = await _reserve_tenant_and_user_budget_amounts_redis(
+            tenant_key=tenant_key,
+            tenant_cap=tenant_cap,
+            user_key=user_key,
+            user_cap=user_cap,
+        )
+        if combined_result is not None:
+            tenant_result, user_result = combined_result
+            tenant_reserved, tenant_current, tenant_amount = tenant_result
+            user_reserved, user_current, user_amount = user_result
+            if not tenant_reserved:
+                raise TenantBudgetExceeded(
+                    tenant_id=tenant_id,
+                    current_spend=tenant_current,
+                    limit=tenant_cap,
+                )
+            if not user_reserved:
+                raise UserBudgetExceeded(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    current_spend=user_current,
+                    limit=user_cap,
+                )
+            if tenant_amount > 0:
+                _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=tenant_key, amount=tenant_amount))
+            if user_amount > 0:
+                _push_reservation(_user_budget_reservations, _BudgetReservation(key=user_key, amount=user_amount))
+            return
+
+    tenant_result_task = asyncio.create_task(_reserve_budget_amount(tenant_key, cap=tenant_cap))
+    user_result_task = (
+        asyncio.create_task(_reserve_budget_amount(user_key, cap=user_cap))
+        if user_key is not None and user_cap is not None
+        else None
+    )
+
+    if user_result_task is None:
+        tenant_result = await tenant_result_task
+        user_result: tuple[bool, float, float] | BaseException | None = None
+    else:
+        tenant_result, user_result = await asyncio.gather(
+            tenant_result_task,
+            user_result_task,
+            return_exceptions=True,
+        )
+
+    user_amount = 0.0
+    if isinstance(user_result, tuple):
+        _user_reserved, _user_current, user_amount = user_result
+
+    if isinstance(tenant_result, BaseException):
+        await _rollback_budget_reservation_amount(user_key, user_amount)
+        raise tenant_result
+
+    tenant_reserved, tenant_current, tenant_amount = tenant_result
+
+    if user_cap_error is not None:
+        await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+        raise user_cap_error
+
+    if isinstance(user_result, BaseException):
+        await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+        raise user_result
+
+    if not tenant_reserved:
+        await _rollback_budget_reservation_amount(user_key, user_amount)
+        raise TenantBudgetExceeded(
+            tenant_id=tenant_id,
+            current_spend=tenant_current,
+            limit=tenant_cap,
+        )
+
+    if user_result is not None:
+        if user_key is None or user_id is None or user_cap is None:
+            raise RuntimeError("User budget reservation state is inconsistent")
+        user_reserved, user_current, user_amount = user_result
+        if not user_reserved:
+            await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+            raise UserBudgetExceeded(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                current_spend=user_current,
+                limit=user_cap,
+            )
+        if user_amount > 0:
+            _push_reservation(_user_budget_reservations, _BudgetReservation(key=user_key, amount=user_amount))
+
+    if tenant_amount > 0:
+        _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=tenant_key, amount=tenant_amount))
+
+
 def _require_model_pricing(model_name: str) -> None:
     try:
         compute_cost(model_name=model_name, input_tokens=0, output_tokens=0)
@@ -2070,20 +2272,32 @@ async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any 
     # fail-open behavior is intentional and unchanged.
     if not tenant_id:
         return
-    key = _budget_key(tenant_id)
-    cap = await _effective_budget_cap(tenant_id)
-    reserved, current, amount = await _reserve_budget_amount(key, cap=cap)
-    if not reserved:
-        raise TenantBudgetExceeded(
-            tenant_id=tenant_id,
-            current_spend=current,
-            limit=cap,
-        )
-    if amount > 0:
-        _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=key, amount=amount))
+    user_id = _resolve_usage_user_id(context)
+    await _reserve_tenant_and_user_budget(tenant_id, user_id)
     try:
-        await check_user_budget(tenant_id, _resolve_usage_user_id(context))
         await check_llm_rate_limit(tenant_id, context=context)
+    except (asyncio.CancelledError, Exception):
+        await release_budget_reservation(tenant_id, user_id)
+        raise
+
+
+async def _resolve_litellm_credentials_with_governance(
+    tenant_id: str | None,
+    *,
+    context: Any | None,
+    target_model: str,
+) -> Any:
+    credential_task = asyncio.create_task(resolve_tenant_litellm_credentials(tenant_id, target_model))
+    try:
+        await check_and_reserve_tenant_capacity(tenant_id, context=context)
+    except (asyncio.CancelledError, Exception):
+        if not credential_task.done():
+            credential_task.cancel()
+        await asyncio.gather(credential_task, return_exceptions=True)
+        raise
+
+    try:
+        return await credential_task
     except (asyncio.CancelledError, Exception):
         await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
         raise
@@ -4137,12 +4351,11 @@ class LiteLLMService:
                 if send_reasoning_effort:
                     litellm_params["reasoning_effort"] = mapped_effort
 
-        await check_and_reserve_tenant_capacity(tenant_id, context=context)
-        try:
-            credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-        except (asyncio.CancelledError, Exception):
-            await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
-            raise
+        credential_params = await _resolve_litellm_credentials_with_governance(
+            tenant_id,
+            context=context,
+            target_model=target_model,
+        )
         litellm_params.update(credential_params.params)
         litellm_params = _strip_unsupported_litellm_params(litellm_params, model_name=target_model)
 
@@ -5580,12 +5793,11 @@ class LiteLLMService:
                 params["reasoning"] = {"effort": mapped, "summary": effective_summary}
                 params["reasoning_effort"] = mapped
 
-        await check_and_reserve_tenant_capacity(tenant_id, context=context)
-        try:
-            credential_params = await resolve_tenant_litellm_credentials(tenant_id, target_model)
-        except (asyncio.CancelledError, Exception):
-            await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
-            raise
+        credential_params = await _resolve_litellm_credentials_with_governance(
+            tenant_id,
+            context=context,
+            target_model=target_model,
+        )
         params.update(credential_params.params)
         params = _strip_unsupported_litellm_params(
             params,
