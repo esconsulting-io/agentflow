@@ -12,6 +12,7 @@ Supports multiple reranking providers:
 Replaces the no-op reranker with actual learned reranking.
 """
 
+import asyncio
 import time
 
 import litellm
@@ -24,6 +25,7 @@ from framework.llm.litellm_service import (
     record_llm_usage_event,
     record_tenant_spend,
     record_user_spend,
+    release_budget_reservation,
     resolve_usage_user_id,
 )
 from framework.llm.usage_helpers import model_cost_candidates, usage_int
@@ -161,6 +163,35 @@ class LiteLLMReranker:
                 data={"model": kwargs.get("resolved_model"), "tenant": kwargs.get("tenant_id")},
             )
 
+    async def _release_rerank_budget_reservation(
+        self,
+        *,
+        tenant_id: str | None,
+        resolved_model: str,
+    ) -> None:
+        user_id = None
+        try:
+            user_id = resolve_usage_user_id()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — tenant reservation cleanup can still proceed.
+            logger.warning(
+                f"Rerank usage user resolution failed while releasing budget reservation: {exc}",
+                event="rerank.usage_user_resolution_failed",
+                data={"model": resolved_model, "tenant": tenant_id},
+            )
+
+        try:
+            await release_budget_reservation(tenant_id, user_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — usage tracking must not break optional reranking
+            logger.warning(
+                f"Rerank budget reservation release failed (non-fatal): {exc}",
+                event="rerank.budget_reservation_release_failed",
+                data={"model": resolved_model, "tenant": tenant_id},
+            )
+
     async def rerank(
         self,
         query: str,
@@ -190,46 +221,83 @@ class LiteLLMReranker:
         doc_texts = [doc.content for doc in documents]
 
         resolved_model = await resolve_tenant_model(tenant_id, self.model)
-        self._require_rerank_pricing(resolved_model.model)
-        await check_and_reserve_tenant_capacity(tenant_id)
+        resolved_model_name = resolved_model.model
+        self._require_rerank_pricing(resolved_model_name)
 
-        rerank_kwargs: dict = {
-            "model": resolved_model.model,
-            "query": query,
-            "documents": doc_texts,
-            "top_n": top_n,
-            "custom_llm_provider": resolved_model.model.split("/", 1)[0],
-            "return_documents": self.return_documents,
-        }
-
-        api_key = await resolve_tenant_api_key(tenant_id, resolved_model.model)
-        if api_key:
-            rerank_kwargs["api_key"] = api_key
-
+        # Keep every post-reservation await inside this block so API-key
+        # resolution, provider calls, and best-effort usage recording all leave
+        # through the reservation cleanup path.
+        budget_reserved = False
         try:
-            response = await litellm.arerank(**rerank_kwargs)
-        except Exception as exc:
-            # Record the failed usage event, then re-raise so callers see a
-            # misconfigured rerank model (typo, wrong provider) instead of
-            # silently dropping back to the unreranked fusion ordering.
+            await check_and_reserve_tenant_capacity(tenant_id)
+            budget_reserved = True
+            rerank_kwargs: dict = {
+                "model": resolved_model_name,
+                "query": query,
+                "documents": doc_texts,
+                "top_n": top_n,
+                "custom_llm_provider": resolved_model_name.split("/", 1)[0],
+                "return_documents": self.return_documents,
+            }
+
+            try:
+                api_key = await resolve_tenant_api_key(tenant_id, resolved_model_name)
+            except Exception as exc:
+                logger.warning(
+                    f"Rerank API key resolution failed for {resolved_model_name}: {exc}",
+                    event="rerank.api_key_resolution_failed",
+                    data={"model": resolved_model_name, "tenant": tenant_id},
+                )
+                raise
+            if api_key:
+                rerank_kwargs["api_key"] = api_key
+
+            try:
+                response = await litellm.arerank(**rerank_kwargs)
+            except Exception as exc:
+                logger.warning(
+                    f"Rerank provider call failed for {resolved_model_name}: {exc}",
+                    event="rerank.provider_call_failed",
+                    data={
+                        "model": resolved_model_name,
+                        "tenant": tenant_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                # Record the failed usage event, then re-raise so callers see a
+                # misconfigured rerank model (typo, wrong provider) instead of
+                # silently dropping back to the unreranked fusion ordering.
+                await self._safe_record_rerank_usage(
+                    tenant_id=tenant_id,
+                    resolved_model=resolved_model_name,
+                    response=None,
+                    document_count=len(documents),
+                    duration_ms=int((time.perf_counter() - start) * 1000),
+                    success=False,
+                    error_type=type(exc).__name__,
+                )
+                raise
             await self._safe_record_rerank_usage(
                 tenant_id=tenant_id,
-                resolved_model=resolved_model.model,
-                response=None,
+                resolved_model=resolved_model_name,
+                response=response,
                 document_count=len(documents),
                 duration_ms=int((time.perf_counter() - start) * 1000),
-                success=False,
-                error_type=type(exc).__name__,
+                success=True,
             )
+        except BaseException:
+            if budget_reserved:
+                await self._release_rerank_budget_reservation(
+                    tenant_id=tenant_id,
+                    resolved_model=resolved_model_name,
+                )
             raise
-        await self._safe_record_rerank_usage(
-            tenant_id=tenant_id,
-            resolved_model=resolved_model.model,
-            response=response,
-            document_count=len(documents),
-            duration_ms=int((time.perf_counter() - start) * 1000),
-            success=True,
-        )
+
+        if budget_reserved:
+            await self._release_rerank_budget_reservation(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model_name,
+            )
 
         # Map reranked results back to original documents
         reranked_docs = []

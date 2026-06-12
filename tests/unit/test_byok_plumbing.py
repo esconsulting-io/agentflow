@@ -879,17 +879,21 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
+            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
+            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
             await reranker.rerank("query", docs)
 
     async def test_arerank_failure_raises(self):
         """Reranker API failures propagate so misconfigured rerank models surface."""
+        from framework.knowledge.rerankers import litellm_reranker as reranker_module
         from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0", top_n=2)
         docs = self._make_documents(5)
         current_tenant_id.set("some-tenant")
+        log_warning = MagicMock()
 
         with (
             patch(
@@ -907,9 +911,14 @@ class TestRerankerErrorPropagation:
                 side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
+            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
+            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
+            patch.object(reranker_module.logger, "warning", log_warning),
             pytest.raises(ConnectionError),
         ):
             await reranker.rerank("query", docs)
+
+        assert any(call.kwargs.get("event") == "rerank.provider_call_failed" for call in log_warning.call_args_list)
 
 
 # ============================================================================
