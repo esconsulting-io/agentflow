@@ -14,6 +14,16 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
 
 
+def _capture_log_calls(monkeypatch: pytest.MonkeyPatch, level: str) -> list[dict]:
+    log_calls: list[dict] = []
+    monkeypatch.setattr(
+        tasks_tools.logger,
+        level,
+        lambda message, **kwargs: log_calls.append({"message": message, **kwargs}),
+    )
+    return log_calls
+
+
 def _stub_execute_graphql(monkeypatch, payload: object) -> dict:
     captured: dict = {}
 
@@ -41,6 +51,21 @@ def test_task_tool_schemas_expose_bounds() -> None:
 
     create_schema = tasks_tools.create_task.get().input_schema_openai
     assert create_schema["properties"]["name"]["maxLength"] == tasks_tools.MAX_TASK_NAME_CHARS
+
+    linear_schema = tasks_tools.create_linear_issue.get().input_schema_openai
+    assert set(linear_schema["required"]) == {"title", "description"}
+    assert linear_schema["properties"]["title"]["maxLength"] == tasks_tools.MAX_TASK_NAME_CHARS
+    assert linear_schema["properties"]["description"]["maxLength"] == tasks_tools.MAX_TASK_DESCRIPTION_CHARS
+    source_url_schema = _schema_branch(linear_schema, "source_url", "string")
+    assert source_url_schema["maxLength"] == tasks_tools.MAX_LINEAR_ISSUE_SOURCE_URL_CHARS
+    assert "team_id" not in linear_schema["properties"]
+    assert "project_id" not in linear_schema["properties"]
+    assert "status_id" not in linear_schema["properties"]
+    assert "labels" not in linear_schema["properties"]
+    assert "originating_agent" not in linear_schema["properties"]
+    assert "originating_session" not in linear_schema["properties"]
+    assert "root_call_id" not in linear_schema["properties"]
+    assert "call_id" not in linear_schema["properties"]
 
     toggle_tool = tasks_tools.toggle_task.get()
     assert "Only close out a task when the work is fully done" in toggle_tool.description
@@ -304,6 +329,368 @@ async def test_create_task_rejects_blank_or_padded_optional_values_before_graphq
         await tasks_tools.create_task(name="Follow up", description="   ")
     with pytest.raises(ToolError, match="surrounding whitespace"):
         await tasks_tools.create_task(name="Follow up", dueAt=" 2026-05-22 ")
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_creates_task_then_exports_to_linear(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(
+            {
+                "operation_name": operation_name,
+                "query": query,
+                "variables": variables,
+                "kwargs": kwargs,
+            }
+        )
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1"}}}
+        if operation_name == "CreateLinearIssueFromTask":
+            return {
+                "createLinearIssueFromTask": {
+                    "task": {
+                        "uuid": "task-1",
+                        "linearIssue": {
+                            "id": "linear-issue-1",
+                            "identifier": "SYNC-123",
+                            "title": "Investigate risk",
+                            "url": "https://linear.app/syncly/issue/SYNC-123/investigate-risk",
+                            "teamId": "team-1",
+                            "teamKey": "SYNC",
+                            "teamName": "Syncly",
+                        },
+                    }
+                }
+            }
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: "MainAgent")
+    log_calls = _capture_log_calls(monkeypatch, "info")
+
+    result = await tasks_tools.create_linear_issue(
+        title="Investigate risk",
+        description="Customer activity dropped sharply.",
+        source_url="https://syncly.example/accounts/acme",
+        related_entity_type="Account",
+        related_entity_id="account-1",
+    )
+
+    assert result == {
+        "creation_status": "created",
+        "linear_issue_id": "linear-issue-1",
+        "linear_issue_key": "SYNC-123",
+        "linear_issue_url": "https://linear.app/syncly/issue/SYNC-123/investigate-risk",
+        "linear_issue_title": "Investigate risk",
+        "linear_team": {
+            "id": "team-1",
+            "key": "SYNC",
+            "name": "Syncly",
+        },
+    }
+    assert [call["operation_name"] for call in calls] == ["NewTask", "CreateLinearIssueFromTask"]
+    assert calls[0]["kwargs"]["tool_name"] == "create_linear_issue"
+    assert calls[1]["kwargs"]["tool_name"] == "create_linear_issue"
+    new_task_input = calls[0]["variables"]["input"]
+    assert new_task_input["name"] == "Investigate risk"
+    assert new_task_input["source"] == "syncly"
+    assert new_task_input["priority"] == "medium"
+    assert "Source URL: https://syncly.example/accounts/acme" in new_task_input["description"]
+    assert new_task_input["sourceRecord"] == {
+        "origin": "agent_tool",
+        "tool": "create_linear_issue",
+        "sourceUrl": "https://syncly.example/accounts/acme",
+        "originatingAgent": "MainAgent",
+        "relatedEntity": {"type": "Account", "id": "account-1"},
+    }
+    assert "Originating session" not in new_task_input["description"]
+    assert "originatingSession" not in new_task_input["sourceRecord"]
+    assert "teamId" not in new_task_input
+    assert "projectId" not in new_task_input
+    assert "statusId" not in new_task_input
+    assert calls[1]["variables"] == {"input": {"uuid": "task-1"}}
+    assert log_calls == [
+        {
+            "message": "Created Syncly staging task for Linear issue",
+            "event": "tasks.create_linear_issue.new_task_complete",
+            "data": {
+                "tool": "create_linear_issue",
+                "syncly_task_created": True,
+            },
+        },
+        {
+            "message": "Created Linear issue from agent task",
+            "event": "tasks.create_linear_issue.complete",
+            "data": {
+                "tool": "create_linear_issue",
+                "linear_issue_id": "linear-issue-1",
+                "linear_issue_key": "SYNC-123",
+                "linear_team_key": "SYNC",
+            },
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_rejects_invalid_inputs_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not run for invalid Linear issue input")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="title is required"):
+        await tasks_tools.create_linear_issue(title="   ", description="Details")
+    with pytest.raises(ToolError, match="description is required"):
+        await tasks_tools.create_linear_issue(title="Title", description="")
+    with pytest.raises(ToolError, match="absolute http or https URL"):
+        await tasks_tools.create_linear_issue(title="Title", description="Details", source_url="ftp://example.com")
+    monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: " MainAgent ")
+    with pytest.raises(ToolError, match="surrounding whitespace"):
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+    monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: None)
+    with pytest.raises(ToolError, match="related_entity_type and related_entity_id"):
+        await tasks_tools.create_linear_issue(title="Title", description="Details", related_entity_type="Account")
+    with pytest.raises(ToolError, match="related_entity_type must be one of"):
+        await tasks_tools.create_linear_issue(
+            title="Title",
+            description="Details",
+            related_entity_type="Workspace",
+            related_entity_id="workspace-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_wraps_new_task_failure(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            raise ToolError(
+                "GraphQL responded with errors: Task creation failed.",
+                tool_name="graphql_client",
+                details={},
+                is_retryable=False,
+                error_type="GRAPHQL_ERRORS",
+            )
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    log_calls = _capture_log_calls(monkeypatch, "warning")
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    error = exc_info.value
+    assert error.tool_name == "create_linear_issue"
+    assert error.error_type == "GRAPHQL_ERRORS"
+    assert error.is_retryable is False
+    assert "Unable to create the Syncly staging task" in error.message
+    assert error.details["stage"] == "new_task"
+    assert "syncly_task_uuid" not in error.details
+    assert "syncly_task_created" not in error.details
+    assert error.details["upstream_tool"] == "graphql_client"
+    assert error.details["upstream_details"] == {}
+    assert log_calls == [
+        {
+            "message": "Linear issue tool GraphQL stage failed",
+            "event": "tasks.create_linear_issue.graphql_error",
+            "data": {
+                "stage": "new_task",
+                "upstream_tool": "graphql_client",
+                "upstream_error_type": "GRAPHQL_ERRORS",
+                "retryable": False,
+                "message": "GraphQL responded with errors: Task creation failed.",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_wraps_unexpected_new_task_failure(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            raise RuntimeError("request failed with token=abc123")
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    log_calls = _capture_log_calls(monkeypatch, "warning")
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    error = exc_info.value
+    assert error.tool_name == "create_linear_issue"
+    assert error.error_type == "UNEXPECTED_ERROR"
+    assert "Unable to create the Syncly staging task" in error.message
+    assert "token=[REDACTED]" in error.message
+    assert error.details == {
+        "stage": "new_task",
+        "upstream_error_type": "RuntimeError",
+    }
+    assert log_calls == [
+        {
+            "message": "Linear issue tool unexpected stage failed",
+            "event": "tasks.create_linear_issue.unexpected_error",
+            "data": {
+                "stage": "new_task",
+                "upstream_error_type": "RuntimeError",
+                "error": "request failed with token=[REDACTED]",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_wraps_linear_export_failure(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1"}}}
+        if operation_name == "CreateLinearIssueFromTask":
+            raise ToolError(
+                "GraphQL responded with errors: Linear is not connected.",
+                tool_name="graphql_client",
+                details={"errors": [{"message": "Linear is not connected."}]},
+                is_retryable=False,
+                error_type="GRAPHQL_ERRORS",
+            )
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    info_log_calls = _capture_log_calls(monkeypatch, "info")
+    warning_log_calls = _capture_log_calls(monkeypatch, "warning")
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    error = exc_info.value
+    assert error.tool_name == "create_linear_issue"
+    assert error.error_type == "GRAPHQL_ERRORS"
+    assert error.is_retryable is False
+    assert "Unable to create the Linear issue" in error.message
+    assert error.details["stage"] == "linear_issue"
+    assert error.details["syncly_task_created"] is True
+    assert "syncly_task_uuid" not in error.details
+    assert error.details["upstream_tool"] == "graphql_client"
+    assert info_log_calls == [
+        {
+            "message": "Created Syncly staging task for Linear issue",
+            "event": "tasks.create_linear_issue.new_task_complete",
+            "data": {
+                "tool": "create_linear_issue",
+                "syncly_task_created": True,
+            },
+        }
+    ]
+    assert warning_log_calls == [
+        {
+            "message": "Linear issue tool GraphQL stage failed",
+            "event": "tasks.create_linear_issue.graphql_error",
+            "data": {
+                "stage": "linear_issue",
+                "upstream_tool": "graphql_client",
+                "upstream_error_type": "GRAPHQL_ERRORS",
+                "retryable": False,
+                "message": "GraphQL responded with errors: Linear is not connected.",
+                "syncly_task_created": True,
+                "syncly_task_uuid": "task-1",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_wraps_unexpected_linear_export_failure(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1"}}}
+        if operation_name == "CreateLinearIssueFromTask":
+            raise RuntimeError("Linear response decode failed")
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    log_calls = _capture_log_calls(monkeypatch, "warning")
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    error = exc_info.value
+    assert error.tool_name == "create_linear_issue"
+    assert error.error_type == "UNEXPECTED_ERROR"
+    assert "Unable to create the Linear issue" in error.message
+    assert error.details == {
+        "stage": "linear_issue",
+        "syncly_task_created": True,
+        "upstream_error_type": "RuntimeError",
+    }
+    assert log_calls == [
+        {
+            "message": "Linear issue tool unexpected stage failed",
+            "event": "tasks.create_linear_issue.unexpected_error",
+            "data": {
+                "stage": "linear_issue",
+                "upstream_error_type": "RuntimeError",
+                "error": "Linear response decode failed",
+                "syncly_task_created": True,
+                "syncly_task_uuid": "task-1",
+            },
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_rejects_missing_linear_issue_in_response(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1"}}}
+        if operation_name == "CreateLinearIssueFromTask":
+            return {"createLinearIssueFromTask": {"task": {"uuid": "task-1", "linearIssue": None}}}
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="did not return issue ID, key, URL, and team metadata") as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    assert exc_info.value.error_type == "GRAPHQL_MALFORMED_RESPONSE"
+    assert exc_info.value.details == {
+        "syncly_task_created": True,
+        "missing_fields": ["id", "identifier", "url", "teamId", "teamKey"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_linear_issue_rejects_missing_linear_team_in_response(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1"}}}
+        if operation_name == "CreateLinearIssueFromTask":
+            return {
+                "createLinearIssueFromTask": {
+                    "task": {
+                        "uuid": "task-1",
+                        "linearIssue": {
+                            "id": "linear-issue-1",
+                            "identifier": "SYNC-123",
+                            "title": "Investigate risk",
+                            "url": "https://linear.app/syncly/issue/SYNC-123/investigate-risk",
+                            "teamId": None,
+                            "teamKey": None,
+                            "teamName": None,
+                        },
+                    }
+                }
+            }
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="did not return issue ID, key, URL, and team metadata") as exc_info:
+        await tasks_tools.create_linear_issue(title="Title", description="Details")
+
+    assert exc_info.value.error_type == "GRAPHQL_MALFORMED_RESPONSE"
+    assert exc_info.value.details == {
+        "syncly_task_created": True,
+        "missing_fields": ["teamId", "teamKey"],
+    }
 
 
 @pytest.mark.asyncio

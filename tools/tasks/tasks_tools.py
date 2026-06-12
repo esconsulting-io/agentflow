@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal, TypeVar
+from urllib.parse import urlparse
 
 from pydantic import Field
 
 from framework.base_client import depends_on_client
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_agent_name, get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.graphql_helper import execute_graphql
+from framework.security.redaction import redact_text
+from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from framework.utils.validation import require_int_range_tool
 
 # Type alias for due date operator enum - generates proper OpenAI schema enum
@@ -31,6 +33,8 @@ MAX_TASK_ASSIGNEES = 50
 MAX_TASK_UUID_FILTERS = 100
 MAX_TASK_LIMIT = 200
 MAX_TASK_ORDER = 1_000_000
+MAX_LINEAR_ISSUE_SOURCE_URL_CHARS = 2048
+MAX_LINEAR_ISSUE_CONTEXT_CHARS = 512
 ALLOWED_TASK_SOURCES: tuple[Literal["syncly"], ...] = ("syncly",)
 ALLOWED_TASK_PRIORITIES: tuple[TaskPriority, ...] = ("high", "medium", "low")
 ALLOWED_RECORD_TYPES: tuple[Literal["Account", "Opportunity", "Contact", "Lead"], ...] = (
@@ -42,6 +46,16 @@ ALLOWED_RECORD_TYPES: tuple[Literal["Account", "Opportunity", "Contact", "Lead"]
 ALLOWED_DUE_AT_OPERATORS: tuple[DueAtOperator, ...] = ("before", "after", "on", "between")
 ALLOWED_TASK_SORT_FIELDS: tuple[TaskSortField, ...] = ("name", "createdAt", "record", "dueDate", "priority")
 ALLOWED_SORT_ORDERS: tuple[SortOrder, ...] = ("asc", "desc")
+ALLOWED_LINEAR_RELATED_ENTITY_TYPES = (
+    "Account",
+    "Opportunity",
+    "Contact",
+    "Lead",
+    "Meeting",
+    "Task",
+    "Email",
+    "Conversation",
+)
 ALLOWED_TASK_USER_SCOPES: tuple[TaskUserScope, ...] = (
     "assigned_or_created_by_me",
     "assigned_to_me",
@@ -58,6 +72,20 @@ TaskOffset = Annotated[int, Field(ge=0)]
 TaskLimit = Annotated[int, Field(ge=1, le=MAX_TASK_LIMIT)]
 TaskAssigneeIds = Annotated[list[TaskId], Field(min_length=1, max_length=MAX_TASK_ASSIGNEES)]
 TaskUuidFilters = Annotated[list[TaskId], Field(min_length=1, max_length=MAX_TASK_UUID_FILTERS)]
+LinearIssueSourceUrl = Annotated[str, Field(min_length=1, max_length=MAX_LINEAR_ISSUE_SOURCE_URL_CHARS)]
+LinearRelatedEntityType = Literal[
+    "Account",
+    "Opportunity",
+    "Contact",
+    "Lead",
+    "Meeting",
+    "Task",
+    "Email",
+    "Conversation",
+]
+
+
+_CREATE_LINEAR_ISSUE_TOOL_NAME = "create_linear_issue"
 
 
 def _require_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str:
@@ -241,6 +269,261 @@ def _validate_record_pair(
             error_type="VALIDATION_ERROR",
         )
     return record_type, record_uuid
+
+
+def _validate_source_url(value: str | None, *, tool_name: str) -> str | None:
+    source_url = _optional_unpadded_text(
+        value,
+        field_name="source_url",
+        tool_name=tool_name,
+        max_chars=MAX_LINEAR_ISSUE_SOURCE_URL_CHARS,
+    )
+    if source_url is None:
+        return None
+
+    parsed = urlparse(source_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ToolError(
+            "source_url must be an absolute http or https URL",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return source_url
+
+
+def _validate_linear_related_entity_pair(
+    related_entity_type: str | None,
+    related_entity_id: str | None,
+    *,
+    tool_name: str,
+) -> tuple[str | None, str | None]:
+    related_entity_type = _validate_choice(
+        related_entity_type,
+        field_name="related_entity_type",
+        tool_name=tool_name,
+        allowed=ALLOWED_LINEAR_RELATED_ENTITY_TYPES,
+    )
+    related_entity_id = _optional_id(
+        related_entity_id,
+        field_name="related_entity_id",
+        tool_name=tool_name,
+    )
+    if bool(related_entity_type) != bool(related_entity_id):
+        raise ToolError(
+            "related_entity_type and related_entity_id must be provided together",
+            tool_name=tool_name,
+            error_type="VALIDATION_ERROR",
+        )
+    return related_entity_type, related_entity_id
+
+
+def _resolve_originating_agent(*, tool_name: str) -> str | None:
+    return _optional_unpadded_text(
+        get_agent_name(),
+        field_name="originating_agent",
+        tool_name=tool_name,
+        max_chars=MAX_LINEAR_ISSUE_CONTEXT_CHARS,
+    )
+
+
+def _linear_issue_context_lines(
+    *,
+    source_url: str | None,
+    originating_agent: str | None,
+    related_entity_type: str | None,
+    related_entity_id: str | None,
+) -> list[str]:
+    lines: list[str] = []
+    if source_url is not None:
+        lines.append(f"Source URL: {source_url}")
+    if originating_agent is not None:
+        lines.append(f"Originating agent: {originating_agent}")
+    if related_entity_type is not None and related_entity_id is not None:
+        lines.append(f"Related entity: {related_entity_type} {related_entity_id}")
+    return lines
+
+
+def _build_linear_issue_task_description(
+    description: str,
+    *,
+    source_url: str | None,
+    originating_agent: str | None,
+    related_entity_type: str | None,
+    related_entity_id: str | None,
+) -> str:
+    context_lines = _linear_issue_context_lines(
+        source_url=source_url,
+        originating_agent=originating_agent,
+        related_entity_type=related_entity_type,
+        related_entity_id=related_entity_id,
+    )
+    if not context_lines:
+        return description
+
+    task_description = "\n\n".join([description, "---", "Agent context", "\n".join(context_lines)])
+    if len(task_description) > MAX_TASK_DESCRIPTION_CHARS:
+        raise ToolError(
+            f"description plus context cannot exceed {MAX_TASK_DESCRIPTION_CHARS} characters",
+            tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+            error_type="VALIDATION_ERROR",
+        )
+    return task_description
+
+
+def _build_linear_issue_source_record(
+    *,
+    source_url: str | None,
+    originating_agent: str | None,
+    related_entity_type: str | None,
+    related_entity_id: str | None,
+) -> dict[str, Any]:
+    source_record: dict[str, Any] = {
+        "origin": "agent_tool",
+        "tool": _CREATE_LINEAR_ISSUE_TOOL_NAME,
+    }
+    if source_url is not None:
+        source_record["sourceUrl"] = source_url
+    if originating_agent is not None:
+        source_record["originatingAgent"] = originating_agent
+    if related_entity_type is not None and related_entity_id is not None:
+        source_record["relatedEntity"] = {
+            "type": related_entity_type,
+            "id": related_entity_id,
+        }
+    return source_record
+
+
+def _raise_linear_issue_graphql_error(
+    stage: str,
+    error: ToolError,
+    *,
+    syncly_task_uuid: str | None = None,
+) -> None:
+    details: dict[str, Any] = {
+        "stage": stage,
+        "upstream_tool": error.tool_name,
+        "upstream_error_type": error.error_type,
+    }
+    if syncly_task_uuid is not None:
+        details["syncly_task_created"] = True
+    details["upstream_details"] = error.details
+
+    log_data: dict[str, Any] = {
+        "stage": stage,
+        "upstream_tool": error.tool_name,
+        "upstream_error_type": error.error_type,
+        "retryable": error.is_retryable,
+        "message": redact_text(error.message, max_chars=500),
+    }
+    if syncly_task_uuid is not None:
+        log_data["syncly_task_created"] = True
+        # Keep the staging task UUID out of agent-facing ToolError details, but
+        # include it in server-side failure logs so operators can find orphaned
+        # staging tasks when Linear export fails.
+        log_data["syncly_task_uuid"] = syncly_task_uuid
+    logger.warning(
+        "Linear issue tool GraphQL stage failed",
+        event="tasks.create_linear_issue.graphql_error",
+        data=log_data,
+    )
+
+    stage_label = "create the Syncly staging task" if stage == "new_task" else "create the Linear issue"
+    raise ToolError(
+        f"Unable to {stage_label}: {error.message}",
+        tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+        details=details,
+        is_retryable=error.is_retryable,
+        error_type=error.error_type,
+    ) from error
+
+
+def _raise_linear_issue_unexpected_error(
+    stage: str,
+    error: Exception,
+    *,
+    syncly_task_uuid: str | None = None,
+) -> None:
+    details: dict[str, Any] = {
+        "stage": stage,
+        "upstream_error_type": type(error).__name__,
+    }
+    if syncly_task_uuid is not None:
+        details["syncly_task_created"] = True
+
+    safe_message = redact_text(str(error) or type(error).__name__, max_chars=500)
+    log_data: dict[str, Any] = {
+        "stage": stage,
+        "upstream_error_type": type(error).__name__,
+        "error": safe_message,
+    }
+    if syncly_task_uuid is not None:
+        log_data["syncly_task_created"] = True
+        log_data["syncly_task_uuid"] = syncly_task_uuid
+    logger.warning(
+        "Linear issue tool unexpected stage failed",
+        event="tasks.create_linear_issue.unexpected_error",
+        data=log_data,
+    )
+
+    stage_label = "create the Syncly staging task" if stage == "new_task" else "create the Linear issue"
+    raise ToolError(
+        f"Unable to {stage_label}: {safe_message}",
+        tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+        details=details,
+        is_retryable=None,
+        error_type="UNEXPECTED_ERROR",
+    ) from error
+
+
+def _extract_created_task_uuid(response: dict[str, Any]) -> str:
+    payload = extract_graphql_payload(response, "newTask", tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME)
+    task = payload.get("task") if isinstance(payload, dict) else None
+    task_uuid = task.get("uuid") if isinstance(task, dict) else None
+    if not isinstance(task_uuid, str) or not task_uuid:
+        raise ToolError(
+            "Syncly task creation did not return a task UUID",
+            tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+            details={"response_keys": list(response.keys())},
+            is_retryable=False,
+            error_type="GRAPHQL_MALFORMED_RESPONSE",
+        )
+    return task_uuid
+
+
+def _normalize_linear_issue_result(response: dict[str, Any]) -> dict[str, Any]:
+    payload = extract_graphql_payload(response, "createLinearIssueFromTask", tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME)
+    task = payload.get("task") if isinstance(payload, dict) else None
+    issue = task.get("linearIssue") if isinstance(task, dict) else None
+    required_fields = ("id", "identifier", "url", "teamId", "teamKey")
+    missing_fields = [
+        field_name
+        for field_name in required_fields
+        if not isinstance(issue, dict) or not isinstance(issue.get(field_name), str) or not issue.get(field_name)
+    ]
+    if missing_fields:
+        raise ToolError(
+            "Linear issue creation did not return issue ID, key, URL, and team metadata",
+            tool_name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+            details={
+                "syncly_task_created": True,
+                "missing_fields": missing_fields,
+            },
+            is_retryable=False,
+            error_type="GRAPHQL_MALFORMED_RESPONSE",
+        )
+
+    return {
+        "creation_status": "created",
+        "linear_issue_id": issue["id"],
+        "linear_issue_key": issue["identifier"],
+        "linear_issue_url": issue["url"],
+        "linear_issue_title": issue.get("title"),
+        "linear_team": {
+            "id": issue["teamId"],
+            "key": issue["teamKey"],
+            "name": issue.get("teamName"),
+        },
+    }
 
 
 def _validate_due_filter(
@@ -464,6 +747,28 @@ query TasksQuery($query: QueryPayload) {
 """
 
 
+CREATE_LINEAR_ISSUE_FROM_TASK_MUTATION = """
+mutation CreateLinearIssueFromTask($input: CreateLinearIssueFromTaskInput!) {
+  createLinearIssueFromTask(input: $input) {
+    task {
+      uuid
+      name
+      linearIssue {
+        id
+        identifier
+        title
+        url
+        teamId
+        teamKey
+        teamName
+        syncedAt
+      }
+    }
+  }
+}
+"""
+
+
 # ---------- Tools ----------
 
 
@@ -641,6 +946,130 @@ async def create_task(
         {"input": input_payload},
         tool_name="create_task",
     )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=["MainAgent"],
+    name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
+    label="Create Linear Issue",
+    description=(
+        "Create a review-ready Linear issue from a focused title and description. "
+        "This tool first creates a Syncly staging task, then sends it through Syncly's "
+        "configured Linear integration so the server chooses the default Linear destination. "
+        "It records source/context metadata from supplied source fields and bound agent context. "
+        "Do not use this to choose Linear teams, projects, statuses, sprints, or labels."
+    ),
+    tags=["tasks", "linear", "create", "graphql"],
+    group="Tasks",
+    icon="plus",
+    require_approval=True,
+)
+async def create_linear_issue(
+    title: TaskName,
+    description: TaskDescription,
+    source_url: LinearIssueSourceUrl | None = None,
+    related_entity_type: LinearRelatedEntityType | None = None,
+    related_entity_id: TaskId | None = None,
+) -> dict[str, Any]:
+    """
+    Create a Linear issue for human triage through Syncly's Linear integration.
+
+    Args:
+        title: Concise Linear issue title.
+        description: Specific task details for the human reviewer.
+        source_url: Optional URL that explains where the task came from.
+        related_entity_type: Optional related Syncly entity type. Use together with related_entity_id.
+        related_entity_id: Optional related entity identifier. Use together with related_entity_type.
+
+    Returns:
+        dict: Structured Linear issue creation status with issue ID, key, URL, and Syncly task UUID.
+    """
+    tool_name = _CREATE_LINEAR_ISSUE_TOOL_NAME
+    title = _require_text(title, field_name="title", tool_name=tool_name, max_chars=MAX_TASK_NAME_CHARS)
+    description = _require_text(
+        description,
+        field_name="description",
+        tool_name=tool_name,
+        max_chars=MAX_TASK_DESCRIPTION_CHARS,
+    )
+    source_url = _validate_source_url(source_url, tool_name=tool_name)
+    originating_agent = _resolve_originating_agent(tool_name=tool_name)
+    related_entity_type, related_entity_id = _validate_linear_related_entity_pair(
+        related_entity_type,
+        related_entity_id,
+        tool_name=tool_name,
+    )
+    task_description = _build_linear_issue_task_description(
+        description,
+        source_url=source_url,
+        originating_agent=originating_agent,
+        related_entity_type=related_entity_type,
+        related_entity_id=related_entity_id,
+    )
+
+    new_task_input: dict[str, Any] = {
+        "order": 0,
+        "name": title,
+        "source": "syncly",
+        "description": task_description,
+        "priority": "medium",
+        "sourceRecord": _build_linear_issue_source_record(
+            source_url=source_url,
+            originating_agent=originating_agent,
+            related_entity_type=related_entity_type,
+            related_entity_id=related_entity_id,
+        ),
+    }
+
+    # The existing API exports Linear issues from an already-created Syncly task.
+    # Once the task UUID is handed off, the API owns Linear claim/reconciliation.
+    try:
+        new_task_response = await execute_graphql(
+            "NewTask",
+            NEW_TASK_MUTATION,
+            {"input": new_task_input},
+            tool_name=tool_name,
+        )
+    except ToolError as error:
+        _raise_linear_issue_graphql_error("new_task", error)
+    except Exception as error:  # noqa: BLE001 - rewrap external GraphQL boundary failures with tool/stage context.
+        _raise_linear_issue_unexpected_error("new_task", error)
+
+    syncly_task_uuid = _extract_created_task_uuid(new_task_response)
+    logger.info(
+        "Created Syncly staging task for Linear issue",
+        event="tasks.create_linear_issue.new_task_complete",
+        data={
+            "tool": tool_name,
+            "syncly_task_created": True,
+        },
+    )
+
+    try:
+        linear_issue_response = await execute_graphql(
+            "CreateLinearIssueFromTask",
+            CREATE_LINEAR_ISSUE_FROM_TASK_MUTATION,
+            {"input": {"uuid": syncly_task_uuid}},
+            tool_name=tool_name,
+        )
+    except ToolError as error:
+        _raise_linear_issue_graphql_error("linear_issue", error, syncly_task_uuid=syncly_task_uuid)
+    except Exception as error:  # noqa: BLE001 - rewrap external GraphQL boundary failures with tool/stage context.
+        _raise_linear_issue_unexpected_error("linear_issue", error, syncly_task_uuid=syncly_task_uuid)
+
+    result = _normalize_linear_issue_result(linear_issue_response)
+    logger.info(
+        "Created Linear issue from agent task",
+        event="tasks.create_linear_issue.complete",
+        data={
+            "tool": tool_name,
+            "linear_issue_id": result["linear_issue_id"],
+            "linear_issue_key": result["linear_issue_key"],
+            "linear_team_key": result["linear_team"]["key"],
+        },
+    )
+    return result
 
 
 @depends_on_client("graphql")

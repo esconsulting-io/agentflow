@@ -49,6 +49,7 @@ def test_side_effecting_product_tools_require_approval():
 
     approval_required = {
         "create_meeting",
+        "create_linear_issue",
         "create_task",
         "delete_meeting",
         "delete_task",

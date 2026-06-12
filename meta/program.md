@@ -119,7 +119,7 @@ parameter schemas, return types. These are core implementation, not configuratio
 
 | Agent | File | Tools |
 |-------|------|-------|
-| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, send_slack_message, create_meeting, create_task |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, send_slack_message, create_meeting, create_task, create_linear_issue |
 | EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, manage_email, get_thread_participants |
 | MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
 | RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_contact |
@@ -129,6 +129,11 @@ parameter schemas, return types. These are core implementation, not configuratio
 
 To introspect the current tool-agent mapping programmatically, run:
 `uv run python -m scripts.eval.tool_map`
+
+`create_linear_issue` creates a Syncly staging task and exports it through
+Syncly's configured Linear integration. It is scoped to title, description, and
+source/context fields; agents cannot choose Linear teams, projects, statuses,
+sprints, priorities, or labels through this tool.
 
 ### 2.5 LLM Configuration
 
