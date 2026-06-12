@@ -16,6 +16,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from framework.context.entity_resolvers import entity_resolver
+from framework.email_threading import email_references, email_rfc_message_id
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.utils import xml_attr
@@ -34,6 +35,7 @@ query ResolveMentionEmail($input: SynclyEmailSearchInput!) {
     data {
       emailId
       messageId
+      headers { name value }
       subject
       direction
       messageTimestamp
@@ -60,6 +62,7 @@ query ResolveMentionEmailThread($input: SynclyEmailSearchInput!) {
     data {
       emailId
       messageId
+      headers { name value }
       subject
       direction
       messageTimestamp
@@ -146,6 +149,16 @@ def _format_account_line(email: dict[str, Any]) -> str | None:
 
 
 def _append_email_fields(lines: list[str], email: dict[str, Any], *, body_excerpt: str | None = None) -> None:
+    if email.get("emailId"):
+        lines.append(f"- Email ID: {email['emailId']}")
+    if email.get("messageId"):
+        lines.append(f"- Provider message ID: {email['messageId']}")
+    rfc_message_id = email_rfc_message_id(email)
+    if rfc_message_id:
+        lines.append(f"- RFC Message-ID: {rfc_message_id}")
+    references = email_references(email)
+    if references:
+        lines.append(f"- References: {references}")
     subject = _clean(email.get("subject")) or "(no subject)"
     lines.append(f"- Subject: {subject}")
     if email.get("direction"):
@@ -277,8 +290,20 @@ async def _resolve_email_thread(ref: dict[str, Any]) -> dict[str, Any] | None:
             timestamp = _clean(email.get("messageTimestamp"))
             sender = ", ".join(_recipient_labels(email.get("from"))[:2])
             direction = _clean(email.get("direction"))
+            email_id = _clean(email.get("emailId"))
+            provider_message_id = _clean(email.get("messageId"))
+            rfc_message_id = email_rfc_message_id(email)
+            references = email_references(email)
             header_parts = [part for part in (timestamp, direction, sender, subject) if part]
             lines.append(f"  {index}. {' | '.join(header_parts)}")
+            if email_id:
+                lines.append(f"     Email ID: {email_id}")
+            if provider_message_id:
+                lines.append(f"     Provider message ID: {provider_message_id}")
+            if rfc_message_id:
+                lines.append(f"     RFC Message-ID: {rfc_message_id}")
+            if references:
+                lines.append(f"     References: {references}")
             if body_excerpt:
                 lines.append(f"     Excerpt: {body_excerpt}")
         lines.append("</email_thread_context>")

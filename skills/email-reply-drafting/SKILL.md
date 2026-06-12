@@ -125,10 +125,11 @@ Before producing the final reply, verify:
 
 When called via the sidebar draft-reply endpoint: output ONLY the email body text. Subject line, recipients, and threading headers are handled by the UI.
 
-When emitting a `<draft_email>` artifact in chat: include threading fields so the draft lands in the correct thread. Use `get_email` to retrieve the target email's `message_id` and `thread_id` fields, then include them in the artifact:
+When emitting a `<draft_email>` artifact in chat: include the canonical reply target so the draft lands in the correct thread. Use `get_email` to retrieve the target email's `email_id`, `source`, and `thread_id` fields, then include them in the artifact:
 - `<thread_id>` — the provider thread ID (from the `thread_id` field in email_threads or get_email results)
-- `<in_reply_to>` — the Message-ID of the email being replied to (from the `message_id` field in get_email results)
-- `<references>` — space-separated Message-IDs for threading (from email headers if available)
+- `<reply_to_email_id>` — the Syncly email ID of the email being replied to (from the `email_id` field)
+
+Use `<in_reply_to>` and `<references>` only as fallback threading fields when there is no Syncly `reply_to_email_id`. The send API resolves provider-specific reply metadata from `reply_to_email_id`.
 
 ## Revising an Existing Draft
 
@@ -141,6 +142,7 @@ draft in place by adding the `id` attribute to the `<draft_email>` tag:
   <to>alice@example.com</to>
   <subject>Re: Onboarding next steps</subject>
   <thread_id>thread_19abc</thread_id>
+  <reply_to_email_id>email_123</reply_to_email_id>
   <in_reply_to>&lt;CAFx...@mail.gmail.com&gt;</in_reply_to>
   <body>Hi Alice,
 
@@ -153,8 +155,8 @@ Jordan</body>
 
 - Always emit the **full revised body**, not a diff or a "(rest unchanged)"
   placeholder — the body field replaces the existing one.
-- Re-include the threading fields (`thread_id`, `in_reply_to`, `references`)
-  on the revised draft so threading stays intact.
+- Re-include `reply_to_email_id` and `thread_id` on revised reply drafts so
+  threading stays intact.
 - Read the current artifact's body (passed to you in context) before revising,
   and apply only the requested changes.
 - Re-emitting the same draft without an `id` attribute creates a brand-new

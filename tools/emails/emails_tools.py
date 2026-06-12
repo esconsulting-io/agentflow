@@ -19,6 +19,7 @@ from pydantic import Field
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.decorators import tool
+from framework.email_threading import email_references, email_rfc_message_id, reply_threading_from_email
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from framework.utils.validation import (
@@ -111,7 +112,8 @@ SEARCH_EMAIL_BY_ID_QUERY = """
 query SearchEmailById($input: SynclyEmailSearchInput!, $includeBody: Boolean!) {
   searchSynclyEmails(input: $input) {
     data {
-      emailId subject messageId direction messageTimestamp threadId bodyS3Key
+      emailId subject messageId direction messageTimestamp threadId bodyS3Key source
+      headers { name value }
       body @include(if: $includeBody)
       from { email }
       to { email }
@@ -379,10 +381,17 @@ def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
 
 
 def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[str, Any]:
+    provider_message_id = email.get("messageId")
+    rfc_message_id = email_rfc_message_id(email)
+    references = email_references(email)
     compact: dict[str, Any] = {
         "email_id": email.get("emailId"),
-        "message_id": email.get("messageId"),
+        "message_id": provider_message_id,
+        "provider_message_id": provider_message_id,
+        "rfc_message_id": rfc_message_id,
+        "references": references,
         "thread_id": email.get("threadId"),
+        "source": email.get("source"),
         "subject": email.get("subject"),
         "from": _recipient_emails(email.get("from")),
         "to": _recipient_emails(email.get("to")),
@@ -1057,7 +1066,8 @@ async def manage_email(
     label="Send Email",
     description=(
         "Send an email via your connected email provider. Works for new emails, "
-        "replies (pass in_reply_to + thread_id), and forwards (pass forwarded_message_id). "
+        "replies (prefer reply_to_email_id; or pass provider-appropriate in_reply_to + thread_id), "
+        "and forwards (pass forwarded_message_id). "
         "Reply-all is caller-composed: pass the desired to/cc recipients; this tool does not infer them. "
         "Attachments must be AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file. "
         "Returns {success, message_id}."
@@ -1074,6 +1084,7 @@ async def send_email(
     cc: str | None = None,
     bcc: str | None = None,
     attachments: EmailAttachmentIdList | None = None,
+    reply_to_email_id: str | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
     thread_id: str | None = None,
@@ -1081,7 +1092,8 @@ async def send_email(
 ) -> dict[str, Any]:
     """
     Send an email using the connected email integration.
-    For replies, pass in_reply_to and thread_id so the email lands in the correct thread.
+    For replies, prefer reply_to_email_id so the tool can derive provider-appropriate threading metadata.
+    Alternatively, pass provider-appropriate in_reply_to and thread_id so the email lands in the correct thread.
     For reply-all, pass the intended to/cc recipients explicitly; this tool does not infer recipients.
     For forwards, pass forwarded_message_id — original body and
     attachments are included automatically.
@@ -1093,12 +1105,18 @@ async def send_email(
         cc: CC recipients, comma-separated email addresses.
         bcc: BCC recipients, comma-separated email addresses.
         attachments: AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file.
-        in_reply_to: Message-ID of the email being replied to. Creates a reply in the thread.
-        references: Space-separated Message-IDs for threading.
+        reply_to_email_id: Syncly email_id of the email being replied to. Derives provider-appropriate threading.
+        in_reply_to: RFC Message-ID header for Google, or provider message ID for Microsoft.
+        references: Space-separated RFC Message-IDs for Google threading.
         thread_id: Provider thread ID. Ensures email appears in the thread.
         forwarded_message_id: Provider message ID of the email to forward.
             Original body and attachments are carried over.
     """
+    reply_to_email_id = _validate_optional_id(
+        reply_to_email_id,
+        field_name="reply_to_email_id",
+        tool_name="send_email",
+    )
     in_reply_to = _validate_optional_id(in_reply_to, field_name="in_reply_to", tool_name="send_email")
     thread_id = _validate_optional_id(thread_id, field_name="thread_id", tool_name="send_email")
     forwarded_message_id = _validate_optional_id(
@@ -1112,9 +1130,31 @@ async def send_email(
         else None
     )
     is_forward = forwarded_message_id is not None
-    has_reply_field = any(value is not None for value in (in_reply_to, references, thread_id))
-    if is_forward and has_reply_field:
+    if is_forward and any(value is not None for value in (reply_to_email_id, in_reply_to, references, thread_id)):
         raise ToolError("forwarded_message_id cannot be combined with reply threading fields", tool_name="send_email")
+    if reply_to_email_id and (in_reply_to or references):
+        raise ToolError(
+            "reply_to_email_id cannot be combined with explicit in_reply_to or references",
+            tool_name="send_email",
+        )
+    if reply_to_email_id:
+        reply_email = await _fetch_email_detail(reply_to_email_id, include_body=False, tool_name="send_email")
+        resolved_thread_id = _validate_optional_id(
+            reply_email.get("threadId"),
+            field_name="reply_to_email_id.thread_id",
+            tool_name="send_email",
+        )
+        if resolved_thread_id is None:
+            raise ToolError("reply_to_email_id.thread_id is required", tool_name="send_email")
+        if thread_id and thread_id != resolved_thread_id:
+            raise ToolError("reply_to_email_id does not belong to thread_id", tool_name="send_email")
+        try:
+            in_reply_to, references = reply_threading_from_email(reply_email)
+        except ValueError as exc:
+            raise ToolError(str(exc), tool_name="send_email") from exc
+        thread_id = resolved_thread_id
+
+    has_reply_field = any(value is not None for value in (in_reply_to, references, thread_id))
     if has_reply_field and not (in_reply_to and thread_id):
         raise ToolError("Replies require both in_reply_to and thread_id", tool_name="send_email")
 

@@ -66,8 +66,9 @@ Stay grounded in actual email and delegated meeting evidence. The caller owns th
    - Avoid loading many full bodies when metadata and a few targeted details are enough.
 6. When composing an email, return structured content (to, subject, body) to the parent agent.
    - For fresh outbound drafts: return grounded to, subject, and body.
-   - For replies in an existing thread: include `in_reply_to` (the `message_id` from the email being replied to), `thread_id` (the provider thread ID), and optionally `references` (space-separated Message-IDs). The parent handles drafting or sending.
-   - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `message_id` and `thread_id` fields.
+   - For replies in an existing thread: include `reply_to_email_id` (the Syncly `email_id` being replied to) and `thread_id` (the provider thread ID). The parent handles drafting or sending.
+   - To get the required threading fields, first call `get_email(email_id=...)` to retrieve the target email's `email_id`, `source`, and `thread_id` fields.
+   - Use `in_reply_to` and `references` only as fallback threading fields when there is no Syncly `reply_to_email_id`; the send API resolves provider-specific reply metadata from `reply_to_email_id`.
    - Valid emails from the caller or thread are enough, even without CRM contact records. If asked to add a recipient by name, account, or role, resolve the email first; otherwise ask instead of guessing.
    - Suggest additional recipients only when account, opportunity, contact, or thread context makes the audience meaningfully better.
 
@@ -162,7 +163,7 @@ Preferred path:
 1. Identify the exact email to reply to using `get_email(email_id=...)`.
 2. If the relevant email references an attachment needed for the answer, call `get_email_attachment(attachment_id=...)` using the attachment ID from email metadata.
 3. Read the most recent relevant email body and enough nearby context to avoid a tone or factual mismatch.
-4. Return composed reply content with `in_reply_to` set to the target email's `message_id` and `thread_id` set to the thread's `thread_id`. The parent agent handles drafting or sending.
+4. Return composed reply content with `reply_to_email_id` set to the target email's `email_id` and `thread_id` set to the thread's `thread_id`. The parent agent handles drafting or sending.
 5. Keep the reply grounded in the latest ask, promised next step, or requested confirmation.
 
 When deciding whether to reply-all:
@@ -175,7 +176,7 @@ Treat this as a communication task built from meeting evidence, not as a place t
 
 Preferred path:
 1. Use the meeting context already provided to you: meeting name, time, attendee emails, purpose, and any grounded agenda points.
-2. If there is an active customer thread, prefer replying in-thread — include `in_reply_to` and `thread_id` in the returned content.
+2. If there is an active customer thread, prefer replying in-thread — include `reply_to_email_id` and `thread_id` in the returned content when available.
 3. If there is no existing thread but the recipients are grounded, return composed content without threading fields.
 4. Confirm attendance or agenda only from actual meeting evidence.
 

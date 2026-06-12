@@ -24,6 +24,11 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
                     {
                         "emailId": "email-1",
                         "hashedEmailId": "hashed-email-1",
+                        "messageId": "provider-message-1",
+                        "headers": [
+                            {"name": "Message-ID", "value": "<rfc-message-1@example.com>"},
+                            {"name": "References", "value": "<root@example.com>"},
+                        ],
                         "subject": "Discovery follow-up",
                         "direction": "INBOUND",
                         "messageTimestamp": "2026-05-01T15:00:00Z",
@@ -55,6 +60,9 @@ async def test_email_entity_resolver_includes_body_excerpt(monkeypatch):
     ]
     assert "<email_context" in result[0]["content"]
     assert '<email_context id="email-1"' in result[0]["content"]
+    assert "Provider message ID: provider-message-1" in result[0]["content"]
+    assert "RFC Message-ID: <rfc-message-1@example.com>" in result[0]["content"]
+    assert "References: <root@example.com>" in result[0]["content"]
     assert "Lisa Patel <lisa@example.com>" in result[0]["content"]
     assert "Hello Lisa, thanks for the discovery call." in result[0]["content"]
 
@@ -73,6 +81,11 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
                     {
                         "emailId": "email-1",
                         "hashedEmailId": "hashed-email-1",
+                        "messageId": "provider-message-1",
+                        "headers": [
+                            {"name": "Message-ID", "value": "<rfc-message-1@example.com>"},
+                            {"name": "References", "value": "<root@example.com>"},
+                        ],
                         "subject": "Discovery follow-up",
                         "direction": "OUTBOUND",
                         "messageTimestamp": "2026-05-01T15:00:00Z",
@@ -96,6 +109,10 @@ async def test_email_thread_entity_resolver_formats_thread(monkeypatch):
     assert result[0]["type"] == "email_thread"
     assert "<email_thread_context" in result[0]["content"]
     assert "Total emails in thread: 1" in result[0]["content"]
+    assert "Email ID: email-1" in result[0]["content"]
+    assert "Provider message ID: provider-message-1" in result[0]["content"]
+    assert "RFC Message-ID: <rfc-message-1@example.com>" in result[0]["content"]
+    assert "References: <root@example.com>" in result[0]["content"]
     assert "Thread body" in result[0]["content"]
 
 

@@ -138,6 +138,9 @@ Jordan</body>
 
 - Always emit the **full revised body**, not a diff or a "(rest unchanged)"
   placeholder — the body field replaces the existing one.
+- If the existing draft is a reply, preserve its threading fields
+  (`reply_to_email_id` and `thread_id`) unless
+  the user explicitly asks to turn it into a new email.
 - Read the current artifact's body (passed to you in context) before revising,
   and apply only the requested changes.
 - Re-emitting the same draft without an `id` attribute creates a brand-new

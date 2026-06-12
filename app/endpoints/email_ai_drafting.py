@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
+from framework.email_threading import reply_threading_from_email
 from framework.exceptions import FrameworkError, ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
@@ -220,6 +221,10 @@ class DraftReplyResponse(BaseModel):
 
     success: bool
     body: str | None = None
+    thread_id: str | None = None
+    reply_to_email_id: str | None = None
+    in_reply_to: str | None = None
+    references: str | None = None
     message: str
 
 
@@ -227,7 +232,8 @@ SEARCH_THREAD_EMAILS_QUERY = """
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
-      emailId messageId subject direction messageTimestamp threadId bodyS3Key preview isDraft
+      emailId messageId subject direction messageTimestamp threadId bodyS3Key preview isDraft source
+      headers { name value }
       from { email }
       to { email }
       cc { email }
@@ -246,6 +252,40 @@ query SearchEmailBodyById($input: SynclyEmailSearchInput!) {
   }
 }
 """
+
+
+def _build_reply_threading_metadata(
+    request: DraftReplyRequest,
+    thread_emails: list[dict[str, Any]],
+    resolved_thread_id: str | None,
+) -> dict[str, str | None]:
+    target = None
+    if request.reply_to_email_id:
+        target = next((email for email in thread_emails if email.get("emailId") == request.reply_to_email_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Reply target email was not found in the requested thread")
+    elif thread_emails:
+        target = thread_emails[-1]
+
+    if not target:
+        return {
+            "thread_id": resolved_thread_id,
+            "reply_to_email_id": request.reply_to_email_id,
+            "in_reply_to": None,
+            "references": None,
+        }
+
+    try:
+        in_reply_to, references = reply_threading_from_email(target)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=f"{exc}; cannot preserve thread continuity.") from exc
+
+    return {
+        "thread_id": resolved_thread_id or target.get("threadId"),
+        "reply_to_email_id": target.get("emailId"),
+        "in_reply_to": in_reply_to,
+        "references": references,
+    }
 
 
 async def _fetch_thread_emails(
@@ -293,7 +333,7 @@ async def _fetch_thread_emails(
             "input": {
                 "filters": {"threadId": {"values": [resolved_thread_id]}},
                 "limit": 50,
-                "sorting": {"field": "messageTimestamp", "direction": "asc"},
+                "sorting": {"field": "messageTimestamp", "order": "asc"},
             }
         },
         profile="default",
@@ -1001,6 +1041,7 @@ async def draft_reply_with_ai(
     resolved_thread_id = request.thread_id
     if not resolved_thread_id and thread_emails:
         resolved_thread_id = thread_emails[0].get("threadId")
+    reply_threading = _build_reply_threading_metadata(request, thread_emails, resolved_thread_id)
 
     recipient_context, participant_context = await asyncio.gather(
         _gather_recipient_context(recipient_email, credentials),
@@ -1028,6 +1069,10 @@ async def draft_reply_with_ai(
     return DraftReplyResponse(
         success=True,
         body=_text_to_html_paragraphs(draft_text),
+        thread_id=reply_threading["thread_id"],
+        reply_to_email_id=reply_threading["reply_to_email_id"],
+        in_reply_to=reply_threading["in_reply_to"],
+        references=reply_threading["references"],
         message="Draft generated successfully.",
     )
 

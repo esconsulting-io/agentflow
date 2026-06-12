@@ -23,6 +23,7 @@ from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.email_threading import reply_threading_from_email
 from framework.logging.enhanced_logger import get_logger
 from framework.services.graphql_client import get_graphql_client
 from framework.services.s3_service import get_s3_service
@@ -85,6 +86,21 @@ mutation SendEmail($input: SendEmailInput!) {
     success
     message_id
     message
+  }
+}
+"""
+
+FETCH_REPLY_EMAIL_METADATA_QUERY = """
+query SearchReplyEmailMetadata($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId
+      messageId
+      threadId
+      source
+      isDraft
+      headers { name value }
+    }
   }
 }
 """
@@ -170,9 +186,10 @@ class _EmailMutationRequestBase(BaseModel):
         default=None,
         description="Attachment refs with file_id and optional name",
     )
-    inReplyTo: str | None = Field(None, description="Message-ID of the email being replied to")
-    references: str | None = Field(None, description="Space-separated Message-IDs for threading")
+    inReplyTo: str | None = Field(None, description="Provider-appropriate ID of the email being replied to")
+    references: str | None = Field(None, description="Space-separated Message-IDs for Gmail threading")
     threadId: str | None = Field(None, description="Provider thread ID for threading")
+    replyToEmailId: str | None = Field(None, description="Syncly email ID of the email being replied to")
     forwardedMessageId: str | None = Field(None, description="Provider message ID of the email to forward")
 
     @field_validator("to")
@@ -180,7 +197,7 @@ class _EmailMutationRequestBase(BaseModel):
     def validate_to(cls, value: str) -> str:
         return _require_unpadded_string(value, "to")
 
-    @field_validator("inReplyTo", "references", "threadId", "forwardedMessageId")
+    @field_validator("inReplyTo", "references", "threadId", "replyToEmailId", "forwardedMessageId")
     @classmethod
     def validate_structured_optional_fields(cls, value: str | None, info) -> str | None:
         if value is None:
@@ -199,6 +216,17 @@ class _EmailMutationRequestBase(BaseModel):
     @model_validator(mode="after")
     def _validate_subject_body(self):
         is_forward = self.forwardedMessageId is not None
+        reply_fields = (self.replyToEmailId, self.inReplyTo, self.references, self.threadId)
+        if is_forward and any(field is not None for field in reply_fields):
+            raise ValueError("forwardedMessageId cannot be combined with reply threading fields")
+        if self.replyToEmailId and (self.inReplyTo or self.references):
+            raise ValueError("replyToEmailId cannot be combined with explicit inReplyTo or references")
+        if (
+            not self.replyToEmailId
+            and any(field is not None for field in (self.inReplyTo, self.references, self.threadId))
+            and not (self.inReplyTo and self.threadId)
+        ):
+            raise ValueError("Replies require both inReplyTo and threadId")
         if not is_forward:
             if not self.subject or not self.subject.strip():
                 raise ValueError("Email subject is required")
@@ -279,6 +307,7 @@ async def _resolve_attachments_for_graphql(
 async def _build_email_mutation_variables(
     request: CreateDraftRequest | SendEmailRequest,
     current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None = None,
 ) -> dict[str, dict[str, Any]]:
     payload: dict[str, Any] = {
         "to": request.to,
@@ -292,15 +321,61 @@ async def _build_email_mutation_variables(
     resolved_attachments = await _resolve_attachments_for_graphql(request.attachments, current_user)
     if resolved_attachments:
         payload["attachments"] = resolved_attachments
-    if request.inReplyTo is not None:
-        payload["inReplyTo"] = request.inReplyTo
-    if request.references is not None:
-        payload["references"] = request.references
-    if request.threadId is not None:
-        payload["threadId"] = request.threadId
+    if request.replyToEmailId is not None:
+        reply_email = await _fetch_reply_email_metadata(request.replyToEmailId, credentials)
+        resolved_thread_id = _require_reply_thread_id(reply_email)
+        if request.threadId is not None and request.threadId != resolved_thread_id:
+            raise HTTPException(status_code=400, detail="replyToEmailId does not belong to threadId")
+        try:
+            in_reply_to, references = reply_threading_from_email(reply_email)
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail=f"{exc}; cannot preserve thread continuity.") from exc
+        payload["inReplyTo"] = in_reply_to
+        if references is not None:
+            payload["references"] = references
+        payload["threadId"] = resolved_thread_id
+    else:
+        if request.inReplyTo is not None:
+            payload["inReplyTo"] = request.inReplyTo
+        if request.references is not None:
+            payload["references"] = request.references
+        if request.threadId is not None:
+            payload["threadId"] = request.threadId
     if request.forwardedMessageId is not None:
         payload["forwardedMessageId"] = request.forwardedMessageId
     return {"input": payload}
+
+
+async def _fetch_reply_email_metadata(
+    reply_to_email_id: str,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict[str, Any]:
+    client = await get_graphql_client()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Email service not available")
+
+    data = await client.execute(
+        "SearchReplyEmailMetadata",
+        FETCH_REPLY_EMAIL_METADATA_QUERY,
+        variables={"input": {"filters": {"ids": {"values": [reply_to_email_id]}}, "limit": 1}},
+        profile="default",
+        bearer_token_override=credentials.credentials if credentials else None,
+        idempotent=True,
+    )
+    search_result = extract_graphql_result(data, "searchSynclyEmails")
+    rows = search_result.get("data") if isinstance(search_result, dict) else None
+    email = rows[0] if isinstance(rows, list) and rows else None
+    if not isinstance(email, dict) or email.get("isDraft"):
+        raise HTTPException(status_code=404, detail="Reply target email was not found")
+    return email
+
+
+def _require_reply_thread_id(email: dict[str, Any]) -> str:
+    thread_id = email.get("threadId")
+    try:
+        return _require_unpadded_string(thread_id, "replyToEmailId.threadId")
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 async def _execute_email_mutation(
@@ -387,7 +462,7 @@ async def create_email_draft(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Create an email draft via the connected provider."""
-    variables = await _build_email_mutation_variables(request, current_user)
+    variables = await _build_email_mutation_variables(request, current_user, credentials)
     logger.info(f"Creating email draft for {request.to} with subject: {request.subject}")
     draft_result = await _execute_email_mutation(
         operation_name="CreateEmailDraft",
@@ -422,7 +497,7 @@ async def send_email(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Send an email immediately via the connected provider."""
-    variables = await _build_email_mutation_variables(request, current_user)
+    variables = await _build_email_mutation_variables(request, current_user, credentials)
     logger.info(f"Sending email to {request.to} with subject: {request.subject}")
     send_result = await _execute_email_mutation(
         operation_name="SendEmail",

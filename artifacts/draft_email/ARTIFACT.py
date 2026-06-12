@@ -29,15 +29,15 @@ _MAX_BODY_PREVIEW_CHARS = 16 * 1024
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`
-    Required for send-ready drafts: to, subject, body. Optional: cc, bcc, attachments, thread_id, in_reply_to, references.
+    Required for send-ready drafts: to, subject, body. Optional: cc, bcc, attachments, reply_to_email_id, thread_id, in_reply_to, references.
     Recipient rule: use grounded email addresses; they do not need to exist as CRM contacts. A valid address
     from the user, current draft, provided context, or thread is enough. If only a name/account/role is known,
     resolve the address first (for example with `search_records(..., objects=["contacts"])`,
     `get_contact_information`, or thread participants). If ambiguous, ask instead of guessing.
-    For replies in an existing thread, include threading fields so the draft lands in the correct thread:
-    - `<thread_id>provider thread ID</thread_id>` (e.g. Gmail threadId from email_threads or get_email)
-    - `<in_reply_to>Message-ID of the email being replied to</in_reply_to>` (messageId from get_email)
-    - `<references>space-separated Message-IDs</references>` (from email headers)
+    For replies in an existing thread, include the canonical reply target so the draft lands in the correct thread:
+    - `<thread_id>provider thread ID</thread_id>` (from email_threads or get_email)
+    - `<reply_to_email_id>Syncly email_id of the email being replied to</reply_to_email_id>`
+    Use `<in_reply_to>` / `<references>` only as fallback threading fields when no Syncly reply target is available.
     When attachments are relevant, include attachment filenames from user-uploaded conversation files.
     Preferred attachments format: `<attachments>[{"file_id":"...","name":"..."}]</attachments>`; fallback: comma-separated names.
     To attach a self-generated report, magazine, podcast episode, or cached query result, first call `save_as_file(ref="art_xxx", format="docx")` (or `"html"` / `"mp3"` / `"csv"` / `"xlsx"`) to get a `file_id`, then include `{"file_id": <returned>, "name": <returned>}` in the attachments array.
