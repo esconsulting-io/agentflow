@@ -26,9 +26,11 @@ from framework.mcp.models import (
     McpServerStatus,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
+    validate_https_url,
     validate_mcp_display_name,
     validate_mcp_icon,
     validate_mcp_name_segment,
+    validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
 from framework.mcp.service import McpService, McpServiceError
@@ -49,6 +51,10 @@ class McpServerCreateRequest(BaseModel):
     allowed_credential_scopes: list[CredentialScope] = Field(default_factory=lambda: ["tenant"])
     default_credential_scope: CredentialScope = "tenant"
     tenant_context_header: str | None = None
+    oauth_issuer: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = Field(default=None, repr=False)
+    oauth_scopes: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -75,6 +81,16 @@ class McpServerCreateRequest(BaseModel):
     def validate_scopes(cls, value: list[CredentialScope]) -> list[CredentialScope]:
         return list(validate_allowed_credential_scopes(value))
 
+    @field_validator("oauth_issuer")
+    @classmethod
+    def validate_oauth_issuer(cls, value: str | None) -> str | None:
+        return None if value is None else validate_https_url(value, field_name="oauth_issuer")
+
+    @field_validator("oauth_scopes")
+    @classmethod
+    def validate_oauth_scopes(cls, value: str | None) -> str | None:
+        return None if value is None else validate_oauth_scopes_string(value)
+
 
 class McpServerUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -86,6 +102,10 @@ class McpServerUpdateRequest(BaseModel):
     allowed_credential_scopes: list[CredentialScope] | None = None
     default_credential_scope: CredentialScope | None = None
     tenant_context_header: str | None = None
+    oauth_issuer: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = Field(default=None, repr=False)
+    oauth_scopes: str | None = None
     status: McpServerStatus | None = None
 
     @field_validator("display_name")
@@ -108,6 +128,16 @@ class McpServerUpdateRequest(BaseModel):
     def validate_scopes(cls, value: list[CredentialScope] | None) -> list[CredentialScope] | None:
         return None if value is None else list(validate_allowed_credential_scopes(value))
 
+    @field_validator("oauth_issuer")
+    @classmethod
+    def validate_oauth_issuer(cls, value: str | None) -> str | None:
+        return None if value is None else validate_https_url(value, field_name="oauth_issuer")
+
+    @field_validator("oauth_scopes")
+    @classmethod
+    def validate_oauth_scopes(cls, value: str | None) -> str | None:
+        return None if value is None else validate_oauth_scopes_string(value)
+
 
 class McpCredentialSummaryResponse(BaseModel):
     credential_scope: CredentialScope
@@ -129,6 +159,10 @@ class McpServerResponse(BaseModel):
     allowed_credential_scopes: list[CredentialScope]
     default_credential_scope: CredentialScope
     tenant_context_header: str | None
+    oauth_issuer: str | None
+    oauth_client_id: str | None
+    oauth_scopes: str | None
+    has_oauth_client_secret: bool
     catalog_digest: str | None
     last_discovered_at: datetime | None
     catalog_tool_count: int
@@ -142,11 +176,16 @@ class McpServerDeleteResponse(BaseModel):
     disabled_imported_tool_count: int
 
 
+# OAuth credentials are created only via the PR-2 authorization flow, so the public
+# write path keeps rejecting auth_type="oauth" at the schema level.
+WritableAuthType = Literal["none", "static_headers"]
+
+
 class McpCredentialUpsertRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     credential_scope: CredentialScope
-    auth_type: AuthType
+    auth_type: WritableAuthType
     payload: dict[str, Any] | None = Field(default=None, repr=False)
     background_safe: StrictBool = False
     refreshable: StrictBool = False
@@ -155,9 +194,9 @@ class McpCredentialUpsertRequest(BaseModel):
 class McpCredentialRotateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    auth_type: AuthType
+    auth_type: WritableAuthType
     payload: dict[str, Any] | None = Field(default=None, repr=False)
-    status: McpCredentialStatus = "active"
+    status: Literal["active", "disabled"] = "active"
     background_safe: StrictBool | None = None
     refreshable: StrictBool | None = None
 
@@ -171,6 +210,7 @@ class McpCredentialResponse(BaseModel):
     status: McpCredentialStatus
     background_safe: bool
     refreshable: bool
+    token_expires_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -274,6 +314,7 @@ def _credential_response(credential: McpCredentialRecord) -> McpCredentialRespon
         status=credential.status,
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
+        token_expires_at=credential.token_expires_at,
         created_at=credential.created_at,
         updated_at=credential.updated_at,
     )
@@ -302,6 +343,10 @@ def _server_response(
         allowed_credential_scopes=list(server.allowed_credential_scopes),
         default_credential_scope=server.default_credential_scope,
         tenant_context_header=server.tenant_context_header,
+        oauth_issuer=server.oauth_issuer,
+        oauth_client_id=server.oauth_client_id,
+        oauth_scopes=server.oauth_scopes,
+        has_oauth_client_secret=server.has_oauth_client_secret,
         catalog_digest=server.catalog_digest,
         last_discovered_at=server.last_discovered_at,
         catalog_tool_count=_catalog_tool_count(server),
@@ -373,6 +418,10 @@ async def create_mcp_server(
             allowed_credential_scopes=request.allowed_credential_scopes,
             default_credential_scope=request.default_credential_scope,
             tenant_context_header=request.tenant_context_header,
+            oauth_issuer=request.oauth_issuer,
+            oauth_client_id=request.oauth_client_id,
+            oauth_client_secret=request.oauth_client_secret,
+            oauth_scopes=request.oauth_scopes,
         )
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail=f"MCP server named '{request.name}' already exists") from exc

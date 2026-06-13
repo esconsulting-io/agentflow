@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timezone
 import json
 from typing import Any, cast
 import uuid
@@ -14,6 +15,7 @@ from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, Streamab
 from framework.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
+    encrypt_mcp_server_secret,
     validate_mcp_credential_payload,
 )
 from framework.mcp.models import (
@@ -26,10 +28,13 @@ from framework.mcp.models import (
     CredentialScopePolicy,
     McpServerRecord,
     build_agentflow_tool_name,
+    parse_oauth_expires_at,
     validate_allowed_credential_scopes,
     validate_credential_scope_allowed,
     validate_credential_scope_policy_allowed,
+    validate_https_url,
     validate_mcp_name_segment,
+    validate_oauth_scopes_string,
     validate_uuid_string,
 )
 from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED
@@ -62,6 +67,10 @@ def _row_to_server(row: Any) -> McpServerRecord:
         default_credential_scope=row.default_credential_scope,
         tenant_context_header=row.tenant_context_header,
         icon=row.icon,
+        oauth_issuer=getattr(row, "oauth_issuer", None),
+        oauth_client_id=getattr(row, "oauth_client_id", None),
+        oauth_scopes=getattr(row, "oauth_scopes", None),
+        has_oauth_client_secret=getattr(row, "oauth_client_secret_encrypted", None) is not None,
         last_catalog=row.last_catalog,
         catalog_digest=row.catalog_digest,
         last_discovered_at=row.last_discovered_at,
@@ -79,9 +88,31 @@ def _row_to_credential(row: Any) -> McpCredentialRecord:
         status=row.status,
         background_safe=row.background_safe,
         refreshable=row.refreshable,
+        token_expires_at=getattr(row, "token_expires_at", None),
         created_at=getattr(row, "created_at", None),
         updated_at=getattr(row, "updated_at", None),
     )
+
+
+def _oauth_token_expires_at(*, auth_type: str, payload: dict[str, Any] | None) -> Any:
+    """Return a naive UTC datetime for the queryable ``token_expires_at`` column.
+
+    For oauth payloads, parses ``tokens.expires_at`` (strict ISO-8601 UTC). All
+    other auth types persist NULL.
+    """
+    if auth_type != "oauth" or not isinstance(payload, dict):
+        return None
+    tokens = payload.get("tokens")
+    if not isinstance(tokens, dict):
+        return None
+    raw_expires_at = tokens.get("expires_at")
+    if raw_expires_at is None:
+        return None
+    try:
+        parsed = parse_oauth_expires_at(raw_expires_at)
+    except ValueError as exc:
+        raise McpServiceError(str(exc)) from exc
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _catalog_status_for_imported_tool(
@@ -136,10 +167,16 @@ class McpService:
         allowed_credential_scopes: list[str] | tuple[str, ...] = ("tenant",),
         default_credential_scope: str = "tenant",
         tenant_context_header: str | None = None,
+        oauth_issuer: str | None = None,
+        oauth_client_id: str | None = None,
+        oauth_client_secret: str | None = None,
+        oauth_scopes: str | None = None,
         status: str = "active",
         session: AsyncSession | None = None,
     ) -> McpServerRecord:
         try:
+            oauth_issuer = None if oauth_issuer is None else validate_https_url(oauth_issuer, field_name="oauth_issuer")
+            oauth_scopes = None if oauth_scopes is None else validate_oauth_scopes_string(oauth_scopes)
             server = McpServerRecord(
                 id=str(uuid.uuid4()),
                 name=name,
@@ -151,8 +188,17 @@ class McpService:
                 allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
                 default_credential_scope=cast(Any, default_credential_scope),
                 tenant_context_header=tenant_context_header,
+                oauth_issuer=oauth_issuer,
+                oauth_client_id=oauth_client_id,
+                oauth_scopes=oauth_scopes,
+                has_oauth_client_secret=oauth_client_secret is not None,
             )
         except (TypeError, ValueError) as exc:
+            raise McpServiceError(str(exc)) from exc
+
+        try:
+            oauth_client_secret_encrypted = encrypt_mcp_server_secret(oauth_client_secret)
+        except ValueError as exc:
             raise McpServiceError(str(exc)) from exc
 
         async def insert(write_session: AsyncSession) -> None:
@@ -161,11 +207,13 @@ class McpService:
                     INSERT INTO mcp_servers (
                         id, name, display_name, description, icon, endpoint_url, status,
                         allowed_credential_scopes, default_credential_scope, tenant_context_header,
+                        oauth_issuer, oauth_client_id, oauth_client_secret_encrypted, oauth_scopes,
                         created_at, updated_at
                     )
                     VALUES (
                         :id, :name, :display_name, :description, :icon, :endpoint_url, :status,
                         :allowed_credential_scopes, :default_credential_scope, :tenant_context_header,
+                        :oauth_issuer, :oauth_client_id, :oauth_client_secret_encrypted, :oauth_scopes,
                         :created_at, :updated_at
                     )
                 """),
@@ -180,6 +228,10 @@ class McpService:
                     "allowed_credential_scopes": list(server.allowed_credential_scopes),
                     "default_credential_scope": server.default_credential_scope,
                     "tenant_context_header": server.tenant_context_header,
+                    "oauth_issuer": server.oauth_issuer,
+                    "oauth_client_id": server.oauth_client_id,
+                    "oauth_client_secret_encrypted": oauth_client_secret_encrypted,
+                    "oauth_scopes": server.oauth_scopes,
                     "created_at": utc_now_naive(),
                     "updated_at": utc_now_naive(),
                 },
@@ -233,6 +285,10 @@ class McpService:
         allowed_credential_scopes: Any = _UNSET,
         default_credential_scope: Any = _UNSET,
         tenant_context_header: Any = _UNSET,
+        oauth_issuer: Any = _UNSET,
+        oauth_client_id: Any = _UNSET,
+        oauth_client_secret: Any = _UNSET,
+        oauth_scopes: Any = _UNSET,
         status: Any = _UNSET,
         session: AsyncSession | None = None,
     ) -> McpServerRecord | None:
@@ -258,6 +314,19 @@ class McpService:
                     allowed_credential_scopes=next_allowed_scopes,
                     field_name="default_credential_scope",
                 )
+                next_oauth_issuer = current.oauth_issuer if oauth_issuer is _UNSET else oauth_issuer
+                if next_oauth_issuer is not None:
+                    next_oauth_issuer = validate_https_url(next_oauth_issuer, field_name="oauth_issuer")
+                next_oauth_client_id = current.oauth_client_id if oauth_client_id is _UNSET else oauth_client_id
+                next_oauth_scopes = current.oauth_scopes if oauth_scopes is _UNSET else oauth_scopes
+                if next_oauth_scopes is not None:
+                    next_oauth_scopes = validate_oauth_scopes_string(next_oauth_scopes)
+                secret_provided = oauth_client_secret is not _UNSET
+                next_has_secret = (
+                    oauth_client_secret is not None if secret_provided else current.has_oauth_client_secret
+                )
+                if next_oauth_issuer is None:
+                    next_has_secret = False
                 next_server = McpServerRecord(
                     id=current.id,
                     name=current.name,
@@ -271,10 +340,27 @@ class McpService:
                     tenant_context_header=(
                         current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
                     ),
+                    oauth_issuer=next_oauth_issuer,
+                    oauth_client_id=next_oauth_client_id,
+                    oauth_scopes=next_oauth_scopes,
+                    has_oauth_client_secret=next_has_secret,
                     last_catalog=current.last_catalog,
                     catalog_digest=current.catalog_digest,
                     last_discovered_at=current.last_discovered_at,
                 )
+                # Resolve the at-rest secret ciphertext mutation:
+                #   - issuer cleared -> drop the stored secret;
+                #   - secret explicitly provided -> re-encrypt (or clear when None);
+                #   - otherwise leave the stored ciphertext untouched.
+                if next_oauth_issuer is None:
+                    secret_ciphertext: Any = None
+                    rewrite_secret = True
+                elif secret_provided:
+                    secret_ciphertext = encrypt_mcp_server_secret(oauth_client_secret)
+                    rewrite_secret = True
+                else:
+                    secret_ciphertext = None
+                    rewrite_secret = False
             except (TypeError, ValueError) as exc:
                 raise McpServiceError(str(exc)) from exc
             endpoint_changed = next_server.endpoint_url != current.endpoint_url
@@ -291,6 +377,13 @@ class McpService:
                         allowed_credential_scopes = :allowed_credential_scopes,
                         default_credential_scope = :default_credential_scope,
                         tenant_context_header = :tenant_context_header,
+                        oauth_issuer = :oauth_issuer,
+                        oauth_client_id = :oauth_client_id,
+                        oauth_scopes = :oauth_scopes,
+                        oauth_client_secret_encrypted = CASE
+                            WHEN :rewrite_secret THEN :oauth_client_secret_encrypted
+                            ELSE oauth_client_secret_encrypted
+                        END,
                         last_catalog = CASE WHEN :endpoint_changed THEN NULL ELSE last_catalog END,
                         catalog_digest = CASE WHEN :endpoint_changed THEN NULL ELSE catalog_digest END,
                         last_discovered_at = CASE WHEN :endpoint_changed THEN NULL ELSE last_discovered_at END,
@@ -307,6 +400,11 @@ class McpService:
                     "allowed_credential_scopes": list(next_server.allowed_credential_scopes),
                     "default_credential_scope": next_server.default_credential_scope,
                     "tenant_context_header": next_server.tenant_context_header,
+                    "oauth_issuer": next_server.oauth_issuer,
+                    "oauth_client_id": next_server.oauth_client_id,
+                    "oauth_scopes": next_server.oauth_scopes,
+                    "rewrite_secret": rewrite_secret,
+                    "oauth_client_secret_encrypted": secret_ciphertext,
                     "endpoint_changed": endpoint_changed,
                     "updated_at": utc_now_naive(),
                 },
@@ -508,6 +606,7 @@ class McpService:
             payload=payload,
         )
         encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
+        token_expires_at = _oauth_token_expires_at(auth_type=auth_type, payload=payload)
         credential_id = str(uuid.uuid4())
 
         async def write(write_session: AsyncSession) -> McpCredentialRecord:
@@ -515,11 +614,11 @@ class McpService:
                 sa.text("""
                     INSERT INTO mcp_credentials (
                         id, server_id, credential_scope, user_id, auth_type, encrypted_payload,
-                        status, background_safe, refreshable, created_at, updated_at
+                        status, background_safe, refreshable, token_expires_at, created_at, updated_at
                     )
                     VALUES (
                         :id, :server_id, :credential_scope, :user_id, :auth_type, CAST(:encrypted_payload AS jsonb),
-                        :status, :background_safe, :refreshable, :created_at, :updated_at
+                        :status, :background_safe, :refreshable, :token_expires_at, :created_at, :updated_at
                     )
                     ON CONFLICT (server_id, credential_scope, (COALESCE(user_id, ''))) DO UPDATE SET
                         auth_type = EXCLUDED.auth_type,
@@ -527,6 +626,7 @@ class McpService:
                         status = EXCLUDED.status,
                         background_safe = EXCLUDED.background_safe,
                         refreshable = EXCLUDED.refreshable,
+                        token_expires_at = EXCLUDED.token_expires_at,
                         updated_at = EXCLUDED.updated_at
                     RETURNING *
                 """),
@@ -540,6 +640,7 @@ class McpService:
                     "status": status,
                     "background_safe": background_safe,
                     "refreshable": refreshable,
+                    "token_expires_at": token_expires_at,
                     "created_at": utc_now_naive(),
                     "updated_at": utc_now_naive(),
                 },
@@ -673,6 +774,7 @@ class McpService:
             raise McpServiceError("refreshable must be a boolean")
         validate_mcp_credential_payload(auth_type=cast(Any, auth_type), payload=payload)
         encrypted_payload = encrypt_mcp_credential_payload(payload) if auth_type != "none" else None
+        token_expires_at = _oauth_token_expires_at(auth_type=auth_type, payload=payload)
 
         async def write(write_session: AsyncSession) -> McpCredentialRecord | None:
             current = await McpService.get_credential(
@@ -692,6 +794,7 @@ class McpService:
                         status = :status,
                         background_safe = :background_safe,
                         refreshable = :refreshable,
+                        token_expires_at = :token_expires_at,
                         updated_at = :updated_at
                     WHERE server_id = :server_id
                       AND id = :credential_id
@@ -705,6 +808,7 @@ class McpService:
                     "status": status,
                     "background_safe": current.background_safe if background_safe is None else background_safe,
                     "refreshable": current.refreshable if refreshable is None else refreshable,
+                    "token_expires_at": token_expires_at,
                     "updated_at": utc_now_naive(),
                 },
             )

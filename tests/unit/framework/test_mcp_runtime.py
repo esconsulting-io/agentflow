@@ -739,17 +739,101 @@ def test_mcp_client_error_unwraps_task_group_http_status() -> None:
     assert "TaskGroup" not in str(error)
 
 
+def _oauth_payload(**overrides: Any) -> dict[str, Any]:
+    tokens = {
+        "access_token": "access-token-value",
+        "refresh_token": "refresh-token-value",
+        "expires_at": "2026-06-12T00:00:00+00:00",
+        "scope": "read write",
+        "token_type": "Bearer",
+    }
+    tokens.update(overrides.pop("tokens", {}))
+    payload: dict[str, Any] = {
+        "tokens": tokens,
+        "client_info": {"redirect_uris": ["https://client.test/callback"], "client_id": "client-id"},
+        "authorization_server": "https://auth.test/",
+        "resource": "https://mcpdemo.tools/mcp",
+    }
+    payload.update(overrides)
+    return payload
+
+
 def test_mcp_rejects_unimplemented_auth_types() -> None:
-    with pytest.raises(ValueError, match="Unsupported MCP auth type"):
-        validate_mcp_credential_payload(
-            auth_type="oauth",
-            payload={"access_token": "token"},
-        )
+    # "oauth" with a valid payload now validates.
+    validate_mcp_credential_payload(auth_type="oauth", payload=_oauth_payload())
+
+    # "syncly_auth_service" and other auth types still reject at the contract boundary.
     with pytest.raises(ValueError, match="Unsupported MCP auth type"):
         validate_mcp_credential_payload(
             auth_type="syncly_auth_service",
             payload={"headers": {"Authorization": "Bearer secret"}},
         )
+
+
+def test_mcp_oauth_payload_rejects_malformed_shapes() -> None:
+    with pytest.raises(ValueError, match="tokens is missing required keys"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload=_oauth_payload(tokens={"access_token": None}) | {"tokens": {"token_type": "Bearer"}},
+        )
+    with pytest.raises(ValueError, match="access_token must be a non-empty string"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload={"tokens": {"access_token": "", "token_type": "Bearer"}},
+        )
+    with pytest.raises(ValueError, match="has unsupported keys"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload=_oauth_payload() | {"surprise": "value"},
+        )
+    with pytest.raises(ValueError, match="expires_at must be an ISO-8601"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload={"tokens": {"access_token": "a", "token_type": "Bearer", "expires_at": "not-a-date"}},
+        )
+    with pytest.raises(ValueError, match="token_type must be exactly 'Bearer'"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload={"tokens": {"access_token": "a", "token_type": "bearer"}},
+        )
+    with pytest.raises(ValueError, match="tokens.expires_at must include a UTC timezone offset"):
+        validate_mcp_credential_payload(
+            auth_type="oauth",
+            payload={"tokens": {"access_token": "a", "token_type": "Bearer", "expires_at": "2026-06-12T00:00:00"}},
+        )
+
+
+def test_mcp_oauth_headers_emit_bearer_and_block_needs_reauth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        encrypted = encrypt_mcp_credential_payload(_oauth_payload())
+        active = McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=str(uuid.uuid4()),
+            credential_scope="tenant",
+            user_id=None,
+            auth_type="oauth",
+            encrypted_payload=encrypted,
+            status="active",
+        )
+        assert headers_for_credential(active, credential_scope="tenant", supports_async=False) == {
+            "Authorization": "Bearer access-token-value"
+        }
+
+        needs_reauth = McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=str(uuid.uuid4()),
+            credential_scope="tenant",
+            user_id=None,
+            auth_type="oauth",
+            encrypted_payload=encrypted,
+            status="needs_reauth",
+        )
+        with pytest.raises(ValueError, match="MCP credential is not active: needs_reauth"):
+            headers_for_credential(needs_reauth, credential_scope="tenant", supports_async=False)
+    finally:
+        get_encryption_service.cache_clear()
 
 
 def test_mcp_catalog_status_tracks_digest_without_rewriting_contract() -> None:

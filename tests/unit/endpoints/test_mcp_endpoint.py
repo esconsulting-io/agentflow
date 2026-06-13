@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 import uuid
@@ -481,3 +482,179 @@ async def test_delete_mcp_server_unexpected_value_error_surfaces_as_server_error
         response = await client.delete(f"/api/v1/mcp/servers/{uuid.uuid4()}")
 
     assert response.status_code == 500
+
+
+async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def _create_server(**kwargs: Any) -> McpServerRecord:
+        captured.update(kwargs)
+        return _server(
+            name=kwargs["name"],
+            display_name=kwargs["display_name"],
+            endpoint_url=kwargs["endpoint_url"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+            oauth_issuer=kwargs["oauth_issuer"],
+            oauth_client_id=kwargs["oauth_client_id"],
+            oauth_scopes=kwargs["oauth_scopes"],
+            has_oauth_client_secret=kwargs["oauth_client_secret"] is not None,
+        )
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+                "oauth_issuer": "https://auth.tools/",
+                "oauth_client_id": "client-abc",
+                "oauth_client_secret": "super-secret-value",
+                "oauth_scopes": "read write",
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    # Secret reaches the service plaintext but is never serialized back.
+    assert captured["oauth_client_secret"] == "super-secret-value"
+    raw_body = response.text
+    assert "super-secret-value" not in raw_body
+    body = response.json()
+    # Only the boolean flag is exposed; the write-only secret field is never serialized.
+    assert "oauth_client_secret" not in body
+    assert body["oauth_issuer"] == "https://auth.tools/"
+    assert body["oauth_client_id"] == "client-abc"
+    assert body["oauth_scopes"] == "read write"
+    assert body["has_oauth_client_secret"] is True
+
+
+async def test_create_mcp_server_rejects_http_oauth_issuer_before_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _create_server(**_kwargs: Any) -> McpServerRecord:
+        raise AssertionError("service should not be called for an http oauth issuer")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            "/api/v1/mcp/servers",
+            json={
+                "name": "retail_demo",
+                "display_name": "Retail Demo",
+                "endpoint_url": "https://mcpdemo.tools/mcp",
+                "oauth_issuer": "http://auth.tools/",
+                "oauth_client_id": "client-abc",
+            },
+        )
+
+    assert response.status_code == 422
+    assert "oauth_issuer must use https" in response.text
+
+
+async def test_patch_mcp_server_oauth_fields_round_trip_without_leaking_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def _update_server(_server_id: str, **kwargs: Any) -> McpServerRecord:
+        captured.update(kwargs)
+        return _server(
+            oauth_issuer="https://auth.tools/",
+            oauth_client_id="client-xyz",
+            oauth_scopes="read",
+            has_oauth_client_secret=True,
+        )
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+    monkeypatch.setattr(
+        mcp_endpoint_module,
+        "_invalidate_tool_registry_after_committed_mcp_mutation",
+        lambda _reason: None,
+    )
+
+    async with _client(_principal()) as client:
+        response = await client.patch(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}",
+            json={
+                "oauth_issuer": "https://auth.tools/",
+                "oauth_client_id": "client-xyz",
+                "oauth_client_secret": "rotated-secret",
+                "oauth_scopes": "read",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    assert captured["oauth_client_secret"] == "rotated-secret"
+    raw_body = response.text
+    assert "rotated-secret" not in raw_body
+    body = response.json()
+    assert body["oauth_issuer"] == "https://auth.tools/"
+    assert body["oauth_client_id"] == "client-xyz"
+    assert body["has_oauth_client_secret"] is True
+
+
+async def test_upsert_credential_rejects_oauth_auth_type_at_schema() -> None:
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{uuid.uuid4()}/credentials",
+            json={
+                "credential_scope": "tenant",
+                "auth_type": "oauth",
+                "payload": {"tokens": {"access_token": "a", "token_type": "Bearer"}},
+            },
+        )
+
+    assert response.status_code == 422
+
+
+async def test_list_credentials_renders_oauth_and_needs_reauth_with_token_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server_id = str(uuid.uuid4())
+    expires_at = datetime(2026, 6, 12, 0, 0, 0, tzinfo=timezone.utc)
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return [
+            McpCredentialRecord(
+                id=str(uuid.uuid4()),
+                server_id=server_id,
+                credential_scope="tenant",
+                user_id=None,
+                auth_type="oauth",
+                encrypted_payload={"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
+                status="needs_reauth",
+                token_expires_at=expires_at,
+            )
+        ]
+
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+
+    async with _client(_principal()) as client:
+        response = await client.get(f"/api/v1/mcp/servers/{server_id}/credentials")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body) == 1
+    assert body[0]["auth_type"] == "oauth"
+    assert body[0]["status"] == "needs_reauth"
+    assert body[0]["token_expires_at"] is not None
+    # Ciphertext is never surfaced to clients.
+    assert "ciphertext" not in response.text

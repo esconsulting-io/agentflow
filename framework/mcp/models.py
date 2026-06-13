@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
@@ -21,20 +22,20 @@ MCP_TOOL_TYPE = "mcp"
 MCP_CONFIG_KEY = "mcp"
 
 CredentialScope: TypeAlias = Literal["tenant", "user"]
-AuthType: TypeAlias = Literal["none", "static_headers"]
+AuthType: TypeAlias = Literal["none", "static_headers", "oauth"]
 CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
 CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
 McpServerStatus: TypeAlias = Literal["active", "disabled"]
-McpCredentialStatus: TypeAlias = Literal["active", "disabled"]
+McpCredentialStatus: TypeAlias = Literal["active", "disabled", "needs_reauth"]
 
 CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
-AUTH_TYPES: frozenset[str] = frozenset(("none", "static_headers"))
+AUTH_TYPES: frozenset[str] = frozenset(("none", "static_headers", "oauth"))
 CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
     ("tenant_required", "user_required", "tenant_default_user_override")
 )
 CATALOG_STATUSES: frozenset[str] = frozenset(("active", "unavailable", "needs_review"))
 MCP_SERVER_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
-MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
+MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled", "needs_reauth"))
 
 _TOOL_NAME_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$")
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
@@ -287,6 +288,161 @@ def build_agentflow_tool_name(*, server_name: str, remote_tool_name: str) -> str
     return name
 
 
+def validate_https_url(value: Any, *, field_name: str) -> str:
+    """Validate an https URL with no embedded credentials, params, or fragment."""
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    if len(value) > 2048:
+        raise ValueError(f"{field_name} must be 2048 characters or fewer")
+    try:
+        parsed = parse_http_url(value)
+    except UnsafeUrlError as exc:
+        raise ValueError(f"{field_name} is invalid: {exc}") from exc
+    if parsed.scheme != "https":
+        raise ValueError(f"{field_name} must use https")
+    if not parsed.netloc:
+        raise ValueError(f"{field_name} must include a host")
+    if parsed.fragment:
+        raise ValueError(f"{field_name} must not include a fragment")
+    host = parsed.hostname or ""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if not is_public_ip(host):
+            raise ValueError(f"{field_name} host must be public")
+    _reject_sensitive_query_params(parsed.query, field_name=field_name)
+    return value
+
+
+def validate_oauth_scopes_string(value: Any, *, field_name: str = "oauth_scopes") -> str:
+    """Validate a space-separated OAuth scope string."""
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    if _ICON_CONTROL_RE.search(value):
+        raise ValueError(f"{field_name} must not contain control characters")
+    scopes = value.split(" ")
+    if any(not scope for scope in scopes):
+        raise ValueError(f"{field_name} must be single-space-separated scope tokens")
+    return value
+
+
+def parse_oauth_expires_at(value: Any, *, field_name: str = "tokens.expires_at") -> datetime:
+    """Parse a strict ISO-8601 UTC datetime string into a timezone-aware datetime."""
+    if not isinstance(value, str) or value != value.strip() or not value:
+        raise ValueError(f"{field_name} must be a non-empty ISO-8601 datetime string")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be an ISO-8601 datetime string: {exc}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{field_name} must include a UTC timezone offset")
+    if parsed.utcoffset() != timezone.utc.utcoffset(None):
+        raise ValueError(f"{field_name} must be expressed in UTC")
+    return parsed
+
+
+def _validate_oauth_tokens(tokens: Any) -> None:
+    if not isinstance(tokens, dict):
+        raise ValueError("oauth payload tokens must be an object")
+    allowed_keys = {"access_token", "refresh_token", "expires_at", "scope", "token_type"}
+    extras = sorted(set(tokens) - allowed_keys)
+    if extras:
+        raise ValueError(f"oauth payload tokens has unsupported keys: {extras}")
+    missing = sorted({"access_token", "token_type"} - set(tokens))
+    if missing:
+        raise ValueError(f"oauth payload tokens is missing required keys: {missing}")
+
+    access_token = tokens["access_token"]
+    if not isinstance(access_token, str) or not access_token:
+        raise ValueError("oauth payload tokens.access_token must be a non-empty string")
+
+    token_type = tokens["token_type"]
+    if token_type != "Bearer":
+        raise ValueError("oauth payload tokens.token_type must be exactly 'Bearer'")
+
+    refresh_token = tokens.get("refresh_token")
+    if refresh_token is not None and (not isinstance(refresh_token, str) or not refresh_token):
+        raise ValueError("oauth payload tokens.refresh_token must be a non-empty string when provided")
+
+    expires_at = tokens.get("expires_at")
+    if expires_at is not None:
+        parse_oauth_expires_at(expires_at)
+
+    scope = tokens.get("scope")
+    if scope is not None and not isinstance(scope, str):
+        raise ValueError("oauth payload tokens.scope must be a string when provided")
+
+
+def _validate_oauth_client_info(client_info: Any) -> None:
+    if client_info is None:
+        return
+    if not isinstance(client_info, dict):
+        raise ValueError("oauth payload client_info must be an object when provided")
+    # Validate against the pinned MCP SDK contract; reject anything it cannot model.
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    try:
+        OAuthClientInformationFull.model_validate(client_info)
+    except Exception as exc:
+        raise ValueError(f"oauth payload client_info is not a valid OAuth client information object: {exc}") from exc
+
+
+def validate_oauth_credential_payload(payload: Any) -> None:
+    """Strict validator for a decrypted MCP OAuth credential payload.
+
+    Rejects unknown keys at every nesting level, applies no coercion, and supplies
+    no defaults-on-malformed. The expected shape is::
+
+        {
+          "tokens": {"access_token", "refresh_token"?, "expires_at"?, "scope"?, "token_type"},
+          "client_info": dict | None,
+          "authorization_server": https URL str | None,
+          "resource": str | None,
+        }
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("oauth payload must be an object")
+    allowed_keys = {"tokens", "client_info", "authorization_server", "resource"}
+    extras = sorted(set(payload) - allowed_keys)
+    if extras:
+        raise ValueError(f"oauth payload has unsupported keys: {extras}")
+    if "tokens" not in payload:
+        raise ValueError("oauth payload is missing required key: tokens")
+
+    _validate_oauth_tokens(payload["tokens"])
+    _validate_oauth_client_info(payload.get("client_info"))
+
+    authorization_server = payload.get("authorization_server")
+    if authorization_server is not None:
+        validate_https_url(authorization_server, field_name="oauth payload authorization_server")
+
+    resource = payload.get("resource")
+    if resource is not None and not isinstance(resource, str):
+        raise ValueError("oauth payload resource must be a string when provided")
+
+
+@dataclass(frozen=True)
+class McpServerOauthConfig:
+    """Validated, non-secret view of a server's OAuth client configuration.
+
+    The client secret is handled in ciphertext by the service layer and is never
+    carried here.
+    """
+
+    issuer: str
+    client_id: str
+    scopes: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "issuer", validate_https_url(self.issuer, field_name="oauth_issuer"))
+        if not isinstance(self.client_id, str) or self.client_id != self.client_id.strip() or not self.client_id:
+            raise ValueError("oauth_client_id must be a non-empty unpadded string")
+        if self.scopes is not None:
+            object.__setattr__(self, "scopes", validate_oauth_scopes_string(self.scopes))
+
+
 @dataclass(frozen=True)
 class McpServerRecord:
     id: str
@@ -299,6 +455,10 @@ class McpServerRecord:
     default_credential_scope: CredentialScope
     tenant_context_header: str | None = None
     icon: str | None = None
+    oauth_issuer: str | None = None
+    oauth_client_id: str | None = None
+    oauth_scopes: str | None = None
+    has_oauth_client_secret: bool = False
     last_catalog: dict[str, Any] | None = None
     catalog_digest: str | None = None
     last_discovered_at: Any | None = None
@@ -340,6 +500,32 @@ class McpServerRecord:
                 "tenant_context_header",
                 validate_header_name(self.tenant_context_header, field_name="tenant_context_header"),
             )
+        if self.oauth_issuer is not None:
+            object.__setattr__(
+                self,
+                "oauth_issuer",
+                validate_https_url(self.oauth_issuer, field_name="server.oauth_issuer"),
+            )
+        if self.oauth_client_id is not None and (
+            not isinstance(self.oauth_client_id, str)
+            or self.oauth_client_id != self.oauth_client_id.strip()
+            or not self.oauth_client_id
+        ):
+            raise ValueError("server.oauth_client_id must be a non-empty unpadded string")
+        if self.oauth_scopes is not None:
+            object.__setattr__(
+                self,
+                "oauth_scopes",
+                validate_oauth_scopes_string(self.oauth_scopes, field_name="server.oauth_scopes"),
+            )
+        if (self.oauth_issuer is None) != (self.oauth_client_id is None):
+            raise ValueError("server.oauth_issuer and server.oauth_client_id must be configured together")
+        if self.oauth_scopes is not None and self.oauth_issuer is None:
+            raise ValueError("server.oauth_scopes requires server.oauth_issuer and server.oauth_client_id")
+        if not isinstance(self.has_oauth_client_secret, bool):
+            raise ValueError("server.has_oauth_client_secret must be a boolean")
+        if self.has_oauth_client_secret and self.oauth_issuer is None:
+            raise ValueError("server.has_oauth_client_secret requires OAuth issuer/client configuration")
 
 
 @dataclass(frozen=True)

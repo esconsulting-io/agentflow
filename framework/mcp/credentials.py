@@ -17,11 +17,13 @@ from framework.mcp.models import (
     CredentialScopePolicy,
     McpCredentialStatus,
     validate_header_name,
+    validate_oauth_credential_payload,
     validate_uuid_string,
 )
 from framework.utils.encryption import get_encryption_service
 
 _ENCRYPTED_MCP_CREDENTIALS_MARKER = "agentflow.encrypted_mcp_credentials.v1"
+_ENCRYPTED_MCP_SERVER_SECRET_MARKER = "agentflow.encrypted_mcp_server_secret.v1"
 _HEADER_VALUE_CONTROL_RE = re.compile(r"[\u0000-\u001f\u007f]")
 
 
@@ -31,6 +33,35 @@ class McpCredentialError(ValueError):
 
 def _is_encrypted_mcp_payload(value: Any) -> bool:
     return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_MCP_CREDENTIALS_MARKER
+
+
+def encrypt_mcp_server_secret(plaintext: str | None) -> str | None:
+    """Encrypt a plaintext MCP server OAuth client secret for at-rest storage.
+
+    Returns a marker-prefixed ciphertext string suitable for a Text column. The
+    plaintext is never logged or returned to callers.
+    """
+    if plaintext is None:
+        return None
+    if not isinstance(plaintext, str) or not plaintext:
+        raise McpCredentialError("MCP server OAuth client secret must be a non-empty string")
+    ciphertext = get_encryption_service().encrypt(plaintext)
+    return f"{_ENCRYPTED_MCP_SERVER_SECRET_MARKER}:{ciphertext}"
+
+
+def decrypt_mcp_server_secret(value: str | None) -> str | None:
+    """Decrypt a marker-prefixed MCP server OAuth client secret string."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise McpCredentialError("Encrypted MCP server OAuth client secret must be a non-empty string")
+    prefix = f"{_ENCRYPTED_MCP_SERVER_SECRET_MARKER}:"
+    if not value.startswith(prefix):
+        raise McpCredentialError("MCP server OAuth client secret is not encrypted with the expected marker")
+    ciphertext = value[len(prefix) :]
+    if not ciphertext:
+        raise McpCredentialError("Encrypted MCP server OAuth client secret is missing ciphertext")
+    return get_encryption_service().decrypt(ciphertext)
 
 
 def validate_mcp_header_map(raw_headers: dict[str, Any], *, field_name: str = "MCP header") -> dict[str, str]:
@@ -83,6 +114,7 @@ class McpCredentialRecord:
     status: McpCredentialStatus
     background_safe: bool = False
     refreshable: bool = False
+    token_expires_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -110,6 +142,8 @@ class McpCredentialRecord:
             raise McpCredentialError("MCP background_safe must be a boolean")
         if not isinstance(self.refreshable, bool):
             raise McpCredentialError("MCP refreshable must be a boolean")
+        if self.token_expires_at is not None and not isinstance(self.token_expires_at, datetime):
+            raise McpCredentialError("MCP token_expires_at must be a datetime when provided")
 
     def plaintext_payload(self) -> dict[str, Any] | None:
         return decrypt_mcp_credential_payload(self.encrypted_payload)
@@ -143,6 +177,17 @@ def _headers_from_static_payload(payload: dict[str, Any] | None) -> dict[str, st
     return validate_mcp_header_map(raw_headers)
 
 
+def _authorization_header_from_oauth_payload(payload: dict[str, Any] | None) -> dict[str, str]:
+    if not isinstance(payload, dict):
+        raise McpCredentialError("MCP oauth credentials require an encrypted payload object")
+    try:
+        validate_oauth_credential_payload(payload)
+    except ValueError as exc:
+        raise McpCredentialError(str(exc)) from exc
+    access_token = payload["tokens"]["access_token"]
+    return {"Authorization": f"Bearer {access_token}"}
+
+
 def validate_mcp_credential_payload(
     *,
     auth_type: AuthType,
@@ -157,6 +202,12 @@ def validate_mcp_credential_payload(
         return
     if auth_type == "static_headers":
         _headers_from_static_payload(payload)
+        return
+    if auth_type == "oauth":
+        try:
+            validate_oauth_credential_payload(payload)
+        except ValueError as exc:
+            raise McpCredentialError(str(exc)) from exc
         return
     raise McpCredentialError(f"Unsupported MCP auth type: {auth_type}")
 
@@ -193,6 +244,8 @@ def headers_for_credential(
         payload = credential.plaintext_payload()
         if strategy == "static_headers":
             headers = _headers_from_static_payload(payload)
+        elif strategy == "oauth":
+            headers = _authorization_header_from_oauth_payload(payload)
         else:
             raise McpCredentialError(f"Unsupported MCP auth type: {strategy}")
 
