@@ -295,7 +295,7 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
 @pytest.mark.asyncio
 async def test_background_summarize_completion_is_logged(monkeypatch):
     store = _install_checkpoint_store(monkeypatch)
-    manager, _llm = _build_manager()
+    manager, llm = _build_manager()
     logs: list[tuple[str, dict[str, object] | None]] = []
 
     def _info(message: str, data: dict[str, object] | None = None) -> None:
@@ -309,6 +309,7 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
         conversation_id="conv_bg_observable",
         seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
+        root_call_id="root_bg_observable",
         trigger_reason="context_usage_threshold",
     )
 
@@ -341,13 +342,20 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
     assert completed is not None
     assert checkpoint is not None
     assert scheduled["conversation_id"] == "conv_bg_observable"
+    assert scheduled["parent_call_id"] is None
+    assert scheduled["root_call_id"] == "root_bg_observable"
     assert scheduled["trigger_reason"] == "context_usage_threshold"
     assert scheduled["mode"] == "cold_start"
     assert completed["conversation_id"] == "conv_bg_observable"
+    assert completed["parent_call_id"] is None
+    assert completed["root_call_id"] == "root_bg_observable"
     assert completed["checkpoint_persisted"] is True
     assert isinstance(completed["compacted_count"], int)
     assert completed["compacted_count"] > 0
     assert completed["target_covered_seq"] == checkpoint["covered_until_seq"]
+    assert len(llm.contexts) == 1
+    assert getattr(llm.contexts[0], "call_id", None) == "root_bg_observable"
+    assert getattr(llm.contexts[0], "root_call_id", None) == "root_bg_observable"
 
 
 @pytest.mark.asyncio

@@ -1,11 +1,14 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.middleware.auth0_middleware import Auth0User
+from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
+from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
 
@@ -17,29 +20,53 @@ TEST_USER = Auth0User(
 )
 
 
-class _FakeAgent:
+class _FakeLLMService:
     def __init__(self) -> None:
-        self.name = "TestAgent"
-        self.config_as_json = None
-        self._db_agent_id: str | None = None
-        self.last_allow_background_cold_start_summary: bool | None = None
+        self.prompts: list[str] = []
+        self.contexts: list[object] = []
 
-    async def run(
+    async def create_chat_completion(
         self,
-        input: str,
-        stream: bool,
-        verbose: bool,
-        call_id: str,
-        conversation_id: str,
-        message_id: str,
-        conversation_history: list[dict],
-        **kwargs,
+        *,
+        messages,
+        model,  # noqa: ARG002
+        temperature,  # noqa: ARG002
+        stream,  # noqa: ARG002
+        max_tokens,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
+        model_use_case=None,  # noqa: ARG002
+        context=None,
     ):
-        _ = (input, stream, verbose, call_id, conversation_id, message_id, conversation_history)
-        self.last_allow_background_cold_start_summary = kwargs["allow_background_cold_start_summary"]
-        if False:
-            yield None
-        return
+        self.prompts.append(messages[0]["content"])
+        self.contexts.append(context)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="cold-start summary"))])
+
+
+def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
+    store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        store[conversation_id] = checkpoint
+        return True
+
+    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
+        return None
+
+    async def _noop_add_event_part(**kwargs):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_noop_add_event_part))
+    return store
 
 
 def _close_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
@@ -106,19 +133,77 @@ async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
+async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    fake_agent = _FakeAgent()
+    checkpoint_store = _install_checkpoint_store(monkeypatch)
+    scheduled_tasks: list[str] = []
+
+    def _capture_background_summary(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled_tasks.append(description)
+        return asyncio.create_task(coro)
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Final answer.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _noop_persist_final_assistant_turn(self, **kwargs):  # noqa: ANN001, ARG001
+        return None
+
+    async def _noop_log_final_metrics(self, **kwargs):  # noqa: ANN001, ARG001
+        return None
+
+    fake_llm = _FakeLLMService()
+    agent = Agent(
+        name="TestAgent",
+        llm_service=fake_llm,
+        llm_config={"model": "openai/chat-latest", "temperature": 0},
+        max_conversation_messages=4,
+        keep_messages=2,
+        max_turns=1,
+        enable_planning=False,
+        enable_reflection=False,
+    )
+    agent._db_agent_id = "agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, fake_agent
+        return {}, agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(
-            was_created=True,
-            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+            was_created=False,
+            conversation=SimpleNamespace(
+                id="conv_test",
+                origin_type="user_chat",
+                metadata={},
+                title="Existing Conversation",
+            ),
         )
+
+    async def _fake_rebuild_history(  # noqa: ARG001
+        conversation_id,
+        parent_call_id=None,
+        include_seq_map=False,
+        min_seq=None,
+        user_timezone=None,
+    ):
+        history = [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u3"},
+        ]
+        seq_map = [1, 2, 3, 4, 5]
+        return (history, seq_map) if include_seq_map else history
 
     async def _fake_fetch_user_profile():
         return {}
@@ -131,6 +216,9 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
+
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
@@ -148,17 +236,24 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
         return None
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
-        return 0
+        return 6
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
+    monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
+    monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
@@ -166,6 +261,8 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
+    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
+    monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
@@ -189,7 +286,19 @@ async def test_chat_endpoint_keeps_background_cold_start_disabled(monkeypatch):
     response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
 
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-rollout")
-    assert fake_agent.last_allow_background_cold_start_summary is False
+    for _ in range(40):
+        if fake_llm.prompts and "conv_test" in checkpoint_store:
+            break
+        await asyncio.sleep(0.05)
+
+    assert scheduled_tasks == ["background conversation summarization"]
+    assert len(fake_llm.prompts) == 1
+    assert "u1" in fake_llm.prompts[0]
+    start_run_kwargs = exec_mod.agent_chat_runtime.start_conversation_run_best_effort.await_args.kwargs
+    assert getattr(fake_llm.contexts[0], "call_id", None) == start_run_kwargs["root_call_id"]
+    assert getattr(fake_llm.contexts[0], "root_call_id", None) == start_run_kwargs["root_call_id"]
+    assert checkpoint_store["conv_test"]["summary_text"] == "cold-start summary"
+    assert checkpoint_store["conv_test"]["covered_until_seq"] == 4
 
 
 @pytest.mark.asyncio

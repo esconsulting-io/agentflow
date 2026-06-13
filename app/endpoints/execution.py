@@ -3479,7 +3479,7 @@ async def _chat_with_agent_impl(
             # conversation row above for checkpoint windowing.
             preloaded_last_response=prepared_run.preloaded_last_response,
             last_response_prechecked=True,
-            allow_background_cold_start_summary=False,
+            allow_background_cold_start_summary=True,
             **kwargs,
         )
 

@@ -841,14 +841,21 @@ class ConversationMemoryManager:
             "checkpoint_scope": checkpoint_scope_key,
             "target_covered_seq": target_covered_seq,
             "compacted_count": compacted_count,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
             "trigger_reason": trigger_reason,
             "mode": "refresh" if existing_checkpoint else "cold_start",
         }
 
-        # Conversation-level attribution is enough for the usage rollup, and
-        # asyncio task creation preserves the agent contextvars for the
-        # recorder's fallback chain without duplicating them into this object.
-        usage_context = LLMUsageContext(conversation_id=conversation_id)
+        # The detached LLM call still needs concrete attribution/correlation;
+        # asyncio task creation preserves agent contextvars, while this object
+        # carries the durable conversation and originating root call ids.
+        usage_context = LLMUsageContext(
+            conversation_id=conversation_id,
+            call_id=root_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+        )
 
         async def _background_summarize():
             try:

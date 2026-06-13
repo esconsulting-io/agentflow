@@ -54,7 +54,7 @@ class LLMUsageContext:
 
     ``record_llm_usage_event`` resolves attribution by reading attributes off
     the call's ``context`` argument (``agent_id``, ``agent_name``,
-    ``conversation_id``) before falling back to the request-scoped
+    ``conversation_id``, ``call_id``) before falling back to the request-scoped
     contextvars. Call sites that are not driven by an ``ExecutionContext`` —
     utility endpoints, conversation title generation, background compaction —
     pass this object so their usage rows land attributed instead of as
@@ -64,6 +64,9 @@ class LLMUsageContext:
     agent_id: str | None = None
     agent_name: str | None = None
     conversation_id: str | None = None
+    call_id: str | None = None
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
 
 
 # Set by auth dependency resolution post-verification; read by the writer
