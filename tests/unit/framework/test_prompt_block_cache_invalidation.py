@@ -13,6 +13,7 @@ pin three guarantees that matter for customer-facing behavior:
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -192,6 +193,110 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
         "second": "<second>\nsecond-cached\n</second>",
         "third": "<third>\nthird-built\n</third>",
     }
+
+
+@pytest.mark.asyncio
+async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(monkeypatch: pytest.MonkeyPatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    refresh_started = asyncio.Event()
+    allow_refresh = asyncio.Event()
+    calls = 0
+
+    async def slow_builder() -> str:
+        nonlocal calls
+        calls += 1
+        refresh_started.set()
+        await allow_refresh.wait()
+        return "fresh"
+
+    reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=slow_builder, ttl=1))
+    stale_ts = time.monotonic() - 1
+    key = _cache_key("tenant-a:user-1:Agent:slow")
+    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+
+    result = await asyncio.wait_for(reg.build_blocks("Agent"), timeout=0.1)
+
+    assert result == {"slow": "<slow>\nstale\n</slow>"}
+    await asyncio.wait_for(refresh_started.wait(), timeout=1)
+    assert calls == 1
+    assert len(reg._refresh_tasks) == 1
+    allow_refresh.set()
+
+    async def _wait_for_refreshed_cache() -> None:
+        while reg._cache[key][0] != "<slow>\nfresh\n</slow>" or reg._refresh_tasks:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(_wait_for_refreshed_cache(), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh(monkeypatch: pytest.MonkeyPatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    refresh_started = asyncio.Event()
+    allow_refresh = asyncio.Event()
+    calls = 0
+
+    async def slow_builder() -> str:
+        nonlocal calls
+        calls += 1
+        refresh_started.set()
+        await allow_refresh.wait()
+        return "fresh"
+
+    reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=slow_builder, ttl=1))
+    stale_ts = time.monotonic() - 1
+    key = _cache_key("tenant-a:user-1:Agent:slow")
+    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+
+    assert await asyncio.wait_for(reg.build_blocks("Agent"), timeout=0.1) == {"slow": "<slow>\nstale\n</slow>"}
+    await asyncio.wait_for(refresh_started.wait(), timeout=1)
+    refresh_task = reg._refresh_tasks[key]
+
+    reg.invalidate_block_cache("slow", tenant_id="tenant-a")
+
+    async def _wait_for_cancelled_refresh() -> None:
+        while not refresh_task.done():
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(_wait_for_cancelled_refresh(), timeout=1)
+    assert refresh_task.cancelled()
+    assert key not in reg._refresh_tasks
+    assert key not in reg._cache
+
+    allow_refresh.set()
+    result = await asyncio.wait_for(reg.build_blocks("Agent"), timeout=1)
+
+    assert result == {"slow": "<slow>\nfresh\n</slow>"}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypatch: pytest.MonkeyPatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    calls = 0
+
+    async def builder() -> str:
+        nonlocal calls
+        calls += 1
+        return "fresh"
+
+    reg._register(PromptBlockRegistration(name="slow", agents=["Agent"], builder=builder, ttl=1))
+    stale_ts = time.monotonic() - 1
+    key = _cache_key("tenant-a:user-1:Agent:slow")
+    reg._cache[key] = ("<slow>\nstale\n</slow>", stale_ts, stale_ts)
+
+    reg.invalidate_block_cache("slow", tenant_id="tenant-a")
+    result = await reg.build_blocks("Agent")
+
+    assert result == {"slow": "<slow>\nfresh\n</slow>"}
+    assert calls == 1
+    assert reg._cache[key][0] == "<slow>\nfresh\n</slow>"
 
 
 @pytest.mark.asyncio

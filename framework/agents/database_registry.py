@@ -10,7 +10,6 @@ to prevent cross-tenant data leakage.
 
 import asyncio
 from collections import OrderedDict
-from datetime import datetime
 import logging
 from typing import Any
 
@@ -32,6 +31,17 @@ def _is_exact_non_empty_string(value: Any) -> bool:
     return isinstance(value, str) and bool(value) and value == value.strip()
 
 
+def _cached_agent_id(agent: Any) -> str | None:
+    for value in (
+        getattr(agent, "_db_agent_id", None),
+        getattr(getattr(agent, "config", None), "id", None),
+        getattr(agent, "id", None),
+    ):
+        if _is_exact_non_empty_string(value):
+            return value
+    return None
+
+
 class DatabaseBackedRegistry:
     """
     Registry that loads agents from database on-demand.
@@ -39,18 +49,16 @@ class DatabaseBackedRegistry:
     Key differences from old registry:
     1. No in-memory storage of agents (except cache)
     2. All lookups go to database
-    3. Change-driven cache: a cached agent is reused until its row's
-       ``updated_at`` changes, not until a wall-clock timer expires
+    3. Explicit-invalidation cache: cached agents are reused until an API,
+       bootstrap, or admin write invalidates them
     4. No registration method (agents are created via migrations/API)
     5. Caches are tenant-scoped to prevent cross-tenant leakage
 
     Caching can be disabled entirely with ``cache_enabled=False``.
 
-    A cache hit costs a single primary-key ``get_agent`` row read to
-    compare ``updated_at``; only a real config change pays the recursive
-    ``create_from_db`` rebuild (sub-agent + KB + approval queries). A
-    blind time-TTL instead forced that full rebuild on the request hot
-    path every TTL window even when nothing had changed.
+    A cache hit does not touch the database. All write paths that mutate
+    agent graph state must call ``invalidate_cache`` for the affected tenant
+    or agent before the next read should observe the change.
     """
 
     def __init__(self, cache_enabled: bool = True, llm_service: Any = None):
@@ -62,10 +70,9 @@ class DatabaseBackedRegistry:
                 Set to False to rebuild every agent on every request.
             llm_service: Optional LLM service to inject into created agents
         """
-        # Tenant-keyed LRU caches: {tenant_key: {agent_id: (Agent, updated_at)}}
-        # ``updated_at`` is the agent row's value at build time; the cached
-        # agent is reused until the live row's ``updated_at`` differs.
-        self._cache: dict[str, OrderedDict[str, tuple[Agent, datetime | None]]] = {}
+        # Tenant-keyed LRU caches: {tenant_key: {agent_id: Agent}}.
+        # Freshness is explicit: mutation paths call ``invalidate_cache``.
+        self._cache: dict[str, OrderedDict[str, Agent]] = {}
         self._cache_max_per_tenant = 100
         self._cache_enabled = cache_enabled
         # Tenant-keyed name-to-id mappings: {tenant_key: {name: agent_id}}
@@ -218,45 +225,44 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot build the agent
         """
-        await self._ensure_tenant_initialized()
+        if not _is_exact_non_empty_string(agent_id):
+            logger.debug("Rejecting malformed agent id lookup")
+            return None
+
         tenant_key = self._tenant_key()
         tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
-        db = await self._require_database(
-            operation="get_agent_by_id",
-            message="Agent registry could not load the requested agent.",
-            agent_id=agent_id,
-        )
-
         try:
             if use_cache and self._cache_enabled and agent_id in tenant_cache:
-                # One PK row read decides freshness. The expensive recursive
-                # rebuild only runs on a real config change. Sub-agent/KB
-                # composition changes are still caught because the API write
-                # paths call ``invalidate_cache`` for the affected parent and
-                # child — this only replaces the blind wall-clock TTL.
-                cached_agent, cached_updated_at = tenant_cache[agent_id]
-                current = await db.get_agent(agent_id)
-                if current is None:
-                    del tenant_cache[agent_id]
-                    logger.warning(f"Agent {agent_id} not found: row no longer exists")
-                    return None
-                # Legacy/test rows can have ``updated_at`` unset. ``None ==
-                # None`` is still a valid cache hit until a later write
-                # populates the column and invalidates this entry.
-                if current.updated_at == cached_updated_at:
+                cached_agent = tenant_cache[agent_id]
+                if _cached_agent_id(cached_agent) == agent_id:
                     tenant_cache.move_to_end(agent_id)
                     return cached_agent
-                del tenant_cache[agent_id]
+                logger.warning(
+                    f"Dropping stale agent cache entry for tenant '{tenant_key}': "
+                    f"key '{agent_id}' held agent id '{_cached_agent_id(cached_agent)}'"
+                )
+                tenant_cache.pop(agent_id, None)
+
+            await self._ensure_tenant_initialized()
+            await self._require_database(
+                operation="get_agent_by_id",
+                message="Agent registry could not load the requested agent.",
+                agent_id=agent_id,
+            )
 
             agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
+            if _cached_agent_id(agent) != agent_id:
+                raise AgentRegistryUnavailable(
+                    "Agent registry built an agent with a mismatched id.",
+                    tenant_key=tenant_key,
+                    operation="get_agent_by_id",
+                    agent_id=agent_id,
+                )
 
-            if self._cache_enabled:
+            if use_cache and self._cache_enabled:
                 if len(tenant_cache) >= self._cache_max_per_tenant:
                     tenant_cache.popitem(last=False)
-                # ``agent.config.updated_at`` is the row value the factory
-                # just built from (carried through AgentConfig.merge), so no
-                # extra round-trip is needed to record the build version.
-                tenant_cache[agent_id] = (agent, agent.config.updated_at)
+                tenant_cache[agent_id] = agent
 
             return agent
 
@@ -298,8 +304,18 @@ class DatabaseBackedRegistry:
             logger.debug("Rejecting malformed agent name lookup")
             return None
 
-        await self._ensure_tenant_initialized()
         tenant_key = self._tenant_key()
+        tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
+        tenant_cache = self._cache.get(tenant_key)
+        cached_agent_id = tenant_name_cache.get(name)
+        if use_cache and self._cache_enabled and cached_agent_id and tenant_cache and cached_agent_id in tenant_cache:
+            cached_agent = tenant_cache[cached_agent_id]
+            if getattr(cached_agent, "name", None) == name:
+                tenant_cache.move_to_end(cached_agent_id)
+                return cached_agent
+            tenant_name_cache.pop(name, None)
+
+        await self._ensure_tenant_initialized()
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
 
         # Look up agent_id from name cache
@@ -341,6 +357,14 @@ class DatabaseBackedRegistry:
         agent = await self.get_agent_by_id(agent_id, use_cache=use_cache)
         if agent is None:
             tenant_name_cache.pop(name, None)
+            return None
+        if getattr(agent, "name", None) != name:
+            logger.warning(
+                f"Dropping stale name cache entry for tenant '{tenant_key}': "
+                f"'{name}' mapped to agent '{agent_id}' named '{getattr(agent, 'name', None)}'"
+            )
+            tenant_name_cache.pop(name, None)
+            return None
         return agent
 
     async def list_active_agents(self, include_system_agents: bool = True) -> list[AgentConfig]:

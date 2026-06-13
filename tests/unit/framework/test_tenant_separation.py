@@ -178,8 +178,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
         """invalidate_cache() without global flag only clears current tenant."""
 
         agent_mock = _make_mock_agent("X", "x-id")
-        registry._cache["tenant_a"] = {"x-id": (agent_mock, None)}
-        registry._cache["tenant_b"] = {"y-id": (agent_mock, None)}
+        registry._cache["tenant_a"] = {"x-id": agent_mock}
+        registry._cache["tenant_b"] = {"y-id": agent_mock}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
@@ -196,8 +196,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
         """invalidate_cache(global_invalidation=True) clears ALL tenants."""
 
         agent_mock = _make_mock_agent("X", "x-id")
-        registry._cache["tenant_a"] = {"x-id": (agent_mock, None)}
-        registry._cache["tenant_b"] = {"y-id": (agent_mock, None)}
+        registry._cache["tenant_a"] = {"x-id": agent_mock}
+        registry._cache["tenant_b"] = {"y-id": agent_mock}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
@@ -889,8 +889,8 @@ class TestBackwardCompatibility:
         reg = DatabaseBackedRegistry()
         agent_mock = _make_mock_agent("X", "x-id")
         reg._cache["_default"] = {
-            "x-id": (agent_mock, None),
-            "y-id": (agent_mock, None),
+            "x-id": agent_mock,
+            "y-id": agent_mock,
         }
 
         with patch("framework.agents.database_registry.get_current_tenant", return_value=None):

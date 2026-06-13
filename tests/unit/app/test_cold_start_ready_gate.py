@@ -1,9 +1,9 @@
 """Cold-start latency hardening (audit findings H9 + H10).
 
-H9: the agent registry cache is change-driven — a constructed agent graph
-is reused until its row's ``updated_at`` changes, NOT until a fixed
-wall-clock timer expires. The expensive recursive ``create_from_db``
-rebuild must only happen on a real config change.
+H9: the agent registry cache is explicit-invalidation driven — a constructed
+agent graph is reused without a hot-path DB freshness read until an agent
+mutation path calls ``invalidate_cache``. The expensive recursive
+``create_from_db`` rebuild must only happen after that invalidation.
 
 H10: ``/ready`` must report not-ready until the application has finished
 its lazy bootstrap, so the ALB does not route the first chat request to a
@@ -16,9 +16,11 @@ boundary is faked (the established pattern in
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from collections import OrderedDict
+from datetime import datetime
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,6 +40,7 @@ class _FakeDB:
 
     def __init__(self, config: AgentConfig):
         self._config = config
+        self.get_agent_calls = 0
 
     async def health_check(self) -> bool:
         return True
@@ -46,6 +49,7 @@ class _FakeDB:
         return [self._config]
 
     async def get_agent(self, agent_id: str):
+        self.get_agent_calls += 1
         if agent_id != self._config.id:
             return None
         return self._config
@@ -56,10 +60,10 @@ class _FakeDB:
         return self._config
 
 
-def _make_config(agent_id: str, updated_at: datetime) -> AgentConfig:
+def _make_config(agent_id: str, updated_at: datetime, *, name: str = "DiamondAgent") -> AgentConfig:
     return AgentConfig(
         id=agent_id,
-        name="DiamondAgent",
+        name=name,
         is_system_agent=False,
         metadata={},
         updated_at=updated_at,
@@ -80,11 +84,11 @@ class _SentinelAgent:
 
 
 # ===========================================================================
-# H9 — change-driven agent-cache invalidation
+# H9 — explicit agent-cache invalidation
 # ===========================================================================
 
 
-class TestChangeDrivenAgentCache:
+class TestExplicitAgentCacheInvalidation:
     @pytest.fixture
     def registry(self):
         from framework.agents.database_registry import DatabaseBackedRegistry
@@ -92,10 +96,9 @@ class TestChangeDrivenAgentCache:
         return DatabaseBackedRegistry()
 
     @pytest.mark.asyncio
-    async def test_cache_reused_until_config_changes_not_on_a_timer(self, registry, monkeypatch):
-        """A cached agent is reused across requests with no rebuild; it is
-        only rebuilt when the row's ``updated_at`` changes — never because
-        a wall-clock timer elapsed."""
+    async def test_cache_hit_avoids_database_until_explicit_invalidation(self, registry, monkeypatch):
+        """A cached agent is reused without a DB freshness read; mutation
+        paths must explicitly invalidate before the graph is rebuilt."""
         t0 = datetime(2026, 5, 16, 12, 0, 0)
         config = _make_config("agent-x", t0)
         db = _FakeDB(config)
@@ -119,34 +122,199 @@ class TestChangeDrivenAgentCache:
 
         first = await registry.get_agent_by_id("agent-x")
         assert build_calls == ["agent-x"], "first request must construct the graph once"
+        assert db.get_agent_calls == 0
 
-        # Many subsequent reads with the SAME updated_at — no rebuild, even
-        # though arbitrary time has passed (a fixed-TTL cache would expire).
+        # Many subsequent reads: no rebuild and no PK row freshness reads.
         for _ in range(10):
             again = await registry.get_agent_by_id("agent-x")
             assert again is first
         assert build_calls == ["agent-x"], "unchanged config must never trigger a rebuild"
+        assert db.get_agent_calls == 0
 
-        # Simulate a config change: the row's updated_at advances.
-        db._config = _make_config("agent-x", t0 + timedelta(seconds=1))
+        # Simulate a config change. It becomes visible only after the write
+        # path invalidates the affected agent cache entry.
+        db._config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 1))
+        await registry.invalidate_cache("agent-x")
 
         rebuilt = await registry.get_agent_by_id("agent-x")
-        assert build_calls == ["agent-x", "agent-x"], "a changed updated_at must trigger exactly one rebuild"
+        assert build_calls == ["agent-x", "agent-x"], "explicit invalidation must trigger exactly one rebuild"
         assert rebuilt is not first
+        assert db.get_agent_calls == 0
 
-        # And then it's stable again at the new version.
+        # And then it's hot again at the new version.
         once_more = await registry.get_agent_by_id("agent-x")
         assert once_more is rebuilt
         assert build_calls == ["agent-x", "agent-x"]
+        assert db.get_agent_calls == 0
 
     @pytest.mark.asyncio
-    async def test_deleted_row_evicts_cache(self, registry, monkeypatch):
-        """If the agent row disappears, the stale cache entry is dropped and
-        the lookup returns None instead of serving a deleted agent."""
+    async def test_cache_hit_skips_tenant_initialization(self, registry, monkeypatch):
+        cached = _SentinelAgent(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+        registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            registry,
+            "_ensure_tenant_initialized",
+            AsyncMock(side_effect=AssertionError("cache hit should not initialize the tenant")),
+        )
+
+        assert await registry.get_agent_by_id("agent-x") is cached
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_id_rejects_malformed_lookup_without_database(self, registry, monkeypatch):
+        async def fail_get_database():
+            raise AssertionError("malformed id lookups should not hit the database")
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fail_get_database)
+
+        assert await registry.get_agent_by_id(" agent-x ") is None
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_id_drops_mismatched_cached_agent(self, registry, monkeypatch):
+        cached = _SentinelAgent(_make_config("agent-other", datetime(2026, 5, 16, 12, 0, 0)))
+        config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
+        db = _FakeDB(config)
+        registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+        build_calls: list[str] = []
+
+        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            build_calls.append(agent_id)
+            return _SentinelAgent(config)
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            _noop_bootstrap,
+        )
+
+        agent = await registry.get_agent_by_id("agent-x")
+
+        assert agent is not cached
+        assert agent._db_agent_id == "agent-x"
+        assert build_calls == ["agent-x"]
+
+    @pytest.mark.asyncio
+    async def test_get_agent_by_id_rejects_constructed_agent_with_different_id(self, registry, monkeypatch):
+        from framework.agents.registry_errors import AgentRegistryUnavailable
+
+        db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            return _SentinelAgent(_make_config("agent-other", datetime(2026, 5, 16, 12, 0, 0)))
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            _noop_bootstrap,
+        )
+
+        with pytest.raises(AgentRegistryUnavailable) as exc_info:
+            await registry.get_agent_by_id("agent-x")
+
+        assert exc_info.value.to_details() == {
+            "tenant": "tenant_a",
+            "operation": "get_agent_by_id",
+            "agent_id": "agent-x",
+        }
+
+    @pytest.mark.asyncio
+    async def test_name_cache_hit_skips_tenant_initialization(self, registry, monkeypatch):
+        cached = _SentinelAgent(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+        registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
+        registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            registry,
+            "_ensure_tenant_initialized",
+            AsyncMock(side_effect=AssertionError("name cache hit should not initialize the tenant")),
+        )
+
+        assert await registry.get_agent_by_name("DiamondAgent") is cached
+
+    @pytest.mark.asyncio
+    async def test_name_cache_hit_drops_mismatched_cached_agent(self, registry, monkeypatch):
+        cached = _SentinelAgent(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0), name="OtherAgent"))
+        db = _FakeDB(_make_config("other", datetime(2026, 5, 16, 12, 0, 0), name="OtherAgent"))
+        registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
+        registry._cache["tenant_a"] = OrderedDict({"agent-x": cached})
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+
+        assert await registry.get_agent_by_name("DiamondAgent") is None
+        assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]
+
+    @pytest.mark.asyncio
+    async def test_name_cache_lookup_rejects_constructed_agent_with_different_name(self, registry, monkeypatch):
+        db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
+        registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
+
+        async def fake_get_database():
+            return db
+
+        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            return _SentinelAgent(_make_config(agent_id, datetime(2026, 5, 16, 12, 0, 0), name="OtherAgent"))
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+
+        assert await registry.get_agent_by_name("DiamondAgent") is None
+        assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]
+
+    @pytest.mark.asyncio
+    async def test_use_cache_false_does_not_backfill_agent_cache(self, registry, monkeypatch):
+        config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
+        db = _FakeDB(config)
+        build_calls = 0
+
+        async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            nonlocal build_calls
+            build_calls += 1
+            return _SentinelAgent(config)
+
+        async def fake_get_database():
+            return db
+
+        monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr("framework.agents.database_registry.AgentFactory.create_from_db", fake_create_from_db)
+        monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
+        monkeypatch.setattr(
+            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            _noop_bootstrap,
+        )
+
+        await registry.get_agent_by_id("agent-x", use_cache=False)
+        await registry.get_agent_by_id("agent-x", use_cache=False)
+
+        assert build_calls == 2
+        assert "agent-x" not in registry._cache.get("tenant_a", {})
+
+    @pytest.mark.asyncio
+    async def test_deleted_row_is_not_served_after_explicit_invalidation(self, registry, monkeypatch):
+        """Deletion paths invalidate first, so the next lookup rebuilds and
+        returns None instead of serving the old cache entry."""
         config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0))
         db = _FakeDB(config)
 
         async def fake_create_from_db(agent_id, llm_service=None):  # noqa: ARG001
+            from framework.agents.agent_factory import AgentNotFoundError
+
+            if agent_id != db._config.id:
+                raise AgentNotFoundError(f"Agent {agent_id} not found in database")
             return _SentinelAgent(db._config)
 
         async def fake_get_database():
@@ -164,6 +332,7 @@ class TestChangeDrivenAgentCache:
 
         # Row deleted out from under the cache.
         db._config = _make_config("other", datetime(2026, 5, 16, 12, 0, 0))
+        await registry.invalidate_cache("agent-x")
 
         assert await registry.get_agent_by_id("agent-x") is None
         assert "agent-x" not in registry._cache.get("tenant_a", {})

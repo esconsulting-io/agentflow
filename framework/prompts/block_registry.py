@@ -375,6 +375,7 @@ class PromptBlockRegistry:
     def __init__(self) -> None:
         self._blocks: dict[str, PromptBlockRegistration] = {}
         self._cache: dict[PromptBlockCacheKey, tuple[str, float, float]] = {}
+        self._refresh_tasks: dict[PromptBlockCacheKey, asyncio.Task[None]] = {}
 
     def _register(self, registration: PromptBlockRegistration) -> None:
         existing = self._blocks.get(registration.name)
@@ -501,6 +502,7 @@ class PromptBlockRegistry:
             return
         resolved_tenant_id = self._normalize_cache_context_value(tenant_id, "tenant_id") or get_tenant_id() or "_"
         stale = [k for k in self._cache if k.tenant_id == resolved_tenant_id and k.user_id == resolved_user_id]
+        self._cancel_refresh_tasks(lambda k: k.tenant_id == resolved_tenant_id and k.user_id == resolved_user_id)
         for k in stale:
             self._cache.pop(k, None)
         self._schedule_distributed_invalidation(
@@ -521,6 +523,7 @@ class PromptBlockRegistry:
         reading it from context would silently miss every cached entry.
         """
         stale = [k for k in self._cache if k.tenant_id == tenant_id]
+        self._cancel_refresh_tasks(lambda k: k.tenant_id == tenant_id)
         for k in stale:
             self._cache.pop(k, None)
         self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
@@ -534,6 +537,9 @@ class PromptBlockRegistry:
                 continue
             if key.block_name == block_name:
                 stale.append(key)
+        self._cancel_refresh_tasks(
+            lambda k: k.block_name == block_name and (tenant_id is None or k.tenant_id == tenant_id)
+        )
         for key in stale:
             self._cache.pop(key, None)
         if tenant_id is None:
@@ -541,6 +547,13 @@ class PromptBlockRegistry:
         else:
             self._schedule_distributed_invalidation(f"{_DISTRIBUTED_BLOCK_INVALIDATION_PREFIX}{tenant_id}:{block_name}")
         return len(stale)
+
+    def _cancel_refresh_tasks(self, should_cancel: Callable[[PromptBlockCacheKey], bool]) -> None:
+        stale_keys = [key for key in self._refresh_tasks if should_cancel(key)]
+        for key in stale_keys:
+            task = self._refresh_tasks.pop(key, None)
+            if task is not None and not task.done():
+                task.cancel()
 
     @staticmethod
     def _schedule_distributed_invalidation(key: str) -> None:
@@ -705,8 +718,9 @@ class PromptBlockRegistry:
     def _emit_cache_metric(event: str, block_name: str) -> None:
         """Emit a hit/miss metric for the per-block cache.
 
-        ``event`` is one of ``"hit"`` / ``"miss"`` / ``"skip_no_cache"`` /
-        ``"skip_no_user"`` / ``"skip_signal"``. Routes through the shared
+        ``event`` is one of ``"hit"`` / ``"stale"`` / ``"miss"`` /
+        ``"skip_no_cache"`` / ``"skip_no_user"`` / ``"skip_signal"``.
+        Routes through the shared
         ``safe_increment`` helper so a telemetry outage never breaks prompt
         rendering.
         """
@@ -716,6 +730,46 @@ class PromptBlockRegistry:
             "prompt_block_cache",
             tags=[f"event:{event}", f"block:{block_name}"],
         )
+
+    def _schedule_cache_refresh(
+        self,
+        *,
+        cache_key: PromptBlockCacheKey,
+        reg: PromptBlockRegistration,
+        agent_name: str,
+    ) -> None:
+        if cache_key in self._refresh_tasks:
+            return
+
+        async def _refresh() -> None:
+            current_task = asyncio.current_task()
+            try:
+                try:
+                    result = await self._run_builder_timed(reg, agent_name)
+                except SkipPromptBlockCache:
+                    return
+                except PromptBlockEmpty:
+                    if self._refresh_tasks.get(cache_key) is not current_task:
+                        return
+                    write_now = time.monotonic()
+                    self._cache[cache_key] = ("", write_now, write_now)
+                    return
+                if self._refresh_tasks.get(cache_key) is not current_task:
+                    return
+                write_now = time.monotonic()
+                content, _elapsed_ms = result
+                if content is not None and not isinstance(content, str):
+                    raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
+                wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=False) if content else ""
+                self._cache[cache_key] = (wrapped or "", write_now, write_now)
+            except Exception as exc:  # noqa: BLE001 - background SWR must never break the request that served stale.
+                logger.warning(f"Prompt block '{reg.name}' stale cache refresh failed: {exc}")
+            finally:
+                if self._refresh_tasks.get(cache_key) is current_task:
+                    self._refresh_tasks.pop(cache_key, None)
+
+        task = asyncio.create_task(_refresh(), name=f"prompt_block_cache_refresh_{reg.name}")
+        self._refresh_tasks[cache_key] = task
 
     @staticmethod
     def _emit_build_timing_metric(block_name: str, agent_name: str, elapsed_ms: float) -> None:
@@ -763,6 +817,7 @@ class PromptBlockRegistry:
         if not candidate_overrides:
             return {}
 
+        self._evict_expired()
         candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
 
         content_by_name: dict[str, str] = {}
@@ -820,6 +875,13 @@ class PromptBlockRegistry:
                     if now - write_ts < block_ttl:
                         self._cache[cache_key] = (content, write_ts, now)
                         self._emit_cache_metric("hit", reg.name)
+                        if content:
+                            content_by_name[reg.name] = content
+                        continue
+                    if not raise_on_error:
+                        self._cache[cache_key] = (content, write_ts, now)
+                        self._schedule_cache_refresh(cache_key=cache_key, reg=reg, agent_name=agent_name)
+                        self._emit_cache_metric("stale", reg.name)
                         if content:
                             content_by_name[reg.name] = content
                         continue
