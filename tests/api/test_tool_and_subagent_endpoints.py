@@ -45,6 +45,7 @@ def _conversation_stub(
     *,
     agent_id: str,
     origin_type: str | None = None,
+    access_level: str = "owner",
 ):
     return types.SimpleNamespace(
         id=conversation_id,
@@ -52,6 +53,7 @@ def _conversation_stub(
         metadata={},
         replay_version=0,
         origin_type=origin_type,
+        access_level=access_level,
     )
 
 
@@ -101,7 +103,7 @@ def test_registry(monkeypatch):
             return [], []
         return []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         conversation_agent_id = "test-agent"
         if len(registry._agents) == 1:
             registered_agent_id, registered_agent = next(iter(registry._agents.items()))
@@ -368,7 +370,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     recall_archival_mock = AsyncMock(return_value=["Acme renewal deadline is May 12."])
     user_parts: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id="db-sub-agent-memory")
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -466,14 +468,8 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     agent_id = test_registry.register(master)
     user_parts: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(
-            id=conversation_id,
-            agent_id="db-sub-agent-context",
-            metadata={},
-            replay_version=0,
-            source=None,
-        )
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id="db-sub-agent-context")
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
@@ -617,8 +613,8 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     agent_id = test_registry.register(master)
     user_parts: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
-        return types.SimpleNamespace(id=conversation_id, agent_id="db-sub-agent-image", metadata={}, replay_version=0)
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id="db-sub-agent-image")
 
     async def _mock_add_user_message_part(**kwargs):
         user_parts.append(kwargs)
@@ -910,14 +906,15 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     agent_id = test_registry.register(master)
 
     user_parts: list[dict[str, object]] = []
-    access_checks: list[tuple[str, str]] = []
+    conversation_lookups: list[tuple[str, str | None]] = []
     create_conversation_mock = AsyncMock(return_value=None)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **kwargs):
+        conversation_lookups.append((conversation_id, kwargs.get("user_id")))
         return _conversation_stub(conversation_id, agent_id="SeqMini")
 
     async def _mock_require_conversation_access(conversation_id: str, user_id: str, **_kwargs):
-        access_checks.append((conversation_id, user_id))
+        raise AssertionError(f"unexpected duplicate access lookup for {conversation_id}/{user_id}")
         return None
 
     async def _mock_add_user_message_part(**kwargs):
@@ -962,7 +959,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     assert any(e.get("type") == "end" for e in data.get("events", []))
 
     create_conversation_mock.assert_not_called()
-    assert access_checks == [("c_direct_existing", "auth0|test-user")]
+    assert conversation_lookups == [("c_direct_existing", "auth0|test-user")]
 
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "c_direct_existing"
@@ -990,13 +987,14 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
     add_user_message_part = AsyncMock(return_value=None)
     reserve_conversation_part_seq_block = AsyncMock(return_value=88)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return types.SimpleNamespace(
             id=conversation_id,
             agent_id="db-other-agent",
             metadata={},
             replay_version=0,
             source=None,
+            access_level="owner",
         )
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -1126,7 +1124,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id="Mini")
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -1217,7 +1215,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
-        AsyncMock(side_effect=lambda conversation_id: _conversation_stub(conversation_id, agent_id="Mini")),
+        AsyncMock(side_effect=lambda conversation_id, **_kwargs: _conversation_stub(conversation_id, agent_id="Mini")),
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
@@ -1296,7 +1294,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
-        AsyncMock(side_effect=lambda conversation_id: _conversation_stub(conversation_id, agent_id="Mini")),
+        AsyncMock(side_effect=lambda conversation_id, **_kwargs: _conversation_stub(conversation_id, agent_id="Mini")),
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "_start_detached_sse_response", start_detached)
@@ -1383,7 +1381,7 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id="OverrideMini")
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -1457,7 +1455,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id="RecordsAgent")
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -2065,7 +2063,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
     monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id=agent_id)
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -2286,7 +2284,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
 
     captured_history: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id=agent_id)
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -2409,7 +2407,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         {"role": "assistant", "content": "The ACME account owner is Jane Doe."},
     ]
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id=agent_id)
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -2506,7 +2504,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
 
     captured_history: list[dict[str, object]] = []
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id=agent_id)
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -2680,7 +2678,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     master.register_sub_agent(sub)
     agent_id = test_registry.register(master)
 
-    async def _mock_get_conversation(conversation_id: str):
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
         return _conversation_stub(conversation_id, agent_id=agent_id)
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):

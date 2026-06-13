@@ -328,7 +328,15 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async for chunk in event_generator:
         chunks.append(chunk)
 
-    assert chunks == [
+    assert len(chunks) == 3
+    accepted_event = chunks[0]
+    assert accepted_event["type"] == "stream_accepted"
+    assert accepted_event["content"] == {
+        "conversation_id": "conv_test",
+        "message_id": "msg-stream-dedup",
+        "recovery_stream": "/api/v1/conversations/conv_test/stream",
+    }
+    assert chunks[1:] == [
         {"type": "delta", "content": "chunk-1"},
         {"type": "delta", "content": "chunk-2"},
     ]

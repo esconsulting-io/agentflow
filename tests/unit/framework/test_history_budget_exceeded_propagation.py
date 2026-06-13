@@ -160,18 +160,20 @@ def test_non_streaming_endpoint_translates_history_budget_to_413():
 
     from app.endpoints import execution as execution_module
 
-    source = inspect.getsource(execution_module)
+    source = inspect.getsource(execution_module._chat_with_agent_impl)
     # The dedicated branch must exist and route to status_code=413.
     assert "except HistoryBudgetExceeded" in source
     # The translation should produce a 413 response with structured detail.
     assert "status_code=413" in source
     # And it must be ABOVE the generic ``except Exception`` catch.
     history_idx = source.index("except HistoryBudgetExceeded")
-    generic_idx = source.index("except Exception as e:\n        logger.exception")
+    generic_idx = source.index("except Exception as e:")
+    logger_idx = source.index('logger.exception("Error chatting with agent")', generic_idx)
     assert history_idx < generic_idx, (
         "HistoryBudgetExceeded branch must precede generic Exception catch "
         "so it intercepts before the 500 fallback fires."
     )
+    assert generic_idx < logger_idx
 
 
 def test_non_streaming_endpoint_413_detail_includes_token_counts():

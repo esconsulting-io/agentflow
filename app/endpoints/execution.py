@@ -6,7 +6,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -101,6 +101,7 @@ from framework.database.base import (
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     AttachmentLinkingError,
     ConversationData,
+    conversation_access_satisfies,
 )
 from framework.database.connection import get_database, set_current_tenant
 from framework.execution.attachments import (
@@ -259,19 +260,6 @@ async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
         if not task.done():
             task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
-
-
-async def _load_prompt_configs_or_cancel(user_id: str, started_tasks: list[asyncio.Task[Any]]) -> Any:
-    try:
-        return await _with_timeout(
-            _load_prompt_configs(user_id),
-            _GATHER_TIMEOUT_PROMPT_CONFIGS,
-            {},
-            "prompt_configs",
-        )
-    except (asyncio.CancelledError, Exception):
-        await _cancel_and_drain_tasks(started_tasks)
-        raise
 
 
 async def _gather_or_cancel(tasks: list[asyncio.Task[Any]]) -> list[Any]:
@@ -1231,17 +1219,15 @@ async def _resolve_or_create_conversation(
     Continuations require editor access because this path appends a new turn.
     """
     if requested_conversation_id is not None:
-        existing = await ConversationService.get_conversation(requested_conversation_id)
-        if existing is None:
+        existing = await ConversationService.get_conversation(
+            requested_conversation_id,
+            user_id=current_user.auth0_user_id,
+        )
+        if existing is None or not conversation_access_satisfies(existing.access_level, "editor"):
             raise HTTPException(
                 status_code=404,
                 detail=f"Conversation {requested_conversation_id} not found.",
             )
-        await require_conversation_access(
-            requested_conversation_id,
-            current_user.auth0_user_id,
-            required_access_level="editor",
-        )
         require_conversation_agent_scope(existing, agent_id)
         return ConversationResolveResult(was_created=False, conversation=existing)
 
@@ -1745,42 +1731,48 @@ async def _prepare_agent_chat_run(
             timeout_label("prompt_block_rows"),
         )
     )
-    prompt_configs = await _load_prompt_configs_or_cancel(
-        current_user.auth0_user_id,
-        [*pre_llm_tasks, all_db_prompt_blocks_task],
+    prompt_configs_task = asyncio.create_task(
+        _with_timeout(
+            _load_prompt_configs(current_user.auth0_user_id),
+            _GATHER_TIMEOUT_PROMPT_CONFIGS,
+            {},
+            "prompt_configs",
+        )
     )
-    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
-    all_db_prompt_blocks = await all_db_prompt_blocks_task
-    prompt_blocks_task = asyncio.create_task(
-        _build_prompt_block_sources_for_agent_and_children(
+
+    async def _build_prompt_block_sources_after_dependencies() -> tuple[
+        tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]
+    ]:
+        prompt_configs, all_db_prompt_blocks = await asyncio.gather(prompt_configs_task, all_db_prompt_blocks_task)
+        return await _build_prompt_block_sources_for_agent_and_children(
             agent,
             prompt_configs=prompt_configs,
             preload_only=False,
             label=timeout_label("prompt_blocks"),
             db_prompt_blocks=all_db_prompt_blocks,
         )
-    )
+
+    prompt_blocks_task = asyncio.create_task(_build_prompt_block_sources_after_dependencies())
     (
         conv_history_result,
         file_contents,
         context_resolution,
         kb_search,
-        prompt_block_sources,
         archival_recall_results,
         conversation_recall_matches,
         user_profile,
+        prompt_configs,
+        all_db_prompt_blocks,
+        prompt_block_sources,
     ) = await _gather_or_cancel(
         [
-            history_task,
-            file_contents_task,
-            context_refs_task,
-            kb_search_task,
+            *pre_llm_tasks,
+            prompt_configs_task,
+            all_db_prompt_blocks_task,
             prompt_blocks_task,
-            archival_recall_task,
-            conversation_recall_task,
-            user_profile_task,
         ]
     )
+    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
 
     (
         conversation_history,
@@ -2549,9 +2541,12 @@ class _DetachedSseRelay:
         an async context and race-free with watchdog registration, which the
         spawn site performs before this generator is consumed.
         """
-        if self._root_call_id is not None:
-            await detached_run_subscriber_attached(self._root_call_id)
         try:
+            if self._root_call_id is not None:
+                try:
+                    await detached_run_subscriber_attached(self._root_call_id)
+                except Exception as exc:  # noqa: BLE001 - relay delivery can continue without watchdog presence.
+                    logger.warning(f"Detached SSE relay subscriber attach failed for {self._root_call_id}: {exc}")
             while True:
                 if self._closed and self._queue.empty():
                     return
@@ -2561,7 +2556,10 @@ class _DetachedSseRelay:
                 yield item
         finally:
             if self._root_call_id is not None:
-                await detached_run_subscriber_detached(self._root_call_id)
+                try:
+                    await detached_run_subscriber_detached(self._root_call_id)
+                except Exception as exc:  # noqa: BLE001 - close must still run after watchdog cleanup failure.
+                    logger.warning(f"Detached SSE relay subscriber detach failed for {self._root_call_id}: {exc}")
             self._close()
 
     def _stream_detached_event(self, reason: str) -> dict[str, Any]:
@@ -2613,6 +2611,29 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
             else "Execution failed",
             **classification,
         },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _stream_accepted_event(
+    *,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    conversation_run_id: str | None,
+) -> dict[str, Any]:
+    content: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
+    }
+    if conversation_run_id is not None:
+        content["conversation_run_id"] = conversation_run_id
+    return {
+        "type": "stream_accepted",
+        "call_id": root_call_id,
+        "root_call_id": root_call_id,
+        "content": content,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -2810,6 +2831,7 @@ async def _start_detached_sse_response(
     request_lock_owner_token: str | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
+    accepted_event: dict[str, Any] | None = None,
     description: str,
 ) -> Any:
     # Register the idle watchdog before creating the relay so the relay's attach
@@ -2817,6 +2839,8 @@ async def _start_detached_sse_response(
     await _register_detached_run_watchdog(root_call_id)
     try:
         relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
+        if accepted_event is not None:
+            await relay.publish(accepted_event)
 
         async def _consume_detached_stream() -> None:
             await _consume_detached_chat_stream(
@@ -2843,6 +2867,165 @@ async def _start_detached_sse_response(
             with contextlib.suppress(Exception):
                 await event_generator.aclose()
         raise
+
+
+async def _start_preflight_detached_sse_response(
+    *,
+    conversation_id: str,
+    root_call_id: str,
+    accepted_event: dict[str, Any],
+    run_detached: Callable[[_DetachedSseRelay], Awaitable[None]],
+    description: str,
+) -> Any:
+    await _register_detached_run_watchdog(root_call_id)
+    try:
+        relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
+        await relay.publish(accepted_event)
+        response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+        fire_and_forget(run_detached(relay), description=description)
+        return response
+    except Exception:
+        await _finish_detached_run_watchdog(root_call_id)
+        raise
+
+
+async def _finish_preflight_detached_stream(
+    *,
+    relay: _DetachedSseRelay,
+    root_call_id: str,
+    tenant_name: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+) -> None:
+    cleanup_error: Exception | None = None
+    try:
+        if request_lock_acquired and request_lock_key is not None:
+            try:
+                await release_request_lock(
+                    tenant_name,
+                    request_lock_key[0],
+                    request_lock_key[1],
+                    owner_token=request_lock_owner_token,
+                )
+            except Exception as exc:  # noqa: BLE001 - terminal stream cleanup still needs to finish.
+                logger.warning(
+                    "Failed to release preflight detached request lock "
+                    f"tenant={tenant_name} conversation_id={request_lock_key[0]} "
+                    f"message_id={request_lock_key[1]}: {exc}"
+                )
+    finally:
+        try:
+            await relay.finish()
+        except Exception as exc:  # noqa: BLE001 - watchdog cleanup still needs to run.
+            cleanup_error = exc
+            logger.warning(
+                "Failed to finish preflight detached relay",
+                event="preflight_detached_stream_cleanup_failed",
+                data={
+                    "cleanup_step": "relay_finish",
+                    "root_call_id": root_call_id,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+                exc_info=True,
+            )
+        try:
+            await _finish_detached_run_watchdog(root_call_id)
+        except Exception as exc:  # noqa: BLE001 - preserve visibility into terminal cleanup failures.
+            if cleanup_error is None:
+                cleanup_error = exc
+            logger.warning(
+                "Failed to finish preflight detached watchdog",
+                event="preflight_detached_stream_cleanup_failed",
+                data={
+                    "cleanup_step": "watchdog_finish",
+                    "root_call_id": root_call_id,
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                },
+                exc_info=True,
+            )
+        if cleanup_error is not None:
+            raise cleanup_error
+
+
+async def _fail_preflight_detached_stream(
+    *,
+    relay: _DetachedSseRelay,
+    conversation_id: str,
+    root_call_id: str,
+    tenant_name: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+    conversation_run_id: str | None,
+    exc: BaseException,
+) -> None:
+    error_info = enrich_error_info(
+        {
+            "error_type": redact_text(type(exc).__name__, max_chars=256),
+            "error_message": redact_text(str(exc)),
+            "root_call_id": root_call_id,
+        },
+        exc=exc if isinstance(exc, Exception) else None,
+        request_id=root_call_id,
+    )
+    try:
+        await _persist_error_assistant_message(
+            conversation_id,
+            error_info.get("error_type", "ExecutionError"),
+            error_info.get("error_message", "Execution failed."),
+            error_info,
+        )
+    except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
+        logger.warning(f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}")
+    try:
+        await relay.publish(_detached_stream_error_payload(root_call_id, error_info))
+    finally:
+        try:
+            await agent_chat_runtime.finish_conversation_run_best_effort(
+                run_id=conversation_run_id,
+                status="failed",
+                error_info=error_info,
+            )
+        finally:
+            await _finish_preflight_detached_stream(
+                relay=relay,
+                root_call_id=root_call_id,
+                tenant_name=tenant_name,
+                request_lock_acquired=request_lock_acquired,
+                request_lock_key=request_lock_key,
+                request_lock_owner_token=request_lock_owner_token,
+            )
+
+
+async def _recover_duplicate_detached_stream(
+    *,
+    relay: _DetachedSseRelay,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    tenant_name: str,
+    request_lock_acquired: bool,
+    request_lock_key: tuple[str, str] | None,
+    request_lock_owner_token: str | None,
+) -> bool:
+    existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+    if existing_response is None:
+        return False
+    try:
+        await relay.publish(_existing_chat_stream_event(existing_response))
+    finally:
+        await _finish_preflight_detached_stream(
+            relay=relay,
+            root_call_id=root_call_id,
+            tenant_name=tenant_name,
+            request_lock_acquired=request_lock_acquired,
+            request_lock_key=request_lock_key,
+            request_lock_owner_token=request_lock_owner_token,
+        )
+    return True
 
 
 # --- Context preload ---
@@ -2940,6 +3123,7 @@ async def _chat_with_agent_impl(
     """
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
+    chat_setup_tasks: list[asyncio.Task[Any]] = []
     try:
         accepted_machine_scopes = (MACHINE_AGENT_CHAT_SCOPE, *(machine_scope_overrides or ()))
         require_user_or_scoped_machine_principal_any(
@@ -2997,32 +3181,41 @@ async def _chat_with_agent_impl(
         set_agent_name(agent.name)
         agent_db_id = _resolve_agent_db_id(agent, id)
 
-        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
-            db=await get_database() if request.knowledge_bases else None,
-            agent_db_id=agent._db_agent_id,
-            agent_name=agent.name,
-            requested_kb_ids=request.knowledge_bases,
-            current_user=current_user,
-        )
-
         # Per-call allowlist — narrows the catalog rendering.
         if request.skills is not None:
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
-        if allowed_kb_ids is not None:
-            set_knowledge_bases(allowed_kb_ids)
         _validate_selected_tools_for_request(agent, request)
         _validate_tool_choice_for_request(agent, request)
         tool_approval_policy_context = _bind_tool_approval_policies(agent, request, current_user)
 
-        # Prime per-tenant artifact-type cache so streaming middleware
-        # buffers tenant-created XML tags. Defaults stay available on failure.
-        await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
+        async def _resolve_allowed_kb_ids() -> Any:
+            return await resolve_requested_agent_knowledge_base_scope(
+                db=await get_database() if request.knowledge_bases else None,
+                agent_db_id=agent._db_agent_id,
+                agent_name=agent.name,
+                requested_kb_ids=request.knowledge_bases,
+                current_user=current_user,
+            )
 
-        # Parallel pre-LLM setup — history, attachments, entities, KB search,
-        # and dynamic blocks are all independent. The conversation row is
-        # resolved up-front because everything downstream needs its id.
+        allowed_kb_ids_task = asyncio.create_task(_resolve_allowed_kb_ids())
+        artifact_types_task = asyncio.create_task(prime_tenant_artifact_types_best_effort(current_user.tenant_name))
+        chat_setup_tasks = [allowed_kb_ids_task, artifact_types_task]
+
+        allowed_kb_ids: list[str] | None = None
+        if request.knowledge_bases:
+            # Non-empty KB selections can fail authorization; preserve the
+            # contract that denied KBs reject before conversation access or
+            # creation. Omitted/empty selections cannot deny and continue to
+            # overlap with conversation resolution below.
+            allowed_kb_ids = await allowed_kb_ids_task
+            set_knowledge_bases(allowed_kb_ids)
+
+        # Prime per-tenant artifact-type cache so streaming middleware
+        # buffers tenant-created XML tags. It is independent of conversation
+        # resolution and prompt-context assembly, so it runs in parallel and
+        # is awaited before the agent stream can be consumed.
 
         (
             conv_metadata,
@@ -3056,6 +3249,7 @@ async def _chat_with_agent_impl(
         if not request.regenerate_after_user_part_id:
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
+                await _cancel_and_drain_tasks(chat_setup_tasks)
                 response, lifecycle.lock_acquired = await _existing_chat_turn_response(
                     existing_response=existing_response,
                     stream=request.stream,
@@ -3067,6 +3261,151 @@ async def _chat_with_agent_impl(
                 lifecycle.hand_off()
                 return response
 
+        if not request.knowledge_bases and not request.stream:
+            allowed_kb_ids = await allowed_kb_ids_task
+            if allowed_kb_ids is not None:
+                set_knowledge_bases(allowed_kb_ids)
+
+        if request.stream:
+            runtime_call_id = _runtime_call_id(request, "agent")
+            lifecycle.runtime_call_id = runtime_call_id
+            background_lock_acquired = lifecycle.lock_acquired
+            background_lock_key = lifecycle.lock_key
+            background_lock_owner_token = lifecycle.lock_owner_token
+
+            async def _run_stream_after_accepted(relay: _DetachedSseRelay) -> None:
+                conversation_run_id: str | None = None
+                consume_started = False
+                try:
+                    await _ensure_runtime_call_id_available(runtime_call_id)
+                    background_allowed_kb_ids = allowed_kb_ids
+                    if not request.knowledge_bases:
+                        background_allowed_kb_ids = await allowed_kb_ids_task
+                        if background_allowed_kb_ids is not None:
+                            set_knowledge_bases(background_allowed_kb_ids)
+                    prepared_run = await _prepare_agent_chat_run(
+                        request=request,
+                        current_user=current_user,
+                        agent=agent,
+                        request_agent_id=id,
+                        agent_db_id=agent_db_id,
+                        user_settings=user_settings,
+                        allowed_kb_ids=background_allowed_kb_ids,
+                        conversation=conversation,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        is_new_conversation=is_new_conversation,
+                        origin_type=origin_type,
+                    )
+                    await artifact_types_task
+                    if tool_approval_policy_context is not None:
+                        prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
+                    if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
+                        fire_and_forget(
+                            _generate_title_background(conversation_id, request.message),
+                            description="generate conversation title",
+                        )
+                    kwargs = _build_runtime_kwargs(
+                        request,
+                        include_capability_overrides=True,
+                        include_llm_overrides=True,
+                    )
+                    conversation_run_id = await agent_chat_runtime.start_conversation_run(
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        root_call_id=runtime_call_id,
+                        user_id=current_user.auth0_user_id,
+                        agent_id=agent_db_id,
+                        stream=True,
+                        origin_type=origin_type,
+                        client_call_id=request.call_id,
+                    )
+                    conversation_run_id = _require_stream_conversation_run(
+                        conversation_run_id,
+                        surface="Agent chat",
+                    )
+                    event_generator = agent.run(
+                        input=prepared_run.agent_input,
+                        stream=True,
+                        verbose=request.verbose,
+                        call_id=runtime_call_id,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        conversation_history=prepared_run.conversation_history,
+                        conversation_history_seq_map=prepared_run.conversation_history_seq_map,
+                        capability_query=request.message,
+                        request_context=prepared_run.request_context,
+                        initial_seq=prepared_run.initial_seq,
+                        history_preloaded=True,
+                        preloaded_last_response=prepared_run.preloaded_last_response,
+                        last_response_prechecked=True,
+                        allow_background_cold_start_summary=True,
+                        **kwargs,
+                    )
+                    consume_started = True
+                    await _consume_detached_chat_stream(
+                        event_generator=event_generator,
+                        relay=relay,
+                        conversation_id=conversation_id,
+                        user_id=current_user.auth0_user_id,
+                        tenant_name=current_user.tenant_name,
+                        agent_id=agent._db_agent_id,
+                        root_call_id=runtime_call_id,
+                        request_lock_acquired=background_lock_acquired,
+                        request_lock_key=background_lock_key,
+                        request_lock_owner_token=background_lock_owner_token,
+                        conversation_run_id=conversation_run_id,
+                        schedule_memory=prepared_run.schedule_memory,
+                    )
+                except BaseException as exc:
+                    if consume_started:
+                        raise
+                    await _cancel_and_drain_tasks(chat_setup_tasks)
+                    if isinstance(exc, HTTPException) and _is_duplicate_user_message_error(exc):
+                        recovered = await _recover_duplicate_detached_stream(
+                            relay=relay,
+                            conversation_id=conversation_id,
+                            message_id=message_id,
+                            root_call_id=runtime_call_id,
+                            tenant_name=current_user.tenant_name,
+                            request_lock_acquired=background_lock_acquired,
+                            request_lock_key=background_lock_key,
+                            request_lock_owner_token=background_lock_owner_token,
+                        )
+                        if recovered:
+                            return
+                    await _fail_preflight_detached_stream(
+                        relay=relay,
+                        conversation_id=conversation_id,
+                        root_call_id=runtime_call_id,
+                        tenant_name=current_user.tenant_name,
+                        request_lock_acquired=background_lock_acquired,
+                        request_lock_key=background_lock_key,
+                        request_lock_owner_token=background_lock_owner_token,
+                        conversation_run_id=conversation_run_id,
+                        exc=exc,
+                    )
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+
+            response = await _start_preflight_detached_sse_response(
+                conversation_id=conversation_id,
+                root_call_id=runtime_call_id,
+                accepted_event=_stream_accepted_event(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    root_call_id=runtime_call_id,
+                    conversation_run_id=None,
+                ),
+                run_detached=_run_stream_after_accepted,
+                description=f"detached chat execution {conversation_id}",
+            )
+            lifecycle.hand_off()
+            return response
+
+        # Parallel pre-LLM setup — history, attachments, entities, KB search,
+        # and dynamic blocks are all independent. The conversation row is
+        # resolved up-front because everything downstream needs its id.
         try:
             prepared_run = await _prepare_agent_chat_run(
                 request=request,
@@ -3088,6 +3427,7 @@ async def _chat_with_agent_impl(
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is None:
                 raise
+            await _cancel_and_drain_tasks(chat_setup_tasks)
             response, lifecycle.lock_acquired = await _existing_chat_turn_response(
                 existing_response=existing_response,
                 stream=request.stream,
@@ -3098,6 +3438,7 @@ async def _chat_with_agent_impl(
             )
             lifecycle.hand_off()
             return response
+        await artifact_types_task
         if tool_approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         _persisted_conversation_id = conversation_id
@@ -3109,32 +3450,19 @@ async def _chat_with_agent_impl(
         )
         lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
-        if request.stream:
-            lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.auth0_user_id,
-                agent_id=agent_db_id,
-                stream=True,
-                origin_type=origin_type,
-                client_call_id=request.call_id,
-            )
-            lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Agent chat")
-        else:
-            lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.auth0_user_id,
-                agent_id=agent_db_id,
-                stream=False,
-                origin_type=origin_type,
-                client_call_id=request.call_id,
-            )
+        lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=lifecycle.runtime_call_id,
+            user_id=current_user.auth0_user_id,
+            agent_id=agent_db_id,
+            stream=False,
+            origin_type=origin_type,
+            client_call_id=request.call_id,
+        )
         event_generator = agent.run(
             input=prepared_run.agent_input,
-            stream=request.stream,
+            stream=False,
             verbose=request.verbose,
             call_id=lifecycle.runtime_call_id,
             conversation_id=conversation_id,
@@ -3155,87 +3483,49 @@ async def _chat_with_agent_impl(
             **kwargs,
         )
 
-        # Return response
-        if request.stream:
-            try:
-                if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-                    fire_and_forget(
-                        _generate_title_background(conversation_id, request.message),
-                        description="generate conversation title",
-                    )
-                # Consume the agent run in a detached task. The browser's SSE
-                # connection is now only a live subscriber; navigating away
-                # closes the stream without cancelling the underlying run.
-                response = await _start_detached_sse_response(
-                    event_generator=event_generator,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    tenant_name=current_user.tenant_name,
-                    agent_id=agent._db_agent_id,
-                    root_call_id=lifecycle.runtime_call_id,
-                    request_lock_acquired=lifecycle.lock_acquired,
-                    request_lock_key=lifecycle.lock_key,
-                    request_lock_owner_token=lifecycle.lock_owner_token,
-                    conversation_run_id=lifecycle.run_id,
-                    schedule_memory=prepared_run.schedule_memory,
-                    description=f"detached chat execution {conversation_id}",
-                )
-                lifecycle.hand_off()
-                return response
-            except asyncio.CancelledError:
-                lifecycle.release_sse_slot()
-                raise
-            except Exception:
-                lifecycle.release_sse_slot()
-                raise
-        else:
-            if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
-                fire_and_forget(
-                    _generate_title_background(conversation_id, request.message),
-                    description="generate conversation title",
-                )
-            # Consume the agent run in a dedicated task shielded from request
-            # cancellation: a client disconnect (e.g. the caller's HTTP
-            # timeout) must not cancel the run mid-flight. Explicit cancels
-            # are unaffected — they travel through the run's cooperative
-            # cancellation token, not request-task cancellation.
-            execution_task = asyncio.create_task(
-                _execute_non_stream_chat_turn(
-                    event_generator=event_generator,
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    user_id=current_user.auth0_user_id,
-                    tenant_name=current_user.tenant_name,
-                    agent_id=agent._db_agent_id,
-                    root_call_id=lifecycle.runtime_call_id,
-                    run_id=lifecycle.run_id,
-                    schedule_memory=prepared_run.schedule_memory,
-                    request_lock_acquired=lifecycle.lock_acquired,
-                    request_lock_key=lifecycle.lock_key,
-                    request_lock_owner_token=lifecycle.lock_owner_token,
-                ),
-                name=f"non_stream_chat_{lifecycle.runtime_call_id}",
+        if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
+            fire_and_forget(
+                _generate_title_background(conversation_id, request.message),
+                description="generate conversation title",
             )
-            lifecycle.hand_off()
-            try:
-                return await asyncio.shield(execution_task)
-            except asyncio.CancelledError:
-                if not execution_task.done():
-                    # Client disconnected mid-run. Adopt the still-running
-                    # task into the background registry so it holds a strong
-                    # reference, completes and persists the run, and drains
-                    # on shutdown; the caller's retry with the same
-                    # message_id replays the terminal payload via dedup.
-                    async def _await_orphaned_execution() -> None:
-                        await execution_task
+        # Consume the agent run in a dedicated task shielded from request
+        # cancellation: a client disconnect (e.g. the caller's HTTP timeout)
+        # must not cancel the run mid-flight. Explicit cancels are unaffected.
+        execution_task = asyncio.create_task(
+            _execute_non_stream_chat_turn(
+                event_generator=event_generator,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                user_id=current_user.auth0_user_id,
+                tenant_name=current_user.tenant_name,
+                agent_id=agent._db_agent_id,
+                root_call_id=lifecycle.runtime_call_id,
+                run_id=lifecycle.run_id,
+                schedule_memory=prepared_run.schedule_memory,
+                request_lock_acquired=lifecycle.lock_acquired,
+                request_lock_key=lifecycle.lock_key,
+                request_lock_owner_token=lifecycle.lock_owner_token,
+            ),
+            name=f"non_stream_chat_{lifecycle.runtime_call_id}",
+        )
+        lifecycle.hand_off()
+        try:
+            return await asyncio.shield(execution_task)
+        except asyncio.CancelledError:
+            if not execution_task.done():
+                # Client disconnected mid-run. Adopt the still-running task
+                # so it completes, persists the run, and drains on shutdown.
+                async def _await_orphaned_execution() -> None:
+                    await execution_task
 
-                    fire_and_forget(
-                        _await_orphaned_execution(),
-                        description=f"client-disconnected non-stream chat execution {conversation_id}",
-                    )
-                raise
+                fire_and_forget(
+                    _await_orphaned_execution(),
+                    description=f"client-disconnected non-stream chat execution {conversation_id}",
+                )
+            raise
 
     except asyncio.CancelledError:
+        await _cancel_and_drain_tasks(chat_setup_tasks)
         await lifecycle.release_lock_if_unhanded()
         # After handoff the run outlives this request: the detached consumer
         # (stream) or the shielded execution task (non-stream) owns
@@ -3249,6 +3539,7 @@ async def _chat_with_agent_impl(
         )
         raise
     except HTTPException as http_exc:
+        await _cancel_and_drain_tasks(chat_setup_tasks)
         http_error_info = _http_exception_error_info(http_exc, lifecycle.runtime_call_id)
         # Release critical capacity guards before best-effort persistence:
         # cancellation during the persistence awaits must not strand the lock
@@ -3264,6 +3555,7 @@ async def _chat_with_agent_impl(
             )
         raise
     except HistoryBudgetExceeded as exc:
+        await _cancel_and_drain_tasks(chat_setup_tasks)
         # Surface as 413 Payload Too Large rather than a generic 500 so callers
         # can distinguish "the model can't fit one message" from a server bug.
         detail = _history_budget_error_detail(exc)
@@ -3279,6 +3571,7 @@ async def _chat_with_agent_impl(
             )
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
+        await _cancel_and_drain_tasks(chat_setup_tasks)
         logger.exception("Error chatting with agent")
         internal_error_info = _exception_error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()

@@ -29,14 +29,15 @@ def _user() -> Auth0User:
     )
 
 
+def _conversation(**kwargs: Any) -> SimpleNamespace:
+    return SimpleNamespace(access_level="owner", **kwargs)
+
+
 @pytest.mark.asyncio
 async def test_continuation_returns_existing_conversation(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id="MainAgent")
-    monkeypatch.setattr(
-        execution_module.ConversationService,
-        "get_conversation",
-        AsyncMock(return_value=existing),
-    )
+    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id="MainAgent")
+    get_conversation_mock = AsyncMock(return_value=existing)
+    monkeypatch.setattr(execution_module.ConversationService, "get_conversation", get_conversation_mock)
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
 
     was_created, conversation = await execution_module._resolve_or_create_conversation(
@@ -48,11 +49,12 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
 
     assert was_created is False
     assert conversation is existing
+    get_conversation_mock.assert_awaited_once_with("conv_abc12345", user_id="auth0|alice")
 
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id="OtherAgent")
+    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id="OtherAgent")
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -74,7 +76,7 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id=" MainAgent ")
+    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id=" MainAgent ")
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -96,7 +98,7 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_unscoped_conversation(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice", agent_id=None)
+    existing = _conversation(id="conv_abc12345", user_id="auth0|alice", agent_id=None)
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
@@ -118,7 +120,7 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch):
-    existing = SimpleNamespace(id="conv_abc12345", user_id="auth0|alice")
+    existing = _conversation(id="conv_abc12345", user_id="auth0|alice")
     monkeypatch.setattr(
         execution_module.ConversationService,
         "get_conversation",
