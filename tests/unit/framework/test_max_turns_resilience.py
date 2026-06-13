@@ -583,7 +583,6 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
         run_state=run_state,
         turn_result=turn_result,
         buffered_events=[],
-        will_reflect=False,
     ):
         pass
 
@@ -592,6 +591,9 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
         == "Working on it — pulled the account list, checking ownership next."
     )
     assert run_state.turn_state.last_assistant_part_id == turn_result.durable_text_part_id
+    # The pre-tool preamble is flushed to the live stream, so the forced-final
+    # fallback must treat it as already streamed.
+    assert run_state.turn_state.last_assistant_content_streamed is True
 
 
 @pytest.mark.asyncio

@@ -190,7 +190,7 @@ class _ReflectionDraftAgent(Agent):
         response: str,  # noqa: ARG002
         original_query: str,  # noqa: ARG002
         conversation_history: list[dict[str, Any]] | None = None,  # noqa: ARG002
-        call_id: str | None = None,  # noqa: ARG002
+        call_id: str | None = None,
         verbose: bool | None = None,  # noqa: ARG002
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
@@ -202,7 +202,7 @@ class _ReflectionDraftAgent(Agent):
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
         adequate, critique = self._reflect_outcomes.pop(0)
-        reflection_call_id = f"reflection_{len(self._reflect_outcomes)}"
+        reflection_call_id = call_id
         yield Event.start(
             call_id=reflection_call_id,
             name="reflection",

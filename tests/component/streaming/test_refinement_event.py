@@ -20,8 +20,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents._models import ChatTurnResult, TurnState, _RunState
 from framework.agents.agent import Agent
-from framework.models.executable import Event, EventMetadata, EventType
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 
 pytestmark = [
@@ -78,7 +79,7 @@ class _ReflectionAgent(Agent):
         response: str,  # noqa: ARG002
         original_query: str,  # noqa: ARG002
         conversation_history: list[dict[str, Any]] | None = None,  # noqa: ARG002
-        call_id: str | None = None,  # noqa: ARG002
+        call_id: str | None = None,
         verbose: bool | None = None,  # noqa: ARG002
         parent_call_id: str | None = None,
         root_call_id: str | None = None,
@@ -90,7 +91,11 @@ class _ReflectionAgent(Agent):
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
         adequate, critique = self._reflect_outcomes.pop(0)
-        reflection_call_id = f"reflection_{len(self._reflect_outcomes)}"
+        # The agent generates the capability call_id and threads it in via
+        # ``call_id``; the real executable emits START/END under that id, and
+        # the agent loop binds the END result on ``event.call_id == call_id``.
+        # Honor it so the stub mirrors that contract.
+        reflection_call_id = call_id
         # Parent of the reflection span is the agent turn's call_id (passed
         # in as ``parent_call_id`` from _do). Preserve that so the agent
         # loop correlates the START/END pair.
@@ -772,3 +777,151 @@ async def test_refinement_event_absent_when_reflection_disabled():
             events.append(event)
 
     assert [e for e in events if e.type == EventType.REFINEMENT] == []
+
+
+@pytest.mark.asyncio
+async def test_reflection_refine_verdict_triggers_refine_turn_under_verbose_false():
+    """Under the API default ``verbose=False``, a reflection "refine" verdict
+    must still discard the rejected draft and run a refine turn.
+
+    The agent generates the reflection capability call_id and binds the END
+    result on ``event.call_id``, so capture no longer depends on a verbose-only
+    START event. Without that, reflection would silently treat every draft as
+    adequate when ``verbose=False`` (the endpoint default) — the rejected first
+    draft would reach the user and no refine turn would ever fire.
+    """
+    agent = _ReflectionAgent(
+        reflect_outcomes=[
+            (False, "first draft missed the user's actual question"),
+            (True, ""),
+        ]
+    )
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=False,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    # The reject branch fired: a refinement (reject) event is emitted.
+    reject_events = [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_adequate") is False
+    ]
+    assert len(reject_events) == 1, "a refine verdict must fire the reject branch even with verbose=False"
+
+    # The rejected first draft must be discarded and the refined draft kept —
+    # proof the refine turn actually ran.
+    root_delta_contents = [
+        e.content
+        for e in events
+        if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
+    ]
+    assert "Refined draft — should be kept." in root_delta_contents
+    assert "First draft — likely rejected." not in root_delta_contents
+
+
+class _NullToolExecutor:
+    """Tool executor stub: yields a single sentinel event and runs no tools.
+
+    ``_dispatch_tool_calls`` ends at ``executor.execute``; a stub that yields
+    one event is enough to drive the buffered-flush logic under test.
+    """
+
+    async def execute(self, **_kwargs: Any) -> AsyncIterator[Event]:
+        yield Event.delta(
+            call_id="root_call",
+            content="<tool ran>",
+            parent_call_id=None,
+            root_call_id="root_call",
+            seq=900,
+        )
+
+
+def _dispatch_run_state() -> _RunState:
+    return _RunState(
+        request_context=SimpleNamespace(),
+        response_chain=SimpleNamespace(),
+        executor=_NullToolExecutor(),
+        chat_kwargs={},
+        max_turns=5,
+        max_reflection_attempts=3,
+        effective_capabilities={"planning": False, "reflection": True, "retrieval": False},
+        normalized_user_input="hi",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_preamble_deltas_reach_stream_when_reflection_on():
+    """When reflection is on and a turn dispatches tool calls, the buffered
+    pre-tool content deltas must be flushed to the client, not dropped.
+
+    Reflection only evaluates final no-tool-call turns, so a preamble before a
+    tool call can never be rejected — dropping it would diverge the live stream
+    from the durable row (persisted as completed). The ``last_assistant_content``
+    streamed flag must be ``True`` so the forced-final fallback does not re-emit
+    already-streamed text.
+    """
+    agent = _ReflectionAgent(reflect_outcomes=[(True, "")])
+    context = ExecutionContext(
+        call_id="root_call",
+        stream=True,
+        verbose=False,
+        conversation_id=None,
+    )
+    run_state = _dispatch_run_state()
+    preamble = Event.delta(
+        call_id="root_call",
+        content="Let me look that up. ",
+        parent_call_id=None,
+        root_call_id="root_call",
+        seq=10,
+    )
+    turn_result = ChatTurnResult(
+        content="Let me look that up. ",
+        tool_calls=[{"id": "call_1", "function": {"name": "noop", "arguments": "{}"}}],
+        reasoning="",
+        content_start_seq=10,
+        reasoning_start_seq=None,
+        durable_text_part_id="part_pre_tool",
+    )
+
+    emitted: list[Event] = []
+    async for event in agent._dispatch_tool_calls(
+        context=context,
+        run_state=run_state,
+        turn_result=turn_result,
+        buffered_events=[preamble],
+    ):
+        emitted.append(event)
+
+    preamble_deltas = [e.content for e in emitted if e.type == EventType.DELTA and e.content == "Let me look that up. "]
+    assert preamble_deltas == ["Let me look that up. "], "pre-tool preamble must be flushed to the client stream"
+
+    # The flag drives the forced-final fallback: the preamble IS streamed now,
+    # so the fallback must not re-emit it.
+    assert run_state.turn_state.last_assistant_content_streamed is True
+    assert run_state.turn_state.last_assistant_content == "Let me look that up. "

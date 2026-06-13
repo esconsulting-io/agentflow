@@ -1661,13 +1661,17 @@ class Agent(PromptMixin, Executable):
             # ``max_turns=0`` is an explicit no-LLM budget used by dry-run and
             # test callers; planning is also an LLM turn and must obey it.
             if run_state.max_turns > 0 and run_state.effective_capabilities["planning"]:
-                async for event, completed in self._run_planning_capability(
+                # Planning yields progress/result events only — it never sets
+                # turn_state.completed. The planner schema is plan_steps-only
+                # (tools/internal/planning.py) and raises on an empty plan, so
+                # it cannot emit the final_answer-with-no-steps result the old
+                # short-circuit keyed on; that completion path was unreachable.
+                # The turn loop is always the path that completes the run.
+                async for event in self._run_planning_capability(
                     context=context,
                     run_state=run_state,
                 ):
                     yield event
-                    if completed:
-                        run_state.turn_state.completed = True
 
             if run_state.max_turns > 0 and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
@@ -1682,8 +1686,8 @@ class Agent(PromptMixin, Executable):
             # awaits this task so a rolling deploy doesn't lose the row.
             # The LLMObs span close stays synchronous — it's a local
             # in-process annotation/close with no I/O and must run on
-            # every exit (success including planning short-circuit,
-            # exception, generator close) so the trace tree is consistent.
+            # every exit (success, exception, generator close) so the
+            # trace tree is consistent.
             final_duration_seconds = time.perf_counter() - run_state.execution_start
             fire_and_forget(
                 self._log_final_metrics(
@@ -1946,18 +1950,19 @@ class Agent(PromptMixin, Executable):
         *,
         context: ExecutionContext,
         run_state: _RunState,
-    ) -> AsyncIterator[tuple[Event, bool]]:
-        """Run the planning capability and yield (event, completed) tuples.
+    ) -> AsyncIterator[Event]:
+        """Run the planning capability and yield its events.
 
-        ``completed`` flips to True only on the planning short-circuit
-        path: the planner returned a final_answer with no steps, so the
-        agent skips the turn loop entirely.
+        The planning tool always produces a structured ``plan_steps``
+        artifact (it raises on an empty plan), so planning never
+        short-circuits the turn loop — it only emits progress/result
+        events that flow through to the client before the turn loop runs.
         """
-        planning_result = None
-        planning_call_id = None
+        planning_call_id = build_call_id("planning")
         async for event in self.plan(
             run_state.normalized_user_input,
             context.conversation_history[-10:],
+            call_id=planning_call_id,
             verbose=context.verbose,
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
@@ -1966,46 +1971,7 @@ class Agent(PromptMixin, Executable):
             model=run_state.chat_kwargs.get("model"),
             temperature=run_state.chat_kwargs.get("temperature"),
         ):
-            yield event, False
-            if (
-                event.type == EventType.START
-                and isinstance(event.content, dict)
-                and event.content.get("name") == "planning"
-            ):
-                planning_call_id = event.call_id
-            if (
-                event.type == EventType.END
-                and planning_call_id
-                and event.call_id == planning_call_id
-                and event.content
-                and isinstance(event.content.get("result"), dict)
-            ):
-                planning_result = event.content["result"]
-
-        if planning_result and not planning_result.get("steps") and planning_result.get("final_answer"):
-            # Short-circuit: planner produced a complete answer with no steps.
-            final_answer = planning_result["final_answer"]
-            yield (
-                Event.delta(
-                    call_id=context.call_id,
-                    content=final_answer,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
-                ),
-                True,
-            )
-            context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": final_answer})
-            if context.conversation_history_seq_map is not None:
-                context.conversation_history_seq_map.append(None)
-            await self._record_agent_text_segment_safe(
-                context=context,
-                parent_call_id=context.call_id if context.parent_call_id else None,
-                content=final_answer,
-                seq=context.next_seq(),
-                phase="planning_final_answer",
-            )
+            yield event
 
     async def _run_turn_loop(
         self,
@@ -2108,9 +2074,7 @@ class Agent(PromptMixin, Executable):
                 )
 
         # If reflection might reject this turn, buffer client deltas so the
-        # user never sees text that gets discarded. The "verifying" status
-        # event in ``_run_reflection`` keeps the UI live during the
-        # reflection round-trip so this buffering is not dead air.
+        # user never sees text that gets discarded.
         will_reflect = (
             run_state.effective_capabilities["reflection"]
             and ts.reflection_attempts < run_state.max_reflection_attempts
@@ -2156,7 +2120,6 @@ class Agent(PromptMixin, Executable):
                 run_state=run_state,
                 turn_result=turn_result,
                 buffered_events=buffered_events,
-                will_reflect=will_reflect,
             ):
                 yield event, None
             yield None, TurnOutcome.CONTINUE
@@ -2165,6 +2128,39 @@ class Agent(PromptMixin, Executable):
         if turn_result.content:
             reflection_request = None
             if will_reflect:
+                # The final no-tool-call draft was buffered, so the client has
+                # seen no deltas for the whole of ``T(answer) + T(reflection)``.
+                # Emit a transient "verifying" marker now — only on this path
+                # (a turn that buffered a final draft and is about to reflect),
+                # never on tool-call turns or empty-response retries — so the UI
+                # renders a "verifying" hint instead of dead air. This is a
+                # UX-only signal: it is not persisted and does not influence what
+                # reflection decides; the reject/approve events remain the source
+                # of truth.
+                if context.stream:
+                    verifying_content: dict[str, Any] = {
+                        "reflection_verifying": True,
+                        "reflection_attempt": ts.reflection_attempts + 1,
+                        "reflection_max_attempts": run_state.max_reflection_attempts,
+                    }
+                    if context.conversation_id is not None:
+                        verifying_content["conversation_id"] = context.conversation_id
+                    yield (
+                        Event(
+                            type=EventType.REFINEMENT,
+                            call_id=context.call_id,
+                            parent_call_id=context.parent_call_id,
+                            root_call_id=context.root_call_id,
+                            content=verifying_content,
+                            metadata=EventMetadata(
+                                content_type="json",
+                                show_in_timeline=False,
+                                additional_data=verifying_content,
+                            ),
+                            seq=context.next_seq(),
+                        ),
+                        None,
+                    )
                 async for event, refinement in self._run_reflection(
                     context=context,
                     run_state=run_state,
@@ -2187,7 +2183,10 @@ class Agent(PromptMixin, Executable):
                 # Both are best-effort: a cleanup failure must not abort the
                 # refine turn, only surface as a recorded context error.
                 if turn_result.streamed_artifact_ids:
-                    await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
+                    try:
+                        await supersede_streamed_artifacts(turn_result.streamed_artifact_ids)
+                    except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
+                        _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
                 if turn_result.durable_text_part_id:
                     try:
                         await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
@@ -2296,15 +2295,14 @@ class Agent(PromptMixin, Executable):
         run_state: _RunState,
         turn_result: ChatTurnResult,
         buffered_events: list[Event],
-        will_reflect: bool,
     ) -> AsyncIterator[Event]:
         """Persist pre-tool segments via outbox, then run the tool executor."""
-        # Flush non-content events. With reflection on, the pre-tool
-        # content deltas are unevaluated preamble — drop them from the
-        # client stream; persistence below still records.
+        # Flush all buffered events, including the pre-tool content deltas.
+        # Reflection only evaluates final no-tool-call turns (this tool-call
+        # branch returns before ``_run_reflection`` runs), so the preamble can
+        # never be rejected. Dropping it would diverge the live stream from the
+        # durable row, which is persisted as completed below.
         for buffered in buffered_events:
-            if will_reflect and buffered.type == EventType.DELTA and isinstance(buffered.content, str):
-                continue
             yield buffered
 
         text_parent = context.call_id if context.parent_call_id else None
@@ -2354,7 +2352,7 @@ class Agent(PromptMixin, Executable):
             # existing streamed row rather than writing a duplicate one.
             run_state.turn_state.last_assistant_content = turn_result.content
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id
-            run_state.turn_state.last_assistant_content_streamed = not will_reflect
+            run_state.turn_state.last_assistant_content_streamed = True
             if context.conversation_id:
                 persistence_tasks.append(
                     self._complete_or_record_turn_text(
@@ -2418,45 +2416,13 @@ class Agent(PromptMixin, Executable):
         ts = run_state.turn_state
         ts.reflection_attempts += 1
 
-        # The first draft is buffered (never streamed) until reflection
-        # clears it, and the reflection call is a full LLM round-trip.
-        # Without a signal here the user stares at a frozen UI for
-        # ``T(answer) + T(reflection)``. Emit a transient "verifying"
-        # marker before the round-trip so the client can render a
-        # "verifying" hint instead of dead air. This is a UX-only signal:
-        # it is not persisted and does not influence what reflection
-        # decides — the reject/approve events remain the source of truth.
-        if context.stream:
-            verifying_content: dict[str, Any] = {
-                "reflection_verifying": True,
-                "reflection_attempt": ts.reflection_attempts,
-                "reflection_max_attempts": run_state.max_reflection_attempts,
-            }
-            if context.conversation_id is not None:
-                verifying_content["conversation_id"] = context.conversation_id
-            yield (
-                Event(
-                    type=EventType.REFINEMENT,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content=verifying_content,
-                    metadata=EventMetadata(
-                        content_type="json",
-                        show_in_timeline=False,
-                        additional_data=verifying_content,
-                    ),
-                    seq=context.next_seq(),
-                ),
-                None,
-            )
-
-        reflection_call_id = None
+        reflection_call_id = build_call_id("reflection")
         reflection_result = None
         async for event in self.reflect(
             turn_result.content,
             run_state.normalized_user_input,
             context.conversation_history[-10:],
+            call_id=reflection_call_id,
             verbose=context.verbose,
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
@@ -2467,30 +2433,34 @@ class Agent(PromptMixin, Executable):
         ):
             yield event, None
             if (
-                event.type == EventType.START
-                and isinstance(event.content, dict)
-                and event.content.get("name") == "reflection"
-            ):
-                reflection_call_id = event.call_id
-            if (
                 event.type == EventType.END
-                and reflection_call_id
                 and event.call_id == reflection_call_id
                 and event.content
                 and isinstance(event.content.get("result"), dict)
             ):
                 reflection_result = event.content["result"]
 
-        reflection_entry: dict[str, Any] | None = None
-        if isinstance(reflection_result, dict):
-            reflection_entry = _reflection_attempt_metadata(
-                reflection_result,
-                attempt=ts.reflection_attempts,
-                max_attempts=run_state.max_reflection_attempts,
+        if not isinstance(reflection_result, dict):
+            # Reflection ran but never surfaced a usable result dict (no END
+            # event captured, or its result was not a dict). Approving the draft
+            # is the safe fallback, but it must be observable — otherwise a
+            # silently broken reflector looks identical to a clean approval.
+            message = (
+                f"Reflection result not captured on attempt {ts.reflection_attempts} "
+                f"for {self.name}; approving draft without an adequacy verdict"
             )
-            run_state.reflection_history.append(reflection_entry)
+            logger.warning(message)
+            _record_context_error(context, "Agent.reflection result not captured", RuntimeError(message))
+            return
 
-        if reflection_entry is None or reflection_entry.get("adequate", True):
+        reflection_entry = _reflection_attempt_metadata(
+            reflection_result,
+            attempt=ts.reflection_attempts,
+            max_attempts=run_state.max_reflection_attempts,
+        )
+        run_state.reflection_history.append(reflection_entry)
+
+        if reflection_entry.get("adequate", True):
             return
 
         # Notify client before discarding the preamble so the UI can render a "Refining…" hint.
