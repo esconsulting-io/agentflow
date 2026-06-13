@@ -352,8 +352,11 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_consecutive_agent_segments_merged():
-    """Multiple consecutive agent segments with the same call_id merge into one message."""
+async def test_rebuild_consecutive_agent_text_rows_stay_separate_turns():
+    """Each agent_text row is a distinct provider turn, so adjacent rows become
+    separate assistant messages (matching the sub-agent rebuild) rather than a
+    single merged message — each row carries its own signed thinking_blocks, so
+    merging them would drop all but the first row's blocks."""
     parts = [
         _make_part("user", "Tell me a story", 0),
         _make_part("agent_text", "Once upon a time...", 1, call_id="a1"),
@@ -367,8 +370,9 @@ async def test_rebuild_consecutive_agent_segments_merged():
     ):
         history = await Agent._rebuild_llm_history_from_parts("conv_test", parent_call_id=None)
 
-    assert len(history) == 2  # user + one merged assistant
-    assert history[1]["content"] == "Once upon a time...\n\nThe end."
+    assert len(history) == 3  # user + one assistant message per text row
+    assert history[1]["content"] == "Once upon a time..."
+    assert history[2]["content"] == "The end."
 
 
 @pytest.mark.asyncio

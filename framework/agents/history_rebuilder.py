@@ -9,6 +9,7 @@ coroutine which Agent delegates to.
 """
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime
 import json
 from typing import Any, Literal, overload
@@ -497,11 +498,6 @@ async def _write_cache_snapshot(
 # ---------------------------------------------------------------------------
 
 
-def _max_seq(values: list[int | None]) -> int | None:
-    ints = [v for v in values if isinstance(v, int)]
-    return max(ints) if ints else None
-
-
 def _min_seq(values: list[int | None]) -> int | None:
     ints = [v for v in values if isinstance(v, int)]
     return min(ints) if ints else None
@@ -509,6 +505,21 @@ def _min_seq(values: list[int | None]) -> int | None:
 
 def _is_reasoning_segment(part: Any) -> bool:
     return getattr(part, "part_type", None) == AGENT_REASONING_PART_TYPE
+
+
+@dataclass
+class _TextSegment:
+    """One ``agent_text`` row's contribution to the rebuilt history.
+
+    Each row is a distinct provider turn, so its signed ``thinking_blocks`` and
+    the reasoning rows that preceded it stay bound to it instead of being merged
+    across turns.
+    """
+
+    content: str | None
+    seq: int | None
+    thinking_blocks: list[dict[str, Any]] | None
+    reasoning: str | None
 
 
 class _HistoryRebuilder:
@@ -660,31 +671,41 @@ class _HistoryRebuilder:
                 i += 1
 
             elif getattr(part, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:
-                agent_texts: list[str] = []
-                agent_seqs: list[int | None] = []
+                # Collect the consecutive transcript run into one segment per
+                # ``agent_text`` row. Each text row is a distinct provider turn:
+                # its signed Anthropic ``thinking_blocks`` (on the row's
+                # ``extra_metadata``, written by ``_complete_or_record_turn_text``)
+                # must ride on its OWN assistant message, not be merged across
+                # turns. Reasoning rows accumulate into the pending buffer and
+                # attach to the next text row's segment (matching the sub-agent
+                # rebuild and the live path in tool_executor.py).
+                segments: list[_TextSegment] = []
+                pending_reasoning: list[str] = []
                 while i < n and getattr(parts[i], "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES:
-                    if _is_reasoning_segment(parts[i]):
+                    cur = parts[i]
+                    if _is_reasoning_segment(cur):
+                        if cur.content:
+                            pending_reasoning.append(cur.content)
                         i += 1
                         continue
-                    if parts[i].content:
-                        agent_texts.append(parts[i].content)
-                    agent_seqs.append(parts[i].seq if isinstance(parts[i].seq, int) else None)
+                    segments.append(
+                        _TextSegment(
+                            content=cur.content or None,
+                            seq=cur.seq if isinstance(cur.seq, int) else None,
+                            thinking_blocks=_thinking_blocks_from_part(cur),
+                            reasoning="\n\n".join(pending_reasoning) if pending_reasoning else None,
+                        )
+                    )
+                    pending_reasoning = []
                     i += 1
 
                 tool_parts, i = self._collect_tool_request_parts(parts, i, n)
-                content = "\n\n".join(agent_texts) if agent_texts else None
+                # Reasoning persisted after the last text row (or with no text row
+                # at all) belongs to the turn the tool calls / final answer close
+                # out; carry it on the trailing segment so it isn't dropped.
+                trailing_reasoning = "\n\n".join(pending_reasoning) if pending_reasoning else None
 
-                if tool_parts:
-                    tool_seqs = [tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts]
-                    seq_hint = _max_seq(agent_seqs)
-                    if seq_hint is None:
-                        seq_hint = _min_seq(tool_seqs)
-                    self._append_assistant_tool_turn(tool_parts, content, seq_hint=seq_hint)
-                elif content:
-                    self._append(
-                        {"role": MessageRole.ASSISTANT, "content": content},
-                        _max_seq(agent_seqs),
-                    )
+                self._emit_transcript_segments(segments, tool_parts, trailing_reasoning)
 
             elif is_execution_request_part_type(part.part_type):
                 tool_parts, i = self._collect_tool_request_parts(parts, i, n)
@@ -697,10 +718,96 @@ class _HistoryRebuilder:
             else:
                 i += 1
 
+    def _emit_transcript_segments(
+        self,
+        segments: list[_TextSegment],
+        tool_parts: list[Any],
+        trailing_reasoning: str | None,
+    ) -> None:
+        """Emit assistant messages for one consecutive transcript run.
+
+        Every ``agent_text`` row before the turn's tool calls becomes its own
+        assistant message so each row's signed ``thinking_blocks`` ride on the
+        turn that produced them. The turn's tool calls (and any reasoning that
+        followed the last text row) attach to the final text row; when the turn
+        has reasoning but no text body, a reasoning-only assistant message is
+        still emitted so the reasoning isn't dropped.
+        """
+        # Standalone assistant messages for every text row except the last —
+        # the last carries the turn's tool calls / trailing reasoning.
+        for seg in segments[:-1]:
+            self._emit_standalone_segment(seg)
+
+        last = segments[-1] if segments else None
+        last_reasoning = last.reasoning if last is not None else None
+        reasoning_content = "\n\n".join(r for r in (last_reasoning, trailing_reasoning) if r) or None
+
+        if tool_parts:
+            seq_hint = last.seq if last is not None and last.seq is not None else None
+            if seq_hint is None:
+                seq_hint = _min_seq([tp.seq if isinstance(tp.seq, int) else None for tp in tool_parts])
+            self._append_assistant_tool_turn(
+                tool_parts,
+                last.content if last is not None else None,
+                # A tool turn with no text body still carries an empty content
+                # string so its shape matches the sub-agent rebuild's seeded
+                # assistant message and the live path's assistant turn.
+                force_empty_content=last is None or not last.content,
+                seq_hint=seq_hint,
+                reasoning_content=reasoning_content,
+                thinking_blocks=last.thinking_blocks if last is not None else None,
+            )
+            return
+
+        if last is not None:
+            self._emit_standalone_segment(
+                _TextSegment(
+                    content=last.content,
+                    seq=last.seq,
+                    thinking_blocks=last.thinking_blocks,
+                    reasoning=reasoning_content,
+                )
+            )
+        elif reasoning_content:
+            # Reasoning-only turn with no text body and no tool calls (e.g. a
+            # final turn that emitted only reasoning). Emit it so the reasoning
+            # round-trips instead of vanishing.
+            msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": ""}
+            _attach_assistant_reasoning(
+                msg,
+                reasoning_content=reasoning_content,
+                thinking_blocks=None,
+                reasoning_items=None,
+            )
+            self._append(msg, None)
+
+    def _emit_standalone_segment(self, seg: _TextSegment) -> None:
+        """Emit one text row as a standalone (no-tool) assistant message.
+
+        Rows with neither content, reasoning, nor signed thinking blocks carry
+        nothing the LLM needs and are skipped.
+        """
+        if not seg.content and not seg.reasoning and not seg.thinking_blocks:
+            return
+        msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": seg.content or ""}
+        _attach_assistant_reasoning(
+            msg,
+            reasoning_content=seg.reasoning,
+            thinking_blocks=seg.thinking_blocks,
+            reasoning_items=None,
+        )
+        self._append(msg, seg.seq)
+
     # -- Stage 4: validate integrity -------------------------------------------
 
     def _validate_integrity(self) -> None:
         """Strip malformed or unpaired tool turns so the LLM sees a clean history.
+
+        Root-scope only: tree-scoping can surface tool turns whose paired
+        request/response rows land in different scopes or arrive duplicated, so
+        cross-message pairing must be validated here. The sub-agent rebuild
+        assembles each turn linearly and pairs every tool_call with a
+        result/placeholder inline, so it needs no equivalent pass.
 
         Enforces three invariants on the output, logging warnings (not
         raising) when any are violated so a single bad turn doesn't drop the
@@ -927,6 +1034,12 @@ class _HistoryRebuilder:
             return json.dumps({"status": "cancelled", "tool_call_id": tp.call_id})
         if source.status == "failed":
             return "Tool call failed"
+        # No response row and no recognized terminal/non-blocking status: the
+        # run was interrupted (cancellation, crash, abort) before the result
+        # was persisted. Use the same informative placeholder as the sub-agent
+        # scope rather than a bare "No output".
+        if response_part is None:
+            return _INTERRUPTED_TOOL_PLACEHOLDER
         return ""
 
     def _append_tool_results(self, tool_parts: list[Any]) -> None:
@@ -965,16 +1078,23 @@ class _HistoryRebuilder:
         *,
         force_empty_content: bool = False,
         seq_hint: int | None = None,
+        reasoning_content: str | None = None,
+        thinking_blocks: list[dict[str, Any]] | None = None,
     ) -> None:
+        tool_parts = _dedupe_tool_request_parts(tool_parts)
         tool_calls = self._build_tool_calls(tool_parts)
         if not tool_calls:
             if content:
-                self._append(
-                    {"role": MessageRole.ASSISTANT, "content": content},
-                    seq_hint,
+                msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": content}
+                _attach_assistant_reasoning(
+                    msg,
+                    reasoning_content=reasoning_content,
+                    thinking_blocks=thinking_blocks,
+                    reasoning_items=None,
                 )
+                self._append(msg, seq_hint)
             return
-        msg: dict[str, Any] = {
+        msg = {
             "role": MessageRole.ASSISTANT,
             "tool_calls": tool_calls,
         }
@@ -982,9 +1102,12 @@ class _HistoryRebuilder:
             msg["content"] = content
         elif force_empty_content:
             msg["content"] = ""
-        reasoning_items = _reasoning_items_from_tool_parts(tool_parts)
-        if reasoning_items is not None:
-            msg["reasoning_items"] = reasoning_items
+        _attach_assistant_reasoning(
+            msg,
+            reasoning_content=reasoning_content,
+            thinking_blocks=thinking_blocks,
+            reasoning_items=_reasoning_items_from_tool_parts(tool_parts),
+        )
         self._append(msg, seq_hint)
         self._append_tool_results(tool_parts)
 
@@ -992,6 +1115,80 @@ class _HistoryRebuilder:
 # ---------------------------------------------------------------------------
 # Sub-agent scoped history rebuild (pure, no I/O).
 # ---------------------------------------------------------------------------
+
+
+# Placeholder content for a ``tool`` message whose ``tool_response`` row is
+# missing (the run was interrupted — cancellation, crash, abort — before the
+# result was persisted). The chat-completion contract requires every
+# ``tool_calls`` entry to be followed by a matching ``tool`` message, so both
+# scopes synthesize this rather than leave the turn unpaired.
+_INTERRUPTED_TOOL_PLACEHOLDER = "Tool execution was interrupted before completion."
+
+
+def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
+    """Collapse duplicate-``call_id`` tool_request rows, keeping the latest.
+
+    A benign persistence retry can write the same ``call_id`` twice. Left
+    unmerged, ``_build_tool_calls`` emits two identical ``tool_call`` ids and
+    ``_validate_integrity`` strips the whole assistant turn (and its result) on
+    the duplicate-id branch. The root path dedupes here so one tool_call + one
+    result survive, matching the sub-agent rebuild's within-turn dedup.
+    Parts without a usable call_id are left untouched (``_build_tool_calls`` /
+    ``_append_tool_results`` skip them).
+    """
+    last_index_by_call_id: dict[str, int] = {}
+    deduped: list[Any] = []
+    for tp in tool_parts:
+        call_id = getattr(tp, "call_id", None)
+        if not isinstance(call_id, str) or not call_id.strip():
+            deduped.append(tp)
+            continue
+        prior = last_index_by_call_id.get(call_id)
+        if prior is None:
+            last_index_by_call_id[call_id] = len(deduped)
+            deduped.append(tp)
+        else:
+            deduped[prior] = tp
+    return deduped
+
+
+def _thinking_blocks_from_part(part: Any) -> list[dict[str, Any]] | None:
+    """Read Anthropic signed extended-thinking blocks off an agent_text row.
+
+    ``_complete_or_record_turn_text`` persists them on the text row's
+    ``extra_metadata["thinking_blocks"]``; rebuilders re-attach them to the
+    assistant message so Anthropic accepts the chained request (it rejects
+    a turn whose signed thinking blocks aren't replayed verbatim).
+    """
+    extra = getattr(part, "extra_metadata", None)
+    if not isinstance(extra, dict):
+        return None
+    blocks = extra.get("thinking_blocks")
+    return blocks if isinstance(blocks, list) and blocks else None
+
+
+def _attach_assistant_reasoning(
+    msg: dict[str, Any],
+    *,
+    reasoning_content: str | None,
+    thinking_blocks: list[dict[str, Any]] | None,
+    reasoning_items: dict[str, Any] | None,
+) -> None:
+    """Attach the turn's reasoning metadata to a rebuilt assistant message.
+
+    One source of truth for what a reconstructed assistant turn carries, used
+    by both the root and sub-agent rebuilders so they round-trip the same
+    provider-specific reasoning the live path puts on the in-memory assistant
+    message (tool_executor.py:541-558): the Anthropic-signed ``thinking_blocks``,
+    the ``reasoning_content`` text, and the OpenAI encrypted ``reasoning_items``
+    payload. Gemini ``thought_signature`` rides per tool_call, not here.
+    """
+    if reasoning_content:
+        msg["reasoning_content"] = reasoning_content
+    if thinking_blocks:
+        msg["thinking_blocks"] = thinking_blocks
+    if reasoning_items is not None:
+        msg["reasoning_items"] = reasoning_items
 
 
 def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
@@ -1139,6 +1336,10 @@ def build_sub_agent_scoped_history_with_seq_map(
             dict(pending_assistant) if pending_assistant is not None else {"role": "assistant", "content": ""}
         )
         if pending_tool_calls:
+            # Within-turn call-id dedup is scope-specific to the sub-agent
+            # rebuild: it pairs every tool_call with a result/placeholder here
+            # and has no cross-history validation pass. The root rebuild
+            # instead resolves duplicate/orphan ids in ``_validate_integrity``.
             deduped_tool_calls: list[tuple[dict[str, Any], int | None]] = []
             seen_call_ids: set[str] = set()
             for tool_call, request_seq in pending_tool_calls:
@@ -1153,9 +1354,12 @@ def build_sub_agent_scoped_history_with_seq_map(
             assistant_msg["tool_calls"] = [tool_call for tool_call, _seq in pending_tool_calls]
             # OpenAI encrypted reasoning payload persisted on the iteration's
             # first tool_request row — round-trips like ``thinking_blocks``.
-            reasoning_items = _reasoning_items_from_tool_parts(pending_tool_parts)
-            if reasoning_items is not None:
-                assistant_msg["reasoning_items"] = reasoning_items
+            _attach_assistant_reasoning(
+                assistant_msg,
+                reasoning_content=None,
+                thinking_blocks=None,
+                reasoning_items=_reasoning_items_from_tool_parts(pending_tool_parts),
+            )
         history.append(assistant_msg)
         seq_map.append(
             pending_assistant_seq
@@ -1178,18 +1382,12 @@ def build_sub_agent_scoped_history_with_seq_map(
                 response_seq = getattr(response, "seq", None)
                 seq_map.append(response_seq if isinstance(response_seq, int) else None)
                 continue
-            # Synthesize a placeholder tool message so the chat-completion
-            # contract is satisfied: each ``tool_calls`` entry on an
-            # assistant message must be followed by a ``tool`` message
-            # with a matching ``tool_call_id``. This happens when a
-            # prior sub-agent run was interrupted (cancellation, crash,
-            # abort) and the tool_response row was never written.
             history.append(
                 {
                     "role": "tool",
                     "tool_call_id": call_id,
                     "name": tool_call.get("function", {}).get("name", ""),
-                    "content": "Tool execution was interrupted before completion.",
+                    "content": _INTERRUPTED_TOOL_PLACEHOLDER,
                 }
             )
             seq_map.append(request_seq)
@@ -1218,21 +1416,32 @@ def build_sub_agent_scoped_history_with_seq_map(
             pending_assistant = {"role": "assistant", "content": part.content or ""}
             part_seq = getattr(part, "seq", None)
             pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
-            # Reasoning rows persisted before this agent_text belong to
-            # this iteration — attach now and clear the buffer.
-            if pending_reasoning:
-                pending_assistant["reasoning_content"] = pending_reasoning
-                pending_reasoning = None
-            # Anthropic extended-thinking blocks (when present) must
-            # round-trip on chained calls. They were persisted on the
-            # text row's ``extra_metadata`` by ``_complete_or_record_turn_text``.
-            extra_metadata = getattr(part, "extra_metadata", None)
-            if isinstance(extra_metadata, dict):
-                thinking_blocks = extra_metadata.get("thinking_blocks")
-                if isinstance(thinking_blocks, list) and thinking_blocks:
-                    pending_assistant["thinking_blocks"] = thinking_blocks
+            # Reasoning rows persisted before this agent_text belong to this
+            # iteration; Anthropic signed thinking blocks ride on the text row's
+            # ``extra_metadata``. Attach both now and clear the reasoning buffer.
+            _attach_assistant_reasoning(
+                pending_assistant,
+                reasoning_content=pending_reasoning,
+                thinking_blocks=_thinking_blocks_from_part(part),
+                reasoning_items=None,
+            )
+            pending_reasoning = None
             continue
         if part.part_type == "tool_request":
+            # An iteration with reasoning + tool calls but NO agent_text row:
+            # the pre-tool reasoning belongs to THIS tool-calling turn, not the
+            # next text row. Seed the iteration's assistant message now so the
+            # reasoning attaches here (matching the root rebuild and the live
+            # path in tool_executor.py:546-547) instead of leaking forward.
+            if pending_assistant is None and pending_reasoning:
+                pending_assistant = {"role": "assistant", "content": ""}
+                _attach_assistant_reasoning(
+                    pending_assistant,
+                    reasoning_content=pending_reasoning,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                )
+                pending_reasoning = None
             tool_call = tool_call_from_request_part(part)
             if tool_call is not None:
                 part_seq = getattr(part, "seq", None)
@@ -1243,6 +1452,20 @@ def build_sub_agent_scoped_history_with_seq_map(
         # types (system_event, sub_agent_request, etc.) aren't meaningful
         # to a sub-agent's own LLM history.
 
+    # A trailing reasoning-only turn (agent_reasoning with no following
+    # agent_text and no tool calls) is its own final iteration. Flush the
+    # buffered iteration first, then emit the reasoning as a standalone
+    # assistant message so it isn't dropped — matching the root rebuild's
+    # reasoning-only final turn.
+    if pending_reasoning:
+        _flush_assistant()
+        pending_assistant = {"role": "assistant", "content": ""}
+        _attach_assistant_reasoning(
+            pending_assistant,
+            reasoning_content=pending_reasoning,
+            thinking_blocks=None,
+            reasoning_items=None,
+        )
     _flush_assistant()
     return history, seq_map
 
