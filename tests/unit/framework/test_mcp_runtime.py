@@ -10,7 +10,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
-from framework.exceptions import ToolValidationError
+from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient, _client_error
 from framework.mcp.credentials import (
@@ -1158,3 +1158,233 @@ async def test_mcp_service_import_rejects_policy_not_allowed_by_server(monkeypat
             created_by_user_id="auth0|admin",
             credential_scope_policy="user_required",
         )
+
+
+# --------------------------------------------------------------------------- #
+# oauth runtime: pre-call refresh + 401/403 handling
+# --------------------------------------------------------------------------- #
+
+
+def _oauth_credential(
+    server_id: str, *, expires_in_seconds: int, refreshable: bool = True, status: str = "active"
+) -> McpCredentialRecord:
+    from datetime import timedelta
+
+    from framework.utils.datetime_utils import utc_now_naive
+
+    expiry = utc_now_naive() + timedelta(seconds=expires_in_seconds)
+    payload = {
+        "tokens": {
+            "access_token": "access-token-value",
+            "token_type": "Bearer",
+            "refresh_token": "refresh-token-value",
+            "expires_at": expiry.replace(microsecond=0).isoformat() + "+00:00",
+        },
+        "client_info": {"client_id": "client-abc", "redirect_uris": ["https://app.example.com/cb"]},
+        "authorization_server": "https://auth.test/",
+        "resource": "https://mcpdemo.tools/mcp",
+        "token_endpoint": "https://auth.test/token",
+    }
+    return McpCredentialRecord(
+        id=str(uuid.uuid4()),
+        server_id=server_id,
+        credential_scope="tenant",
+        user_id=None,
+        auth_type="oauth",
+        encrypted_payload=encrypt_mcp_credential_payload(payload),
+        status=status,
+        background_safe=True,
+        refreshable=refreshable,
+        token_expires_at=expiry,
+    )
+
+
+class _RaisingMcpClient:
+    def __init__(self, error: McpClientError) -> None:
+        self.error = error
+        self.calls = 0
+
+    async def call_tool(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        self.calls += 1
+        raise self.error
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        from framework.mcp import runtime_tool as runtime_module
+        from framework.models.executable import ExecutionContext
+
+        result = {"content": [], "structuredContent": None, "isError": False}
+        fake_client = _FakeMcpClient(result)
+        server = _server(allowed_credential_scopes=("tenant",))
+        expiring = _oauth_credential(server.id, expires_in_seconds=10)
+        refreshed = _oauth_credential(server.id, expires_in_seconds=3600)
+        refresh_calls: list[str] = []
+
+        async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+            return server
+
+        async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+            return expiring
+
+        async def _refresh(*, server, credential, reason, **_kwargs):  # noqa: ANN001
+            refresh_calls.append(reason)
+            return refreshed
+
+        monkeypatch.setattr(McpService, "get_server", _get_server)
+        monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+        monkeypatch.setattr(runtime_module, "refresh_oauth_credential", _refresh)
+
+        tool = McpTool(
+            name="mcp_retail_demo_return_policy",
+            description="Return policy",
+            mcp_config=_config(server_id=server.id),
+            require_approval=False,
+            client=fake_client,
+        )
+        context = ExecutionContext(call_id="mcp_call_oauth", tenant_id="agentflow")
+
+        out = await tool._execute_with_retry({}, context)
+
+        assert out == result
+        assert refresh_calls == ["runtime_pre_call"]
+        # Headers were built from the REFRESHED record's access token.
+        assert fake_client.calls[0]["headers"] == {"Authorization": "Bearer access-token-value"}
+    finally:
+        get_encryption_service.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        from framework.models.executable import ExecutionContext
+
+        server = _server(allowed_credential_scopes=("tenant",))
+        credential = _oauth_credential(server.id, expires_in_seconds=3600)
+        flipped: list[str] = []
+
+        async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+            return server
+
+        async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+            return credential
+
+        async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+            flipped.append(credential_id)
+            return True
+
+        monkeypatch.setattr(McpService, "get_server", _get_server)
+        monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+        monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+
+        tool = McpTool(
+            name="mcp_retail_demo_return_policy",
+            description="Return policy",
+            mcp_config=_config(server_id=server.id),
+            require_approval=False,
+            client=_RaisingMcpClient(McpClientError("rejected", status_code=401)),
+        )
+        context = ExecutionContext(call_id="mcp_call_401", tenant_id="agentflow")
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            await tool._execute_with_retry({}, context)
+
+        assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
+        assert "a tenant admin must re-authorize" in exc_info.value.message
+        assert exc_info.value.details["credential_scope"] == "tenant"
+        assert flipped == [credential.id]
+    finally:
+        get_encryption_service.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        from framework.models.executable import ExecutionContext
+
+        server = _server(allowed_credential_scopes=("tenant",))
+        # Unexpired token: the 401 flip (not expiry) killed this grant, so the
+        # reauth signal must not depend on oauth_token_needs_refresh.
+        credential = _oauth_credential(server.id, expires_in_seconds=3600, status="needs_reauth")
+
+        async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+            return server
+
+        async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+            return credential
+
+        monkeypatch.setattr(McpService, "get_server", _get_server)
+        monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+
+        client = _RaisingMcpClient(McpClientError("must not be reached"))
+        tool = McpTool(
+            name="mcp_retail_demo_return_policy",
+            description="Return policy",
+            mcp_config=_config(server_id=server.id),
+            require_approval=False,
+            client=client,
+        )
+        context = ExecutionContext(call_id="mcp_call_dead_grant", tenant_id="agentflow")
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            await tool._execute_with_retry({}, context)
+
+        assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
+        assert "a tenant admin must re-authorize" in exc_info.value.message
+        assert exc_info.value.details["credential_scope"] == "tenant"
+        assert client.calls == 0
+    finally:
+        get_encryption_service.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    try:
+        from framework.models.executable import ExecutionContext
+
+        server = _server(allowed_credential_scopes=("tenant",))
+        credential = _oauth_credential(server.id, expires_in_seconds=3600)
+        flipped: list[str] = []
+
+        async def _get_server(server_id: str, *, session=None):  # noqa: ANN001
+            return server
+
+        async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+            return credential
+
+        async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+            flipped.append(credential_id)  # pragma: no cover - must not fire for 403
+            return True
+
+        monkeypatch.setattr(McpService, "get_server", _get_server)
+        monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+        monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+
+        tool = McpTool(
+            name="mcp_retail_demo_return_policy",
+            description="Return policy",
+            mcp_config=_config(server_id=server.id),
+            require_approval=False,
+            client=_RaisingMcpClient(McpClientError("forbidden", status_code=403)),
+        )
+        context = ExecutionContext(call_id="mcp_call_403", tenant_id="agentflow")
+
+        with pytest.raises(ToolExecutionError) as exc_info:
+            await tool._execute_with_retry({}, context)
+
+        # 403 is a permission decision: generic error, status untouched.
+        assert exc_info.value.error_type == "MCP_EXECUTION_ERROR"
+        assert flipped == []
+    finally:
+        get_encryption_service.cache_clear()

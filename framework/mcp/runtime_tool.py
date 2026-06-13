@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 from jsonschema import ValidationError
@@ -11,12 +12,24 @@ from jsonschema.validators import validator_for
 from framework.cancellation import await_with_cancellation
 from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient
-from framework.mcp.credentials import McpCredentialError, choose_credential_scope, headers_for_credential
+from framework.mcp.credentials import (
+    McpCredentialError,
+    McpCredentialRecord,
+    choose_credential_scope,
+    headers_for_credential,
+)
 from framework.mcp.models import (
+    CredentialScope,
     McpServerRecord,
     McpToolConfiguration,
     parse_mcp_tool_configuration,
     validate_credential_scope_allowed,
+)
+from framework.mcp.token_refresh import (
+    McpReauthRequiredError,
+    McpTokenRefreshError,
+    oauth_token_needs_refresh,
+    refresh_oauth_credential,
 )
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
@@ -34,6 +47,20 @@ from framework.tools.tool import (
 async def _mcp_runtime_placeholder() -> None:
     """Never called; McpTool overrides the execution hook."""
     raise RuntimeError("McpTool executes through _execute_with_retry")
+
+
+@dataclass(frozen=True)
+class _ResolvedCredentialContext:
+    """Headers plus the credential identity used to build them.
+
+    The credential context is retained so a post-call 401 can flip the exact
+    oauth credential that was used to ``needs_reauth`` and surface a scope-aware
+    re-auth error.
+    """
+
+    headers: dict[str, str]
+    credential: McpCredentialRecord
+    credential_scope: CredentialScope
 
 
 class McpTool(Tool):
@@ -156,13 +183,13 @@ class McpTool(Tool):
             raise McpCredentialError("mcp_use_user_credential must be a boolean")
         return value
 
-    async def _resolve_headers(
+    async def _resolve_credential_context(
         self,
         *,
         server: McpServerRecord,
         context: ExecutionContext,
         runtime_kwargs: dict[str, Any] | None,
-    ) -> dict[str, str]:
+    ) -> _ResolvedCredentialContext:
         explicit_user_credential = self._explicit_user_credential_requested(runtime_kwargs)
         credential_scope = choose_credential_scope(
             policy=self.mcp_config.credential_scope_policy,
@@ -184,12 +211,68 @@ class McpTool(Tool):
         )
         if credential is None:
             raise McpCredentialError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
-        return headers_for_credential(
+
+        # A grant already flipped to needs_reauth must surface the scope-aware
+        # reauth signal regardless of token expiry, not a generic
+        # credential-inactive error.
+        if credential.auth_type == "oauth" and credential.status == "needs_reauth":
+            raise McpReauthRequiredError(
+                server_id=server.id,
+                server_name=server.name,
+                credential_scope=credential_scope,
+            )
+
+        # Proactively refresh oauth credentials at/near expiry before building
+        # headers. The locked refresh is safe alongside the background worker and
+        # other request-path refreshes; a needs_reauth row surfaces here instead
+        # of failing the remote call with a stale token.
+        if credential.auth_type == "oauth" and credential.refreshable and oauth_token_needs_refresh(credential):
+            credential = await refresh_oauth_credential(
+                server=server,
+                credential=credential,
+                reason="runtime_pre_call",
+            )
+
+        headers = headers_for_credential(
             credential,
             credential_scope=credential_scope,
             supports_async=self.supports_async,
             tenant_id=context.tenant_id,
             tenant_context_header=server.tenant_context_header,
+        )
+        return _ResolvedCredentialContext(
+            headers=headers,
+            credential=credential,
+            credential_scope=credential_scope,
+        )
+
+    async def _handle_mcp_call_error(
+        self,
+        exc: McpClientError,
+        *,
+        server: McpServerRecord,
+        resolved: _ResolvedCredentialContext,
+    ) -> None:
+        """React to an MCP call error before it propagates.
+
+        A 401 while using an oauth credential means the access token is dead even
+        though we just (re)built it — flip the credential to ``needs_reauth`` and
+        raise a scope-aware ``McpReauthRequiredError``. A 403 is a permissions
+        decision, not a dead token, so the status is left untouched and the
+        generic error path handles it.
+        """
+        if resolved.credential.auth_type != "oauth" or exc.status_code != 401:
+            return
+        from framework.mcp.service import McpService
+
+        await McpService.set_credential_needs_reauth(
+            server_id=server.id,
+            credential_id=resolved.credential.id,
+        )
+        raise McpReauthRequiredError(
+            server_id=server.id,
+            server_name=server.name,
+            credential_scope=resolved.credential_scope,
         )
 
     def _validate_output(self, payload: dict[str, Any], context: ExecutionContext) -> None:
@@ -242,13 +325,19 @@ class McpTool(Tool):
 
             async def _execute_mcp_call() -> Any:
                 server = await self._resolve_server()
-                headers = await self._resolve_headers(server=server, context=context, runtime_kwargs=runtime_kwargs)
-                result = await self._mcp_client.call_tool(
-                    server.endpoint_url,
-                    remote_tool_name=self.mcp_config.remote_tool_name,
-                    arguments=validated_args,
-                    headers=headers,
+                resolved = await self._resolve_credential_context(
+                    server=server, context=context, runtime_kwargs=runtime_kwargs
                 )
+                try:
+                    result = await self._mcp_client.call_tool(
+                        server.endpoint_url,
+                        remote_tool_name=self.mcp_config.remote_tool_name,
+                        arguments=validated_args,
+                        headers=resolved.headers,
+                    )
+                except McpClientError as exc:
+                    await self._handle_mcp_call_error(exc, server=server, resolved=resolved)
+                    raise
                 self._validate_output(result, context)
                 return result
 
@@ -270,7 +359,21 @@ class McpTool(Tool):
                 error_type="MCP_TIMEOUT",
                 details={"timeout_seconds": timeout_seconds},
             ) from exc
-        except (McpClientError, McpCredentialError, ValueError, TypeError) as exc:
+        except McpReauthRequiredError as exc:
+            # Scope-aware so the agent can tell the user who must re-authorize.
+            raise ToolExecutionError(
+                message=redact_text(str(exc)),
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=context.call_id,
+                is_retryable=False,
+                error_type="MCP_REAUTH_REQUIRED",
+                details={
+                    "server_id": exc.server_id,
+                    "credential_scope": exc.credential_scope,
+                },
+            ) from exc
+        except (McpClientError, McpCredentialError, McpTokenRefreshError, ValueError, TypeError) as exc:
             raise ToolExecutionError(
                 message=redact_text(str(exc)),
                 tool_name=self.name,

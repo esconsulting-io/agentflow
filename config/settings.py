@@ -228,6 +228,20 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
 
+# Background MCP OAuth token refresh worker. Proactively refreshes active,
+# refreshable oauth credentials before they expire so the request path rarely
+# pays the refresh round trip. Enabled by default, like the model-catalog
+# refresh; set to false to disable on replicas that should not run it.
+MCP_TOKEN_REFRESH_WORKER_ENABLED = os.getenv("MCP_TOKEN_REFRESH_WORKER_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS", "120")
+# Refresh credentials that expire within this lead time on each scan.
+MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
+
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_CHUNK_CONTEXT_MODEL = None
@@ -395,6 +409,13 @@ class Settings(BaseSettings):
         "im:history,im:read,im:write,mpim:read,usergroups:read,users:read,users:read.email"
     )
     SLACK_USER_SCOPES: str | None = None
+
+    # MCP OAuth — exact-origin allowlist for interactive authorization redirect
+    # URIs (comma-separated, e.g. "https://app.example.com,https://admin.example.com").
+    # The MCP OAuth start endpoint rejects any redirect_uri whose origin is not
+    # an exact member of this list. Empty (the default) disables the flow and the
+    # start endpoint returns 422 telling the operator to configure it.
+    MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
 
     # Vapi Voice Calling
     VAPI_API_KEY: str | None = None

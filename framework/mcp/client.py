@@ -23,7 +23,17 @@ from framework.security.redaction import redact_text, redact_value
 
 
 class McpClientError(RuntimeError):
-    """Raised when an MCP server call fails."""
+    """Raised when an MCP server call fails.
+
+    ``status_code`` carries the underlying HTTP status when the failure was an
+    HTTP error response (extracted from the SDK ExceptionGroup), so callers can
+    distinguish 401 (dead credential) from 403 (permission) without string
+    matching. It is ``None`` for non-HTTP failures (transport, protocol, etc.).
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -98,8 +108,24 @@ def _exception_detail(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _extract_http_status(exc: BaseException) -> int | None:
+    """Find the first HTTP status code inside a (possibly grouped) exception."""
+    if isinstance(exc, BaseExceptionGroup):
+        for sub_exception in exc.exceptions:
+            status_code = _extract_http_status(sub_exception)
+            if status_code is not None:
+                return status_code
+        return None
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code
+    return None
+
+
 def _client_error(message: str, exc: BaseException) -> McpClientError:
-    return McpClientError(redact_text(f"{message}: {_exception_detail(exc)}"))
+    return McpClientError(
+        redact_text(f"{message}: {_exception_detail(exc)}"),
+        status_code=_extract_http_status(exc),
+    )
 
 
 async def _resolve_public_mcp_endpoint(endpoint_url: str) -> str:

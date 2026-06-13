@@ -116,6 +116,14 @@ async def lifespan(app: FastAPI):
 
         app.state.worker_tasks.append(asyncio.create_task(_run_outbox_worker()))
         logger.info("Persistence outbox worker started")
+
+        from config.settings import MCP_TOKEN_REFRESH_WORKER_ENABLED
+
+        if MCP_TOKEN_REFRESH_WORKER_ENABLED:
+            app.state.worker_tasks.append(asyncio.create_task(_run_mcp_token_refresh_worker()))
+            logger.info("MCP OAuth token refresh worker started")
+        else:
+            logger.info("MCP OAuth token refresh worker disabled (MCP_TOKEN_REFRESH_WORKER_ENABLED=false)")
     else:
         logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
@@ -538,6 +546,44 @@ async def _run_outbox_worker() -> None:
             raise
         except Exception:
             logger.error("Outbox worker poll error", exc_info=True)
+
+        await asyncio.sleep(POLL_INTERVAL)
+
+
+async def _run_mcp_token_refresh_worker() -> None:
+    """Proactively refresh expiring MCP OAuth credentials across all tenants.
+
+    Shape mirrors ``_run_outbox_worker`` — one asyncio task per replica that
+    iterates initialised tenants concurrently (semaphore-bounded), each within a
+    bounded time budget so one slow tenant can't starve the rest. The single-
+    flight refresh lock makes this safe alongside request-path refreshes.
+    """
+    from config.settings import MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS
+    from framework.workers.mcp_token_refresh_worker import poll_tenant
+
+    POLL_INTERVAL = MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS
+    PER_TENANT_TIMEOUT = 60
+    sem = asyncio.Semaphore(_WORKER_CONCURRENCY)
+
+    while True:
+        try:
+            tenant_names = _get_all_tenant_names()
+
+            async def _poll_one(name: str) -> None:
+                async with sem:
+                    try:
+                        await asyncio.wait_for(poll_tenant(name), timeout=PER_TENANT_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        logger.warning(f"MCP token refresh worker poll timed out for tenant {name}")
+                    except Exception:
+                        logger.error(f"MCP token refresh worker poll failed for tenant {name}", exc_info=True)
+
+            if tenant_names:
+                await asyncio.gather(*[_poll_one(t) for t in sorted(tenant_names)])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("MCP token refresh worker poll error", exc_info=True)
 
         await asyncio.sleep(POLL_INTERVAL)
 

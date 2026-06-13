@@ -1,0 +1,527 @@
+"""Unit tests for the single-flight MCP OAuth token refresh.
+
+Covers the skew predicate, single-flight short-circuit, refresh-token rotation
+(and preservation when omitted), invalid_grant -> needs_reauth, transient 5xx,
+and the Redis-absent per-process fallback path.
+
+Outbound HTTP is faked with ``httpx.MockTransport`` (respx is not a repo
+dependency). ``McpService`` reads/writes are faked with an in-memory credential
+store so no database is required.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import json
+from typing import Any
+import uuid
+
+import httpx
+import pytest
+
+from framework.mcp import token_refresh
+from framework.mcp.credentials import (
+    McpCredentialRecord,
+    decrypt_mcp_credential_payload,
+    encrypt_mcp_credential_payload,
+)
+from framework.mcp.models import McpServerRecord
+from framework.mcp.service import McpService
+from framework.mcp.token_refresh import (
+    McpReauthRequiredError,
+    McpTokenRefreshError,
+    oauth_token_needs_refresh,
+    refresh_oauth_credential,
+)
+from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.encryption import get_encryption_service
+
+pytestmark = pytest.mark.unit
+
+TOKEN_ENDPOINT = "https://auth.example.com/token"
+ENDPOINT_URL = "https://mcpdemo.tools/mcp"
+
+
+@pytest.fixture(autouse=True)
+def _encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    token_refresh._reset_local_locks_for_testing()
+    yield
+    get_encryption_service.cache_clear()
+    token_refresh._reset_local_locks_for_testing()
+
+
+@pytest.fixture(autouse=True)
+def _no_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default every test to the per-process fallback lock (Redis absent)."""
+
+    async def _none() -> None:
+        return None
+
+    monkeypatch.setattr(token_refresh, "_get_redis", _none)
+
+
+@pytest.fixture(autouse=True)
+def _passthrough_ssrf_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _guard(url: str) -> str:
+        return url
+
+    monkeypatch.setattr(token_refresh, "assert_url_fetch_allowed", _guard)
+
+
+def _server(**overrides: Any) -> McpServerRecord:
+    payload: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "name": "retail_demo",
+        "display_name": "Retail Demo",
+        "description": None,
+        "icon": None,
+        "endpoint_url": ENDPOINT_URL,
+        "status": "active",
+        "allowed_credential_scopes": ("tenant", "user"),
+        "default_credential_scope": "tenant",
+    }
+    payload.update(overrides)
+    return McpServerRecord(**payload)
+
+
+def _oauth_payload(
+    *,
+    access_token: str = "old-access",
+    refresh_token: str | None = "old-refresh",
+    expires_at: str | None = None,
+) -> dict[str, Any]:
+    tokens: dict[str, Any] = {"access_token": access_token, "token_type": "Bearer"}
+    if refresh_token is not None:
+        tokens["refresh_token"] = refresh_token
+    if expires_at is not None:
+        tokens["expires_at"] = expires_at
+    return {
+        "tokens": tokens,
+        "client_info": {
+            "client_id": "client-abc",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "token_endpoint_auth_method": "none",
+        },
+        "authorization_server": "https://auth.example.com",
+        "resource": ENDPOINT_URL,
+        "token_endpoint": TOKEN_ENDPOINT,
+    }
+
+
+def _credential(
+    *,
+    server_id: str,
+    expires_in_seconds: int | None = -10,
+    refreshable: bool = True,
+    status: str = "active",
+    payload: dict[str, Any] | None = None,
+    credential_scope: str = "tenant",
+    user_id: str | None = None,
+) -> McpCredentialRecord:
+    token_expires_at = None
+    expires_at_iso = None
+    if expires_in_seconds is not None:
+        expiry = utc_now_naive() + timedelta(seconds=expires_in_seconds)
+        token_expires_at = expiry
+        expires_at_iso = expiry.replace(microsecond=0).isoformat() + "+00:00"
+    payload = payload or _oauth_payload(expires_at=expires_at_iso)
+    return McpCredentialRecord(
+        id=str(uuid.uuid4()),
+        server_id=server_id,
+        credential_scope=credential_scope,  # type: ignore[arg-type]
+        user_id=user_id,
+        auth_type="oauth",
+        encrypted_payload=encrypt_mcp_credential_payload(payload),
+        status=status,  # type: ignore[arg-type]
+        background_safe=credential_scope == "tenant",
+        refreshable=refreshable,
+        token_expires_at=token_expires_at,
+    )
+
+
+class _FakeStore:
+    """In-memory McpService stand-in keyed by (scope, user_id)."""
+
+    def __init__(self) -> None:
+        self.by_key: dict[tuple[str, str | None], McpCredentialRecord] = {}
+        self.upserts: list[dict[str, Any]] = []
+        self.needs_reauth_calls: list[str] = []
+
+    def put(self, credential: McpCredentialRecord) -> None:
+        self.by_key[(credential.credential_scope, credential.user_id)] = credential
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        store = self
+
+        async def _get_runtime_credential(*, server_id, credential_scope, user_id, session=None):  # noqa: ANN001
+            return store.by_key.get((credential_scope, user_id))
+
+        async def _upsert_credential(**kwargs: Any) -> McpCredentialRecord:
+            store.upserts.append(kwargs)
+            expires_at = None
+            tokens = kwargs["payload"]["tokens"]
+            if "expires_at" in tokens:
+                from framework.mcp.models import parse_oauth_expires_at
+
+                expires_at = parse_oauth_expires_at(tokens["expires_at"]).replace(tzinfo=None)
+            record = McpCredentialRecord(
+                id=str(uuid.uuid4()),
+                server_id=kwargs["server_id"],
+                credential_scope=kwargs["credential_scope"],
+                user_id=kwargs["user_id"],
+                auth_type=kwargs["auth_type"],
+                encrypted_payload=encrypt_mcp_credential_payload(kwargs["payload"]),
+                status=kwargs["status"],
+                background_safe=kwargs["background_safe"],
+                refreshable=kwargs["refreshable"],
+                token_expires_at=expires_at,
+            )
+            store.put(record)
+            return record
+
+        async def _set_credential_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+            store.needs_reauth_calls.append(credential_id)
+            for key, record in list(store.by_key.items()):
+                if record.id == credential_id:
+                    store.by_key[key] = McpCredentialRecord(
+                        id=record.id,
+                        server_id=record.server_id,
+                        credential_scope=record.credential_scope,
+                        user_id=record.user_id,
+                        auth_type=record.auth_type,
+                        encrypted_payload=record.encrypted_payload,
+                        status="needs_reauth",
+                        background_safe=record.background_safe,
+                        refreshable=record.refreshable,
+                        token_expires_at=record.token_expires_at,
+                    )
+            return True
+
+        monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+        monkeypatch.setattr(McpService, "upsert_credential", staticmethod(_upsert_credential))
+        monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_credential_needs_reauth))
+
+
+def _client_from_handler(handler: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+
+def _token_response(payload: dict[str, Any], status_code: int = 200) -> httpx.Response:
+    return httpx.Response(status_code, content=json.dumps(payload).encode("utf-8"))
+
+
+# --------------------------------------------------------------------------- #
+# skew predicate
+# --------------------------------------------------------------------------- #
+
+
+def test_oauth_token_needs_refresh_no_expiry_is_false() -> None:
+    credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=None)
+    assert credential.token_expires_at is None
+    assert oauth_token_needs_refresh(credential) is False
+
+
+def test_oauth_token_needs_refresh_within_skew_is_true() -> None:
+    credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=30)
+    assert oauth_token_needs_refresh(credential, skew_seconds=60) is True
+
+
+def test_oauth_token_needs_refresh_beyond_skew_is_false() -> None:
+    credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=3600)
+    assert oauth_token_needs_refresh(credential, skew_seconds=60) is False
+
+
+def test_oauth_token_needs_refresh_already_expired_is_true() -> None:
+    credential = _credential(server_id=str(uuid.uuid4()), expires_in_seconds=-5)
+    assert oauth_token_needs_refresh(credential) is True
+
+
+# --------------------------------------------------------------------------- #
+# refresh happy paths
+# --------------------------------------------------------------------------- #
+
+
+async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == TOKEN_ENDPOINT
+        body = dict(httpx.QueryParams(request.content.decode()))
+        assert body["grant_type"] == "refresh_token"
+        assert body["refresh_token"] == "old-refresh"
+        assert body["resource"] == ENDPOINT_URL
+        return _token_response(
+            {
+                "access_token": "new-access",
+                "token_type": "Bearer",
+                "refresh_token": "rotated-refresh",
+                "expires_in": 3600,
+            }
+        )
+
+    async with _client_from_handler(handler) as http:
+        refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    assert len(store.upserts) == 1
+    payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
+    assert payload is not None
+    assert payload["tokens"]["access_token"] == "new-access"
+    assert payload["tokens"]["refresh_token"] == "rotated-refresh"
+    assert payload["token_endpoint"] == TOKEN_ENDPOINT
+    assert refreshed.status == "active"
+
+
+async def test_refresh_preserves_old_refresh_token_when_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response({"access_token": "new-access", "token_type": "Bearer", "expires_in": 1800})
+
+    async with _client_from_handler(handler) as http:
+        refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
+    assert payload is not None
+    # No refresh_token in the response -> the stored one is preserved (RFC 6749 §6).
+    assert payload["tokens"]["refresh_token"] == "old-refresh"
+
+
+async def test_refresh_short_circuits_when_reread_is_already_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    expiring = _credential(server_id=server.id, expires_in_seconds=10)
+    # The DB now holds a row whose token is fresh (another worker refreshed it).
+    fresh = _credential(server_id=server.id, expires_in_seconds=3600)
+    store.put(fresh)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not fire
+        raise AssertionError("no token endpoint call when re-read row is fresh")
+
+    async with _client_from_handler(handler) as http:
+        result = await refresh_oauth_credential(server=server, credential=expiring, reason="test", http=http)
+
+    assert store.upserts == []
+    assert result.token_expires_at == fresh.token_expires_at
+
+
+# --------------------------------------------------------------------------- #
+# single-flight
+# --------------------------------------------------------------------------- #
+
+
+async def test_single_flight_second_caller_skips_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id, expires_in_seconds=10)
+    store.put(credential)
+    store.install(monkeypatch)
+    call_count = 0
+    gate = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_count
+        call_count += 1
+        # Hold the first refresh open until both callers are inside the lock path.
+        await gate.wait()
+        return _token_response(
+            {"access_token": "new-access", "token_type": "Bearer", "refresh_token": "r2", "expires_in": 3600}
+        )
+
+    async def _run(http: httpx.AsyncClient) -> McpCredentialRecord:
+        return await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    async with _client_from_handler(handler) as http:
+        first = asyncio.create_task(_run(http))
+        await asyncio.sleep(0.05)  # let the first acquire the per-process lock
+        second = asyncio.create_task(_run(http))
+        await asyncio.sleep(0.05)
+        gate.set()
+        results = await asyncio.gather(first, second)
+
+    # Exactly one real token-endpoint call; the second caller waited on the lock
+    # and then short-circuited on the now-fresh re-read.
+    assert call_count == 1
+    assert len(store.upserts) == 1
+    for result in results:
+        payload = decrypt_mcp_credential_payload(result.encrypted_payload)
+        assert payload is not None
+        assert payload["tokens"]["access_token"] == "new-access"
+
+
+# --------------------------------------------------------------------------- #
+# error mapping
+# --------------------------------------------------------------------------- #
+
+
+async def test_invalid_grant_marks_needs_reauth_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response({"error": "invalid_grant"}, status_code=400)
+
+    async with _client_from_handler(handler) as http:
+        with pytest.raises(McpReauthRequiredError) as exc_info:
+            await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    assert exc_info.value.credential_scope == "tenant"
+    assert "a tenant admin must re-authorize" in str(exc_info.value)
+    assert store.needs_reauth_calls == [credential.id]
+    assert store.upserts == []
+
+
+async def test_401_from_token_endpoint_marks_needs_reauth(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id, credential_scope="user", user_id="auth0|u1")
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response({"error": "invalid_client"}, status_code=401)
+
+    async with _client_from_handler(handler) as http:
+        with pytest.raises(McpReauthRequiredError) as exc_info:
+            await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    assert exc_info.value.credential_scope == "user"
+    assert "re-authorize" in str(exc_info.value)
+    assert store.needs_reauth_calls == [credential.id]
+
+
+async def test_transient_5xx_raises_without_status_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response({"error": "temporarily_unavailable"}, status_code=503)
+
+    async with _client_from_handler(handler) as http:
+        with pytest.raises(McpTokenRefreshError, match="HTTP 503"):
+            await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    assert store.needs_reauth_calls == []
+    assert store.upserts == []
+    # Status is untouched in the store.
+    assert store.by_key[("tenant", None)].status == "active"
+
+
+# --------------------------------------------------------------------------- #
+# Redis fallback
+# --------------------------------------------------------------------------- #
+
+
+async def test_redis_absent_uses_per_process_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    # _no_redis autouse already forces get_shared_redis -> None; assert the
+    # refresh still completes through the per-process fallback lock.
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response(
+            {"access_token": "new-access", "token_type": "Bearer", "refresh_token": "r2", "expires_in": 3600}
+        )
+
+    async with _client_from_handler(handler) as http:
+        refreshed = await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    payload = decrypt_mcp_credential_payload(refreshed.encrypted_payload)
+    assert payload is not None
+    assert payload["tokens"]["access_token"] == "new-access"
+    # The fallback lock was created under the tenant-scoped key.
+    assert any(key.startswith("agentflow_mcp_token_refresh:") for key in token_refresh._local_locks)
+
+
+class _FakeRedis:
+    """Minimal SET NX PX + compare-and-delete-Lua Redis stand-in."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, *, px: int, nx: bool) -> bool:
+        if nx and key in self.store:
+            return False
+        self.store[key] = value
+        return True
+
+    async def eval(self, _script: str, _numkeys: int, key: str, token: str) -> int:
+        if self.store.get(key) == token:
+            del self.store[key]
+            return 1
+        return 0
+
+
+async def test_redis_lock_held_short_circuits_to_other_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    expiring = _credential(server_id=server.id, expires_in_seconds=10)
+    # Simulate another holder having already refreshed: the DB row is fresh, and
+    # the Redis key is already taken so our caller cannot acquire the lock.
+    fresh = _credential(server_id=server.id, expires_in_seconds=3600)
+    store.put(fresh)
+    store.install(monkeypatch)
+
+    fake_redis = _FakeRedis()
+    fake_redis.store[token_refresh._refresh_lock_key(expiring)] = "other-holder"
+
+    async def _redis() -> _FakeRedis:
+        return fake_redis
+
+    monkeypatch.setattr(token_refresh, "_get_redis", _redis)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not fire
+        raise AssertionError("second caller must not POST the token endpoint")
+
+    async with _client_from_handler(handler) as http:
+        result = await refresh_oauth_credential(server=server, credential=expiring, reason="test", http=http)
+
+    assert store.upserts == []
+    assert result.token_expires_at == fresh.token_expires_at
+
+
+async def test_redis_lock_acquired_releases_after_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store = _FakeStore()
+    credential = _credential(server_id=server.id)
+    store.put(credential)
+    store.install(monkeypatch)
+
+    fake_redis = _FakeRedis()
+
+    async def _redis() -> _FakeRedis:
+        return fake_redis
+
+    monkeypatch.setattr(token_refresh, "_get_redis", _redis)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _token_response(
+            {"access_token": "new-access", "token_type": "Bearer", "refresh_token": "r2", "expires_in": 3600}
+        )
+
+    async with _client_from_handler(handler) as http:
+        await refresh_oauth_credential(server=server, credential=credential, reason="test", http=http)
+
+    # Lock was released (compare-and-delete) so the next refresh can acquire it.
+    assert fake_redis.store == {}
+    assert len(store.upserts) == 1

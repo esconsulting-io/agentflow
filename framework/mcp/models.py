@@ -400,11 +400,15 @@ def validate_oauth_credential_payload(payload: Any) -> None:
           "client_info": dict | None,
           "authorization_server": https URL str | None,
           "resource": str | None,
+          "token_endpoint": https URL str | None,
         }
+
+    ``token_endpoint`` is optional and persisted at exchange time so the runtime
+    refresh path can POST the refresh grant without re-discovering metadata.
     """
     if not isinstance(payload, dict):
         raise ValueError("oauth payload must be an object")
-    allowed_keys = {"tokens", "client_info", "authorization_server", "resource"}
+    allowed_keys = {"tokens", "client_info", "authorization_server", "resource", "token_endpoint"}
     extras = sorted(set(payload) - allowed_keys)
     if extras:
         raise ValueError(f"oauth payload has unsupported keys: {extras}")
@@ -421,6 +425,10 @@ def validate_oauth_credential_payload(payload: Any) -> None:
     resource = payload.get("resource")
     if resource is not None and not isinstance(resource, str):
         raise ValueError("oauth payload resource must be a string when provided")
+
+    token_endpoint = payload.get("token_endpoint")
+    if token_endpoint is not None:
+        validate_https_url(token_endpoint, field_name="oauth payload token_endpoint")
 
 
 @dataclass(frozen=True)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timezone
+from datetime import timedelta, timezone
 import json
 from typing import Any, cast
 import uuid
@@ -14,6 +14,7 @@ from framework.database.connection import get_database
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialRecord,
+    decrypt_mcp_server_secret,
     encrypt_mcp_credential_payload,
     encrypt_mcp_server_secret,
     validate_mcp_credential_payload,
@@ -257,6 +258,37 @@ class McpService:
             )
             row = result.fetchone()
             return _row_to_server(row) if row else None
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def get_server_oauth_client_secret(server_id: str, *, session: AsyncSession | None = None) -> str | None:
+        """Decrypt and return a server's stored OAuth client secret.
+
+        Returns ``None`` when the server is absent or has no stored secret. The
+        plaintext is for in-flight OAuth client authentication only and must
+        never be logged or persisted.
+        """
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+
+        async def fetch(read_session: AsyncSession) -> str | None:
+            result = await read_session.execute(
+                sa.text("SELECT oauth_client_secret_encrypted FROM mcp_servers WHERE id = :server_id"),
+                {"server_id": server_uuid},
+            )
+            row = result.fetchone()
+            if row is None:
+                return None
+            encrypted = row.oauth_client_secret_encrypted
+            if encrypted is None:
+                return None
+            try:
+                return decrypt_mcp_server_secret(encrypted)
+            except ValueError as exc:
+                raise McpServiceError(str(exc)) from exc
 
         if session is not None:
             return await fetch(session)
@@ -821,6 +853,86 @@ class McpService:
             credential = await write(db_session)
             await db_session.commit()
             return credential
+
+    @staticmethod
+    async def set_credential_needs_reauth(
+        *,
+        server_id: str,
+        credential_id: str,
+        session: AsyncSession | None = None,
+    ) -> bool:
+        """Flip an MCP credential to ``needs_reauth`` so it can no longer be used.
+
+        Idempotent: a credential already in ``needs_reauth`` stays there. The
+        encrypted payload is left intact so an operator can inspect the dead
+        grant; ``headers_for_credential`` already blocks any status != active.
+        Returns True when a matching row was updated.
+        """
+        server_uuid = _require_uuid(server_id, field_name="server_id")
+        credential_uuid = _require_uuid(credential_id, field_name="credential_id")
+
+        async def write(write_session: AsyncSession) -> bool:
+            result = await write_session.execute(
+                sa.text("""
+                    UPDATE mcp_credentials
+                    SET status = 'needs_reauth',
+                        updated_at = :updated_at
+                    WHERE server_id = :server_id
+                      AND id = :credential_id
+                      AND auth_type = 'oauth'
+                """),
+                {
+                    "server_id": server_uuid,
+                    "credential_id": credential_uuid,
+                    "updated_at": utc_now_naive(),
+                },
+            )
+            return result.rowcount > 0
+
+        if session is not None:
+            return await write(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            updated = await write(db_session)
+            await db_session.commit()
+            return updated
+
+    @staticmethod
+    async def list_oauth_credentials_due_for_refresh(
+        *,
+        within_seconds: int,
+        session: AsyncSession | None = None,
+    ) -> list[McpCredentialRecord]:
+        """Return active, refreshable oauth credentials expiring within the window.
+
+        Used by the background refresh worker. Filters to oauth rows that are
+        active, refreshable, have a recorded expiry, and whose expiry lands at or
+        before ``now + within_seconds`` (naive UTC comparison).
+        """
+        if not isinstance(within_seconds, int) or isinstance(within_seconds, bool) or within_seconds < 0:
+            raise McpServiceError("within_seconds must be a non-negative integer")
+        threshold = utc_now_naive() + timedelta(seconds=within_seconds)
+
+        async def fetch(read_session: AsyncSession) -> list[McpCredentialRecord]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT *
+                    FROM mcp_credentials
+                    WHERE auth_type = 'oauth'
+                      AND status = 'active'
+                      AND refreshable IS TRUE
+                      AND token_expires_at IS NOT NULL
+                      AND token_expires_at <= :threshold
+                    ORDER BY token_expires_at ASC
+                """),
+                {"threshold": threshold},
+            )
+            return [_row_to_credential(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
 
     @staticmethod
     async def delete_credential(

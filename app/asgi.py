@@ -74,6 +74,7 @@ from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger, request_id_var
+from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
 
 logger = get_logger()
@@ -474,6 +475,40 @@ async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPo
                 "error_category": "model_policy",
                 "retryable": False,
                 "message": str(exc),
+            },
+        ),
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(McpReauthRequiredError)
+async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredError):
+    """Map a dead MCP OAuth grant to a structured 409 so any client can route
+    the re-auth prompt: tenant-scoped grants to a tenant admin, user-scoped
+    grants to the affected user. The top-level string ``detail`` plus the
+    ``error``/``server_id``/``credential_scope`` fields are part of the client
+    contract consumed by the SDKs.
+    """
+    logger.warning(
+        f"MCP OAuth credential requires re-authorization at {request.url.path}: {exc}",
+        event="mcp.oauth.reauth_required",
+        data={"path": request.url.path, "server_id": str(exc.server_id), "credential_scope": exc.credential_scope},
+    )
+    response = JSONResponse(
+        status_code=409,
+        content=_api_error_content(
+            request,
+            status_code=409,
+            detail=str(exc),
+            code="mcp_reauth_required",
+            extra={
+                "error": "mcp_reauth_required",
+                "error_source": "agentflow",
+                "error_category": "mcp_oauth",
+                "retryable": False,
+                "message": str(exc),
+                "server_id": str(exc.server_id),
+                "credential_scope": exc.credential_scope,
             },
         ),
     )

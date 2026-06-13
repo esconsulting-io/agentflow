@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -33,8 +34,22 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
+from framework.mcp.oauth_flow import (
+    McpOauthFlowError,
+    complete_authorization,
+    peek_oauth_state,
+    start_authorization,
+    validate_redirect_uri,
+)
 from framework.mcp.service import McpService, McpServiceError
+from framework.mcp.token_refresh import (
+    McpReauthRequiredError,
+    McpTokenRefreshError,
+    oauth_token_needs_refresh,
+    refresh_oauth_credential,
+)
 from framework.registry import tool_registry
+from framework.security.redaction import redact_text
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 logger = get_logger()
@@ -208,11 +223,34 @@ class McpCredentialResponse(BaseModel):
     user_id: str | None
     auth_type: AuthType
     status: McpCredentialStatus
+    needs_reauth: bool
     background_safe: bool
     refreshable: bool
     token_expires_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
+
+
+class McpOauthStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential_scope: CredentialScope | None = None
+    redirect_uri: str
+
+
+class McpOauthStartResponse(BaseModel):
+    authorization_url: str
+    state: str
+    expires_at: datetime
+
+
+class McpOauthExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(repr=False)
+    state: str
+    redirect_uri: str
+    background_safe: StrictBool | None = None
 
 
 class McpDiscoverRequest(BaseModel):
@@ -312,6 +350,7 @@ def _credential_response(credential: McpCredentialRecord) -> McpCredentialRespon
         user_id=credential.user_id,
         auth_type=credential.auth_type,
         status=credential.status,
+        needs_reauth=credential.status == "needs_reauth",
         background_safe=credential.background_safe,
         refreshable=credential.refreshable,
         token_expires_at=credential.token_expires_at,
@@ -541,6 +580,135 @@ async def list_mcp_credentials(
     return [_credential_response(credential) for credential in credentials]
 
 
+@router.get("/servers/{server_id}/credentials/self", response_model=list[McpCredentialResponse])
+async def list_self_mcp_credentials(
+    server_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> list[McpCredentialResponse]:
+    """Return the caller's own user-scoped credential metadata (0 or 1 items).
+
+    No admin requirement: this lets the owning user see and (via the existing
+    rotate/delete routes) revoke their own grant.
+    """
+    require_user_principal(current_user, detail="User MCP credentials require a user principal.")
+    user_id = current_user.auth0_user_id
+    try:
+        credentials = await McpService.list_credentials(server_id=server_id, user_id=user_id)
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    own = [
+        credential
+        for credential in credentials
+        if credential.credential_scope == "user" and credential.user_id == user_id
+    ]
+    return [_credential_response(credential) for credential in own]
+
+
+async def _resolve_oauth_scope_and_user(
+    *,
+    server: McpServerRecord,
+    requested_scope: CredentialScope | None,
+    current_user: Auth0User,
+) -> tuple[CredentialScope, str | None]:
+    """Resolve + authorize the credential scope for an MCP OAuth flow.
+
+    Mirrors the credential POST authz split: tenant scope requires MCP admin;
+    user scope requires a user principal bound to the caller's auth0 user id.
+    """
+    credential_scope = requested_scope if requested_scope is not None else server.default_credential_scope
+    try:
+        validate_credential_scope_allowed(
+            credential_scope=credential_scope,
+            allowed_credential_scopes=server.allowed_credential_scopes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if credential_scope == "tenant":
+        await _require_mcp_admin(current_user)
+        return credential_scope, None
+    require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
+    return credential_scope, current_user.auth0_user_id
+
+
+@router.post("/servers/{server_id}/oauth/start", response_model=McpOauthStartResponse)
+async def start_mcp_oauth(
+    request: McpOauthStartRequest,
+    server_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> McpOauthStartResponse:
+    server = await McpService.get_server(server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+    credential_scope, user_id = await _resolve_oauth_scope_and_user(
+        server=server,
+        requested_scope=request.credential_scope,
+        current_user=current_user,
+    )
+    try:
+        redirect_uri = validate_redirect_uri(
+            request.redirect_uri,
+            allowed_origins_raw=settings.MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS,
+        )
+        result = await start_authorization(
+            server=server,
+            credential_scope=credential_scope,
+            user_id=user_id,
+            redirect_uri=redirect_uri,
+        )
+    except McpOauthFlowError as exc:
+        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
+    except McpServiceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return McpOauthStartResponse(
+        authorization_url=result.authorization_url,
+        state=result.state,
+        expires_at=result.expires_at,
+    )
+
+
+@router.post("/servers/{server_id}/oauth/exchange", response_model=McpCredentialResponse)
+async def exchange_mcp_oauth(
+    request: McpOauthExchangeRequest,
+    server_id: str = Path(...),
+    current_user: Auth0User = Depends(get_current_user),
+) -> McpCredentialResponse:
+    server = await McpService.get_server(server_id)
+    if server is None:
+        raise HTTPException(status_code=404, detail=f"MCP server '{server_id}' not found")
+    # Read the binding the flow was *started* with (scope, initiator, redirect)
+    # so the scope-appropriate authz gate + same-initiator check run before the
+    # consume-once exchange. A generic invalid-state error is returned when the
+    # state is unknown/consumed/expired to avoid leaking which condition failed.
+    binding = await peek_oauth_state(state=request.state)
+    if binding is None or binding.server_id != server.id:
+        raise HTTPException(status_code=422, detail="Invalid or expired MCP OAuth state")
+    if binding.credential_scope == "tenant":
+        await _require_mcp_admin(current_user)
+        user_id = None
+    else:
+        require_user_principal(current_user, detail="User MCP OAuth flows require a user principal.")
+        user_id = current_user.auth0_user_id
+        if binding.user_id != user_id:
+            raise HTTPException(status_code=403, detail="Only the initiating user can complete this MCP OAuth flow")
+    background_safe = bool(request.background_safe) if request.background_safe is not None else False
+    try:
+        result = await complete_authorization(
+            server=server,
+            credential_scope=binding.credential_scope,
+            user_id=user_id,
+            code=request.code,
+            state=request.state,
+            redirect_uri=request.redirect_uri,
+            background_safe=background_safe,
+        )
+    except McpOauthFlowError as exc:
+        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
+    except McpServiceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth exchange")
+    return _credential_response(result.credential)
+
+
 async def _load_credential_for_mutation(
     *,
     server_id: str,
@@ -673,6 +841,23 @@ async def _discover_mcp_server(
         )
         if credential is None:
             raise McpServiceError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
+        # A grant already flipped to needs_reauth must surface the structured
+        # reauth signal regardless of token expiry, not a generic
+        # credential-inactive error.
+        if credential.auth_type == "oauth" and credential.status == "needs_reauth":
+            raise McpReauthRequiredError(
+                server_id=server.id,
+                server_name=server.name,
+                credential_scope=credential_scope,
+            )
+        # Proactively refresh an expiring oauth credential before connecting, the
+        # same locked refresh the runtime path uses.
+        if credential.auth_type == "oauth" and credential.refreshable and oauth_token_needs_refresh(credential):
+            credential = await refresh_oauth_credential(
+                server=server,
+                credential=credential,
+                reason="discover_pre_call",
+            )
         headers = headers_for_credential(
             credential,
             credential_scope=credential_scope,
@@ -680,9 +865,28 @@ async def _discover_mcp_server(
             tenant_id=current_user.tenant_name,
             tenant_context_header=server.tenant_context_header,
         )
-        discovery = await McpService.discover_server(server.id, headers=headers)
+        try:
+            discovery = await McpService.discover_server(server.id, headers=headers)
+        except McpClientError as exc:
+            # A 401 with an oauth credential means a dead token: flip it to
+            # needs_reauth and surface the structured reauth signal (409). A 403
+            # is a permission decision, not a dead token, so it falls through to
+            # the generic redacted 422 below.
+            if credential.auth_type == "oauth" and exc.status_code == 401:
+                await McpService.set_credential_needs_reauth(
+                    server_id=server.id,
+                    credential_id=credential.id,
+                )
+                raise McpReauthRequiredError(
+                    server_id=server.id,
+                    server_name=server.name,
+                    credential_scope=credential_scope,
+                ) from exc
+            raise
     except HTTPException:
         raise
+    except McpTokenRefreshError as exc:
+        raise HTTPException(status_code=422, detail=redact_text(str(exc))) from exc
     except McpClientError as exc:
         # Remote discovery fails before update_server_catalog mutates tenant MCP catalog state.
         raise HTTPException(status_code=422, detail=str(exc)) from exc

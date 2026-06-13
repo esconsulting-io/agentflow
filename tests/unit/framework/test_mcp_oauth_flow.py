@@ -1,0 +1,855 @@
+"""Unit tests for the interactive MCP OAuth authorization flow.
+
+Covers discovery (RFC 9728 + RFC 8414), client resolution (pre-registered and
+dynamic registration), the PKCE start, and the token exchange — including
+consume-once, expiry, redirect/initiator mismatch, and redacted error mapping.
+
+Outbound HTTP is faked with ``httpx.MockTransport`` (respx is not a repo
+dependency). DB state is faked with an in-memory session that implements only
+the SQLAlchemy operations the flow uses.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+import json
+from typing import Any
+import uuid
+
+import httpx
+import pytest
+
+from framework.mcp import oauth_flow
+from framework.mcp.credentials import (
+    McpCredentialRecord,
+    decrypt_mcp_credential_payload,
+    encrypt_mcp_credential_payload,
+)
+from framework.mcp.models import McpServerRecord
+from framework.mcp.oauth_flow import (
+    McpOauthFlowError,
+    complete_authorization,
+    discover_authorization_server,
+    peek_oauth_state,
+    resolve_client,
+    start_authorization,
+    validate_redirect_uri,
+)
+from framework.mcp.service import McpService
+from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.encryption import get_encryption_service
+
+pytestmark = pytest.mark.unit
+
+REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
+ALLOWED_ORIGINS = "https://app.example.com"
+ENDPOINT_URL = "https://mcpdemo.tools/mcp"
+AUTH_ISSUER = "https://auth.example.com"
+
+
+@pytest.fixture(autouse=True)
+def encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Pin ENCRYPTION_KEY so state/credential payload encryption is hermetic.
+
+    CI runs without a .env; the flow encrypts state payloads on every start and
+    credential payloads on every exchange. The cached service is cleared on
+    both sides so neither a previously cached instance nor this key leaks
+    across test files.
+    """
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    yield
+    get_encryption_service.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def passthrough_ssrf_guard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the SSRF guard with a pass-through that records every checked URL.
+
+    The real ``assert_url_fetch_allowed`` does live DNS resolution, which is not
+    available offline. Tests assert the guard is invoked on every outbound URL;
+    the guard's own resolution behavior is covered by url_safety tests. Tests
+    that exercise a *blocking* guard re-patch it locally (which wins because the
+    test body runs after this autouse fixture).
+    """
+    seen: list[str] = []
+
+    async def _guard(url: str) -> str:
+        seen.append(url)
+        return url
+
+    monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", _guard)
+    return seen
+
+
+def _server(**overrides: Any) -> McpServerRecord:
+    payload: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "name": "retail_demo",
+        "display_name": "Retail Demo",
+        "description": None,
+        "icon": None,
+        "endpoint_url": ENDPOINT_URL,
+        "status": "active",
+        "allowed_credential_scopes": ("tenant", "user"),
+        "default_credential_scope": "tenant",
+        "tenant_context_header": None,
+        "oauth_issuer": None,
+        "oauth_client_id": None,
+        "oauth_scopes": None,
+        "has_oauth_client_secret": False,
+        "last_catalog": None,
+        "catalog_digest": None,
+        "last_discovered_at": None,
+    }
+    payload.update(overrides)
+    return McpServerRecord(**payload)
+
+
+def _as_metadata(**overrides: Any) -> dict[str, Any]:
+    metadata = {
+        "issuer": AUTH_ISSUER,
+        "authorization_endpoint": f"{AUTH_ISSUER}/authorize",
+        "token_endpoint": f"{AUTH_ISSUER}/token",
+    }
+    metadata.update(overrides)
+    return metadata
+
+
+# --------------------------------------------------------------------------- #
+# Fake DB session
+# --------------------------------------------------------------------------- #
+
+
+class _FakeResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalar_one_or_none(self) -> Any:
+        if not self._rows:
+            return None
+        if len(self._rows) > 1:  # pragma: no cover - defensive
+            raise AssertionError("expected at most one row")
+        return self._rows[0]
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[Any]:
+        return list(self._rows)
+
+    @property
+    def rowcount(self) -> int:
+        return len(self._rows)
+
+
+class _FakeState:
+    """Mutable stand-in for an McpOauthState ORM row."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.state = kwargs["state"]
+        self.server_id = kwargs["server_id"]
+        self.credential_scope = kwargs["credential_scope"]
+        self.user_id = kwargs.get("user_id")
+        self.redirect_uri = kwargs["redirect_uri"]
+        self.encrypted_payload = kwargs["encrypted_payload"]
+        self.expires_at = kwargs["expires_at"]
+        self.consumed_at = kwargs.get("consumed_at")
+        self.created_at = kwargs.get("created_at")
+
+
+class _FakeSession:
+    """Minimal async session supporting the OAuth-flow DB operations.
+
+    Recognizes select/delete against ``mcp_oauth_states`` and routes credential
+    inserts through a captured ``upsert_credential`` rather than SQL.
+    """
+
+    def __init__(self, store: dict[str, _FakeState]) -> None:
+        self.store = store
+        self.committed = 0
+
+    async def execute(self, statement: Any, params: Any | None = None) -> _FakeResult:
+        from sqlalchemy.sql.dml import Delete
+        from sqlalchemy.sql.selectable import Select
+
+        if isinstance(statement, Select):
+            # Filter by state == :value if a where clause references state.
+            state_value = _extract_state_filter(statement)
+            if state_value is not None:
+                row = self.store.get(state_value)
+                return _FakeResult([row] if row is not None else [])
+            return _FakeResult(list(self.store.values()))
+        if isinstance(statement, Delete):
+            now = utc_now_naive()
+            expired = [key for key, row in self.store.items() if row.expires_at < now]
+            for key in expired:
+                del self.store[key]
+            return _FakeResult([])
+        raise AssertionError(f"unexpected statement: {statement!r}")
+
+    def add(self, obj: Any) -> None:
+        # The flow only adds McpOauthState ORM instances; copy into a _FakeState.
+        self.store[obj.state] = _FakeState(
+            state=obj.state,
+            server_id=obj.server_id,
+            credential_scope=obj.credential_scope,
+            user_id=obj.user_id,
+            redirect_uri=obj.redirect_uri,
+            encrypted_payload=obj.encrypted_payload,
+            expires_at=obj.expires_at,
+            consumed_at=obj.consumed_at,
+            created_at=obj.created_at,
+        )
+
+    async def commit(self) -> None:
+        self.committed += 1
+
+    async def rollback(self) -> None:  # pragma: no cover - unique collision path
+        pass
+
+
+def _extract_state_filter(statement: Any) -> str | None:
+    """Best-effort extraction of the ``state == <value>`` literal from a select."""
+    try:
+        whereclause = statement.whereclause
+    except AttributeError:  # pragma: no cover
+        return None
+    if whereclause is None:
+        return None
+    for criterion in _iter_binary(whereclause):
+        right = getattr(criterion, "right", None)
+        value = getattr(right, "value", None)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _iter_binary(clause: Any) -> list[Any]:
+    clauses = getattr(clause, "clauses", None)
+    if clauses is not None:
+        result: list[Any] = []
+        for child in clauses:
+            result.extend(_iter_binary(child))
+        return result
+    return [clause]
+
+
+# --------------------------------------------------------------------------- #
+# HTTP transport helpers
+# --------------------------------------------------------------------------- #
+
+
+def _json_response(payload: dict[str, Any], status_code: int = 200) -> httpx.Response:
+    return httpx.Response(status_code, content=json.dumps(payload).encode("utf-8"))
+
+
+def _client_from_handler(handler: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+
+# --------------------------------------------------------------------------- #
+# redirect-uri validation
+# --------------------------------------------------------------------------- #
+
+
+def test_validate_redirect_uri_requires_configured_allowlist() -> None:
+    with pytest.raises(McpOauthFlowError, match="not configured"):
+        validate_redirect_uri(REDIRECT_URI, allowed_origins_raw="")
+
+
+def test_validate_redirect_uri_rejects_origin_not_in_allowlist() -> None:
+    with pytest.raises(McpOauthFlowError, match="not in the configured allowlist"):
+        validate_redirect_uri("https://evil.example.com/cb", allowed_origins_raw=ALLOWED_ORIGINS)
+
+
+def test_validate_redirect_uri_rejects_non_localhost_http() -> None:
+    with pytest.raises(McpOauthFlowError, match="https"):
+        validate_redirect_uri("http://app.example.com/cb", allowed_origins_raw="http://app.example.com")
+
+
+def test_validate_redirect_uri_allows_localhost_http() -> None:
+    result = validate_redirect_uri("http://localhost:5173/cb", allowed_origins_raw="http://localhost:5173")
+    assert result == "http://localhost:5173/cb"
+
+
+def test_validate_redirect_uri_accepts_https_member() -> None:
+    assert validate_redirect_uri(REDIRECT_URI, allowed_origins_raw=ALLOWED_ORIGINS) == REDIRECT_URI
+
+
+# --------------------------------------------------------------------------- #
+# discovery
+# --------------------------------------------------------------------------- #
+
+
+async def test_discovery_uses_oauth_issuer_override() -> None:
+    server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-123")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.url.path.startswith("/.well-known/oauth-authorization-server"):
+            return _json_response(_as_metadata())
+        return httpx.Response(404)
+
+    async with _client_from_handler(handler) as client:
+        discovered = await discover_authorization_server(server, client=client)
+
+    assert discovered.authorization_endpoint == f"{AUTH_ISSUER}/authorize"
+    assert discovered.token_endpoint == f"{AUTH_ISSUER}/token"
+    # No MCP-endpoint probe happens when oauth_issuer is set.
+    assert all("mcpdemo.tools" not in url for url in seen)
+
+
+async def test_discovery_via_www_authenticate_resource_metadata() -> None:
+    server = _server()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == ENDPOINT_URL:
+            return httpx.Response(
+                401,
+                headers={
+                    "WWW-Authenticate": (
+                        'Bearer resource_metadata="https://mcpdemo.tools/.well-known/oauth-protected-resource/mcp"'
+                    )
+                },
+            )
+        if request.url.path == "/.well-known/oauth-protected-resource/mcp":
+            return _json_response(
+                {
+                    "resource": ENDPOINT_URL,
+                    "authorization_servers": [AUTH_ISSUER],
+                }
+            )
+        if request.url.path.startswith("/.well-known/oauth-authorization-server"):
+            return _json_response(_as_metadata(registration_endpoint=f"{AUTH_ISSUER}/register"))
+        return httpx.Response(404)
+
+    async with _client_from_handler(handler) as client:
+        discovered = await discover_authorization_server(server, client=client)
+
+    # authorization_server is the AS metadata issuer (pydantic AnyHttpUrl normalizes).
+    assert discovered.authorization_server.rstrip("/") == AUTH_ISSUER
+    assert discovered.registration_endpoint == f"{AUTH_ISSUER}/register"
+
+
+async def test_discovery_falls_back_to_well_known_resource_metadata() -> None:
+    server = _server()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == ENDPOINT_URL:
+            # No WWW-Authenticate header -> client must try well-known paths.
+            return httpx.Response(401)
+        if request.url.path == "/.well-known/oauth-protected-resource/mcp":
+            return _json_response({"resource": ENDPOINT_URL, "authorization_servers": [AUTH_ISSUER]})
+        if request.url.path.startswith("/.well-known/oauth-authorization-server"):
+            return _json_response(_as_metadata())
+        return httpx.Response(404)
+
+    async with _client_from_handler(handler) as client:
+        discovered = await discover_authorization_server(server, client=client)
+
+    assert discovered.token_endpoint == f"{AUTH_ISSUER}/token"
+
+
+async def test_discovery_errors_when_no_authorization_server_advertised() -> None:
+    server = _server()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == ENDPOINT_URL:
+            return httpx.Response(401)
+        return httpx.Response(404)
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="authorization server"):
+            await discover_authorization_server(server, client=client)
+
+
+async def test_discovery_errors_when_metadata_missing_endpoints() -> None:
+    server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-123")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/.well-known/oauth-authorization-server"):
+            # Missing token_endpoint -> OAuthMetadata parse fails -> None.
+            return _json_response({"issuer": AUTH_ISSUER, "authorization_endpoint": f"{AUTH_ISSUER}/authorize"})
+        return httpx.Response(404)
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="metadata"):
+            await discover_authorization_server(server, client=client)
+
+
+async def test_discovery_ssrf_guard_blocks_private_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server(oauth_issuer="https://internal.local", oauth_client_id="client-123")
+    calls: list[str] = []
+
+    async def _blocking_guard(url: str) -> str:
+        calls.append(url)
+        from framework.knowledge.sources.url_safety import UnsafeUrlError
+
+        raise UnsafeUrlError("URL host resolves to a non-public address")
+
+    monkeypatch.setattr(oauth_flow, "assert_url_fetch_allowed", _blocking_guard)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
+        raise AssertionError("SSRF guard must block before any fetch")
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="not an allowed URL"):
+            await discover_authorization_server(server, client=client)
+    assert calls  # guard was invoked
+
+
+# --------------------------------------------------------------------------- #
+# client resolution
+# --------------------------------------------------------------------------- #
+
+
+def _discovered(**overrides: Any) -> oauth_flow._DiscoveredAuthorizationServer:
+    payload: dict[str, Any] = {
+        "authorization_server": AUTH_ISSUER,
+        "authorization_endpoint": f"{AUTH_ISSUER}/authorize",
+        "token_endpoint": f"{AUTH_ISSUER}/token",
+        "registration_endpoint": None,
+        "token_endpoint_auth_methods_supported": (),
+        "scopes_supported": (),
+    }
+    payload.update(overrides)
+    return oauth_flow._DiscoveredAuthorizationServer(**payload)
+
+
+async def test_resolve_client_prefers_pre_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server(oauth_issuer=AUTH_ISSUER, oauth_client_id="client-abc", has_oauth_client_secret=True)
+
+    async def _secret(_server_id: str) -> str:
+        return "s3cret"
+
+    monkeypatch.setattr(McpService, "get_server_oauth_client_secret", staticmethod(_secret))
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - no DCR
+        raise AssertionError("pre-registered client must not call registration")
+
+    async with _client_from_handler(handler) as client:
+        resolved = await resolve_client(
+            server=server,
+            discovered=_discovered(token_endpoint_auth_methods_supported=("client_secret_basic",)),
+            redirect_uri=REDIRECT_URI,
+            client=client,
+        )
+
+    assert resolved.client_info.client_id == "client-abc"
+    assert resolved.client_info.client_secret == "s3cret"
+    assert resolved.client_info.token_endpoint_auth_method == "client_secret_basic"
+
+
+async def test_resolve_client_dynamic_registration() -> None:
+    # DCR servers carry no pre-registered client config (oauth_scopes requires an
+    # issuer per the server contract, so scope flows from AS metadata instead).
+    server = _server()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"{AUTH_ISSUER}/register"
+        body = json.loads(request.content)
+        assert body["client_name"] == "AgentFlow"
+        assert body["redirect_uris"] == [REDIRECT_URI]
+        return _json_response(
+            {
+                "client_id": "dyn-1",
+                "redirect_uris": [REDIRECT_URI],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_method": "client_secret_post",
+                "client_secret": "dyn-secret",
+            },
+            status_code=201,
+        )
+
+    async with _client_from_handler(handler) as client:
+        resolved = await resolve_client(
+            server=server,
+            discovered=_discovered(registration_endpoint=f"{AUTH_ISSUER}/register"),
+            redirect_uri=REDIRECT_URI,
+            client=client,
+        )
+
+    assert resolved.client_info.client_id == "dyn-1"
+
+
+async def test_resolve_client_errors_without_client_or_registration() -> None:
+    server = _server()
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no HTTP expected")
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="pre-registered OAuth client"):
+            await resolve_client(
+                server=server,
+                discovered=_discovered(registration_endpoint=None),
+                redirect_uri=REDIRECT_URI,
+                client=client,
+            )
+
+
+# --------------------------------------------------------------------------- #
+# start
+# --------------------------------------------------------------------------- #
+
+
+async def test_start_authorization_persists_state_and_builds_url() -> None:
+    server = _server(
+        oauth_issuer=AUTH_ISSUER,
+        oauth_client_id="client-abc",
+        oauth_scopes="read write",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/.well-known/oauth-authorization-server"):
+            return _json_response(_as_metadata())
+        return httpx.Response(404)
+
+    store: dict[str, _FakeState] = {}
+    session = _FakeSession(store)
+    async with _client_from_handler(handler) as client:
+        result = await start_authorization(
+            server=server,
+            credential_scope="tenant",
+            user_id=None,
+            redirect_uri=REDIRECT_URI,
+            client=client,
+            session=session,
+        )
+
+    assert result.state in store
+    row = store[result.state]
+    assert row.credential_scope == "tenant"
+    assert row.user_id is None
+    assert row.redirect_uri == REDIRECT_URI
+    assert row.expires_at > utc_now_naive()
+    assert row.expires_at <= utc_now_naive() + timedelta(seconds=oauth_flow.OAUTH_STATE_TTL_SECONDS + 5)
+
+    # Encrypted payload round-trips to the PKCE verifier + client info.
+    decrypted = decrypt_mcp_credential_payload(row.encrypted_payload)
+    assert decrypted is not None
+    assert decrypted["token_endpoint"] == f"{AUTH_ISSUER}/token"
+    assert isinstance(decrypted["code_verifier"], str) and decrypted["code_verifier"]
+
+    assert result.authorization_url.startswith(f"{AUTH_ISSUER}/authorize?")
+    assert "code_challenge=" in result.authorization_url
+    assert "code_challenge_method=S256" in result.authorization_url
+    assert f"state={result.state}" in result.authorization_url
+    # RFC 8707 resource is the canonical MCP endpoint URL.
+    assert "resource=https%3A%2F%2Fmcpdemo.tools%2Fmcp" in result.authorization_url
+    assert "scope=read+write" in result.authorization_url
+
+
+# --------------------------------------------------------------------------- #
+# exchange
+# --------------------------------------------------------------------------- #
+
+
+def _seed_state(
+    store: dict[str, _FakeState],
+    *,
+    state: str = "state-xyz",
+    server: McpServerRecord,
+    credential_scope: str = "tenant",
+    user_id: str | None = None,
+    redirect_uri: str = REDIRECT_URI,
+    expires_in: int = 600,
+    consumed: bool = False,
+    scopes: str | None = "read write",
+) -> _FakeState:
+    payload = encrypt_mcp_credential_payload(
+        {
+            "code_verifier": "verifier-" + "a" * 40,
+            "client_info": {
+                "client_id": "client-abc",
+                "redirect_uris": [redirect_uri],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+            "token_endpoint": f"{AUTH_ISSUER}/token",
+            "authorization_server": AUTH_ISSUER,
+            "resource": server.endpoint_url,
+            "scopes": scopes,
+        }
+    )
+    now = utc_now_naive()
+    row = _FakeState(
+        state=state,
+        server_id=server.id,
+        credential_scope=credential_scope,
+        user_id=user_id,
+        redirect_uri=redirect_uri,
+        encrypted_payload=payload,
+        expires_at=now + timedelta(seconds=expires_in),
+        consumed_at=now if consumed else None,
+        created_at=now,
+    )
+    store[state] = row
+    return row
+
+
+def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    async def _upsert(**kwargs: Any) -> McpCredentialRecord:
+        captured.update(kwargs)
+        return McpCredentialRecord(
+            id=str(uuid.uuid4()),
+            server_id=kwargs["server_id"],
+            credential_scope=kwargs["credential_scope"],
+            user_id=kwargs["user_id"],
+            auth_type=kwargs["auth_type"],
+            encrypted_payload=encrypt_mcp_credential_payload(kwargs["payload"]),
+            status=kwargs["status"],
+            background_safe=kwargs["background_safe"],
+            refreshable=kwargs["refreshable"],
+        )
+
+    monkeypatch.setattr(McpService, "upsert_credential", staticmethod(_upsert))
+    return captured
+
+
+async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant", user_id=None)
+    captured = _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"{AUTH_ISSUER}/token"
+        body = dict(httpx.QueryParams(request.content.decode()))
+        assert body["grant_type"] == "authorization_code"
+        assert body["code"] == "auth-code-1"
+        assert body["code_verifier"].startswith("verifier-")
+        assert body["resource"] == server.endpoint_url
+        return _json_response(
+            {
+                "access_token": "tok-access",
+                "token_type": "Bearer",
+                "refresh_token": "tok-refresh",
+                "expires_in": 3600,
+                "scope": "read write",
+            }
+        )
+
+    async with _client_from_handler(handler) as client:
+        result = await complete_authorization(
+            server=server,
+            credential_scope="tenant",
+            user_id=None,
+            code="auth-code-1",
+            state="state-xyz",
+            redirect_uri=REDIRECT_URI,
+            client=client,
+            session=session,
+        )
+
+    assert result.credential.auth_type == "oauth"
+    assert captured["auth_type"] == "oauth"
+    assert captured["refreshable"] is True
+    assert captured["background_safe"] is True  # tenant scope always background-safe
+    payload = captured["payload"]
+    assert set(payload) == {"tokens", "client_info", "authorization_server", "resource", "token_endpoint"}
+    assert payload["tokens"]["access_token"] == "tok-access"
+    assert payload["tokens"]["token_type"] == "Bearer"
+    assert payload["tokens"]["refresh_token"] == "tok-refresh"
+    assert payload["tokens"]["scope"] == "read write"
+    assert payload["tokens"]["expires_at"].endswith("+00:00")
+    assert payload["resource"] == server.endpoint_url
+    assert payload["authorization_server"] == AUTH_ISSUER
+    # token_endpoint is now persisted at exchange time for the runtime refresh path.
+    assert payload["token_endpoint"] == f"{AUTH_ISSUER}/token"
+    # state consumed
+    assert store["state-xyz"].consumed_at is not None
+
+
+async def test_exchange_user_scope_honors_background_safe_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="user", user_id="auth0|u1")
+    captured = _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json_response({"access_token": "tok", "token_type": "Bearer"})
+
+    async with _client_from_handler(handler) as client:
+        await complete_authorization(
+            server=server,
+            credential_scope="user",
+            user_id="auth0|u1",
+            code="c",
+            state="state-xyz",
+            redirect_uri=REDIRECT_URI,
+            background_safe=True,
+            client=client,
+            session=session,
+        )
+
+    assert captured["background_safe"] is True
+    assert captured["refreshable"] is False  # no refresh_token returned
+
+
+async def test_exchange_consume_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant")
+    _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json_response({"access_token": "tok", "token_type": "Bearer"})
+
+    async with _client_from_handler(handler) as client:
+        await complete_authorization(
+            server=server,
+            credential_scope="tenant",
+            user_id=None,
+            code="c",
+            state="state-xyz",
+            redirect_uri=REDIRECT_URI,
+            client=client,
+            session=session,
+        )
+        with pytest.raises(McpOauthFlowError, match="Invalid or expired"):
+            await complete_authorization(
+                server=server,
+                credential_scope="tenant",
+                user_id=None,
+                code="c",
+                state="state-xyz",
+                redirect_uri=REDIRECT_URI,
+                client=client,
+                session=session,
+            )
+
+
+async def test_exchange_rejects_expired_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant", expires_in=-1)
+    _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no token exchange for expired state")
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="Invalid or expired"):
+            await complete_authorization(
+                server=server,
+                credential_scope="tenant",
+                user_id=None,
+                code="c",
+                state="state-xyz",
+                redirect_uri=REDIRECT_URI,
+                client=client,
+                session=session,
+            )
+
+
+async def test_exchange_rejects_redirect_uri_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant")
+    _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no token exchange on mismatch")
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="Invalid or expired"):
+            await complete_authorization(
+                server=server,
+                credential_scope="tenant",
+                user_id=None,
+                code="c",
+                state="state-xyz",
+                redirect_uri="https://app.example.com/other",
+                client=client,
+                session=session,
+            )
+
+
+async def test_exchange_rejects_different_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="user", user_id="auth0|owner")
+    _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("no token exchange for wrong user")
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="Invalid or expired"):
+            await complete_authorization(
+                server=server,
+                credential_scope="user",
+                user_id="auth0|intruder",
+                code="c",
+                state="state-xyz",
+                redirect_uri=REDIRECT_URI,
+                client=client,
+                session=session,
+            )
+
+
+async def test_exchange_token_endpoint_error_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant")
+    _capture_upsert(monkeypatch)
+    session = _FakeSession(store)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json_response({"error": "invalid_grant"}, status_code=400)
+
+    async with _client_from_handler(handler) as client:
+        with pytest.raises(McpOauthFlowError, match="HTTP 400"):
+            await complete_authorization(
+                server=server,
+                credential_scope="tenant",
+                user_id=None,
+                code="c",
+                state="state-xyz",
+                redirect_uri=REDIRECT_URI,
+                client=client,
+                session=session,
+            )
+
+
+# --------------------------------------------------------------------------- #
+# peek
+# --------------------------------------------------------------------------- #
+
+
+async def test_peek_oauth_state_returns_binding() -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="user", user_id="auth0|u1")
+    session = _FakeSession(store)
+
+    binding = await peek_oauth_state(state="state-xyz", session=session)
+    assert binding is not None
+    assert binding.server_id == server.id
+    assert binding.credential_scope == "user"
+    assert binding.user_id == "auth0|u1"
+    assert binding.redirect_uri == REDIRECT_URI
+
+
+async def test_peek_oauth_state_none_for_consumed() -> None:
+    server = _server()
+    store: dict[str, _FakeState] = {}
+    _seed_state(store, server=server, credential_scope="tenant", consumed=True)
+    session = _FakeSession(store)
+
+    assert await peek_oauth_state(state="state-xyz", session=session) is None
