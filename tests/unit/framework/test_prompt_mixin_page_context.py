@@ -627,7 +627,7 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
 
 # ---------------------------------------------------------------------------
 # Per-run injection memo: run-invariant blocks resolved once; the latest-user
-# target and the datetime block are re-derived every turn.
+# target and datetime block are re-derived every turn.
 # ---------------------------------------------------------------------------
 
 
@@ -644,7 +644,7 @@ def _strip_datetime_block(content: str) -> str:
 
 
 class _CountingMixinHost(_MixinHost):
-    """Counts run-invariant resolutions and emits a turn-varying datetime."""
+    """Counts run-invariant resolutions and emits a changing datetime source."""
 
     def __init__(self):
         super().__init__()
@@ -657,10 +657,19 @@ class _CountingMixinHost(_MixinHost):
 
     def _build_datetime_context_block(self, request_context):
         # Real injector calls datetime.now() here; substitute a deterministic
-        # monotonically-changing value so the test can isolate the one slot
-        # that is allowed to vary per turn.
+        # monotonically-changing value so the test catches accidental
+        # re-resolution within a single run.
         self._datetime_tick += 1
         return f"<datetime>\n  tick: {self._datetime_tick}\n</datetime>"
+
+
+class _SystemContextSentinelHost(_MixinHost):
+    def _build_runtime_system_context_blocks(self, request_context, *, include_datetime=True):
+        assert include_datetime is False
+        return ["<system_context_sentinel>from system builder</system_context_sentinel>"]
+
+    def _build_runtime_user_context_blocks(self, request_context):
+        return ["<user_context_sentinel>from user helper</user_context_sentinel>"]
 
 
 def _fresh_resolve(host_cls, messages, request_context):
@@ -675,7 +684,17 @@ def _fresh_resolve(host_cls, messages, request_context):
     )
 
 
-def test_injection_invariants_resolved_once_only_datetime_varies():
+def test_injection_invariants_use_system_context_builder_without_datetime():
+    host = _SystemContextSentinelHost()
+
+    invariants = host._resolve_runtime_context_invariants(RuntimeContext(include_datetime=False))
+
+    assert invariants.context_blocks_without_datetime == [
+        "<system_context_sentinel>from system builder</system_context_sentinel>"
+    ]
+
+
+def test_injection_invariants_resolved_once_datetime_refreshes_per_turn():
     host = _CountingMixinHost()
     request_context = RuntimeContext(
         runtime_prompt_blocks={"page": "<page_context>dashboard</page_context>"},
@@ -714,15 +733,15 @@ def test_injection_invariants_resolved_once_only_datetime_varies():
     assert host.resolve_calls == 1
 
     c1, c2, c3 = out1[1]["content"], out2[1]["content"], out3[1]["content"]
-    # The datetime slot is rebuilt every turn (current "now").
+    # The datetime slot is rebuilt every turn so "now" does not go stale in a
+    # long-running tool loop.
     assert "tick: 1" in c1
     assert "tick: 2" in c2
     assert "tick: 3" in c3
-    # Everything except the datetime slot is byte-identical across turns —
-    # this is the provider prompt-cache prefix-stability guarantee.
+    # Everything except the datetime slot is byte-identical across turns.
     assert _strip_datetime_block(c1) == _strip_datetime_block(c2) == _strip_datetime_block(c3)
-    # Byte-identical to a from-scratch (no-memo) resolve of the same turn —
-    # the memo changes only *when* the invariant work runs, not the output.
+    # Byte-identical to a from-scratch (no-memo) resolve of the same turn,
+    # except for the live datetime read.
     fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
     assert _strip_datetime_block(fresh[1]["content"]) == _strip_datetime_block(c3)
     # Tool messages flow through untouched; only the user turn is rewritten.
@@ -868,10 +887,9 @@ def test_injection_byte_identical_to_es_main_behavior_no_memo():
 
 
 def test_injection_skips_datetime_when_target_already_wrapped_per_turn():
-    """``already_has_datetime`` is a property of the *target message*, so it
-    is evaluated every turn (not memoized): a rebuilt history whose latest
-    user turn already carries the rebuilder ``<datetime>`` wrap must not get
-    a second datetime block.
+    """The rebuilt-history datetime check is evaluated against the target
+    message every turn, so a latest user turn that already carries the
+    rebuilder ``<datetime>`` wrap must not get a second datetime block.
     """
     host = _MixinHost()
     request_context = RuntimeContext(runtime_prompt_blocks={"page": "<page_context>home</page_context>"})

@@ -221,6 +221,13 @@ def _llmobs_setup(
     prompt_operation: str = "create_response",
 ) -> tuple[str | None, dict[str, Any], list[dict[str, Any]], dict[str, str]]:
     model_provider = get_model_provider(target_model)
+    tags = {
+        "llm.model": target_model,
+        "llm.stream": str(stream),
+        "llm.operation": tag_operation,
+    }
+    if not _llmobs_payloads_enabled():
+        return model_provider, {}, [], tags
     prompt = build_prompt_metadata(
         messages=normalized_messages,
         model=target_model,
@@ -232,11 +239,6 @@ def _llmobs_setup(
         operation=prompt_operation,
     )
     input_data = build_input_data(normalized_messages)
-    tags = {
-        "llm.model": target_model,
-        "llm.stream": str(stream),
-        "llm.operation": tag_operation,
-    }
     return model_provider, prompt, input_data, tags
 
 
@@ -3159,10 +3161,10 @@ def _is_message_user_role(msg: dict[str, Any]) -> bool:
 
 def _is_message_tool_role(msg: dict[str, Any]) -> bool:
     role = msg.get("role")
-    if role is None:
-        return False
-    role_str = role.value if hasattr(role, "value") else str(role)
-    return role_str == "tool"
+    if role is not None:
+        role_str = role.value if hasattr(role, "value") else str(role)
+        return role_str == "tool"
+    return msg.get("type") == "function_call_output"
 
 
 def _prior_turn_cache_enabled() -> bool:
@@ -5576,6 +5578,15 @@ class LiteLLMService:
         The caller passes a mutable *response_metadata* dict.
         - Input key: previous_response_id
         - Output keys: response_id, reasoning_summary
+
+        For models that support reasoning, Responses calls intentionally mirror
+        chat-completions defaults: omitting *reasoning_effort* sends
+        ``DEFAULT_CHAT_REASONING_EFFORT`` in the raw LiteLLM ``reasoning`` and
+        ``reasoning_effort`` kwargs. Callers that inspect those kwargs should
+        treat presence as the defaulted contract, not as an explicit user
+        override; use ``reasoning_effort="none"`` when a supported model should
+        run without provider reasoning. Models without reasoning support still
+        omit both raw kwargs.
         """
         target_model = model or self.default_model
         effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
@@ -5783,11 +5794,13 @@ class LiteLLMService:
         if extract_provider(target_model) == "openai":
             params["include"] = ["reasoning.encrypted_content"]
 
-        # Only send reasoning params when explicitly requested by the caller.
-        # Each model has its own default
-        # We also pass `reasoning` for OpenAI summary control.
-        if reasoning_effort is not None:
-            mapped = map_reasoning_effort_for_model(reasoning_effort, target_model)
+        # Match chat-completions default reasoning behavior so the Responses
+        # path does not fall back to provider defaults. OpenAI also receives a
+        # reasoning summary request so streamed reasoning summary deltas become
+        # visible when the provider emits them.
+        effective_reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
+        if effective_reasoning_effort is not None:
+            mapped = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
             if mapped is not None:
                 effective_summary = reasoning_summary or "auto"
                 params["reasoning"] = {"effort": mapped, "summary": effective_summary}
@@ -5809,13 +5822,14 @@ class LiteLLMService:
 
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
+        sent_reasoning_effort = params.get("reasoning_effort")
         llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
             target_model=target_model,
             normalized_messages=normalized_messages,
             stream=stream,
             tool_choice=tool_choice,
             tools=tools,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=sent_reasoning_effort,
             reasoning_summary=reasoning_summary,
             tag_operation="responses_api",
         )
@@ -5953,7 +5967,7 @@ class LiteLLMService:
                         metadata={
                             "operation": "responses_api",
                             "stream": False,
-                            "reasoning_effort": reasoning_effort,
+                            "reasoning_effort": sent_reasoning_effort,
                         },
                     )
 
@@ -5973,7 +5987,7 @@ class LiteLLMService:
                             output_tokens=output_tokens,
                             total_tokens=total_tokens,
                             cost=total_cost or 0.0,
-                            reasoning_effort=reasoning_effort,
+                            reasoning_effort=sent_reasoning_effort,
                             label="non-stream-responses",
                             cache_read_tokens=cache_read_tokens,
                             cache_creation_tokens=cache_creation_tokens,
@@ -6051,7 +6065,7 @@ class LiteLLMService:
                             metadata={
                                 "operation": "responses_api",
                                 "stream": False,
-                                "reasoning_effort": reasoning_effort,
+                                "reasoning_effort": sent_reasoning_effort,
                                 "invalid_previous_response_id": True,
                             },
                         )
@@ -6074,7 +6088,7 @@ class LiteLLMService:
                         metadata={
                             "operation": "responses_api",
                             "stream": False,
-                            "reasoning_effort": reasoning_effort,
+                            "reasoning_effort": sent_reasoning_effort,
                         },
                     )
                     redacted_error = _redact_provider_diagnostic(e)
@@ -6161,7 +6175,7 @@ class LiteLLMService:
                             context,
                             stream,
                             request_start,
-                            reasoning_effort=reasoning_effort,
+                            reasoning_effort=sent_reasoning_effort,
                             response_metadata=response_metadata,
                             span=_resp_span,
                             span_cm=_resp_span_cm,
@@ -6214,7 +6228,7 @@ class LiteLLMService:
                     metadata={
                         "operation": "responses_api",
                         "stream": True,
-                        "reasoning_effort": reasoning_effort,
+                        "reasoning_effort": sent_reasoning_effort,
                         "invalid_previous_response_id": True,
                     },
                 )
@@ -6240,7 +6254,7 @@ class LiteLLMService:
                 metadata={
                     "operation": "responses_api",
                     "stream": True,
-                    "reasoning_effort": reasoning_effort,
+                    "reasoning_effort": sent_reasoning_effort,
                 },
             )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")

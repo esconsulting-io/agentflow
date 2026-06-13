@@ -44,6 +44,86 @@ def service():
         return svc
 
 
+def test_llmobs_setup_skips_payload_build_when_llmobs_inactive():
+    """Disabled LLMObs must not walk/materialize the full message history."""
+    from framework.llm import litellm_service
+
+    with (
+        patch("framework.llm.litellm_service.llmobs_active", return_value=False),
+        patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
+    ):
+        model_provider, prompt, input_data, tags = litellm_service._llmobs_setup(
+            target_model="openai/gpt-5.4",
+            normalized_messages=[{"role": "user", "content": "x" * 1000}],
+            stream=True,
+            tool_choice=None,
+            tools=None,
+            reasoning_effort="low",
+            reasoning_summary=None,
+            tag_operation="responses_api",
+        )
+
+    assert model_provider == "openai"
+    assert prompt == {}
+    assert input_data == []
+    assert tags == {
+        "llm.model": "openai/gpt-5.4",
+        "llm.stream": "True",
+        "llm.operation": "responses_api",
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+    annotation_prompts = []
+
+    @contextlib.contextmanager
+    def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
+        annotation_prompts.append(prompt)
+        yield None
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
+        patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
+        patch("framework.llm.litellm_service.annotation_context", side_effect=fake_annotation_context),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream", "reasoning_effort"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=False,
+        )
+
+    assert annotation_prompts == [{}]
+    assert mock_start_llm_span.call_args.kwargs["input_data"] == []
+
+
 async def _assert_semaphore_permits(semaphore: asyncio.Semaphore, expected: int) -> None:
     """Assert public acquire/release behavior without inspecting private state."""
     acquired = 0
@@ -769,6 +849,7 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
             top_p=0.8,
             frequency_penalty=0.5,
             seed=123,
+            reasoning_effort="none",
         )
 
     call_kwargs = mock_litellm.acompletion.call_args.kwargs

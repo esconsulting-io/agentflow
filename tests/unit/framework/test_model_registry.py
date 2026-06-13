@@ -233,6 +233,7 @@ def test_anthropic_and_gemini_reasoning_effort_maps_for_declared_models() -> Non
     assert map_reasoning_effort_for_model("high", "bedrock/anthropic.claude-sonnet-4-20250514-v1:0") == "high"
     assert map_reasoning_effort_for_model("medium", "anthropic/claude-opus-4-8") == "medium"
     assert map_reasoning_effort_for_model("xhigh", "anthropic/claude-opus-4-8") == "xhigh"
+    assert map_reasoning_effort_for_model("none", "gemini/gemini-3.5-flash") == "none"
     assert map_reasoning_effort_for_model("low", "gemini/gemini-3.5-flash") == "low"
     with pytest.raises(ValueError, match="reasoning_effort='xhigh' is not supported"):
         map_reasoning_effort_for_model("xhigh", "gemini/gemini-3.5-flash")

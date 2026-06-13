@@ -145,6 +145,25 @@ def test_prior_turn_cache_noop_below_min_turns(monkeypatch):
     assert result is messages
 
 
+def test_prior_turn_cache_tool_continuation_respects_min_turn_gate(monkeypatch):
+    """Tool continuations still respect the min-turn cost gate.
+
+    A single user turn can produce many tool calls, but the sliding prior-turn
+    breakpoint is still a cache write at a new position. Keep the documented
+    minimum-turn protection unless operators explicitly tune the threshold.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "tool", "tool_call_id": "t1", "content": "tool result"},
+    ]
+    result = _apply_anthropic_prior_turn_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    assert result is messages
+
+
 def test_prior_turn_cache_applies_at_min_turn_threshold(monkeypatch):
     """Once the conversation reaches the threshold (4 user turns by
     default) the breakpoint is placed on the last non-user message before

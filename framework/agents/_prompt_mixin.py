@@ -249,13 +249,6 @@ class PromptMixin:
         return "\n".join(lines)
 
     def _should_include_datetime(self, request_context: RuntimeContext | None) -> bool:
-        """
-        Determine whether to inject the runtime datetime block.
-
-        Precedence:
-        1) Explicit per-request override via request_context.include_datetime (if provided)
-        2) Default True
-        """
         if request_context is not None and request_context.include_datetime is not None:
             return request_context.include_datetime
 
@@ -264,6 +257,15 @@ class PromptMixin:
 
         self._include_datetime = True
         return True
+
+    def _build_datetime_context_block_or_none(self, request_context: RuntimeContext | None) -> str | None:
+        enabled = self._should_include_datetime(request_context)
+        if not enabled:
+            return None
+
+        return self._build_runtime_context_block_or_none(
+            "datetime", self._build_datetime_context_block, request_context
+        )
 
     async def _prepare_request_context(
         self, request_context: RuntimeContext | None, context: ExecutionContext
@@ -460,18 +462,22 @@ class PromptMixin:
         ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS`` and rendering it via the renderer
         registry in request_preparation.
 
-        ``include_datetime=False`` lets the caller skip the datetime slot when
-        the latest user message already carries one from history rebuild.
+        ``include_datetime=False`` lets callers reuse this exact system-context
+        block shape when the datetime slot is resolved separately.
         """
         context_blocks: list[str] = []
 
-        if include_datetime and self._should_include_datetime(request_context):
-            datetime_block = self._build_runtime_context_block_or_none(
-                "datetime", self._build_datetime_context_block, request_context
-            )
+        if include_datetime:
+            datetime_block = self._build_datetime_context_block_or_none(request_context)
             if datetime_block:
                 context_blocks.append(datetime_block)
 
+        context_blocks.extend(self._build_runtime_user_context_blocks(request_context))
+
+        return context_blocks
+
+    def _build_runtime_user_context_blocks(self, request_context: RuntimeContext | None) -> list[str]:
+        context_blocks: list[str] = []
         if request_context is not None:
             for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
                 block = request_context.runtime_prompt_blocks.get(key)
@@ -520,16 +526,12 @@ class PromptMixin:
         and are invariant for the run: resolved once into ``invariants`` and
         reused every turn so the provider prompt-cache prefix stays stable.
 
-        The injection *target* (latest user message) and the datetime block
-        are re-derived every turn — both are cheap and genuinely per-turn:
-        the latest-user reverse scan is O(history), and compaction / reactive
-        recovery can replace ``conversation_history`` wholesale (so a memoized
-        index could point at a different same-content turn), while a sub-agent
-        parent injection can append a later user turn mid-loop. The datetime
-        block must reflect the current ``now``. Output is byte-identical to
-        resolving everything from scratch each turn; only *when* the
-        run-invariant work happens changed. Without ``invariants`` (direct
-        ``chat`` calls outside a run) every turn resolves from scratch.
+        The injection *target* (latest user message) and datetime block are
+        still re-derived every turn: compaction / reactive recovery can replace
+        ``conversation_history`` wholesale (so a memoized index could point at
+        a different same-content turn), a sub-agent parent injection can append
+        a later user turn mid-loop, and "now" must stay current during
+        long-running agent sessions.
         """
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
@@ -542,11 +544,10 @@ class PromptMixin:
         if invariants is None:
             invariants = self._resolve_runtime_context_invariants(request_context)
 
-        already_has_datetime = self._content_has_datetime(messages[latest_user_idx].get("content"))
-        include_datetime = not already_has_datetime and invariants.should_include_datetime
-
         context_blocks: list[str] = []
-        if include_datetime:
+        if invariants.should_include_datetime and not self._rebuilder_datetime_prefix_present(
+            messages[latest_user_idx].get("content")
+        ):
             datetime_block = self._build_runtime_context_block_or_none(
                 "datetime", self._build_datetime_context_block, request_context
             )
@@ -577,8 +578,8 @@ class PromptMixin:
 
         Everything here is a pure function of ``request_context``, which
         ``_prepare_run`` builds once and never mutates mid-run. The datetime
-        block and the injection target are excluded — they are the only
-        per-turn-varying inputs and are derived by the caller every turn.
+        block and the injection target are excluded — they are the per-turn
+        inputs and are derived by the caller every turn.
         """
         return RuntimeContextInvariants(
             should_include_datetime=self._should_include_datetime(request_context),
@@ -597,7 +598,7 @@ class PromptMixin:
     _REBUILDER_DATETIME_PREFIX = "<system_context>\n<datetime>"
 
     @staticmethod
-    def _content_has_datetime(content: Any) -> bool:
+    def _rebuilder_datetime_prefix_present(content: Any) -> bool:
         """True when a message's content already carries the rebuilder's wrap.
 
         Supports the multipart (vision) shape by scanning ``text`` parts —
@@ -609,6 +610,18 @@ class PromptMixin:
         if isinstance(content, list):
             return any(isinstance(p, dict) and prefix in str(p.get("text", "")) for p in content)
         return False
+
+    @staticmethod
+    def _content_has_datetime(content: str | list[Any] | None) -> bool:
+        """Backward-compatible alias for the old private helper name.
+
+        Repo usage is limited to message ``content`` shapes (string, multipart
+        list, or None). Keep this alias narrow so older private callers get the
+        rebuilder guard behavior without coercing arbitrary objects into text.
+        """
+        if content is not None and not isinstance(content, (str, list)):
+            return False
+        return PromptMixin._rebuilder_datetime_prefix_present(content)
 
     def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
         """Per-request datetime block so "now" is always current."""

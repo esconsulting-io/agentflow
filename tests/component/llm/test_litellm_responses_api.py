@@ -2763,12 +2763,8 @@ class TestCreateResponse:
             assert call_kwargs["reasoning_effort"] == "none"
 
     @pytest.mark.asyncio
-    async def test_no_reasoning_effort_omits_reasoning_params(self):
-        """When reasoning_effort is not passed, no reasoning params are sent.
-
-        Each model has its own provider-side default.
-        We let models use their built-in defaults rather than overriding them.
-        """
+    async def test_no_reasoning_effort_defaults_to_low_with_auto_summary(self):
+        """Unset reasoning uses explicit low/auto kwargs on reasoning-capable models."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -2787,6 +2783,37 @@ class TestCreateResponse:
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Hi"}],
                 model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
+            assert call_kwargs["reasoning_effort"] == "low"
+
+    @pytest.mark.asyncio
+    async def test_no_reasoning_effort_omits_reasoning_params_for_non_reasoning_model(self):
+        """The old omission contract still applies when the target model has no reasoning support."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_non_reasoning", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="xai/grok-4.20-non-reasoning",
                 temperature=0.7,
                 stream=True,
             )
@@ -2840,6 +2867,78 @@ class TestCreateResponse:
 
 
 class TestCreateResponseLLMObs:
+    @pytest.mark.asyncio
+    async def test_responses_stream_handles_disabled_llmobs_payloads(self):
+        service = LiteLLMService()
+        service.enable_cost_tracking = False
+        service.enable_token_counting = False
+
+        async def fake_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Hello")
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_no_payloads",
+                    output=[],
+                    usage=SimpleNamespace(input_tokens=5, output_tokens=7, total_tokens=12),
+                ),
+            )
+
+        fake_span = SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+        fake_llmobs_span = SimpleNamespace(span=fake_span)
+        annotation_prompts = []
+
+        @contextmanager
+        def fake_annotation_context(*, prompt=None, tags=None):  # noqa: ARG001
+            annotation_prompts.append(prompt)
+            yield None
+
+        @contextmanager
+        def fake_resp_span(*args, **kwargs):  # noqa: ARG001
+            yield SimpleNamespace(set_tag=MagicMock(), set_tags=MagicMock(), set_metric=MagicMock())
+
+        with (
+            patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
+            patch("framework.llm.litellm_service._llmobs_payloads_enabled", return_value=False),
+            patch("framework.llm.litellm_service.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+            patch("framework.llm.litellm_service.build_input_data", side_effect=AssertionError("input built")),
+            patch("framework.llm.litellm_service.annotation_context", side_effect=fake_annotation_context),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=fake_llmobs_span) as mock_start_llm_span,
+            patch("framework.llm.litellm_service.annotate_llmobs_span"),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.start_span", side_effect=fake_resp_span),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+            patch("framework.observability.metrics.MetricsClient.get"),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini")),
+            ),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        ):
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4-mini",
+                temperature=1.0,
+                stream=True,
+                response_metadata={},
+            )
+            async for _ in stream:
+                pass
+
+        assert annotation_prompts == [{}]
+        assert mock_start_llm_span.call_args.kwargs["input_data"] == []
+
     @pytest.mark.asyncio
     async def test_llmobs_annotations_cover_prompt_input_output_and_metrics(self):
         service = LiteLLMService()

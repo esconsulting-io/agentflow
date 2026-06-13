@@ -17,7 +17,12 @@ import re
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import AGENTFLOW_STRICT_DISCOVERY, MAIN_AGENT_NAME, NON_PRODUCTION_ENVIRONMENTS
+from config.settings import (
+    AGENTFLOW_STRICT_DISCOVERY,
+    LLM_STREAM_FIRST_CHUNK_TIMEOUT,
+    MAIN_AGENT_NAME,
+    NON_PRODUCTION_ENVIRONMENTS,
+)
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -299,7 +304,7 @@ class Application:
         from config.settings import DEFAULT_AGENT_LLM_MODEL
 
         default_model = DEFAULT_AGENT_LLM_MODEL
-        request_timeout = int(os.getenv("LITELLM_TIMEOUT", "60"))
+        request_timeout = int(os.getenv("LITELLM_TIMEOUT", str(int(LLM_STREAM_FIRST_CHUNK_TIMEOUT))))
 
         self.llm_service = LiteLLMService(
             default_model=default_model,

@@ -126,35 +126,48 @@ class _MixinHost(PromptMixin):
         self._include_datetime: bool | None = None
 
 
-def test_content_has_datetime_detects_string_form():
+def test_rebuilder_datetime_prefix_present_detects_string_form():
     host = _MixinHost()
-    assert host._content_has_datetime("<system_context>\n<datetime>\n</datetime>\n</system_context>\nhi") is True
-    assert host._content_has_datetime("no reminders here") is False
-    assert host._content_has_datetime("") is False
-    assert host._content_has_datetime(None) is False
+    assert (
+        host._rebuilder_datetime_prefix_present("<system_context>\n<datetime>\n</datetime>\n</system_context>\nhi")
+        is True
+    )
+    assert host._rebuilder_datetime_prefix_present("no reminders here") is False
+    assert host._rebuilder_datetime_prefix_present("") is False
+    assert host._rebuilder_datetime_prefix_present(None) is False
 
 
-def test_content_has_datetime_detects_multipart_form():
+def test_rebuilder_datetime_prefix_present_detects_multipart_form():
     host = _MixinHost()
     content = [
         {"type": "text", "text": "<system_context>\n<datetime>\n</datetime>\n</system_context>\n\nask"},
         {"type": "image_url", "image_url": {"url": "..."}},
     ]
-    assert host._content_has_datetime(content) is True
+    assert host._rebuilder_datetime_prefix_present(content) is True
 
     content_clean = [{"type": "text", "text": "just text"}]
-    assert host._content_has_datetime(content_clean) is False
+    assert host._rebuilder_datetime_prefix_present(content_clean) is False
 
 
-def test_content_has_datetime_ignores_bare_tag_in_user_content():
+def test_rebuilder_datetime_prefix_present_ignores_bare_tag_in_user_content():
     """A user message that happens to contain a bare <datetime> tag (pasted
     XML, a debug snippet) must NOT trick the guard into skipping the
     active-turn reminder. The guard matches only the rebuilder's anchored
     wrap."""
     host = _MixinHost()
-    assert host._content_has_datetime("here is a <datetime> tag I pasted") is False
+    assert host._rebuilder_datetime_prefix_present("here is a <datetime> tag I pasted") is False
     multipart = [{"type": "text", "text": "pasted <datetime> from docs"}]
-    assert host._content_has_datetime(multipart) is False
+    assert host._rebuilder_datetime_prefix_present(multipart) is False
+
+
+def test_content_has_datetime_alias_matches_rebuilder_datetime_prefix_guard():
+    host = _MixinHost()
+    wrapped = "<system_context>\n<datetime>\n</datetime>\n</system_context>\nhi"
+
+    assert host._content_has_datetime(wrapped) is True
+    assert host._content_has_datetime("pasted <datetime> from docs") is False
+    assert host._content_has_datetime([{"type": "text", "text": wrapped}]) is True
+    assert host._content_has_datetime({"text": wrapped}) is False  # type: ignore[arg-type]
 
 
 def test_inject_skips_datetime_when_latest_user_already_has_one():

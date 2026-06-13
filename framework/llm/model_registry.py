@@ -74,8 +74,8 @@ class ModelSpec:
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
-ANTHROPIC_REASONING_EFFORTS: list[str] = ["low", "medium", "high"]
-GEMINI_REASONING_EFFORTS: list[str] = ["low", "medium", "high"]
+ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
+GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {
         "model",

@@ -96,8 +96,8 @@ class RuntimeContextInvariants:
     mid-run, so the injected prefixes, reminders, and non-datetime context
     blocks are invariant for the whole run and are resolved once here. The
     datetime block (``now``) and the injection target (latest user message)
-    are *not* memoized — they genuinely vary per turn and are cheap to
-    re-derive, so the caller recomputes them every turn.
+    are *not* memoized: ``now`` must stay current for long-running tool loops,
+    and compaction/recovery can replace history between turns.
     """
 
     should_include_datetime: bool = False
