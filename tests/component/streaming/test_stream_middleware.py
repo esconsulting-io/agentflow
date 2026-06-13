@@ -2,8 +2,8 @@
 """
 Stream Middleware Tests
 
-Tests for the XML tag buffering middleware that ensures complete tags
-are emitted atomically to prevent partial rendering on the frontend.
+Tests for the XML tag buffering middleware that prepares artifact markers,
+buffered UI loading shells, and raw passthrough UI tags for the frontend.
 
 Tests cover:
 1. Artifact tags (draft_email, draft_meeting_invite) - DB-backed
@@ -301,7 +301,7 @@ class TestMiddlewareBasics:
 
 
 class TestUIComponentBuffering:
-    """Test buffering of UI component tags (non-artifact)."""
+    """Test streaming presentation for buffered UI component tags."""
 
     @pytest.fixture
     def middleware(self):
@@ -313,43 +313,55 @@ class TestUIComponentBuffering:
 
     @pytest.mark.asyncio
     async def test_timeline_tag_buffered_until_complete(self, middleware):
-        """Test that timeline tag is buffered until closing tag."""
-        # First chunk - opening tag starts buffering
+        """Timeline opening tags should emit a visible loading shell before the body is complete."""
         result1 = await middleware.process_chunk("Here is a timeline: <timeline>")
-        assert result1 == "Here is a timeline: "
+        assert result1 == "Here is a timeline: <timeline>"
         assert middleware.in_tag is True
         assert middleware.tag_type == "timeline"
 
-        # Second chunk - still buffering
         result2 = await middleware.process_chunk("step 1")
         assert result2 == ""  # Buffered, not emitted
 
-        # Third chunk - closing tag triggers emission
         result3 = await middleware.process_chunk("</timeline> Done!")
-        assert "<timeline>step 1</timeline>" in result3
+        assert result3 == "step 1</timeline> Done!"
         assert "Done!" in result3
         assert middleware.in_tag is False
+        assert result1 + result2 + result3 == "Here is a timeline: <timeline>step 1</timeline> Done!"
 
     @pytest.mark.asyncio
     async def test_task_list_tag_buffered(self, middleware):
-        """Test that task_list tag is buffered until complete."""
+        """Task-list bodies should buffer after the visible opening shell."""
         result1 = await middleware.process_chunk("<task_list>")
-        assert result1 == ""
+        assert result1 == "<task_list>"
 
         result2 = await middleware.process_chunk('[{"title":"Step 1"}]')
         assert result2 == ""
 
         result3 = await middleware.process_chunk("</task_list>")
-        assert '<task_list>[{"title":"Step 1"}]</task_list>' in result3
+        assert result3 == '[{"title":"Step 1"}]</task_list>'
+        assert result1 + result2 + result3 == '<task_list>[{"title":"Step 1"}]</task_list>'
 
     @pytest.mark.asyncio
     async def test_highlight_tag_buffered(self, middleware):
-        """Test highlight tag buffering."""
+        """Highlight bodies should buffer after the visible opening shell."""
         result1 = await middleware.process_chunk("Important: <highlight>")
-        assert result1 == "Important: "
+        assert result1 == "Important: <highlight>"
 
         result2 = await middleware.process_chunk("Critical info!</highlight>")
-        assert result2 == "<highlight>Critical info!</highlight>"
+        assert result2 == "Critical info!</highlight>"
+        assert result1 + result2 == "Important: <highlight>Critical info!</highlight>"
+
+    @pytest.mark.asyncio
+    async def test_code_opening_tag_emits_visible_loading_shell(self, middleware):
+        result1 = await middleware.process_chunk('Example: <code language="python">')
+        assert result1 == 'Example: <code language="python">'
+
+        result2 = await middleware.process_chunk('print("hello")')
+        assert result2 == ""
+
+        result3 = await middleware.process_chunk("</code>")
+        assert result3 == 'print("hello")</code>'
+        assert result1 + result2 + result3 == 'Example: <code language="python">print("hello")</code>'
 
     @pytest.mark.asyncio
     async def test_code_tag_buffered(self, middleware):
@@ -635,7 +647,8 @@ class TestBufferSafeguards:
     async def test_buffer_overflow_flushes(self, middleware):
         """Test that exceeding buffer size causes flush."""
         # Start a tag that will never close
-        await middleware.process_chunk("<timeline>")
+        opening = await middleware.process_chunk("<timeline>")
+        assert opening == "<timeline>"
         assert middleware.in_tag is True
 
         # Add content exceeding max buffer
@@ -644,7 +657,7 @@ class TestBufferSafeguards:
 
         # Buffer should have been flushed
         assert middleware.in_tag is False
-        assert "<timeline>" in result
+        assert opening + result == f"<timeline>{large_content}</timeline>"
 
     @pytest.mark.asyncio
     async def test_close_tag_chunk_that_crosses_buffer_cap_finalizes_artifact(self, middleware, monkeypatch):
@@ -683,13 +696,15 @@ class TestBufferSafeguards:
     @pytest.mark.asyncio
     async def test_flush_incomplete_tag_at_stream_end(self, middleware):
         """Test that incomplete tags are flushed with a synthesized close tag."""
-        await middleware.process_chunk("<timeline>partial content")
+        result1 = await middleware.process_chunk("<timeline>partial content")
+        assert result1 == "<timeline>"
         assert middleware.in_tag is True
 
         # Flush at stream end — the rescue helper appends </timeline> so the
         # emitted XML block is well-formed instead of discarding the opening tag.
         result = await middleware.flush()
-        assert result == "<timeline>partial content</timeline>"
+        assert result == "partial content</timeline>"
+        assert result1 + result == "<timeline>partial content</timeline>"
         assert middleware.in_tag is False
 
 
@@ -1069,7 +1084,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,
+            touch_conversation: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(
                 {
@@ -1255,7 +1270,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,
+            touch_conversation: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(
                 {
@@ -1346,7 +1361,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,
+            touch_conversation: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1390,14 +1405,19 @@ class TestStreamingArtifacts:
         assert first_payloads[-1]["artifact_id"] == "art_plan_stream_123"
         assert first_payloads[-1]["artifact_type"] == "draft_plan"
         assert first_payloads[-1]["state"]["stream_status"] == "executing"
+        await middleware._await_partial_artifact_write()
 
         # No transition: still executing with renderable payload. Content
         # persisted to DB, but no redundant wire marker.
-        second_partial = await middleware.process_chunk("<step><content>Step 2</content></step>")
+        persisted_after_first_partial = len(updated_contents)
+        middleware.last_partial_persisted_at = 0.0
+        large_second_step = "Step 2 " + ("x" * 2100)
+        second_partial = await middleware.process_chunk(f"<step><content>{large_second_step}</content></step>")
         assert second_partial == ""
         second_payloads = middleware.drain_live_stream_payloads()
-        assert second_payloads[-1]["type"] == "artifact_result_delta"
-        assert second_payloads[-1]["state"]["stream_status"] == "executing"
+        assert all(payload["type"] == "artifact_result_delta" for payload in second_payloads)
+        await middleware._await_partial_artifact_write()
+        assert len(updated_contents) > persisted_after_first_partial
 
         # Transition: executing -> complete.
         complete = await middleware.process_chunk("</steps></draft_plan>")
@@ -1443,7 +1463,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,
+            touch_conversation: bool = True,  # noqa: ARG001
         ):
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1679,7 +1699,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,
+            touch_conversation: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1883,7 +1903,7 @@ class TestChunkBoundaryInvariants:
                 content: dict,
                 updated_by_part_id: str,
                 validate_content: bool = True,
-                touch_conversation: bool = True,
+                touch_conversation: bool = True,  # noqa: ARG001
             ):
                 return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -2012,7 +2032,7 @@ def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         content: dict,
         updated_by_part_id: str,
         validate_content: bool = True,
-        touch_conversation: bool = True,
+        touch_conversation: bool = True,  # noqa: ARG001
     ):
         captured["content_updates"].append({"artifact_id": artifact_id, "content": content})
         captured["final_content"] = content

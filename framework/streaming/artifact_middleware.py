@@ -2,15 +2,17 @@
 """
 Stream middleware for processing LLM streams with XML tag buffering.
 
-This middleware buffers streaming output, detects XML tags (both artifacts and UI components),
-and ensures complete tags are emitted atomically to prevent partial rendering on the frontend.
+This middleware buffers streaming output and detects XML tags (both artifacts and UI components).
+Artifacts emit markers instead of raw XML; buffered UI components reveal their opening tag as a
+loading shell and hold the body until the closing tag arrives.
 
 Two categories of tags are handled:
 1. Artifacts (draft_email, draft_meeting_invite):
    Creates DB records, emits self-closing
    ``<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />``
    markers.
-2. Buffered UI Components (timeline, task_list, etc.): Buffers until complete, emits raw XML
+2. Buffered UI Components (timeline, task_list, etc.): Emits the opening tag as a loading shell, then
+   buffers the body until the closing tag arrives
    Unbuffered UI tags (table/charts/calendar/meetings) pass through
    immediately. Cache-ref artifact tags (for example activity timelines)
    are resolved first, then handled by the artifact pipeline.
@@ -326,11 +328,12 @@ async def supersede_streamed_artifacts(artifact_ids: list[str]) -> None:
 
 
 class ArtifactMiddleware:
-    """Buffer XML tags in an LLM stream until complete; emit them atomically.
+    """Prepare XML tags in an LLM stream for frontend presentation.
 
     Handles artifacts (draft_email, draft_meeting_invite — DB records +
     structured markers) and buffered UI components (timeline, task_list
-    — complete XML for the frontend). Buffered tags hide until complete;
+    — XML for the frontend). Buffered UI tags emit their opening
+    tag immediately as a frontend loading shell, then hold the body until complete;
     unbuffered tags stream through.
 
     Usage:
@@ -398,6 +401,10 @@ class ArtifactMiddleware:
         # or a malformed nested ``<``.
         self._pending_partial_tag_name: str | None = None
         self._partial_tag_scan_start = 0
+        # UI component opening tags are safe for the client to see before the
+        # body is complete. Track the emitted opening tag so close/flush emits
+        # only the remaining text.
+        self._emitted_ui_opening_tag_len = 0
         # Track markdown code context so literal tag references like
         # `<company_news>` aren't parsed as executable XML.
         self.in_fenced_code_block = False
@@ -1006,8 +1013,10 @@ class ArtifactMiddleware:
 
         if match:
             # Found an opening tag — start buffering
-            self.tag_type = match.group(1)
-            self.tag_start = match.group(0)
+            tag_type = match.group(1)
+            tag_start = match.group(0)
+            self.tag_type = tag_type
+            self.tag_start = tag_start
             self.in_tag = True
 
             # Emit everything before the tag
@@ -1017,16 +1026,19 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
-            if self.tag_type in get_artifact_types():
+            if tag_type in get_artifact_types():
                 try:
-                    output += await self._emit_streaming_artifact_marker_if_needed(self.tag_start)
+                    output += await self._emit_streaming_artifact_marker_if_needed(tag_start)
                 except ValueError as exc:
                     logger.warning(
-                        f"Malformed artifact id on streaming <{self.tag_type}> tag: {exc}",
+                        f"Malformed artifact id on streaming <{tag_type}> tag: {exc}",
                         event="artifact.stream.malformed_id",
                         data={"conversation_id": self.conversation_id, "message_id": self.message_id},
                     )
                     return prefix + output + await self._rescue_partial_artifact("malformed_artifact_id")
+            elif self._find_closing_tag(f"</{tag_type}>") == -1:
+                output += tag_start
+                self._emitted_ui_opening_tag_len = len(tag_start)
 
             # Continue processing to check if closing tag is already in buffer
             # This handles the case where entire tag is in one chunk
@@ -1303,7 +1315,7 @@ class ArtifactMiddleware:
             else:
                 # UI Component: Emit complete XML directly (no DB storage)
                 # Frontend will parse and render the component
-                output = tag_xml
+                output = self._unemitted_current_ui_tag_buffer(tag_end)
 
             # Reset state. An emitted artifact marker / component XML block is
             # an opaque unit, not visible prose — backticks inside a <code> /
@@ -1724,7 +1736,7 @@ class ArtifactMiddleware:
         if artifact_default and not artifact_default.stream_result:
             return ""
 
-        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
+        body_size = self._current_tag_body_size()
         if (
             self.last_partial_parsed_body_size > 0
             and body_size - self.last_partial_parsed_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
@@ -1930,7 +1942,7 @@ class ArtifactMiddleware:
         if artifact_default is None or not self._artifact_uses_progress_stream(artifact_default):
             return ""
 
-        body_size = max(0, len(self.buffer) - len(self.tag_start or ""))
+        body_size = self._current_tag_body_size()
         next_index = min(
             len(artifact_default.progress_updates) - 1,
             body_size // artifact_default.progress_update_interval_bytes,
@@ -2086,7 +2098,10 @@ class ArtifactMiddleware:
             extra_state={"failure_reason": failure_reason},
             stream_status=stream_status,
         )
-        output = error_marker if self.tag_type in get_artifact_types() else self.buffer + self._synthesize_close_tag()
+        if self.tag_type in get_artifact_types():
+            output = error_marker
+        else:
+            output = self._unemitted_current_ui_tag_buffer() + self._synthesize_close_tag()
         self.buffer = ""
         self._clear_pending_partial_tag_scan()
         self._reset_current_tag_state()
@@ -2163,6 +2178,14 @@ class ArtifactMiddleware:
         self._pending_partial_artifact_write = None
         self._artifact_progress_index = -1
         self._close_scan_start = 0
+        self._emitted_ui_opening_tag_len = 0
+
+    def _unemitted_current_ui_tag_buffer(self, end: int | None = None) -> str:
+        return self.buffer[self._emitted_ui_opening_tag_len : end]
+
+    def _current_tag_body_size(self) -> int:
+        opening_tag_size = len(self.tag_start) if self.tag_start else 0
+        return max(0, len(self.buffer) - opening_tag_size)
 
     async def _emit_streaming_artifact_marker_if_needed(self, opening_tag: str) -> str:
         if not self._is_streaming_artifact():
@@ -2176,7 +2199,7 @@ class ArtifactMiddleware:
 
         initial_state: dict[str, Any] = {"stream_status": "in_progress"}
         artifact_default = get_artifact_default(artifact_type)
-        if self._artifact_uses_progress_stream(artifact_default):
+        if artifact_default is not None and self._artifact_uses_progress_stream(artifact_default):
             self._artifact_progress_index = 0
             initial_state.update(self._artifact_progress_state(artifact_default, 0))
 
