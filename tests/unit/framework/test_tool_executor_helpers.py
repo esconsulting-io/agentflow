@@ -554,6 +554,9 @@ class _StubToolManager:
     def resolve_tool_name(self, name: str) -> str:
         return name
 
+    def has_execution_timeout_override(self, _name: str) -> bool:
+        return False
+
 
 class _StubMemoryManager:
     """No-op memory manager — pruning leaves history untouched."""
@@ -900,6 +903,64 @@ async def test_execute_omits_reasoning_content_key_when_empty():
     assert "reasoning_content" not in assistant_turns[0]
 
 
+class _SingleToolManager(_StubToolManager):
+    """Stub manager returning one tool for the call name."""
+
+    def __init__(self, tool) -> None:  # noqa: ANN001
+        super().__init__()
+        self._tool = tool
+
+    def get_tool(self, _name: str):  # noqa: ANN202
+        return self._tool
+
+    def has_approval_override(self, _name: str) -> bool:
+        return False
+
+
+def _tool_call(name: str, call_id: str = "call_1", arguments: str = "{}") -> dict:
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+@pytest.mark.asyncio
+async def test_runner_without_end_records_tool_incomplete():
+    """A runner that exhausts without its own END/ERROR yields a ToolIncomplete result.
+
+    Item 4: recording SUCCESS with an empty string would feed the LLM a blank
+    tool output; an incomplete execution is recorded instead.
+    """
+
+    class _NoEndTool:
+        id = "tool_no_end"
+        name = "no_end"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            async def _events():
+                # A single non-terminal delta, then exhaustion — no END/ERROR.
+                yield Event.delta(call_id=kwargs["call_id"], content="working")
+
+            return _events()
+
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(_NoEndTool()),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("no_end")], context=ctx):
+        pass
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert "ToolIncomplete" in tool_messages[0]["content"]
+
+
 @pytest.mark.asyncio
 async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypatch):
     """A tool task from turn N that has not unwound when turn N+1's
@@ -982,3 +1043,105 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
 
     assert seen_models["turn1_call"] == "openai/gpt-5.4"
     assert seen_models["turn2_call"] == "openai/gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
+async def test_exec_error_persists_error_message_not_repr(monkeypatch):
+    """``exec_error`` carries the dict's ``error_message``, not ``str(result)``.
+
+    Item 5: the persisted error_info must be the tool's own message, not the
+    repr of the whole result dict.
+    """
+    captured: dict = {}
+
+    async def _start_execution_part(**_kwargs):
+        return None
+
+    async def _enqueue_outbox(_handler, payload):
+        captured["error_info"] = payload.get("error_info")
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        _start_execution_part,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
+
+    class _ErrorResultTool:
+        id = "tool_error_result"
+        name = "error_result"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            async def _events():
+                yield Event.end(
+                    call_id=kwargs["call_id"],
+                    result={"error_message": "boom happened", "error_type": "BoomError"},
+                )
+
+            return _events()
+
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(_ErrorResultTool()),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", conversation_id="conv_err", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("error_result")], context=ctx):
+        pass
+
+    assert captured["error_info"] == {"error_message": "boom happened"}
+
+
+@pytest.mark.asyncio
+async def test_end_capture_filters_by_call_id_with_nested_dict_end():
+    """A nested END (different call_id) carrying a dict result must not become the result.
+
+    Item 6: only the runner's OWN END (call_id == tool_call_id) defines the
+    result; the nested END's ``final_seq_counter`` still advances the parent.
+    """
+
+    class _NestedEndTool:
+        id = "tool_nested_end"
+        name = "nested_end"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            call_id = kwargs["call_id"]
+
+            async def _events():
+                # A nested child END with a DICT result and a high seq counter,
+                # flowing through before the runner's own terminal END.
+                yield Event.end(
+                    call_id="nested_child",
+                    result={"nested": "do-not-surface"},
+                    parent_call_id=call_id,
+                )
+                yield Event.end(call_id=call_id, result={"final": "real-result"})
+
+            return _events()
+
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(_NestedEndTool()),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("nested_end")], context=ctx):
+        pass
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert "real-result" in tool_messages[0]["content"]
+    assert "do-not-surface" not in tool_messages[0]["content"]

@@ -32,9 +32,9 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
+from framework.tools.result_serialization import tool_result_to_json_string
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import format_datetime_block
-from framework.utils.serialization import serialize_tool_result
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -842,17 +842,17 @@ class _HistoryRebuilder:
         extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
         cached = extra.get("cached_tool_result")
         if isinstance(cached, dict) and cached:
-            return serialize_tool_result(
+            return tool_result_to_json_string(
                 cached,
-                source.tool_name,
+                tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
             )
 
         if source.output_data:
-            return serialize_tool_result(
+            return tool_result_to_json_string(
                 source.output_data,
-                source.tool_name,
+                tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
             )

@@ -7,11 +7,14 @@ own context. Both must use globally monotonic seq values so that
 get_sub_agent_history_parts() returns them in the correct chronological
 order: user first, then assistant.
 
-The fix: all sub_agent.run() call sites pass initial_seq=context.seq_counter
-so the sub-agent's context continues from the parent's counter.
+Each sub-agent dispatch reserves a disjoint conversation seq block: the block
+start carries the delegated query and the child runs from block_start + 1, so
+the delegated query sorts before the child transcript and parallel sibling
+dispatches never overlap on the (conversation_id, seq) unique index.
 """
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -165,6 +168,23 @@ class TestInitialSeqPropagation:
     """Verify that sub-agent.run() receives initial_seq from the parent context."""
 
     @pytest.fixture(autouse=True)
+    def _reserve_child_seq_block(self):
+        # ToolExecutor now reserves a disjoint child seq block per sub-agent.
+        # Hand out distinct, monotonically increasing starts without a DB.
+        counter = {"next": 500_000}
+
+        async def _reserve(_conversation_id, block_size=None):
+            start = counter["next"]
+            counter["next"] += 100_000
+            return start
+
+        with patch(
+            "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+            side_effect=_reserve,
+        ):
+            yield
+
+    @pytest.fixture(autouse=True)
     def _clear_services(self):
         ServiceRegistry.clear()
 
@@ -296,6 +316,9 @@ class TestInitialSeqPropagation:
         async def _record_delegated_query(**_kwargs):
             setup_order.append("delegated")
 
+        reserved_block_start = 100_000
+        reserve_block = AsyncMock(return_value=reserved_block_start)
+
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
@@ -314,6 +337,10 @@ class TestInitialSeqPropagation:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
+            patch(
+                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                reserve_block,
+            ),
         ):
             async for _ in executor.execute(
                 tool_calls=tool_calls,
@@ -329,8 +356,10 @@ class TestInitialSeqPropagation:
             ):
                 pass
 
-        expected_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
-        assert SeqCapturingSub.captured_initial_seq == expected_initial_seq
+        # A disjoint child seq block is reserved per sibling. The block start is
+        # used for the delegated query, and the child runs from block_start + 1
+        # so its first part sorts after the delegated query and inside the block.
+        assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
         assert get_history.await_args.kwargs["before_seq"] == parent_seq_before
         assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
@@ -368,7 +397,6 @@ class TestInitialSeqPropagation:
         )
         for _ in range(30):
             context.next_seq()
-        parent_seq_before = context.seq_counter
 
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
@@ -400,6 +428,8 @@ class TestInitialSeqPropagation:
             setup_order.append("create_job")
 
         create_job_mock = AsyncMock(side_effect=_create_job)
+        reserved_block_start = 200_000
+        reserve_block = AsyncMock(return_value=reserved_block_start)
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
@@ -428,6 +458,10 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.create_job",
                 create_job_mock,
             ),
+            patch(
+                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                reserve_block,
+            ),
         ):
             async for _ in executor.execute(
                 tool_calls=tool_calls,
@@ -443,11 +477,11 @@ class TestInitialSeqPropagation:
             ):
                 pass
 
-        expected_min_initial_seq = parent_seq_before + 2  # start_execution + delegated_query
         metadata = create_job_mock.await_args.kwargs["metadata"]
         payload = metadata.config
-        assert payload["initial_seq"] is not None
-        assert payload["initial_seq"] >= expected_min_initial_seq
+        # The child runs from block_start + 1 (block_start is the delegated query
+        # slot); that value is forwarded as the worker's initial_seq.
+        assert payload["initial_seq"] == reserved_block_start + 1
         assert payload["max_tokens"] == 222
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
@@ -522,6 +556,11 @@ class TestInitialSeqPropagation:
                 "framework.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("delegated query write failed"),
+            ),
+            patch(
+                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                new_callable=AsyncMock,
+                return_value=300_000,
             ),
             patch(
                 "framework.agents.tool_executor.get_status",
@@ -618,6 +657,165 @@ class TestInitialSeqPropagation:
         assert set(seen_before_seq) == {parent_seq_before}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("sibling_count", [2, 3])
+    @pytest.mark.parametrize("blocking", [True, False])
+    async def test_parallel_sibling_sub_agents_get_disjoint_seq_blocks(
+        self, sibling_count, blocking, _background_execution_context
+    ):
+        """Sibling sub-agents from one assistant turn must get collision-free seqs.
+
+        This faithfully simulates the PRODUCTION reservation: the conversation's
+        DB seq column and ``context.seq_counter`` share one numbering space, and
+        ``reserve_conversation_part_seq_block`` advances that column by the block
+        size and returns the prior value. The parent context starts at the same
+        column value, so a ``next_seq()`` taken between siblings can land exactly
+        on a later sibling's reserved ``block_start`` — the collision the fix
+        must prevent. (The old code, which drew ``delegated_query_seq`` from
+        ``context.next_seq()`` and ran the child from ``block_start``, produced
+        ``delegated_query_seq == block_start == child_initial_seq`` for a later
+        sibling under this reservation and would fail the assertions below.)
+
+        For every dispatch we assert the strict ordering that keeps scoped
+        history correct and sibling ranges disjoint::
+
+            delegated_query_seq < child_initial_seq < next_sibling_block_start
+
+        and that no two persisted seqs (delegated queries + child first parts)
+        ever coincide.
+        """
+        block_size = 65536
+        # Single shared counter == the conversation's ``next_conversation_part_seq``
+        # DB column. The parent context and every reservation draw from it.
+        db_counter = {"next": 10}
+
+        async def _reserve(_conversation_id, block_size=block_size):
+            start = db_counter["next"]
+            db_counter["next"] += block_size
+            return start
+
+        # Map call_id -> the child's initial_seq so we can pair it with the
+        # delegated_query_seq recorded for the same dispatch.
+        child_initial_by_call: dict[str, int] = {}
+        delegated_seq_by_call: dict[str, int] = {}
+
+        class SeqCapturingSub(SubAgent):
+            async def _do(self, _input, context, **_kwargs):
+                # The child's call_id is the dispatching tool_call_id; its first
+                # persisted part draws from initial_seq.
+                child_initial_by_call[context.call_id] = context.next_seq()
+                yield Event.delta(
+                    call_id=context.call_id,
+                    content={"final_response": "ok", "tool_calls": []},
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                )
+
+        master = Agent(name="MasterSiblingBlocks")
+        sub = SeqCapturingSub(name="SiblingBlockSub", description="test")
+        master.register_sub_agent(sub)
+
+        context = ExecutionContext(
+            call_id=build_call_id("parent_sibling_blocks"),
+            stream=True,
+            verbose=False,
+            conversation_id="conv_sibling_blocks",
+            message_id="m1",
+            conversation_history=[],
+            initial_seq=db_counter["next"],
+        )
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+        tool_calls = [
+            {
+                "id": f"sibling_{i}",
+                "type": "function",
+                "function": {
+                    "name": "SiblingBlockSub",
+                    "arguments": json.dumps({"message": f"q{i}", "blocking": blocking}),
+                },
+            }
+            for i in range(sibling_count)
+        ]
+
+        async def _record_delegated_query(**kwargs):
+            delegated_seq_by_call[kwargs["parent_call_id"]] = kwargs["seq"]
+
+        async def _create_job(**kwargs):
+            # Non-blocking dispatch forwards the child initial_seq via job config
+            # instead of running the sub in-process; capture it the same way.
+            metadata = kwargs["metadata"]
+            tool_call_id = kwargs["items"][0]["tool_call_id"]
+            child_initial_by_call[tool_call_id] = metadata.config["initial_seq"]
+
+        with (
+            patch(
+                "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
+                new_callable=AsyncMock,
+                return_value=([], []),
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                _record_delegated_query,
+            ),
+            patch(
+                "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.get_status",
+                new_callable=AsyncMock,
+                return_value=None,
+            ),
+            patch(
+                "framework.agents.tool_executor.create_job",
+                AsyncMock(side_effect=_create_job),
+            ),
+            patch(
+                "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+                side_effect=_reserve,
+            ),
+        ):
+            async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+                pass
+
+        # Pair each dispatch's delegated query seq with its child initial seq.
+        for i in range(sibling_count):
+            assert f"sibling_{i}" in delegated_seq_by_call
+            assert f"sibling_{i}" in child_initial_by_call
+        dispatches = sorted(
+            (
+                (delegated_seq_by_call[f"sibling_{i}"], child_initial_by_call[f"sibling_{i}"])
+                for i in range(sibling_count)
+            ),
+            key=lambda pair: pair[0],
+        )
+
+        # Within each dispatch: delegated query sorts before the child's first part.
+        for delegated_seq, child_seq in dispatches:
+            assert delegated_seq < child_seq
+
+        # Across siblings: each dispatch's whole footprint sits strictly below the
+        # next sibling's block start, so ranges are disjoint.
+        for (_, child_seq), (next_delegated_seq, _) in zip(dispatches, dispatches[1:], strict=False):
+            assert child_seq < next_delegated_seq
+
+        # No two persisted seqs coincide (the (conversation_id, seq) unique index
+        # would otherwise fire and re-seq the loser).
+        persisted = [seq for pair in dispatches for seq in pair]
+        assert len(set(persisted)) == len(persisted)
+
+    @pytest.mark.asyncio
     async def test_process_sub_agent_job_forwards_initial_seq_to_sub_agent_run(self):
         """Batch processor must forward initial_seq into sub_agent.run()."""
 
@@ -706,6 +904,21 @@ class _RecordingSub(SubAgent):
 
 class TestScopedHistoryCaching:
     """ToolExecutor delegates scoped-history reuse to the shared cache helper."""
+
+    @pytest.fixture(autouse=True)
+    def _reserve_child_seq_block(self):
+        counter = {"next": 500_000}
+
+        async def _reserve(_conversation_id, block_size=None):
+            start = counter["next"]
+            counter["next"] += 100_000
+            return start
+
+        with patch(
+            "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+            side_effect=_reserve,
+        ):
+            yield
 
     @pytest.fixture(autouse=True)
     def _clear_services(self):

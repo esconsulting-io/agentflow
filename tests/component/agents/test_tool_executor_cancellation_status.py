@@ -63,6 +63,9 @@ class _FakeToolManager:
     def get_approval_override(self, tool_name):
         return None
 
+    def has_execution_timeout_override(self, tool_name):
+        return False
+
 
 class _ProbeToolManager(_FakeToolManager):
     def __init__(self, tool: _ProbeTool):
@@ -74,9 +77,11 @@ class _ProbeToolManager(_FakeToolManager):
         return None
 
 
-class _RaisingToolManager(_FakeToolManager):
+class _UnknownToolManager(_FakeToolManager):
+    """Returns no tool for any name — the realistic unknown-tool lookup path."""
+
     def get_tool(self, name):
-        raise RuntimeError(f"registry unavailable for {name}")
+        return None
 
 
 class _OrderingTool(_FakeTool):
@@ -492,7 +497,7 @@ async def test_mixed_malformed_and_valid_tool_calls_stay_consistent():
 @pytest.mark.asyncio
 async def test_tool_lookup_failure_records_result_and_does_not_hang_queue():
     executor = ToolExecutor(
-        tool_manager=_RaisingToolManager(),
+        tool_manager=_UnknownToolManager(),
         memory_manager=_FakeMemoryManager(),
         agent_name="MainAgent",
     )
@@ -513,9 +518,9 @@ async def test_tool_lookup_failure_records_result_and_does_not_hang_queue():
 
     events = await asyncio.wait_for(_collect_events(), timeout=1.0)
 
-    assert any(event.type == EventType.ERROR and "registry unavailable" in str(event.content) for event in events)
+    assert any(event.type == EventType.ERROR and "Unknown tool or sub-agent" in str(event.content) for event in events)
     assert context.conversation_history[-1]["tool_call_id"] == "tool_call_registry"
-    assert "registry unavailable for search_web" in context.conversation_history[-1]["content"]
+    assert "Unknown tool or sub-agent" in context.conversation_history[-1]["content"]
 
 
 @pytest.mark.asyncio

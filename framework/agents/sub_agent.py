@@ -336,42 +336,48 @@ class SubAgent(Agent):
         active_control_fields = self.control_field_names
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
-        if model is not None:
-            if "model" in active_control_fields:
-                model = normalize_supported_model_id(model, field_name="sub-agent model override")
-            else:
-                kwargs["model"] = model
-                model = None
+        if model is not None and "model" in active_control_fields:
+            model = normalize_supported_model_id(model, field_name="sub-agent model override")
         if call_id is None:
             call_id = build_call_id("sub_agent")
         if root_call_id is None and parent_call_id is not None:
             root_call_id = parent_call_id
-        # Drop control-flag kwargs before serializing — they're infrastructure
-        # metadata, not prompt content. `_extract_message_from_tool_input`
-        # strips them again on the receiving side, but filtering here too
-        # protects direct callers (i.e. anything not routed through the
-        # tool-call wrapper) from accidentally leaking forwarded runtime
-        # params (e.g. a stray `model=` typo as a positional kwarg) into
-        # the LLM prompt.
-        if temperature is not None and "temperature" not in active_control_fields:
-            kwargs["temperature"] = temperature
-            temperature = None
-        if reasoning_effort is not None and "reasoning_effort" not in active_control_fields:
-            kwargs["reasoning_effort"] = reasoning_effort
-            reasoning_effort = None
-        if blocking is not None and "blocking" not in active_control_fields:
-            kwargs["blocking"] = blocking
-            blocking = None
+
+        # When a control field is NOT active for this sub-agent (a custom
+        # handoff model owns the name), the value is business payload, not
+        # infrastructure metadata: demote it into ``payload_kwargs`` so it
+        # reaches the sub-agent prompt and clear the local so it isn't also
+        # forwarded as a runtime control. Active control fields keep flowing
+        # through their dedicated runtime params below. This protects direct
+        # callers (anything not routed through the tool-call wrapper) from
+        # leaking a stray ``model=``/``temperature=`` kwarg into the prompt.
         payload_kwargs = {k: v for k, v in kwargs.items() if k not in active_control_fields}
-        if voice is not None and "voice" not in active_control_fields:
-            payload_kwargs["voice"] = voice
-            voice = None
-        if style is not None and "style" not in active_control_fields:
-            payload_kwargs["style"] = style
-            style = None
-        if verbosity is not None and "verbosity" not in active_control_fields:
-            payload_kwargs["verbosity"] = verbosity
-            verbosity = None
+        control_locals = {
+            "model": model,
+            "temperature": temperature,
+            "reasoning_effort": reasoning_effort,
+            "blocking": blocking,
+            "voice": voice,
+            "style": style,
+            "verbosity": verbosity,
+        }
+        for field_name, value in control_locals.items():
+            if value is not None and field_name not in active_control_fields:
+                payload_kwargs[field_name] = value
+                control_locals[field_name] = None
+        model = control_locals["model"]
+        temperature = control_locals["temperature"]
+        reasoning_effort = control_locals["reasoning_effort"]
+        blocking = control_locals["blocking"]
+        voice = control_locals["voice"]
+        style = control_locals["style"]
+        verbosity = control_locals["verbosity"]
+
+        # Single extraction point for the delegated message. Merge any payload
+        # kwargs into a JSON envelope, then run the SAME extraction the receiving
+        # side used to apply in ``_do`` — exactly once, here. ``_do`` now trusts
+        # its input verbatim, so a delegated message that is itself valid JSON
+        # can never be re-parsed into "Structured input:" form downstream.
         if message is None:
             if not payload_kwargs:
                 raise ValueError(
@@ -381,6 +387,7 @@ class SubAgent(Agent):
             message = json.dumps(payload_kwargs)
         elif payload_kwargs:
             message = json.dumps({"message": message, **payload_kwargs})
+        message = self._extract_message_from_tool_input(message)
         run_request_context = request_context.copy() if request_context is not None else RuntimeContext()
         response_preference_overrides: dict[str, str] = {}
         if voice is not None and "voice" in active_control_fields:
@@ -435,14 +442,19 @@ class SubAgent(Agent):
             yield event
 
     async def _do(self, input: Any, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
-        """Override Agent._do to handle JSON input and emit declared progress.
+        """Override Agent._do to emit declared progress.
+
+        ``input`` is already the extracted delegated message — extraction
+        happens exactly once in ``execute_as_tool`` (the only entry point that
+        receives the raw tool-call envelope), so ``_do`` trusts it verbatim and
+        never re-parses, which keeps a JSON-valued message intact.
 
         Sub-agents that declare ``progress_updates`` on ``@sub_agent`` get an
         inline status pump that runs alongside the parent ``Agent._do`` loop.
         Each tick yields a live-stream ``Event.delta`` carrying the next
         ``ToolProgress`` payload from the declared rotation.
         """
-        message = self._extract_message_from_tool_input(input)
+        message = input
         phrases = getattr(type(self), "_sub_agent_progress_phrases", ())
         if not phrases:
             async for event in super()._do(message, context, **kwargs):

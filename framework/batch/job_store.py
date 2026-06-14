@@ -130,8 +130,14 @@ async def create_job(
     metadata: JobMetadata,
     *,
     status_at_creation: str = "queued",
-) -> None:
-    """Insert a job row and associated items."""
+) -> dict[str, Any] | None:
+    """Insert a job row and associated items as an upsert.
+
+    Returns the pre-existing job's status row when ``job_id`` was already
+    present (no new row written, items untouched), or ``None`` when this call
+    created the job. Lets callers detect a re-dispatch of the same logical job
+    without a separate ``get_status`` round trip.
+    """
 
     if status_at_creation not in {"queued", "processing"}:
         raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
@@ -147,7 +153,7 @@ async def create_job(
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            await session.execute(
+            inserted = await session.execute(
                 sa.text(
                     """
                     INSERT INTO batch_jobs (
@@ -169,6 +175,8 @@ async def create_job(
                         :created,
                         :started_at
                     )
+                    ON CONFLICT (id) DO NOTHING
+                    RETURNING id
                     """
                 ),
                 {
@@ -181,6 +189,24 @@ async def create_job(
                     "started_at": started_at,
                 },
             )
+            if inserted.first() is None:
+                # Job already existed: leave it (and its items) untouched and
+                # hand the caller the current row so it can resume.
+                existing = await session.execute(
+                    sa.text(
+                        """
+                        SELECT id, created_by_user_id, status,
+                               total_items, processed_items, created_at,
+                               started_at, completed_at, error, metadata
+                        FROM batch_jobs
+                        WHERE id = :job_id
+                        """
+                    ),
+                    {"job_id": job_id},
+                )
+                row = existing.first()
+                await session.commit()
+                return dict(row._mapping) if row else None
 
             item_insert = sa.text(
                 """
@@ -213,6 +239,7 @@ async def create_job(
                 )
 
             await session.commit()
+            return None
         except Exception:
             await session.rollback()
             raise

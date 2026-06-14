@@ -2,6 +2,7 @@
 """ToolExecutor — concurrent tool execution + event streaming for Agent."""
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 import dataclasses
 import json
@@ -53,9 +54,9 @@ from framework.services.outbox_service import enqueue_outbox
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
+from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.result_summarizers import cache_large_result
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.serialization import serialize_tool_result
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -182,6 +183,22 @@ def _llm_facing_result(result: Any, tool_name: str | None) -> Any:
     return result
 
 
+@dataclasses.dataclass(frozen=True)
+class _DispatchDescriptor:
+    """Sub-agent-vs-tool dispatch constants, resolved once per ``_run_single_tool``.
+
+    Unifies the role/job_id_prefix/operation strings and the non-blocking
+    ``require_approval`` start-event payload that were previously derived at
+    several sites across the four-way (sub-agent/tool × blocking/non-blocking)
+    branch.
+    """
+
+    role: str
+    job_id_prefix: str
+    operation: str
+    extra_additional_data: dict[str, Any] | None
+
+
 @dataclasses.dataclass
 class _ToolCallBatch:
     """Shared mutable state for one concurrent tool-call batch.
@@ -252,6 +269,23 @@ def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -
         "task_id": job_id,
         "tool_call_id": tool_call_id,
         "mode": "non_blocking",
+    }
+
+
+def _fallback_tool_result(tool_name: str | None, *, cancelled: bool) -> dict[str, str]:
+    """Synthetic tool-result body when a tool produced none of its own.
+
+    ``cancelled`` selects the user-cancellation message; otherwise the result
+    records that the executor stopped waiting before the tool finished.
+    """
+    if cancelled:
+        return {
+            "error_message": "Operation cancelled by user request",
+            "error_type": "OperationCancelled",
+        }
+    return {
+        "error_message": f"Tool '{tool_name}' did not produce a result before the executor stopped waiting",
+        "error_type": "ToolIncomplete",
     }
 
 
@@ -609,19 +643,10 @@ class ToolExecutor:
                     return
 
                 request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
-                fallback_result = (
-                    {
-                        "error_message": "Operation cancelled by user request",
-                        "error_type": "OperationCancelled",
-                    }
-                    if request_cancelled
-                    else {
-                        "error_message": "Tool did not produce a result before the executor stopped waiting",
-                        "error_type": "ToolIncomplete",
-                    }
-                )
+                tool_name = _tool_call_function_name(call)
+                fallback_result = _fallback_tool_result(tool_name, cancelled=request_cancelled)
                 batch.tool_results[tool_call_id] = {
-                    "tool_name": _tool_call_function_name(call),
+                    "tool_name": tool_name,
                     "result": fallback_result,
                     "success": False,
                 }
@@ -658,11 +683,18 @@ class ToolExecutor:
                 name = _tool_call_function_name(tool_call)
                 if not name:
                     continue
+                # The assistant tool_calls message and the runner tasks already
+                # exist here, so a manager lookup error must not escape execute()
+                # before tool results are reconstructed (that would leave an
+                # assistant tool_calls turn with no results and 400 the next LLM
+                # request). Degrade to the default timeout for this tool instead.
+                tool_obj = None
                 with contextlib.suppress(Exception):
-                    max_tool_timeout = max(
-                        max_tool_timeout,
-                        _execution_timeout_seconds(self.tool_manager.get_tool(name), float(DEFAULT_TOOL_TIMEOUT)),
-                    )
+                    tool_obj = self.tool_manager.get_tool(self.tool_manager.resolve_tool_name(name))
+                max_tool_timeout = max(
+                    max_tool_timeout,
+                    _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)),
+                )
             queue_drain_timeout = max_tool_timeout + 60
             abort = False
             while True:
@@ -707,26 +739,16 @@ class ToolExecutor:
                         "some tool-result messages may be missing"
                     )
                 request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
-                fallback_result = (
-                    {
-                        "error_message": "Operation cancelled by user request",
-                        "error_type": "OperationCancelled",
-                    }
-                    if request_cancelled
-                    else {
-                        "error_message": "Tool did not complete before the executor stopped waiting",
-                        "error_type": "ToolIncomplete",
-                    }
-                )
                 for tool_call in tool_calls:
                     # ``tool_calls`` is the filtered well-formed set, so every
                     # ``id`` is a non-empty string.
                     tool_call_id = tool_call["id"]
                     if tool_call_id in batch.tool_results:
                         continue
+                    tool_name = _tool_call_function_name(tool_call)
                     batch.tool_results[tool_call_id] = {
-                        "tool_name": _tool_call_function_name(tool_call),
-                        "result": dict(fallback_result),
+                        "tool_name": tool_name,
+                        "result": _fallback_tool_result(tool_name, cancelled=request_cancelled),
                         "success": False,
                     }
                 while not batch.event_queue.empty():
@@ -767,9 +789,9 @@ class ToolExecutor:
                 # Strip UI-only routing fields right before the LLM sees the
                 # result. The raw dict is still used for output_data (DB) and
                 # event streaming — both need the full fields.
-                content_for_history = serialize_tool_result(
+                content_for_history = tool_result_to_json_string(
                     _llm_facing_result(cached if cached is not None else llm_result, tool_name),
-                    tool_name,
+                    tool_name=tool_name,
                     tool_call_id=tool_call_id,
                 )
                 self._append_history_message(
@@ -961,12 +983,42 @@ class ToolExecutor:
             config=config_payload,
             tenant_id=get_tenant_id(),
         )
-        await create_job(
+        # ``create_job`` is an upsert: if a job for this ``tool_call_id`` already
+        # exists (e.g. a racing duplicate dispatch), it is returned instead of
+        # re-inserted, and its persisted status is surfaced. A fresh job starts
+        # "queued". The ``_resume_existing_non_blocking`` pre-check upstream
+        # already short-circuits the common resume case before any execution
+        # rows are written, so reaching here on an existing job is the rare race.
+        existing_job = await create_job(
             job_id=job_id,
             user_id=get_user_id(),
             items=[{"tool_call_id": tool_call_id, "tool_name": tool_name, "input": tool_args}],
             metadata=metadata,
         )
+        if existing_job is not None:
+            status = _normalize_background_status(existing_job.get("status"))
+            logger.info(
+                "Non-blocking dispatch resumed existing job",
+                data={
+                    "job_id": job_id,
+                    "operation": operation,
+                    "tool_name": tool_name,
+                    "status": status,
+                    "call_id": tool_call_id,
+                },
+            )
+        else:
+            status = "queued"
+            logger.debug(
+                "Non-blocking dispatch created new job",
+                data={
+                    "job_id": job_id,
+                    "operation": operation,
+                    "tool_name": tool_name,
+                    "status": status,
+                    "call_id": tool_call_id,
+                },
+            )
         await _emit_non_blocking_start(
             event_queue=batch.event_queue,
             context=context,
@@ -975,14 +1027,14 @@ class ToolExecutor:
             tool_name=tool_name,
             tool_args=tool_args,
             display_metadata=display_metadata,
-            execution_status="queued",
+            execution_status=status,
             extra_additional_data=extra_additional_data,
         )
-        result = _build_non_blocking_result(status="queued", job_id=job_id, tool_call_id=tool_call_id)
+        result = _build_non_blocking_result(status=status, job_id=job_id, tool_call_id=tool_call_id)
         batch.tool_results[tool_call_id] = {
             "tool_name": tool_name,
             "result": result,
-            "success": True,
+            "success": status not in {"failed", "cancelled"},
         }
         _record_background_task(context, result, tool_name)
         return result
@@ -1026,6 +1078,48 @@ class ToolExecutor:
         }
         _record_background_task(context, result, tool_name)
         return result
+
+    async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int]:
+        """Reserve a disjoint seq block for one child sub-agent dispatch.
+
+        Returns ``(delegated_query_seq, child_initial_seq)``. Both come from the
+        same reserved block, so the whole dispatch — the parent-written delegated
+        query plus every part the child generates from ``child_initial_seq`` — is
+        confined to one contiguous range that no sibling can enter:
+
+        - ``delegated_query_seq`` is the block start, so it sorts strictly before
+          the child's first part in a seq-ordered history rebuild.
+        - ``child_initial_seq`` is ``block_start + 1``, so the child's first part
+          (its initial ``next_seq()``) lands just after the delegated query and
+          still inside the block.
+
+        Drawing both seqs from the reservation — rather than from the shared
+        parent ``context.seq_counter`` — is what makes sibling dispatches
+        collision-free. The DB seq column and ``context.seq_counter`` share one
+        numbering space, so a ``next_seq()`` taken after a sibling snapped the
+        counter to a block boundary could otherwise equal that sibling's
+        ``block_start`` and collide on the ``(conversation_id, seq)`` unique
+        index. Here the parent counter is only advanced past the whole block; it
+        is never the source of a persisted seq for this dispatch.
+
+        The default block size (65536) is far larger than any real sub-agent
+        transcript plus the one reserved delegated-query slot, so a child
+        overrunning into the next sibling's range cannot occur in practice. The
+        child's END ``final_seq_counter`` stays inside the block, so the existing
+        reconciliation in ``_run_single_tool`` remains correct. Without a
+        conversation nothing is persisted and no unique index applies, so the
+        delegated query takes the next live counter value and the child simply
+        continues from the live counter.
+        """
+        if not context.conversation_id:
+            delegated_query_seq = context.next_seq()
+            return delegated_query_seq, context.seq_counter
+        from framework.services.conversation_service import ConversationService
+
+        block_start = await ConversationService.reserve_conversation_part_seq_block(context.conversation_id)
+        block_size = ConversationService.DEFAULT_SEQ_BLOCK_SIZE
+        context.seq_counter = max(context.seq_counter, block_start + block_size)
+        return block_start, block_start + 1
 
     async def _persist_sub_agent_setup(
         self,
@@ -1122,6 +1216,191 @@ class ToolExecutor:
             _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
         return scoped_history, scoped_history_seq_map, setup_task
 
+    async def _build_sub_agent_runner(
+        self,
+        batch: _ToolCallBatch,
+        *,
+        sub_agent: Any,
+        tool_name: str,
+        tool_call_id: str,
+        raw_args: str,
+        tool_args: dict[str, Any],
+        sub_agent_control_field_names: frozenset[str],
+        start_part_coro: Any | None,
+        execution_part_started: bool,
+    ) -> tuple[
+        Callable[[], Any],
+        dict[str, Any],
+        asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
+    ]:
+        """Resolve a sub-agent dispatch: in-process runner factory, background
+        job ``extra_config`` payload, and the deferred setup task.
+
+        Pulled out of ``_run_single_tool`` so that method has one runner-factory
+        assignment site (no ``make_runner`` redeclaration) and a flatter body.
+        """
+        context = batch.context
+        if context.depth >= MAX_SUB_AGENT_DEPTH:
+            raise ValueError(
+                f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
+                f"possible recursive delegation cycle involving '{tool_name}'"
+            )
+        # Write the delegated query as a user part inside the sub-agent scope.
+        delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
+        # Cut history off before the current sub-agent request. Its start row is
+        # persisted concurrently. Use the parent tool batch's starting seq so
+        # parallel sibling delegations from the same assistant turn cannot see
+        # each other's half-written delegated query as prior sub-agent memory.
+        history_before_seq = batch.history_cutoff_seq
+
+        # Reserve a disjoint child seq block up front and draw BOTH the delegated
+        # query seq and the child's initial seq from it, so the delegated query
+        # (block_start) sorts before the child's first part (block_start + 1) and
+        # neither can collide with a sibling's block. The parent counter is
+        # advanced past the block; the child's END ``final_seq_counter`` stays
+        # inside it, so the reconciliation in ``_run_single_tool`` still holds.
+        delegated_query_seq, child_initial_seq = await self._reserve_child_seq_block(context)
+
+        # Overlap durable setup writes with the scoped-history read. Blocking
+        # sub-agents still await those writes before their runner streams,
+        # preserving replay integrity without putting the history rebuild behind
+        # setup I/O.
+        scoped_history, scoped_history_seq_map, sub_agent_setup_task = await self._prepare_sub_agent_history(
+            batch,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            delegated_query=delegated_query,
+            delegated_query_seq=delegated_query_seq,
+            history_before_seq=history_before_seq,
+            start_part_coro=start_part_coro,
+            execution_part_started=execution_part_started,
+        )
+
+        # The model control is intentionally hidden from the LLM-facing
+        # sub-agent schema. Honor only user/request-level defaults or the parent
+        # run override here.
+        sa_model_override = (
+            _sub_agent_model_override(
+                batch.request_context.sub_agent_model if batch.request_context is not None else None,
+                source="request context",
+                tool_name=tool_name,
+            )
+            or batch.params.model
+        )
+        sa_reasoning_effort = (
+            tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
+        )
+        if sa_reasoning_effort is None:
+            sa_reasoning_effort = (
+                batch.request_context.sub_agent_reasoning_effort if batch.request_context is not None else None
+            )
+        if sa_reasoning_effort is None:
+            sa_reasoning_effort = batch.params.reasoning_effort
+        sa_temperature = tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
+        sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
+        sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
+        sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
+        sa_verbosity_override = tool_args.get("verbosity") if "verbosity" in sub_agent_control_field_names else None
+
+        logger.debug(
+            f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
+            f"reasoning_effort={sa_reasoning_effort}, temperature={sa_temperature_override} "
+            f"(call_id={tool_call_id})"
+        )
+
+        blocking_dispatch_kwargs = {
+            "message": raw_args,
+            "call_id": tool_call_id,
+            "parent_call_id": context.call_id,
+            "root_call_id": context.root_call_id,
+            "stream": context.stream,
+            "verbose": context.verbose,
+            "conversation_id": context.conversation_id,
+            "message_id": context.message_id,
+            "conversation_history": scoped_history,
+            "conversation_history_seq_map": scoped_history_seq_map,
+            "initial_seq": child_initial_seq,
+            "model": sa_model_override,
+            "temperature": sa_temperature_override,
+            "max_tokens": batch.params.max_tokens,
+            "top_p": batch.params.top_p,
+            "frequency_penalty": batch.params.frequency_penalty,
+            "presence_penalty": batch.params.presence_penalty,
+            "reasoning_effort": sa_reasoning_effort,
+            "voice": sa_voice_override,
+            "style": sa_style_override,
+            "verbosity": sa_verbosity_override,
+            "request_context": batch.request_context,
+            "mcp_use_user_credential": batch.mcp_use_user_credential,
+            "cancellation_token": context.cancellation_token,
+            "skip_initial_pending_injection_check": True,
+            "depth": context.depth + 1,
+        }
+        dispatch_extra_config = {
+            "scoped_history": scoped_history,
+            "scoped_history_seq_map": scoped_history_seq_map,
+            "initial_seq": child_initial_seq,
+            "model": sa_model_override,
+            "temperature": sa_temperature_override,
+            "reasoning_effort": sa_reasoning_effort,
+            "voice": sa_voice_override,
+            "style": sa_style_override,
+            "verbosity": sa_verbosity_override,
+            "skip_initial_pending_injection_check": True,
+        }
+
+        def make_runner() -> Any:
+            return sub_agent.execute_as_tool(**blocking_dispatch_kwargs)
+
+        return make_runner, dispatch_extra_config, sub_agent_setup_task
+
+    def _build_tool_runner(
+        self,
+        batch: _ToolCallBatch,
+        *,
+        tool_obj: Any,
+        tool_name: str,
+        tool_call_id: str,
+        raw_args: str,
+    ) -> tuple[Callable[[], Any], dict[str, Any]]:
+        """Resolve a plain-tool dispatch: in-process runner factory and the
+        background job ``extra_config`` payload.
+
+        Mirrors ``_build_sub_agent_runner`` so ``_run_single_tool`` has exactly
+        one runner-factory assignment per branch and no nested setup logic.
+        """
+        context = batch.context
+        run_kwargs: dict[str, Any] = {
+            "input": raw_args,
+            "call_id": tool_call_id,
+            "parent_call_id": context.call_id,
+            "root_call_id": context.root_call_id,
+            "stream": context.stream,
+            "verbose": context.verbose,
+            "conversation_id": context.conversation_id,
+            "message_id": context.message_id,
+            "conversation_history": context.conversation_history,
+            "model": batch.params.model,
+            "temperature": batch.params.temperature,
+            "request_context": batch.request_context,
+            "cancellation_token": context.cancellation_token,
+        }
+        if self.tool_manager.has_approval_override(tool_name):
+            run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
+        if self.tool_manager.has_execution_timeout_override(tool_name):
+            run_kwargs["execution_timeout_override"] = self.tool_manager.get_execution_timeout_override(tool_name)
+        if batch.mcp_use_user_credential:
+            run_kwargs["mcp_use_user_credential"] = True
+        dispatch_extra_config = {
+            "tool_auth": tool_obj.auth,
+            "tool_supports_async": tool_obj.supports_async,
+        }
+
+        def make_runner() -> Any:
+            return tool_obj.run(**run_kwargs)
+
+        return make_runner, dispatch_extra_config
+
     async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
         """Execute a single tool call, emitting events to ``batch.event_queue``."""
         context = batch.context
@@ -1133,6 +1412,8 @@ class ToolExecutor:
         tool_args: dict[str, Any] = {}
         final_result: Any = None
         runner = None
+        tool_obj: Any = None
+        is_sub_agent = False
         display_metadata: dict[str, Any] | None = None
         tool_request_seq: int | None = None
         terminal_part_seq: int | None = None
@@ -1173,7 +1454,10 @@ class ToolExecutor:
             # future caller bypasses that filter.
             if not _is_well_formed_tool_call(tool_call):
                 raise ValueError("Malformed tool call (missing id or function.name)")
-            assert tool_name is not None and tool_call_id is not None
+            # ``_is_well_formed_tool_call`` guarantees both are non-empty strings;
+            # narrow for the type checker without a production ``assert``.
+            if tool_name is None or tool_call_id is None:
+                raise ValueError("Malformed tool call (missing id or function.name)")
             tool_name = self.tool_manager.resolve_tool_name(tool_name)
             if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
                 raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
@@ -1255,24 +1539,37 @@ class ToolExecutor:
             except Exception as _llmobs_err:  # noqa: BLE001 — observability must never crash the tool path
                 logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
 
+            # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
+            # start event surfaces ``require_approval`` for approval-gated tools
+            # only (sub-agents are not approval-gated at the delegation boundary).
+            dispatch_extra_additional_data: dict[str, Any] | None = None
+            if not tool_blocking and not is_sub_agent and tool_obj is not None:
+                effective_approval = apply_tool_approval_policy(
+                    tool_name,
+                    self.tool_manager.get_effective_approval_config(tool_name),
+                )
+                if effective_approval and effective_approval.enabled:
+                    dispatch_extra_additional_data = {"require_approval": True}
+            dispatch = _DispatchDescriptor(
+                role="sub_agent" if is_sub_agent else "tool",
+                job_id_prefix="sub_agent" if is_sub_agent else "tool",
+                operation="sub_agent_async" if is_sub_agent else "tool_async",
+                extra_additional_data=dispatch_extra_additional_data,
+            )
+
+            # Resume a non-blocking job already on the job store before writing
+            # any execution rows, so a replayed turn does not duplicate the
+            # request row or the delegated-query row.
             if not tool_blocking and tool_obj is not None:
-                extra_additional_data: dict[str, Any] | None = None
-                if not is_sub_agent:
-                    effective_approval = apply_tool_approval_policy(
-                        tool_name,
-                        self.tool_manager.get_effective_approval_config(tool_name),
-                    )
-                    if effective_approval and effective_approval.enabled:
-                        extra_additional_data = {"require_approval": True}
                 existing_result = await self._resume_existing_non_blocking(
                     batch,
-                    role="sub_agent" if is_sub_agent else "tool",
-                    job_id_prefix="sub_agent" if is_sub_agent else "tool",
+                    role=dispatch.role,
+                    job_id_prefix=dispatch.job_id_prefix,
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     tool_args=tool_args,
                     display_metadata=display_metadata,
-                    extra_additional_data=extra_additional_data,
+                    extra_additional_data=dispatch.extra_additional_data,
                 )
                 if existing_result is not None:
                     final_result = existing_result
@@ -1326,79 +1623,38 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
 
-            # Sub-agents share the tool_manager registry; dispatch
-            # through their own .run() so lifecycle emission is single-sourced.
+            # Sub-agents share the tool_manager registry; dispatch through their
+            # own runner so lifecycle emission is single-sourced. Each branch
+            # yields one ``make_runner`` factory and one background-job
+            # ``extra_config`` payload, then a single non-blocking dispatch path
+            # and a single in-process runner path consume them below.
             if is_sub_agent:
-                if context.depth >= MAX_SUB_AGENT_DEPTH:
-                    raise ValueError(
-                        f"Sub-agent depth limit ({MAX_SUB_AGENT_DEPTH}) exceeded — "
-                        f"possible recursive delegation cycle involving '{tool_name}'"
-                    )
-                sub_agent = tool_obj
-                # Write the delegated query as a user part inside the sub-agent scope
-                delegated_query = sub_agent._extract_message_from_tool_input(raw_args)
-                # Cut history off before the current sub-agent request. Its
-                # start row is now persisted concurrently. Use the parent tool
-                # batch's starting seq so parallel sibling delegations from the
-                # same assistant turn cannot see each other's half-written
-                # delegated query as prior sub-agent memory.
-                history_before_seq = batch.history_cutoff_seq
-                delegated_query_seq = context.next_seq()
-
-                # Overlap durable setup writes with the scoped-history read.
-                # Blocking sub-agents still await those writes before their
-                # runner starts emitting, preserving replay integrity without
-                # putting the history rebuild behind setup I/O.
-                scoped_history: list[dict[str, Any]] = []
-                scoped_history_seq_map: list[int | None] | None = None
-                scoped_history, scoped_history_seq_map, sub_agent_setup_task = await self._prepare_sub_agent_history(
+                make_runner, dispatch_extra_config, sub_agent_setup_task = await self._build_sub_agent_runner(
                     batch,
+                    sub_agent=tool_obj,
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
-                    delegated_query=delegated_query,
-                    delegated_query_seq=delegated_query_seq,
-                    history_before_seq=history_before_seq,
+                    raw_args=raw_args,
+                    tool_args=tool_args,
+                    sub_agent_control_field_names=sub_agent_control_field_names,
                     start_part_coro=_start_part_coro,
                     execution_part_started=execution_part_started,
                 )
+            elif tool_obj is not None:
+                make_runner, dispatch_extra_config = self._build_tool_runner(
+                    batch,
+                    tool_obj=tool_obj,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    raw_args=raw_args,
+                )
+            else:
+                raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
 
-                # The model control is intentionally hidden from the LLM-facing
-                # sub-agent schema. Honor only user/request-level defaults or
-                # the parent run override here.
-                sa_model_override = (
-                    _sub_agent_model_override(
-                        batch.request_context.sub_agent_model if batch.request_context is not None else None,
-                        source="request context",
-                        tool_name=tool_name,
-                    )
-                    or batch.params.model
-                )
-                sa_reasoning_effort = (
-                    tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
-                )
-                if sa_reasoning_effort is None:
-                    sa_reasoning_effort = (
-                        batch.request_context.sub_agent_reasoning_effort if batch.request_context is not None else None
-                    )
-                if sa_reasoning_effort is None:
-                    sa_reasoning_effort = batch.params.reasoning_effort
-                sa_temperature = (
-                    tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
-                )
-                sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
-                sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
-                sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
-                sa_verbosity_override = (
-                    tool_args.get("verbosity") if "verbosity" in sub_agent_control_field_names else None
-                )
-
-                logger.debug(
-                    f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
-                    f"reasoning_effort={sa_reasoning_effort}, temperature={sa_temperature_override} "
-                    f"(call_id={tool_call_id})"
-                )
-
-                if not tool_blocking:
+            if not tool_blocking:
+                if is_sub_agent:
+                    # Sub-agent setup writes must be durable before the
+                    # background job is enqueued; tools have no setup task.
                     await _await_sub_agent_setup(raise_on_error=True)
                     logger.info(
                         f"Dispatching non-blocking sub-agent '{tool_name}' "
@@ -1409,117 +1665,27 @@ class ToolExecutor:
                             "depth": context.depth,
                         },
                     )
-                    final_result = await self._dispatch_non_blocking(
-                        batch,
-                        role="sub_agent",
-                        job_id_prefix="sub_agent",
-                        operation="sub_agent_async",
-                        tool_call_id=tool_call_id,
-                        tool_name=tool_name,
-                        tool_args=tool_args,
-                        raw_args=raw_args,
-                        display_metadata=display_metadata,
-                        extra_config={
-                            "scoped_history": scoped_history,
-                            "scoped_history_seq_map": scoped_history_seq_map,
-                            "initial_seq": context.seq_counter,
-                            "model": sa_model_override,
-                            "temperature": sa_temperature_override,
-                            "reasoning_effort": sa_reasoning_effort,
-                            "voice": sa_voice_override,
-                            "style": sa_style_override,
-                            "verbosity": sa_verbosity_override,
-                            "skip_initial_pending_injection_check": True,
-                        },
-                    )
-                    return
-                else:
-                    await _await_sub_agent_setup(raise_on_error=True)
-                    runner = sub_agent.execute_as_tool(
-                        message=raw_args,
-                        call_id=tool_call_id,
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        stream=context.stream,
-                        verbose=context.verbose,
-                        conversation_id=context.conversation_id,
-                        message_id=context.message_id,
-                        conversation_history=scoped_history,
-                        conversation_history_seq_map=scoped_history_seq_map,
-                        initial_seq=context.seq_counter,
-                        model=sa_model_override,
-                        temperature=sa_temperature_override,
-                        max_tokens=batch.params.max_tokens,
-                        top_p=batch.params.top_p,
-                        frequency_penalty=batch.params.frequency_penalty,
-                        presence_penalty=batch.params.presence_penalty,
-                        reasoning_effort=sa_reasoning_effort,
-                        voice=sa_voice_override,
-                        style=sa_style_override,
-                        verbosity=sa_verbosity_override,
-                        request_context=batch.request_context,
-                        mcp_use_user_credential=batch.mcp_use_user_credential,
-                        cancellation_token=context.cancellation_token,
-                        skip_initial_pending_injection_check=True,
-                        depth=context.depth + 1,
-                    )
-            elif tool_obj is not None:
-                if not tool_blocking:
-                    _extra_data: dict[str, Any] | None = None
-                    _effective_approval = apply_tool_approval_policy(
-                        tool_name,
-                        self.tool_manager.get_effective_approval_config(tool_name),
-                    )
-                    if _effective_approval and _effective_approval.enabled:
-                        _extra_data = {"require_approval": True}
-                    final_result = await self._dispatch_non_blocking(
-                        batch,
-                        role="tool",
-                        job_id_prefix="tool",
-                        operation="tool_async",
-                        tool_call_id=tool_call_id,
-                        tool_name=tool_name,
-                        tool_args=tool_args,
-                        raw_args=raw_args,
-                        display_metadata=display_metadata,
-                        extra_config={
-                            "tool_auth": tool_obj.auth,
-                            "tool_supports_async": tool_obj.supports_async,
-                        },
-                        extra_additional_data=_extra_data,
-                    )
-                    return
-                else:
-                    run_kwargs: dict[str, Any] = {
-                        "input": raw_args,
-                        "call_id": tool_call_id,
-                        "parent_call_id": context.call_id,
-                        "root_call_id": context.root_call_id,
-                        "stream": context.stream,
-                        "verbose": context.verbose,
-                        "conversation_id": context.conversation_id,
-                        "message_id": context.message_id,
-                        "conversation_history": context.conversation_history,
-                        "model": batch.params.model,
-                        "temperature": batch.params.temperature,
-                        "request_context": batch.request_context,
-                        "cancellation_token": context.cancellation_token,
-                    }
-                    if self.tool_manager.has_approval_override(tool_name):
-                        run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
-                    has_timeout_override = getattr(self.tool_manager, "has_execution_timeout_override", None)
-                    get_timeout_override = getattr(self.tool_manager, "get_execution_timeout_override", None)
-                    if (
-                        callable(has_timeout_override)
-                        and callable(get_timeout_override)
-                        and has_timeout_override(tool_name)
-                    ):
-                        run_kwargs["execution_timeout_override"] = get_timeout_override(tool_name)
-                    if batch.mcp_use_user_credential:
-                        run_kwargs["mcp_use_user_credential"] = True
-                    runner = tool_obj.run(**run_kwargs)
-            else:
-                raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+                final_result = await self._dispatch_non_blocking(
+                    batch,
+                    role=dispatch.role,
+                    job_id_prefix=dispatch.job_id_prefix,
+                    operation=dispatch.operation,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    raw_args=raw_args,
+                    display_metadata=display_metadata,
+                    extra_config=dispatch_extra_config,
+                    extra_additional_data=dispatch.extra_additional_data,
+                )
+                return
+
+            # Blocking: build the in-process runner. Sub-agent setup writes are
+            # awaited first (no-op for tools) so replayed history is durable
+            # before it streams.
+            if is_sub_agent:
+                await _await_sub_agent_setup(raise_on_error=True)
+            runner = make_runner()
             if runner is not None:
                 # Consume events from tool/sub-agent execution.
                 # Use a per-event timeout to prevent indefinite hangs
@@ -1547,6 +1713,7 @@ class ToolExecutor:
                             display_metadata=display_metadata,
                         )
                     )
+                terminal_event_seen = False
                 while True:
                     try:
                         event = await await_with_cancellation(
@@ -1638,15 +1805,30 @@ class ToolExecutor:
                     if context.verbose or is_user_interaction_event or is_live_stream_event:
                         await batch.event_queue.put(event_with_seq)
 
+                    # Only the runner's OWN terminal event (call_id matches this
+                    # tool/sub-agent) defines this tool's result; nested child
+                    # ENDs flow through too and must not overwrite it. The child
+                    # seq-counter reconciliation still applies to every nested
+                    # END so the parent advances past all child seqs.
                     if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                        final_result = event_with_seq.content.get("result")
-                        terminal_part_seq = event_with_seq.seq
+                        if event_with_seq.call_id == tool_call_id:
+                            final_result = event_with_seq.content.get("result")
+                            terminal_part_seq = event_with_seq.seq
+                            terminal_event_seen = True
                         child_final_counter = event_with_seq.content.get("final_seq_counter")
                         if type(child_final_counter) is int and child_final_counter > context.seq_counter:
                             context.seq_counter = child_final_counter
-                    elif event_with_seq.type == EventType.ERROR:
+                    elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
                         final_result = event_with_seq.content
                         terminal_part_seq = event_with_seq.seq
+                        terminal_event_seen = True
+
+                # A runner that exhausts without ever emitting its own terminal
+                # END/ERROR left ``final_result`` None — recording SUCCESS with an
+                # empty result would feed the LLM a blank tool output. Treat it as
+                # an incomplete execution instead.
+                if not terminal_event_seen and final_result is None:
+                    final_result = _fallback_tool_result(tool_name, cancelled=False)
                 if emit_synthetic_progress:
                     failed = isinstance(final_result, dict) and "error_message" in final_result
                     await batch.event_queue.put(
@@ -1731,10 +1913,7 @@ class ToolExecutor:
         except asyncio.CancelledError:
             if context.cancellation_token and context.cancellation_token.is_set():
                 safe_call_id = tool_call_id or context.call_id
-                terminal_error_result = {
-                    "error_message": "Operation cancelled by user request",
-                    "error_type": "OperationCancelled",
-                }
+                terminal_error_result = _fallback_tool_result(tool_name, cancelled=True)
                 if tool_call_id:
                     batch.tool_results[tool_call_id] = {
                         "tool_name": tool_name,
@@ -1766,10 +1945,7 @@ class ToolExecutor:
             if tool_call_id and tool_call_id not in batch.tool_results:
                 batch.tool_results[tool_call_id] = {
                     "tool_name": tool_name,
-                    "result": {
-                        "error_message": f"Tool '{tool_name}' did not complete",
-                        "error_type": "ToolIncomplete",
-                    },
+                    "result": _fallback_tool_result(tool_name, cancelled=False),
                     "success": False,
                 }
 
@@ -1805,7 +1981,7 @@ class ToolExecutor:
                 "cancelled" if is_cancelled else ("completed" if tool_result_data.get("success") else "failed")
             )
             exec_error = (
-                {"error_message": str(result)}
+                {"error_message": (result.get("error_message") if isinstance(result, dict) else str(result))}
                 if (not tool_result_data.get("success") and exec_status != "cancelled")
                 else None
             )

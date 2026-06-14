@@ -213,25 +213,28 @@ class TestSubAgentCapabilityParameters:
 
     @pytest.mark.asyncio
     async def test_sub_agent_structured_handoff_fields_reach_prompt(self, monkeypatch):
-        """Custom input_model fields should not be validated and then silently dropped."""
+        """Custom input_model fields should not be validated and then silently dropped.
+
+        Extraction happens once in ``execute_as_tool``; the extracted prompt is
+        the ``input`` it forwards to ``run`` (and thus ``_do``).
+        """
         captured = {}
 
-        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
-            captured["input"] = input
+        async def fake_run(self, **kwargs):  # noqa: ARG001
+            captured["input"] = kwargs["input"]
             if False:
                 yield
 
-        monkeypatch.setattr(Agent, "_do", fake_do)
+        monkeypatch.setattr(SubAgent, "run", fake_run)
         sub = TypedHandoffSubAgentForTest()
 
         events = [
             event
-            async for event in sub._do(
-                (
-                    '{"message": "Review this account", "account_id": "acct_123", '
-                    '"action": "summarize", "blocking": false}'
-                ),
-                ExecutionContext(call_id="call_1"),
+            async for event in sub.execute_as_tool(
+                message="Review this account",
+                account_id="acct_123",
+                action="summarize",
+                blocking=False,
             )
         ]
 
@@ -250,19 +253,22 @@ class TestSubAgentCapabilityParameters:
         """
         captured = {}
 
-        async def fake_do(self, input, context, **kwargs):  # noqa: ARG001
-            captured["input"] = input
+        async def fake_run(self, **kwargs):  # noqa: ARG001
+            captured["input"] = kwargs["input"]
             if False:
                 yield
 
-        monkeypatch.setattr(Agent, "_do", fake_do)
+        monkeypatch.setattr(SubAgent, "run", fake_run)
         sub = TypedHandoffSubAgentForTest()
 
         events = [
             event
-            async for event in sub._do(
-                ('{"account_id": "acct_456", "action": "review", "blocking": false, "temperature": 0.2}'),
-                ExecutionContext(call_id="call_1"),
+            async for event in sub.execute_as_tool(
+                message=None,
+                account_id="acct_456",
+                action="review",
+                blocking=False,
+                temperature=0.2,
             )
         ]
 

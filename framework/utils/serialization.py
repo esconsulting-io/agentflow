@@ -5,13 +5,7 @@ import logging
 import re
 from typing import Any
 
-from framework.tools.result_serialization import tool_result_to_json_string
-
 logger = logging.getLogger(__name__)
-
-
-# JSON serialization fallback removed - use safe_json_serialize from framework.utils.sse instead
-# This eliminates duplication between json_serialize_fallback and safe_json_serialize
 
 
 def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | None = None) -> Any:
@@ -52,36 +46,6 @@ def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | No
         context_msg = f" (context: {context})" if context else ""
         logger.warning(f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value.")
         return fallback
-
-
-def serialize_tool_result(
-    result: Any,
-    tool_name: str | None = None,
-    *,
-    tool_call_id: str | None = None,
-    include_retrieval_hint: bool = False,
-) -> str:
-    """
-    Centralized function to serialize tool results/errors consistently into a JSON string
-    suitable for adding to conversation history.
-
-    Args:
-        result: The result from a tool call (can be ToolResponse, Exception, dict, or other).
-        tool_name: Optional name of the tool for logging.
-        tool_call_id: Optional durable tool-call id for get_cached_result hints.
-        include_retrieval_hint: Emit a get_cached_result hint only when the
-            caller knows the tool_response row is already persisted.
-
-    Returns:
-        A JSON string representation of the result or error.
-    """
-    # Backward-compatible wrapper; tool serialization logic lives in framework.tools.*
-    return tool_result_to_json_string(
-        result,
-        tool_name=tool_name,
-        tool_call_id=tool_call_id,
-        include_retrieval_hint=include_retrieval_hint,
-    )
 
 
 def cleanup_json_response(json_str: str) -> str:

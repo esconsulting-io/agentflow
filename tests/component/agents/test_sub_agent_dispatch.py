@@ -12,7 +12,7 @@ from __future__ import annotations
 import inspect
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pydantic import BaseModel, ConfigDict
 import pytest
@@ -28,6 +28,27 @@ from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
+
+
+@pytest.fixture(autouse=True)
+def _reserve_child_seq_block():
+    """ToolExecutor reserves a disjoint child seq block per sub-agent dispatch.
+
+    Hand out distinct, increasing block starts without a database so the
+    dispatch tests (which don't run against Postgres) stay offline.
+    """
+    counter = {"next": 500_000}
+
+    async def _reserve(_conversation_id, block_size=None):
+        start = counter["next"]
+        counter["next"] += 100_000
+        return start
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        side_effect=_reserve,
+    ):
+        yield
 
 
 class _EchoSubAgent(SubAgent):
@@ -641,7 +662,11 @@ async def test_dispatch_preserves_explicit_null_typed_sub_agent_fields_without_c
 
     assert any(event.type == EventType.END and event.call_id == "tc_nullable_1" for event in events)
     assert sub.input_text is not None
-    delegated_payload = json.loads(sub.input_text)
+    # Single extraction (in ``execute_as_tool``) wraps the payload-only handoff
+    # as a structured prompt; control fields never reach it.
+    prefix = "Structured input:\n"
+    assert sub.input_text.startswith(prefix)
+    delegated_payload = json.loads(sub.input_text[len(prefix) :])
     assert delegated_payload["note"] is None
     assert "model" not in delegated_payload
     assert "temperature" not in delegated_payload
@@ -683,8 +708,13 @@ async def test_direct_execute_as_tool_preserves_custom_voice_style_payload_field
     ]
 
     assert events
+    # Extraction now happens once in ``execute_as_tool``; ``run`` receives the
+    # extracted prompt. The custom model owns voice/style/verbosity, so they
+    # stay as structured payload rather than runtime controls.
     assert isinstance(sub.input_text, str)
-    assert json.loads(sub.input_text) == {
+    prefix = "Structured input:\n"
+    assert sub.input_text.startswith(prefix)
+    assert json.loads(sub.input_text[len(prefix) :]) == {
         "account_id": 123,
         "voice": "customer",
         "style": "informal",
@@ -711,8 +741,12 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
     ]
 
     assert events
+    # The custom model owns every control-named field, so all are structured
+    # payload; ``run`` receives the single-extracted prompt.
     assert isinstance(sub.input_text, str)
-    assert json.loads(sub.input_text) == {
+    prefix = "Structured input:\n"
+    assert sub.input_text.startswith(prefix)
+    assert json.loads(sub.input_text[len(prefix) :]) == {
         "account_id": 123,
         "model": "business-model",
         "temperature": 0.7,
@@ -725,3 +759,62 @@ async def test_direct_execute_as_tool_preserves_custom_control_collision_payload
     assert sub.run_kwargs["reasoning_effort"] is None
     assert sub.run_kwargs["blocking"] is True
     assert sub.run_kwargs["verbosity"] is None
+
+
+class _DoInputCaptureSubAgent(SubAgent):
+    """Default-schema sub-agent that records the message ``_do`` actually receives."""
+
+    def __init__(self, name: str = "DoInputCapture"):
+        super().__init__(name=name, description="Captures the extracted delegated message")
+        self.do_input: object | None = None
+
+    async def _do(self, input, context: ExecutionContext, **_kwargs):  # type: ignore[override]
+        self.do_input = input
+        yield Event.end(
+            call_id=context.call_id,
+            result="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_json_valued_delegated_message_survives_single_extraction():
+    """A delegated ``message`` that is itself valid JSON must reach ``_do`` verbatim.
+
+    Extraction happens exactly once in ``execute_as_tool``; ``_do`` no longer
+    re-extracts, so a JSON-string message can never be mangled into
+    "Structured input:" form by a second extraction pass.
+    """
+    master = Agent(name="JsonMessageMaster")
+    sub = _DoInputCaptureSubAgent(name="JsonMessageSub")
+    master.register_sub_agent(sub)
+
+    json_message = '{"nested": "value", "count": 2}'
+    tool_calls = [
+        {
+            "id": "tc_json_message",
+            "type": "function",
+            "function": {
+                "name": "JsonMessageSub",
+                "arguments": json.dumps({"message": json_message, "blocking": True}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("json_message_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+        pass
+
+    # The exact JSON string, not a re-serialized "Structured input:" wrapper.
+    assert sub.do_input == json_message
