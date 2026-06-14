@@ -20,7 +20,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnPayload,
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
@@ -62,16 +69,29 @@ class _ReflectionAgent(Agent):
             "Third draft — shouldn't be reached.",
         ]
 
-    async def chat(self, messages, context, **_kwargs) -> AsyncIterator[Event]:  # noqa: ARG002
+    async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
         self._chat_turn += 1
         text = self._turn_text[min(self._chat_turn - 1, len(self._turn_text) - 1)]
-        yield Event.delta(
-            call_id=context.call_id,
-            content=text,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=text,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response=text,
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
         )
 
     async def reflect(
@@ -422,14 +442,27 @@ async def test_verifying_status_absent_when_reflection_disabled():
                 max_turns=2,
             )
 
-        async def chat(self, messages, context, **_kwargs) -> AsyncIterator[Event]:  # noqa: ARG002
-            yield Event.delta(
-                call_id=context.call_id,
-                content="Only draft — no reflection.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+        async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="Only draft — no reflection.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Only draft — no reflection.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
     agent = _NoReflectAgent()
@@ -743,14 +776,27 @@ async def test_refinement_event_absent_when_reflection_disabled():
                 max_turns=2,
             )
 
-        async def chat(self, messages, context, **_kwargs) -> AsyncIterator[Event]:  # noqa: ARG002
-            yield Event.delta(
-                call_id=context.call_id,
-                content="Only draft — no reflection.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+        async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="Only draft — no reflection.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Only draft — no reflection.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
     agent = _NoReflectAgent()
@@ -862,7 +908,10 @@ def _dispatch_run_state() -> _RunState:
         request_context=SimpleNamespace(),
         response_chain=SimpleNamespace(),
         executor=_NullToolExecutor(),
-        chat_kwargs={},
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=5,
         max_reflection_attempts=3,
         effective_capabilities={"planning": False, "reflection": True, "retrieval": False},

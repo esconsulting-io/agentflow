@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents._models import ChatTurnPayload
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import (
     ACTIVE_CALLS,
@@ -98,11 +99,11 @@ class _SyncToolCallingSubAgent(SubAgent):
         self.chat_calls += 1
         if self.chat_calls > 1:
             raise AssertionError("Sub-agent should not request another LLM turn after cancellation")
-        yield Event.delta(
-            call_id=context.call_id,
-            content={
-                "final_response": "Starting lookup.",
-                "tool_calls": [
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response="Starting lookup.",
+                tool_calls=[
                     {
                         "id": "sub_sync_tool_call",
                         "type": "function",
@@ -112,11 +113,10 @@ class _SyncToolCallingSubAgent(SubAgent):
                         },
                     }
                 ],
-            },
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
         )
 
 

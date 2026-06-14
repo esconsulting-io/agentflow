@@ -33,20 +33,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from framework.models.executable import Event
 
 
-def _is_internal_orchestration_event(event: "Event") -> bool:
-    """Return True for internal orchestration marker events (delta with {final_response, tool_calls}).
-
-    These are consumed by _process_chat_turn and must never reach clients.
-    Used by both SSE streaming and non-streaming collection paths.
-    """
-    return (
-        event.type.value == "delta"
-        and isinstance(event.content, dict)
-        and "final_response" in event.content
-        and "tool_calls" in event.content
-    )
-
-
 def event_to_base_dict(event: "Event") -> dict[str, Any]:
     """
     Convert an Event to a JSON-ready dict (shared between SSE + non-stream collection).
@@ -772,10 +758,6 @@ def create_sse_response(
                         last_root_call_id = event.root_call_id
                     elif not event.parent_call_id and not last_root_call_id:
                         last_root_call_id = event.call_id
-
-                    # Filter internal orchestration marker events from outbound stream.
-                    if _is_internal_orchestration_event(event):
-                        continue
 
                     if event.seq is None:
                         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")

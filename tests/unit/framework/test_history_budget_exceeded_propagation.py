@@ -70,7 +70,7 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
     context = _make_context()
     events = []
     with pytest.raises(HistoryBudgetExceeded):
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[
                 {"role": "system", "content": "system"},
                 {"role": "user", "content": "hi"},
@@ -79,7 +79,8 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
             params=LLMCallOverrides(model="openai/gpt-5.4"),
             tools=[],
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
     error_events = [ev for ev in events if ev.type == EventType.ERROR]
     assert error_events, "expected an Event.error before re-raise"
@@ -203,13 +204,14 @@ async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjecti
     context.conversation_history_seq_map = [1, 2, 3]
     events = [
         event
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=list(canonical_history),
             context=context,
             params=LLMCallOverrides(model="openai/gpt-5.4"),
             tools=[],
             system_messages=[],
         )
+        if event is not None
     ]
 
     assert captured["llm_messages"][0][-1]["content"] == "INJECTED_RUNTIME_CONTEXT"
@@ -268,13 +270,14 @@ async def test_reactive_recovery_empty_history_falls_back_to_messages_without_se
 
     events = [
         event
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=list(messages),
             context=context,
             params=LLMCallOverrides(model="openai/gpt-5.4"),
             tools=[],
             system_messages=[],
         )
+        if event is not None
     ]
 
     # Recovery ran against the messages fallback and did not crash on the seq map.

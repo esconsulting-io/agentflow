@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import ConversationPartData
@@ -54,12 +55,25 @@ class FakeWordAgent(SubAgent):
         else:
             response = "I'm sorry, I can't reveal the word of the day unless you ask again."
 
-        yield Event.delta(
-            call_id=context.call_id,
-            content=response,
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=response,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+            ),
+            None,
+        )
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response=response,
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
         )
 
 

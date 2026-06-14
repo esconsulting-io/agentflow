@@ -4,15 +4,35 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult
+from framework.agents._models import ChatTurnPayload, ChatTurnResult
 from framework.agents.agent import Agent
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.streaming.artifact_middleware import ArtifactMiddleware
+from framework.utils.event_collection import collect_events_to_json
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.unit
+
+
+def _terminal_payload(
+    *,
+    final_response: str = "",
+    tool_calls: list | None = None,
+    reasoning_summary: str | None = None,
+    thinking_blocks: list | None = None,
+    reasoning_items: dict | None = None,
+    streamed_artifact_ids: list | None = None,
+) -> ChatTurnPayload:
+    return ChatTurnPayload(
+        final_response=final_response,
+        tool_calls=tool_calls or [],
+        reasoning_summary=reasoning_summary,
+        thinking_blocks=thinking_blocks,
+        reasoning_items=reasoning_items,
+        streamed_artifact_ids=streamed_artifact_ids or [],
+    )
 
 
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
@@ -37,8 +57,9 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     )
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="hel", root_call_id="call_1", seq=3)
-        yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4)
+        yield Event.delta(call_id="call_1", content="hel", root_call_id="call_1", seq=3), None
+        yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4), None
+        yield None, _terminal_payload(final_response="hello")
 
     begin = AsyncMock()
     checkpoint = AsyncMock()
@@ -93,14 +114,18 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
     }
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(
-            call_id="call_1",
-            content=progress_payload,
-            root_call_id="call_1",
-            metadata=EventMetadata(content_type="artifact_progress", additional_data={"live_output": True}),
-            seq=3,
+        yield (
+            Event.delta(
+                call_id="call_1",
+                content=progress_payload,
+                root_call_id="call_1",
+                metadata=EventMetadata(content_type="artifact_progress", additional_data={"live_output": True}),
+                seq=3,
+            ),
+            None,
         )
-        yield Event.delta(call_id="call_1", content="done", root_call_id="call_1", seq=4)
+        yield Event.delta(call_id="call_1", content="done", root_call_id="call_1", seq=4), None
+        yield None, _terminal_payload(final_response="done")
 
     begin = AsyncMock()
     checkpoint = AsyncMock()
@@ -121,6 +146,143 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
     assert events[0].metadata.additional_data["live_output"] is True
     assert result is not None
     assert result.content == "done"
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
+    """Every terminal-payload field lands on the ChatTurnResult, and no
+    dict-shaped Event ever rides the delta channel to a client-bound stream."""
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    tool_calls = [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
+    thinking_blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
+    reasoning_items = {"items": [{"id": "ri_1"}]}
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="Ans", root_call_id="call_1", seq=2), None
+        yield (
+            None,
+            _terminal_payload(
+                final_response="Answer.",
+                tool_calls=tool_calls,
+                reasoning_summary="Summary.",
+                thinking_blocks=thinking_blocks,
+                reasoning_items=reasoning_items,
+                streamed_artifact_ids=["art_1", "art_2"],
+            ),
+        )
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+
+    events = []
+    result = None
+    async for event, maybe_result in agent._process_chat_turn(context):
+        if event is not None:
+            # The old dict-sentinel Event protocol is structurally impossible now:
+            # the terminal signal travels as a payload, never as a DELTA dict.
+            assert not (
+                event.type == EventType.DELTA and isinstance(event.content, dict) and "final_response" in event.content
+            )
+            events.append(event)
+        if maybe_result is not None:
+            result = maybe_result
+
+    assert result is not None
+    assert result.tool_calls == tool_calls
+    assert result.reasoning == "Summary."
+    assert result.thinking_blocks == thinking_blocks
+    assert result.reasoning_items == reasoning_items
+    assert result.streamed_artifact_ids == ["art_1", "art_2"]
+    # Divergence repair appended the missing suffix ("Ans" streamed, "Answer." final).
+    assert result.content == "Answer."
+    assert "".join(e.content for e in events if isinstance(e.content, str)) == "Answer."
+
+
+def _is_dict_sentinel_event(event: Event) -> bool:
+    """True iff ``event`` carries the OLD terminal dict-sentinel content shape.
+
+    The removed protocol rode the DELTA channel as an ``Event`` whose
+    ``content`` was a key-sniffable dict holding both ``final_response`` and
+    ``tool_calls`` (``_process_chat_turn`` selected it via
+    ``isinstance(event.content, dict) and "tool_calls" in event.content``).
+    Live artifact-progress deltas are also dict-content DELTAs but carry a
+    ``type`` key and never these two — so this predicate isolates exactly the
+    superseded sentinel, not legitimate dict deltas.
+    """
+    return (
+        event.type == EventType.DELTA
+        and isinstance(event.content, dict)
+        and "final_response" in event.content
+        and "tool_calls" in event.content
+    )
+
+
+@pytest.mark.asyncio
+async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
+    """Regression guard: the old terminal dict-sentinel Event shape is
+    structurally impossible to deliver to a client.
+
+    A turn whose terminal payload carries BOTH a final_response and tool_calls
+    is the exact case the removed dict-sentinel encoded. Drive the full
+    consumer-facing path — ``_process_chat_turn``'s event stream and the
+    ``collect_events_to_json`` collector that serializes a non-stream HTTP
+    response — and assert no Event with the sentinel dict content (``dict``
+    holding both ``final_response`` and ``tool_calls``) is ever yielded or
+    collected. The terminal signal now travels as a ``ChatTurnPayload`` on the
+    second tuple slot, never as an Event.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    tool_calls = [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="Visible answer.", root_call_id="call_1", seq=2), None
+        yield None, _terminal_payload(final_response="Visible answer.", tool_calls=tool_calls)
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+
+    consumer_events: list[Event] = []
+    result = None
+    async for event, maybe_result in agent._process_chat_turn(context):
+        if event is not None:
+            assert not _is_dict_sentinel_event(event), "old dict-sentinel Event reached the _process_chat_turn consumer"
+            consumer_events.append(event)
+        if maybe_result is not None:
+            result = maybe_result
+
+    # The terminal tool_calls arrived via the payload, not via any Event.
+    assert result is not None
+    assert result.tool_calls == tool_calls
+    assert any(isinstance(e.content, str) and e.content for e in consumer_events)
+
+    # The non-stream HTTP collector serializes the same Event stream; no
+    # collected dict carries the sentinel shape either.
+    async def _replay_consumer_events():
+        for event in consumer_events:
+            yield event
+
+    collected = await collect_events_to_json(_replay_consumer_events(), collection_error_policy="raise")
+    assert all(
+        not ("final_response" in (item.get("content") or {}) and "tool_calls" in (item.get("content") or {}))
+        for item in collected
+        if isinstance(item.get("content"), dict)
+    )
 
 
 def test_processed_content_events_keeps_artifact_markers_in_visible_text():
@@ -198,20 +360,23 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
     )
     monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _PassthroughArtifactMiddleware)
 
-    events = [event async for event in agent.chat(messages=[{"role": "user", "content": "draft"}], context=context)]
+    yielded = [pair async for pair in agent.chat(messages=[{"role": "user", "content": "draft"}], context=context)]
+
+    events = [event for event, payload in yielded if event is not None]
+    payloads = [payload for event, payload in yielded if payload is not None]
+
+    # The terminal payload is the only non-event yield; it never rides the
+    # delta channel as an Event, so no dict-shaped Event can reach a client.
+    assert len(payloads) == 1
+    assert all(payload is None for event, payload in yielded if event is not None)
+    final_payload = payloads[0]
 
     visible_text = "".join(
         event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
     )
-    final_payload = next(
-        event.content
-        for event in reversed(events)
-        if event.type == EventType.DELTA and isinstance(event.content, dict) and "tool_calls" in event.content
-    )
 
     assert visible_text == f"Before {marker} after"
-    assert final_payload["final_response"] == f"Before {marker} after"
-    assert final_payload["artifact_markers"] == [marker]
+    assert final_payload.final_response == f"Before {marker} after"
     assert marker in visible_text
 
 
@@ -226,7 +391,7 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
     )
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2)
+        yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2), None
         raise TimeoutError("provider stalled")
 
     begin = AsyncMock()
@@ -259,7 +424,8 @@ async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(mo
     )
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2)
+        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2), None
+        yield None, _terminal_payload(final_response="visible")
 
     terminal_error = RuntimeError("durable checkpoint failed")
     begin = AsyncMock()
@@ -298,13 +464,16 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
     )
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2)
-        yield Event.error(
-            call_id="call_1",
-            error_message="rate limit hit",
-            error_type="RateLimitError",
-            root_call_id="call_1",
-            seq=3,
+        yield Event.delta(call_id="call_1", content="visible", root_call_id="call_1", seq=2), None
+        yield (
+            Event.error(
+                call_id="call_1",
+                error_message="rate limit hit",
+                error_type="RateLimitError",
+                root_call_id="call_1",
+                seq=3,
+            ),
+            None,
         )
 
     begin = AsyncMock()
@@ -369,7 +538,8 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
 
     async def fake_chat(**kwargs):
         active_context = kwargs["context"]
-        yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=active_context.next_seq())
+        yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=active_context.next_seq()), None
+        yield None, _terminal_payload(final_response="text")
 
     begin = AsyncMock()
     checkpoint = AsyncMock()
@@ -600,9 +770,9 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
 
 
 @pytest.mark.asyncio
-async def test_streamed_reasoning_falls_back_when_dict_event_lacks_summary(monkeypatch):
+async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary(monkeypatch):
     """Bug-bot regression: when ``content_type='reasoning'`` deltas stream but
-    the closing dict event omits ``reasoning_summary``, the streamed text used
+    the terminal payload omits ``reasoning_summary``, the streamed text used
     to be silently lost. The reasoning_buffer fallback now preserves it."""
     agent = Agent(name="ReasoningAgent")
     context = ExecutionContext(
@@ -616,19 +786,17 @@ async def test_streamed_reasoning_falls_back_when_dict_event_lacks_summary(monke
 
     async def fake_chat(**_kwargs):
         # Two reasoning chunks — text-typed events with content_type=="reasoning".
-        yield Event.delta(call_id="call_1", content="Think", root_call_id="call_1", seq=1, metadata=reasoning_meta)
-        yield Event.delta(call_id="call_1", content="ing.", root_call_id="call_1", seq=2, metadata=reasoning_meta)
-        # Visible text follows so the turn isn't reasoning-only.
-        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=3)
-        # Closing dict event with NO ``reasoning_summary`` key — the case
-        # bug-bot flagged. Without the buffer fallback, ``turn_reasoning`` would
-        # be reset to "" here, losing "Thinking.".
-        yield Event.delta(
-            call_id="call_1",
-            content={"tool_calls": [], "final_response": "Answer."},
-            root_call_id="call_1",
-            seq=4,
+        yield (
+            Event.delta(call_id="call_1", content="Think", root_call_id="call_1", seq=1, metadata=reasoning_meta),
+            None,
         )
+        yield Event.delta(call_id="call_1", content="ing.", root_call_id="call_1", seq=2, metadata=reasoning_meta), None
+        # Visible text follows so the turn isn't reasoning-only.
+        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=3), None
+        # Terminal payload with NO ``reasoning_summary`` — the case bug-bot
+        # flagged. Without the buffer fallback, ``turn_reasoning`` would be
+        # reset to "" here, losing "Thinking.".
+        yield None, _terminal_payload(final_response="Answer.")
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
@@ -645,8 +813,8 @@ async def test_streamed_reasoning_falls_back_when_dict_event_lacks_summary(monke
 
 
 @pytest.mark.asyncio
-async def test_streamed_reasoning_overridden_by_dict_event_summary(monkeypatch):
-    """When the dict event DOES carry ``reasoning_summary``, that wins over
+async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeypatch):
+    """When the terminal payload DOES carry ``reasoning_summary``, that wins over
     the streamed buffer — the server-side aggregation is more authoritative."""
     agent = Agent(name="ReasoningAgent")
     context = ExecutionContext(
@@ -659,18 +827,12 @@ async def test_streamed_reasoning_overridden_by_dict_event_summary(monkeypatch):
     reasoning_meta = EventMetadata(content_type="reasoning")
 
     async def fake_chat(**_kwargs):
-        yield Event.delta(call_id="call_1", content="raw chunk", root_call_id="call_1", seq=1, metadata=reasoning_meta)
-        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=2)
-        yield Event.delta(
-            call_id="call_1",
-            content={
-                "tool_calls": [],
-                "final_response": "Answer.",
-                "reasoning_summary": "Polished summary.",
-            },
-            root_call_id="call_1",
-            seq=3,
+        yield (
+            Event.delta(call_id="call_1", content="raw chunk", root_call_id="call_1", seq=1, metadata=reasoning_meta),
+            None,
         )
+        yield Event.delta(call_id="call_1", content="Answer.", root_call_id="call_1", seq=2), None
+        yield None, _terminal_payload(final_response="Answer.", reasoning_summary="Polished summary.")
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
@@ -888,7 +1050,10 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_status_and_aclose
 
     events = []
     with pytest.raises(type(exc)):
-        async for event in agent.chat(messages=[{"role": "user", "content": "make a magazine"}], context=context):
+        async for event, payload in agent.chat(
+            messages=[{"role": "user", "content": "make a magazine"}], context=context
+        ):
+            assert payload is None  # cancel mid-stream never reaches the terminal payload
             events.append(event)
 
     # PR #44 composition: the stream was aclose()d on the cancel/timeout path.

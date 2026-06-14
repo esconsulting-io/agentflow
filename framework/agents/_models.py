@@ -44,6 +44,24 @@ class ChatTurnResult:
 
 
 @dataclasses.dataclass
+class ChatTurnPayload:
+    """Terminal payload yielded by ``Agent.chat()`` after the LLM stream ends.
+
+    ``chat()`` yields ``(event, None)`` for each streamed delta and a single
+    final ``(None, ChatTurnPayload)``. Carrying the turn's accumulated state in
+    a typed object — instead of a dict-shaped sentinel ``Event`` on the same
+    delta channel — keeps the terminal signal off any client-bound stream.
+    """
+
+    final_response: str
+    tool_calls: list[dict[str, Any]]
+    reasoning_summary: str | None
+    thinking_blocks: list[dict[str, Any]] | None
+    reasoning_items: dict[str, Any] | None
+    streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
 class TurnState:
     """Mutable state for the agent conversation loop in ``_do()``."""
 

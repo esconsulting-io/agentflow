@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
@@ -24,14 +25,14 @@ class _MarkerOnlyAgent(Agent):
         )
         self._turn = 0
 
-    async def chat(self, messages, context, **_kwargs):
+    async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
         self._turn += 1
         if self._turn == 1:
-            yield Event.delta(
-                call_id=context.call_id,
-                content={
-                    "final_response": "I can pull any section you want.",
-                    "tool_calls": [
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="I can pull any section you want.",
+                    tool_calls=[
                         {
                             "id": "tool_1",
                             "type": "function",
@@ -41,23 +42,21 @@ class _MarkerOnlyAgent(Agent):
                             },
                         }
                     ],
-                },
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
         else:
-            yield Event.delta(
-                call_id=context.call_id,
-                content={
-                    "final_response": "Here is what is in the guide at a high level.",
-                    "tool_calls": [],
-                },
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Here is what is in the guide at a high level.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
 

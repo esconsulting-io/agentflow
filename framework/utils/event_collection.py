@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event
-from framework.utils.sse import _is_internal_orchestration_event, event_to_public_dict, safe_json_serialize
+from framework.utils.sse import event_to_public_dict, safe_json_serialize
 
 logger = get_logger()
 
@@ -20,6 +20,14 @@ CollectionErrorPolicy = Literal["raise", "capture"]
 
 
 async def _drain_event_generator(event_generator: AsyncIterator[Any]) -> None:
+    # Exhaust the remaining items so the generator's ``finally`` (metrics
+    # flush, span close) runs. The loop binds each item to ``_`` without
+    # unpacking, so it is shape-agnostic — it never decomposes a tuple and
+    # cannot raise ``TypeError`` regardless of item type. This only ever
+    # drains the public agent stream, which yields plain ``Event``s; the
+    # internal ``(Event | None, ChatTurnPayload | None)`` tuple protocol of
+    # ``Agent.chat()``/``_process_chat_turn`` is consumed inside ``agent.py``
+    # and never escapes to ``collect_events_to_json``.
     async for _ in event_generator:
         pass
 
@@ -48,10 +56,6 @@ async def collect_events_to_json(
     try:
         async for event in event_generator:
             if isinstance(event, Event):
-                # Filter internal orchestration marker events from outbound responses.
-                if _is_internal_orchestration_event(event):
-                    continue
-
                 if event.seq is None:
                     raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 

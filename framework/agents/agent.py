@@ -26,6 +26,7 @@ from config.settings import (
     DEFAULT_TOOL_TIMEOUT,
 )
 from framework.agents._models import (
+    ChatTurnPayload,
     ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
@@ -102,7 +103,7 @@ from framework.tools.progress import get_live_stream_content_type
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import iso_or_none
+from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from framework.vision.content_parts import extract_text_from_content
 
@@ -708,8 +709,21 @@ class Agent(PromptMixin, Executable):
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
-    ) -> AsyncIterator[Event]:
+    ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
+
+        Yields ``(event, None)`` for each streamed delta and a single final
+        ``(None, ChatTurnPayload)`` carrying the turn's accumulated state. The
+        terminal signal never rides the delta channel as an ``Event``, so it
+        can't leak onto a client-bound stream.
+
+        Tuple contract (binding on any subclass that overrides ``chat``):
+        every yield is a ``(Event | None, ChatTurnPayload | None)`` tuple;
+        deltas use ``(event, None)`` and the turn MUST end with exactly one
+        terminal ``(None, ChatTurnPayload)`` before the generator exhausts.
+        ``_process_chat_turn`` enforces this — a clean exhaust without the
+        terminal payload raises ``RuntimeError``, so an override that forgets
+        the terminal tuple fails loudly rather than persisting an empty turn.
 
         ``params.tool_choice`` overrides the derived default ("auto" when tools
         are attached, "none" otherwise). The forced final turn passes "none"
@@ -723,20 +737,30 @@ class Agent(PromptMixin, Executable):
 
         if system_messages is None:
             system_messages = self._build_system_messages(request_context=request_context)
-        if system_messages and (
-            not working_messages
-            or (
-                working_messages[0].get("role") not in (MessageRole.SYSTEM, "system")
-                and getattr(working_messages[0].get("role"), "value", None) != "system"
-            )
-        ):
-            working_messages[0:0] = system_messages
 
-        working_messages = self._inject_runtime_context_into_messages(
-            messages=working_messages,
-            request_context=request_context,
-            invariants=injection_invariants,
-        )
+        def _finalize_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            """Prepend system messages (when absent) and inject runtime context.
+
+            Injection is copy-on-write (see ``PromptMixin`` runtime context
+            injection), so the returned list is safe to use as request messages
+            without mutating ``history``.
+            """
+            finalized = list(history)
+            if system_messages and (
+                not finalized
+                or (
+                    finalized[0].get("role") not in (MessageRole.SYSTEM, "system")
+                    and getattr(finalized[0].get("role"), "value", None) != "system"
+                )
+            ):
+                finalized[0:0] = system_messages
+            return self._inject_runtime_context_into_messages(
+                messages=finalized,
+                request_context=request_context,
+                invariants=injection_invariants,
+            )
+
+        working_messages = _finalize_llm_messages(working_messages)
 
         llm_config = self.config.llm_config.copy()
         if params.model is not None:
@@ -837,20 +861,7 @@ class Agent(PromptMixin, Executable):
                     parent_call_id=context.call_id if context.parent_call_id else None,
                     root_call_id=context.root_call_id,
                 )
-                working_messages = list(recovered_history)
-                if system_messages and (
-                    not working_messages
-                    or (
-                        working_messages[0].get("role") not in (MessageRole.SYSTEM, "system")
-                        and getattr(working_messages[0].get("role"), "value", None) != "system"
-                    )
-                ):
-                    working_messages[0:0] = system_messages
-                working_messages = self._inject_runtime_context_into_messages(
-                    messages=working_messages,
-                    request_context=request_context,
-                    invariants=injection_invariants,
-                )
+                working_messages = _finalize_llm_messages(recovered_history)
                 context.conversation_history = recovered_history
                 if prior_seq_map_for_recovery is not None:
                     context.conversation_history_seq_map = remap_history_seq_map(
@@ -870,26 +881,28 @@ class Agent(PromptMixin, Executable):
                     timeout=self._llm_timeout,
                 )
             except HistoryBudgetExceeded as exc:
-                yield Event.error(
-                    call_id=context.call_id,
-                    error_message=(
-                        f"Context too large to recover: most recent message is "
-                        f"{exc.message_tokens} tokens, exceeds the model's per-message "
-                        f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
-                        f"limit, or use a model with a larger context window."
+                yield (
+                    Event.error(
+                        call_id=context.call_id,
+                        error_message=(
+                            f"Context too large to recover: most recent message is "
+                            f"{exc.message_tokens} tokens, exceeds the model's per-message "
+                            f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
+                            f"limit, or use a model with a larger context window."
+                        ),
+                        error_type="HistoryBudgetExceeded",
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
                     ),
-                    error_type="HistoryBudgetExceeded",
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=context.next_seq(),
+                    None,
                 )
                 raise
 
         async with contextlib.aclosing(stream_generator):
             content_buffer = ""  # raw LLM output (logging/debugging)
             processed_buffer = ""  # visible output after artifact marker extraction
-            artifact_passthrough_markers: list[str] = []
             tool_calls_buffer = {}
             reasoning_content_buffer = ""
             # Anthropic thinking blocks: replay verbatim next turn to keep
@@ -937,15 +950,14 @@ class Agent(PromptMixin, Executable):
                 return events
 
             async def _emit_processed_artifact_content(processed_content: str) -> AsyncIterator[Event]:
-                nonlocal processed_buffer, artifact_passthrough_markers
+                nonlocal processed_buffer
                 if not processed_content:
                     return
-                events, visible_content, artifact_markers = self._processed_content_events(
+                events, visible_content, _artifact_markers = self._processed_content_events(
                     context,
                     processed_content,
                 )
                 processed_buffer += visible_content
-                artifact_passthrough_markers.extend(artifact_markers)
                 for processed_event in events:
                     yield processed_event
 
@@ -991,18 +1003,21 @@ class Agent(PromptMixin, Executable):
                                 processed_content = rescue_output if rescue_output else delta.content
                             if processed_content:  # may be empty while middleware buffers a tag
                                 async for processed_event in _emit_processed_artifact_content(processed_content):
-                                    yield processed_event
+                                    yield processed_event, None
                             for live_event in _drain_artifact_live_stream_events():
-                                yield live_event
+                                yield live_event, None
                         else:
                             processed_buffer += delta.content
-                            yield Event.delta(
-                                call_id=context.call_id,
-                                content=delta.content,
-                                parent_call_id=context.parent_call_id,
-                                root_call_id=context.root_call_id,
-                                metadata=context.metadata,
-                                seq=context.next_seq(),
+                            yield (
+                                Event.delta(
+                                    call_id=context.call_id,
+                                    content=delta.content,
+                                    parent_call_id=context.parent_call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=context.next_seq(),
+                                ),
+                                None,
                             )
 
                     if getattr(delta, "reasoning_content", None):
@@ -1012,17 +1027,20 @@ class Agent(PromptMixin, Executable):
                         if getattr(delta, "reasoning_item_id", None):
                             reasoning_metadata["reasoning_item_id"] = delta.reasoning_item_id
                         reasoning_content_buffer += delta.reasoning_content
-                        yield Event.delta(
-                            call_id=context.call_id,
-                            content=delta.reasoning_content,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=EventMetadata(
-                                content_type="reasoning",
-                                show_in_timeline=bool(context.parent_call_id),
-                                additional_data=reasoning_metadata,
+                        yield (
+                            Event.delta(
+                                call_id=context.call_id,
+                                content=delta.reasoning_content,
+                                parent_call_id=context.parent_call_id,
+                                root_call_id=context.root_call_id,
+                                metadata=EventMetadata(
+                                    content_type="reasoning",
+                                    show_in_timeline=bool(context.parent_call_id),
+                                    additional_data=reasoning_metadata,
+                                ),
+                                seq=context.next_seq(),
                             ),
-                            seq=context.next_seq(),
+                            None,
                         )
 
                     if getattr(delta, "tool_calls", None):
@@ -1043,9 +1061,9 @@ class Agent(PromptMixin, Executable):
                     try:
                         rescue_output = await artifact_middleware.rescue_on_exception(stream_exc)
                         async for processed_event in _emit_processed_artifact_content(rescue_output):
-                            yield processed_event
+                            yield processed_event, None
                         for live_event in _drain_artifact_live_stream_events():
-                            yield live_event
+                            yield live_event, None
                     except BaseException:  # noqa: BLE001 - best-effort rescue must never replace the original stream exc
                         # ``rescue_on_exception``/``yield`` run while a cancel or
                         # idle-timeout is already in flight, so they can raise a
@@ -1064,9 +1082,9 @@ class Agent(PromptMixin, Executable):
                 final_content = await artifact_middleware.flush()
                 if final_content:
                     async for processed_event in _emit_processed_artifact_content(final_content):
-                        yield processed_event
+                        yield processed_event, None
                 for live_event in _drain_artifact_live_stream_events():
-                    yield live_event
+                    yield live_event, None
 
             # Drop incomplete tool calls (fragments without a resolved name).
             tool_calls_list = [
@@ -1077,16 +1095,19 @@ class Agent(PromptMixin, Executable):
             # completed event; emit it if reasoning deltas didn't already.
             completed_summary = response_metadata.get("reasoning_summary")
             if completed_summary and not reasoning_content_buffer:
-                yield Event.delta(
-                    call_id=context.call_id,
-                    content=completed_summary,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=EventMetadata(
-                        content_type="reasoning",
-                        show_in_timeline=bool(context.parent_call_id),
+                yield (
+                    Event.delta(
+                        call_id=context.call_id,
+                        content=completed_summary,
+                        parent_call_id=context.parent_call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=EventMetadata(
+                            content_type="reasoning",
+                            show_in_timeline=bool(context.parent_call_id),
+                        ),
+                        seq=context.next_seq(),
                     ),
-                    seq=context.next_seq(),
+                    None,
                 )
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
@@ -1098,25 +1119,18 @@ class Agent(PromptMixin, Executable):
             # inline artifacts from RichContent markers, including after timeline
             # refreshes from durable conversation parts. The structured artifact
             # events are still emitted for future first-class event rendering.
-            final_payload: dict[str, Any] = {
-                "final_response": processed_buffer,
-                "tool_calls": tool_calls_list,
-                "reasoning_summary": reasoning_summary,
-                "thinking_blocks": thinking_blocks_buffer or None,
-                "reasoning_items": response_metadata.get("reasoning_items"),
-            }
-            if context.parent_call_id is not None and artifact_passthrough_markers:
-                final_payload["artifact_markers"] = artifact_passthrough_markers
-            if artifact_middleware_ref is not None and artifact_middleware_ref.streamed_artifact_ids:
-                final_payload["streamed_artifact_ids"] = artifact_middleware_ref.streamed_artifact_ids
-
-            yield Event.delta(
-                call_id=context.call_id,
-                content=final_payload,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response=processed_buffer,
+                    tool_calls=tool_calls_list,
+                    reasoning_summary=reasoning_summary,
+                    thinking_blocks=thinking_blocks_buffer or None,
+                    reasoning_items=response_metadata.get("reasoning_items") or None,
+                    streamed_artifact_ids=(
+                        artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
+                    ),
+                ),
             )
 
     def _processed_content_events(
@@ -1263,6 +1277,7 @@ class Agent(PromptMixin, Executable):
         durable_text_part_id: str | None = None
         durable_finalized = False
         normal_chat_done = False
+        saw_terminal_payload = False
         last_durable_checkpoint_at = 0.0
         last_durable_checkpoint_len = 0
         durable_write_task: asyncio.Task[Any] | None = None
@@ -1368,7 +1383,7 @@ class Agent(PromptMixin, Executable):
                     raise
 
         try:
-            async for event in self.chat(
+            async for event, payload in self.chat(
                 messages=context.conversation_history,
                 context=context,
                 params=params,
@@ -1379,21 +1394,39 @@ class Agent(PromptMixin, Executable):
                 tools=tools,
                 injection_invariants=injection_invariants,
             ):
-                if event.type == EventType.DELTA:
-                    if isinstance(event.content, dict) and "tool_calls" in event.content:
-                        final_response = event.content.get("final_response", "")
-                        if isinstance(final_response, str) and final_response:
-                            if not content_buffer:
-                                synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
+                if payload is not None:
+                    saw_terminal_payload = True
+                    final_response = payload.final_response
+                    if final_response:
+                        if not content_buffer:
+                            synthetic_seq = context.next_seq()
+                            content_buffer = final_response
+                            content_segment_start_seq = synthetic_seq
+                            content_started_at = utc_now_aware()
+                            content_completed_at = content_started_at
+                            await _checkpoint_durable_text()
+                            yield (
+                                Event.delta(
+                                    call_id=context.call_id,
+                                    content=final_response,
+                                    parent_call_id=context.parent_call_id,
+                                    root_call_id=context.root_call_id,
+                                    metadata=context.metadata,
+                                    seq=synthetic_seq,
+                                ),
+                                None,
+                            )
+                        elif final_response.startswith(content_buffer):
+                            missing_suffix = final_response[len(content_buffer) :]
+                            if missing_suffix:
+                                synthetic_seq = context.next_seq()
                                 content_buffer = final_response
-                                content_segment_start_seq = synthetic_seq
-                                content_started_at = event.timestamp
-                                content_completed_at = event.timestamp
+                                content_completed_at = utc_now_aware()
                                 await _checkpoint_durable_text()
                                 yield (
                                     Event.delta(
                                         call_id=context.call_id,
-                                        content=final_response,
+                                        content=missing_suffix,
                                         parent_call_id=context.parent_call_id,
                                         root_call_id=context.root_call_id,
                                         metadata=context.metadata,
@@ -1401,45 +1434,20 @@ class Agent(PromptMixin, Executable):
                                     ),
                                     None,
                                 )
-                            elif final_response.startswith(content_buffer):
-                                missing_suffix = final_response[len(content_buffer) :]
-                                if missing_suffix:
-                                    synthetic_seq = event.seq if isinstance(event.seq, int) else context.next_seq()
-                                    content_buffer = final_response
-                                    content_completed_at = event.timestamp
-                                    await _checkpoint_durable_text()
-                                    yield (
-                                        Event.delta(
-                                            call_id=context.call_id,
-                                            content=missing_suffix,
-                                            parent_call_id=context.parent_call_id,
-                                            root_call_id=context.root_call_id,
-                                            metadata=context.metadata,
-                                            seq=synthetic_seq,
-                                        ),
-                                        None,
-                                    )
-                            else:
-                                logger.warning(
-                                    f"Streamed content diverged from final_response "
-                                    f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
-                                    f"keeping streamed buffer"
-                                )
-                        tool_calls = event.content.get("tool_calls", []) or []
-                        turn_reasoning = event.content.get("reasoning_summary") or reasoning_buffer
-                        raw_blocks = event.content.get("thinking_blocks")
-                        turn_thinking_blocks = raw_blocks if isinstance(raw_blocks, list) and raw_blocks else None
-                        raw_reasoning_items = event.content.get("reasoning_items")
-                        turn_reasoning_items = (
-                            raw_reasoning_items
-                            if isinstance(raw_reasoning_items, dict) and raw_reasoning_items
-                            else None
-                        )
-                        raw_artifact_ids = event.content.get("streamed_artifact_ids")
-                        if isinstance(raw_artifact_ids, list):
-                            turn_streamed_artifact_ids = [a for a in raw_artifact_ids if isinstance(a, str)]
-                        break
-                    elif isinstance(event.content, str):
+                        else:
+                            logger.warning(
+                                f"Streamed content diverged from final_response "
+                                f"(streamed {len(content_buffer)} chars, final {len(final_response)} chars); "
+                                f"keeping streamed buffer"
+                            )
+                    tool_calls = payload.tool_calls
+                    turn_reasoning = payload.reasoning_summary or reasoning_buffer
+                    turn_thinking_blocks = payload.thinking_blocks
+                    turn_reasoning_items = payload.reasoning_items
+                    turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
+                    break
+                if event.type == EventType.DELTA:
+                    if isinstance(event.content, str):
                         if getattr(event.metadata, "content_type", None) == "reasoning":
                             if reasoning_segment_start_seq is None:
                                 reasoning_segment_start_seq = (
@@ -1471,6 +1479,14 @@ class Agent(PromptMixin, Executable):
                     raise AgentStreamEventError(str(error_type), str(error_message))
                 else:
                     yield event, None
+            if not saw_terminal_payload:
+                # The chat() protocol guarantees a single terminal
+                # ``(None, ChatTurnPayload)`` yield carrying the turn's
+                # accumulated state. Exhausting without it means a contract
+                # violation (e.g. a SubAgent override that forgot the terminal
+                # tuple) — fail loudly instead of silently persisting an empty
+                # turn with default tool_calls/reasoning.
+                raise RuntimeError("chat() generator exhausted without yielding a terminal ChatTurnPayload")
             normal_chat_done = True
             # Force a final checkpoint so trailing chars below the coalescing
             # thresholds (`DURABLE_TEXT_CHECKPOINT_MIN_CHARS` / `..._SECONDS`)

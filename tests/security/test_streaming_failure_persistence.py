@@ -56,7 +56,6 @@ Skipped when ``DATABASE_URL`` isn't configured (see ``conftest.py``).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 import hashlib
 import os
 from typing import Any
@@ -117,15 +116,18 @@ class _FailingMidStreamAgent(Agent):
             max_turns=1,
         )
 
-    async def chat(self, messages, context, **_kwargs) -> AsyncIterator[Event]:  # noqa: ARG002
+    async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
         for chunk in _PARTIAL_CHUNKS:
-            yield Event.delta(
-                call_id=context.call_id,
-                content=chunk,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                metadata=context.metadata,
-                seq=context.next_seq(),
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content=chunk,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                ),
+                None,
             )
         raise _ProviderStreamError(_FAILURE_MESSAGE)
 

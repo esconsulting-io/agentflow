@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
+from framework.agents._models import ChatTurnPayload
 from framework.agents.agent import Agent
 from framework.models.executable import Event, ExecutionContext
 from framework.tools.tool import Tool
@@ -89,11 +90,24 @@ class TestToolSelectionWorkflow:
             assert "analyze_data" in tool_names
             assert "send_email" not in tool_names
 
-            yield Event.delta(
-                call_id=context.call_id,
-                content="I'll help you with that using the available tools.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="I'll help you with that using the available tools.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="I'll help you with that using the available tools.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
         with patch.object(self.agent, "chat", mock_chat):
@@ -130,11 +144,24 @@ class TestToolSelectionWorkflow:
             assert "analyze_data" in tool_names
             assert "send_email" in tool_names
 
-            yield Event.delta(
-                call_id=context.call_id,
-                content="I have access to all tools.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="I have access to all tools.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="I have access to all tools.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
         with patch.object(self.agent, "chat", mock_chat):
@@ -166,11 +193,24 @@ class TestToolSelectionWorkflow:
             tools = kwargs.get("tools", [])
             assert len(tools) == 0
 
-            yield Event.delta(
-                call_id=context.call_id,
-                content="I don't have access to any tools.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="I don't have access to any tools.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="I don't have access to any tools.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
         with patch.object(self.agent, "chat", mock_chat):
@@ -206,11 +246,24 @@ class TestToolSelectionWorkflow:
             assert len(tools) == 1
             assert "search_web" in tool_names
 
-            yield Event.delta(
-                call_id=context.call_id,
-                content="Using search tool.",
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
+            yield (
+                Event.delta(
+                    call_id=context.call_id,
+                    content="Using search tool.",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                ),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Using search tool.",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
             )
 
         with patch.object(self.agent, "chat", mock_chat):
@@ -367,7 +420,20 @@ class TestRealToolSelectionScenarios:
             assert "planning" in tool_names
             assert all(ext_tool not in tool_names for ext_tool in external_tools)
 
-            yield Event.delta(call_id=context.call_id, content="Using internal tools")
+            yield (
+                Event.delta(call_id=context.call_id, content="Using internal tools"),
+                None,
+            )
+            yield (
+                None,
+                ChatTurnPayload(
+                    final_response="Using internal tools",
+                    tool_calls=[],
+                    reasoning_summary=None,
+                    thinking_blocks=None,
+                    reasoning_items=None,
+                ),
+            )
 
         with patch.object(agent, "chat", mock_chat):
             # Select only internal tools

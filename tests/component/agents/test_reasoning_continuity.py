@@ -162,11 +162,12 @@ class TestReasoningEventEmission:
 
         context = ExecutionContext(call_id="test_reasoning")
         events = []
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[{"role": "user", "content": "What is 2+2?"}],
             context=context,
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
         reasoning_events = [
             e
@@ -193,11 +194,12 @@ class TestReasoningEventEmission:
             root_call_id="root_call",
         )
         events = []
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[{"role": "user", "content": "Run the sub-agent"}],
             context=context,
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
         reasoning_events = [
             e
@@ -218,11 +220,12 @@ class TestReasoningEventEmission:
         agent = Agent(name="TestAgent")
         context = ExecutionContext(call_id="test_no_reasoning")
         events = []
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[{"role": "user", "content": "Hi"}],
             context=context,
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
         reasoning_events = [
             e
@@ -246,11 +249,12 @@ class TestReasoningEventEmission:
         agent = Agent(name="TestAgent")
         context = ExecutionContext(call_id="test_streaming_reasoning")
         events = []
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[{"role": "user", "content": "What is 2+2?"}],
             context=context,
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
         reasoning_events = [
             e
@@ -278,11 +282,12 @@ class TestReasoningEventEmission:
         agent = Agent(name="TestAgent")
         context = ExecutionContext(call_id="test_no_dup")
         events = []
-        async for event in agent.chat(
+        async for event, _payload in agent.chat(
             messages=[{"role": "user", "content": "Solve this."}],
             context=context,
         ):
-            events.append(event)
+            if event is not None:
+                events.append(event)
 
         reasoning_events = [
             e
@@ -294,8 +299,8 @@ class TestReasoningEventEmission:
         assert len(reasoning_events) == 3, "Should have 3 streamed deltas, not 4 (no duplicate from completed summary)"
 
     @pytest.mark.asyncio
-    async def test_reasoning_summary_included_in_final_delta(self, isolated_registry):
-        """The final combined delta includes reasoning_summary for downstream consumers."""
+    async def test_reasoning_summary_included_in_terminal_payload(self, isolated_registry):
+        """The terminal payload includes reasoning_summary for downstream consumers."""
         mock_llm = MockLLMServiceWithReasoning(
             reasoning_summary="Simple math problem.",
             responses=["Four."],
@@ -304,20 +309,25 @@ class TestReasoningEventEmission:
 
         agent = Agent(name="TestAgent")
         context = ExecutionContext(call_id="test_final_delta")
-        events = []
-        async for event in agent.chat(
+        payloads = []
+        async for event, payload in agent.chat(
             messages=[{"role": "user", "content": "What is 2+2?"}],
             context=context,
         ):
-            events.append(event)
+            # The terminal signal is never an Event on the delta channel, so no
+            # dict-shaped Event can leak to a client-bound stream.
+            if event is not None:
+                assert not (
+                    event.type == EventType.DELTA
+                    and isinstance(event.content, dict)
+                    and "final_response" in event.content
+                )
+            if payload is not None:
+                payloads.append(payload)
 
-        final_deltas = [
-            e
-            for e in events
-            if e.type == EventType.DELTA and isinstance(e.content, dict) and "final_response" in e.content
-        ]
-        assert len(final_deltas) == 1
-        assert final_deltas[0].content["reasoning_summary"] == "Simple math problem."
+        assert len(payloads) == 1
+        assert payloads[0].reasoning_summary == "Simple math problem."
+        assert payloads[0].final_response == "Four."
 
     @pytest.mark.asyncio
     async def test_root_agent_run_final_result_exposes_reasoning_summary_separately(self, isolated_registry):

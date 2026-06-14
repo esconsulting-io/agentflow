@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.agents._models import (
+    ChatTurnPayload,
     LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
@@ -84,11 +85,11 @@ class _ToolCallingAgent(Agent):
         self.chat_calls += 1
         if self.chat_calls > 1:
             raise AssertionError("Agent should not request another LLM turn after cancellation")
-        yield Event.delta(
-            call_id=context.call_id,
-            content={
-                "final_response": "Starting the lookup.",
-                "tool_calls": [
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response="Starting the lookup.",
+                tool_calls=[
                     {
                         "id": "tool_call_hang",
                         "type": "function",
@@ -98,11 +99,10 @@ class _ToolCallingAgent(Agent):
                         },
                     }
                 ],
-            },
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
         )
 
 
@@ -130,13 +130,26 @@ class _FollowUpAgent(Agent):
         assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
         assert messages[-1] == {"role": MessageRole.USER, "content": "what next?"}
 
-        yield Event.delta(
-            call_id=context.call_id,
-            content="Follow-up works.",
-            parent_call_id=context.parent_call_id,
-            root_call_id=context.root_call_id,
-            metadata=context.metadata,
-            seq=context.next_seq(),
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content="Follow-up works.",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response="Follow-up works.",
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
         )
 
 
