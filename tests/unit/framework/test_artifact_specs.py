@@ -621,6 +621,7 @@ EXPECTED_ARTIFACTS = {
         "in_progress_status": "Planning",
         "actions": {},
         "default_agents": ["MainAgent"],
+        "supports_streaming": False,
     },
     "report": {
         "label": "Report",

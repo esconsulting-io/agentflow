@@ -83,7 +83,7 @@ def test_plan_update_scenario():
                 agent_response = event.get("content", {}).get("result", "")
                 print(f"🤖 Agent response: {agent_response[:300]}...")
                 break
-        return False
+    assert plan_uuid, "Planning tool should return a plan_uuid"
 
     # Now test updating the plan
     print(f"\n🔄 Step 2: Asking agent to update plan {plan_uuid}...")
@@ -126,9 +126,9 @@ def test_plan_update_scenario():
                 print(f"\n🤖 Agent's actual response: {agent_response[:300]}...")
                 break
 
-    return len(update_plan_calls) > 0
+    assert update_plan_calls, "Agent should call update_plan when asked to mark a step complete"
 
 
 if __name__ == "__main__":
-    success = test_plan_update_scenario()
-    print(f"\n{'🎉 SUCCESS' if success else '❌ FAILED'}: Plan update workflow {'working' if success else 'broken'}")
+    test_plan_update_scenario()
+    print("\n🎉 SUCCESS: Plan update workflow working")

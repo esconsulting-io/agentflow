@@ -52,10 +52,6 @@ from framework.streaming.artifact_parsers import (
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
-from framework.streaming.plan_payload import (
-    compute_plan_render_meta,
-    parse_partial_draft_plan_xml,
-)
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -780,7 +776,7 @@ class ArtifactMiddleware:
             raw_status if isinstance(raw_status, str) and raw_status in VALID_STREAM_STATUSES else "complete"
         )
         content = artifact.content if isinstance(artifact.content, dict) else {}
-        has_renderable_payload, _ = self._compute_artifact_render_meta(artifact.artifact_type, content)
+        has_renderable_payload, _ = self._compute_artifact_render_meta(content)
         return self._build_artifact_marker(
             artifact_type=artifact.artifact_type,
             artifact_id=artifact.id,
@@ -1533,13 +1529,10 @@ class ArtifactMiddleware:
 
     def _compute_artifact_render_meta(
         self,
-        artifact_type: str,
         content: dict[str, Any],
     ) -> tuple[bool, int]:
         if isinstance(content, dict) and content.get("parse_error"):
             return (False, 0)
-        if artifact_type == "draft_plan":
-            return compute_plan_render_meta(content)
         return self._compute_generic_render_meta(content)
 
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
@@ -1655,9 +1648,6 @@ class ArtifactMiddleware:
             # not useful to render or persist; stream progress separately.
             return {}
 
-        if artifact_type == "draft_plan":
-            return parse_partial_draft_plan_xml(artifact_xml)
-
         inner_content = self._extract_artifact_inner_content(artifact_type, artifact_xml)
         if not inner_content.strip():
             return {}
@@ -1667,12 +1657,6 @@ class ArtifactMiddleware:
             return partial_xml_fields
 
         return self._parse_partial_json_object(inner_content)
-
-    @staticmethod
-    def _has_incremental_partial_parse_boundary(artifact_type: str, body_delta: str) -> bool:
-        if artifact_type == "draft_plan":
-            return any(tag in body_delta for tag in ("</title>", "</step>", "</steps>"))
-        return False
 
     def _build_artifact_marker(
         self,
@@ -1741,11 +1725,7 @@ class ArtifactMiddleware:
             self.last_partial_parsed_body_size > 0
             and body_size - self.last_partial_parsed_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
         ):
-            body_start = len(self.tag_start or "")
-            body_delta_start = body_start + self.last_partial_parsed_body_size
-            body_delta = self.buffer[body_delta_start:]
-            if not self._has_incremental_partial_parse_boundary(artifact_type, body_delta):
-                return ""
+            return ""
 
         if not self.artifact_execution_marked:
             try:
@@ -1762,9 +1742,7 @@ class ArtifactMiddleware:
             self.buffer,
         )
         self.last_partial_parsed_body_size = body_size
-        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
-            artifact_type, partial_content
-        )
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(partial_content)
         if not has_renderable_payload:
             return ""
 
@@ -2246,9 +2224,7 @@ class ArtifactMiddleware:
             self._queue_artifact_progress(artifact_default=artifact_default, index=0)
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
-        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(
-            artifact_type, artifact_content
-        )
+        has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(artifact_content)
         self.last_partial_renderable_unit_count = renderable_unit_count
         self.last_partial_content_signature = (
             json.dumps(artifact_content, sort_keys=True, ensure_ascii=False) if artifact_content else None
@@ -2266,12 +2242,7 @@ class ArtifactMiddleware:
         if not artifact_type:
             return await self._create_or_update_artifact(artifact_xml, stream_status="complete")
 
-        if artifact_type == "draft_plan":
-            content = parse_partial_draft_plan_xml(artifact_xml)
-            if not content:
-                content = parse_artifact_xml(artifact_type, artifact_xml)
-        else:
-            content = parse_artifact_xml(artifact_type, artifact_xml)
+        content = parse_artifact_xml(artifact_type, artifact_xml)
         self._raise_if_parse_error(artifact_type, content)
         if artifact_type in _ATTACHMENT_CARRIER_TYPES:
             content = await self._enrich_attachment_carrying_content(artifact_type, content)
@@ -2295,7 +2266,7 @@ class ArtifactMiddleware:
             if artifact:
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
                 persisted_state = artifact.state if isinstance(artifact.state, dict) else terminal_state
-                has_renderable_payload, _ = self._compute_artifact_render_meta(artifact_type, persisted_content)
+                has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
                 if self._artifact_streams_result(artifact_type):
                     self._queue_artifact_result_delta(
                         artifact,
@@ -2344,12 +2315,7 @@ class ArtifactMiddleware:
         can_create_with_id = False
 
         # Parse the artifact content
-        if self.tag_type == "draft_plan":
-            content = parse_partial_draft_plan_xml(artifact_xml)
-            if not content:
-                content = parse_artifact_xml(self.tag_type, artifact_xml)
-        else:
-            content = parse_artifact_xml(self.tag_type, artifact_xml)
+        content = parse_artifact_xml(self.tag_type, artifact_xml)
         self._raise_if_parse_error(self.tag_type, content)
 
         # Enrich draft-artifact attachments with file metadata + auto-materialize art_id refs.
@@ -2384,7 +2350,7 @@ class ArtifactMiddleware:
                 self._track_streamed_artifact(artifact.id)
                 context_state = artifact.state
                 persisted_content = artifact.content if isinstance(artifact.content, dict) else content
-                has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, persisted_content)
+                has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
                 if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
                     self._queue_artifact_result_delta(
                         artifact,
@@ -2418,7 +2384,7 @@ class ArtifactMiddleware:
         self._track_streamed_artifact(artifact.id)
 
         persisted_content = artifact.content if isinstance(artifact.content, dict) else content
-        has_renderable_payload, _ = self._compute_artifact_render_meta(self.tag_type, persisted_content)
+        has_renderable_payload, _ = self._compute_artifact_render_meta(persisted_content)
         if self._is_streaming_artifact() and self._artifact_streams_result(self.tag_type):
             self._queue_artifact_result_delta(
                 artifact,

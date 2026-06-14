@@ -83,10 +83,8 @@ class PlanningIntegrationTest:
         print(f"✅ Plan created with UUID: {self.plan_uuid}")
         print(f"✅ Plan has {len(result['plan_steps'])} steps")
 
-        # Verify all steps have simple numeric content
-        for i, step in enumerate(result["plan_steps"]):
-            expected_start = f"Step {i + 1}:"
-            assert step.startswith(expected_start), f"Step {i + 1} should start with '{expected_start}'"
+        for step in result["plan_steps"]:
+            assert isinstance(step, str) and step.strip(), "Each plan step should be non-empty text"
 
         print("✅ All steps properly formatted")
         return result
@@ -99,18 +97,18 @@ class PlanningIntegrationTest:
 
         result = self.call_update_plan_tool(
             plan_uuid=self.plan_uuid,
-            updates=[{"operation": "complete_step", "step_id": "1"}],
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
         )
 
         # Verify update worked
         assert "plan_uuid" in result, "Update should return plan_uuid"
         assert result["plan_uuid"] == self.plan_uuid, "UUID should match"
-        assert "steps" in result, "Update should return updated steps"
-        assert len(result["steps"]) > 0, "Plan should still have steps"
+        assert "plan_steps" in result, "Update should return updated plan_steps"
+        assert len(result["plan_steps"]) > 0, "Plan should still have steps"
 
         # Find step 1 and verify it's completed
-        step_1 = next((s for s in result["steps"] if s["id"] == "1"), None)
-        assert step_1 is not None, "Step 1 should exist"
+        step_1 = next((s for s in result["plan_steps"] if s["id"] == "step_1"), None)
+        assert step_1 is not None, "Step step_1 should exist"
 
         # Handle enum-style status object
         status_value = step_1["status"]
@@ -134,13 +132,13 @@ class PlanningIntegrationTest:
         )
 
         # Verify step was added
-        original_count = len(list(self.previous_result["steps"]))
-        new_count = len(result["steps"])
+        original_count = len(list(self.previous_result["plan_steps"]))
+        new_count = len(result["plan_steps"])
         assert new_count == original_count + 1, f"Should have {original_count + 1} steps, got {new_count}"
 
         # Verify new step exists with correct ID
-        new_step_id = str(original_count + 1)
-        new_step = next((s for s in result["steps"] if s["id"] == new_step_id), None)
+        new_step_id = f"step_{original_count + 1}"
+        new_step = next((s for s in result["plan_steps"] if s["id"] == new_step_id), None)
         assert new_step is not None, f"New step with ID {new_step_id} should exist"
         assert "Clean up the kitchen" in new_step["content"], "New step should contain expected content"
 
@@ -152,22 +150,22 @@ class PlanningIntegrationTest:
         print("\n🧪 Test 4: Removing a step...")
 
         # Get current step count
-        current_steps = self.previous_result["steps"]
+        current_steps = self.previous_result["plan_steps"]
         original_count = len(current_steps)
 
         # Remove step 2
         result = self.call_update_plan_tool(
             plan_uuid=self.plan_uuid,
-            updates=[{"operation": "remove_step", "step_id": "2"}],
+            updates=[{"operation": "remove_step", "step_id": "step_2"}],
         )
 
         # Verify step was removed
-        new_count = len(result["steps"])
+        new_count = len(result["plan_steps"])
         assert new_count == original_count - 1, f"Should have {original_count - 1} steps, got {new_count}"
 
-        # Verify step 2 no longer exists
-        step_2 = next((s for s in result["steps"] if s["id"] == "2"), None)
-        assert step_2 is None, "Step 2 should be removed"
+        # Verify step_2 no longer exists
+        step_2 = next((s for s in result["plan_steps"] if s["id"] == "step_2"), None)
+        assert step_2 is None, "Step step_2 should be removed"
 
         print("✅ Step 2 removed successfully")
         return result
@@ -180,12 +178,12 @@ class PlanningIntegrationTest:
 
         result = self.call_update_plan_tool(
             plan_uuid=self.plan_uuid,
-            updates=[{"operation": "update_step", "step_id": "1", "step_content": new_content}],
+            updates=[{"operation": "update_step", "step_id": "step_1", "step_content": new_content}],
         )
 
         # Verify step content was updated
-        step_1 = next((s for s in result["steps"] if s["id"] == "1"), None)
-        assert step_1 is not None, "Step 1 should exist"
+        step_1 = next((s for s in result["plan_steps"] if s["id"] == "step_1"), None)
+        assert step_1 is not None, "Step step_1 should exist"
         assert new_content in step_1["content"], "Step 1 should have updated content"
 
         print("✅ Step 1 content updated successfully")
@@ -218,7 +216,7 @@ class PlanningIntegrationTest:
             print("\n" + "=" * 60)
             print("🎉 ALL PLANNING WORKFLOW TESTS PASSED!")
             print(f"📋 Final plan UUID: {self.plan_uuid}")
-            print(f"📊 Final step count: {len(result_5['steps'])}")
+            print(f"📊 Final step count: {len(result_5['plan_steps'])}")
 
             return True
 

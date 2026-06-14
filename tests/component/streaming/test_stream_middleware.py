@@ -1226,7 +1226,6 @@ class TestStreamingArtifacts:
             ("draft_email", "<subject>Quarterly update</subject>"),
             ("draft_meeting_invite", "<name>Pipeline Review</name>"),
             ("draft_slack_message", "<text>Status update</text>"),
-            ("draft_plan", "<title>Pipeline plan</title>"),
         ],
     )
     async def test_streaming_artifact_emits_marker_before_close(
@@ -1329,109 +1328,6 @@ class TestStreamingArtifacts:
         assert any(s["state"].get("stream_status") == "executing" for s in updated_states)
         assert any(s["state"].get("stream_status") == "complete" for s in updated_states)
         assert updated_contents and updated_contents[0]["artifact_id"] == "art_stream_123"
-
-    @pytest.mark.asyncio
-    async def test_draft_plan_persists_incremental_partials_emits_state_transitions(self, middleware, monkeypatch):
-        """Each partial chunk persists fresh content, but the wire marker only
-        changes on actual stream_status / has_renderable_payload transitions.
-
-        The marker carries lifecycle signal, not progress signal; the SPA reads
-        the latest content from the DB on its own cadence rather than from
-        per-update marker bytes."""
-        updated_contents = []
-
-        async def fake_create_artifact(
-            *,
-            conversation_id: str,
-            artifact_type: str,
-            content: dict,
-            created_by_part_id: str,
-            artifact_id: str | None = None,
-            state: dict | None = None,
-            validate_content: bool = True,
-        ):
-            return SimpleNamespace(id=artifact_id or "art_plan_stream_123", content=content, state=state or {})
-
-        async def fake_update_artifact_state(artifact_id: str, state: dict):
-            return SimpleNamespace(id=artifact_id)
-
-        async def fake_update_artifact_content(
-            *,
-            artifact_id: str,
-            content: dict,
-            updated_by_part_id: str,
-            validate_content: bool = True,
-            touch_conversation: bool = True,  # noqa: ARG001
-        ):
-            updated_contents.append(content)
-            return SimpleNamespace(id=artifact_id, content=content, state={})
-
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
-            fake_create_artifact,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
-            fake_update_artifact_state,
-        )
-        monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
-            fake_update_artifact_content,
-        )
-
-        start = await middleware.process_chunk("Before <draft_plan>")
-        assert start == (
-            "Before "
-            + artifact_marker(
-                artifact_type="draft_plan",
-                artifact_id="art_plan_stream_123",
-                stream_status="in_progress",
-                has_renderable_payload=False,
-            )
-        )
-
-        first_partial = await middleware.process_chunk(
-            "<title>Pipeline plan</title><steps><step><content>Step 1</content></step>"
-        )
-        # Transition: in_progress -> executing (has_renderable_payload flips true).
-        assert first_partial == artifact_marker(
-            artifact_type="draft_plan",
-            artifact_id="art_plan_stream_123",
-            stream_status="executing",
-            has_renderable_payload=True,
-        )
-        first_payloads = middleware.drain_live_stream_payloads()
-        assert first_payloads[-1]["type"] == "artifact_result_delta"
-        assert first_payloads[-1]["artifact_id"] == "art_plan_stream_123"
-        assert first_payloads[-1]["artifact_type"] == "draft_plan"
-        assert first_payloads[-1]["state"]["stream_status"] == "executing"
-        await middleware._await_partial_artifact_write()
-
-        # No transition: still executing with renderable payload. Content
-        # persisted to DB, but no redundant wire marker.
-        persisted_after_first_partial = len(updated_contents)
-        middleware.last_partial_persisted_at = 0.0
-        large_second_step = "Step 2 " + ("x" * 2100)
-        second_partial = await middleware.process_chunk(f"<step><content>{large_second_step}</content></step>")
-        assert second_partial == ""
-        second_payloads = middleware.drain_live_stream_payloads()
-        assert all(payload["type"] == "artifact_result_delta" for payload in second_payloads)
-        await middleware._await_partial_artifact_write()
-        assert len(updated_contents) > persisted_after_first_partial
-
-        # Transition: executing -> complete.
-        complete = await middleware.process_chunk("</steps></draft_plan>")
-        assert complete == artifact_marker(
-            artifact_type="draft_plan",
-            artifact_id="art_plan_stream_123",
-            stream_status="complete",
-            has_renderable_payload=True,
-        )
-        complete_payloads = middleware.drain_live_stream_payloads()
-        assert complete_payloads[-1]["type"] == "artifact_result_delta"
-        assert complete_payloads[-1]["state"]["stream_status"] == "complete"
-        # Each partial chunk still persists fresh content to the DB.
-        assert len(updated_contents) >= 3
 
     @pytest.mark.asyncio
     async def test_streaming_artifact_single_chunk_skips_executing_state_update(
@@ -2446,9 +2342,8 @@ class TestArtifactWorkflowHardeningRegression:
 
     def test_render_meta_treats_parse_error_payload_as_unrenderable(self, middleware):
         # ``{"raw_xml": ..., "parse_error": ...}`` has two non-empty fields, so
-        # pristine es/main's generic render-meta falsely reported it renderable.
+        # generic render-meta would falsely report it renderable without the guard.
         renderable, count = middleware._compute_artifact_render_meta(
-            "report",
             {"raw_xml": "<report>", "parse_error": "boom"},
         )
         assert renderable is False

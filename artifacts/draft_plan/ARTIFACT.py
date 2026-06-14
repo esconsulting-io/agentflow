@@ -9,6 +9,7 @@ from framework.artifacts import artifact
     icon="checklist",
     in_progress_status="Planning",
     description="A multi-step plan the agent has produced for review.",
+    supports_streaming=False,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # No LLM-emitted teaching — this artifact is produced by the planning

@@ -1670,9 +1670,7 @@ class Agent(PromptMixin, Executable):
                 # Planning yields progress/result events only — it never sets
                 # turn_state.completed. The planner schema is plan_steps-only
                 # (tools/internal/planning.py) and raises on an empty plan, so
-                # it cannot emit the final_answer-with-no-steps result the old
-                # short-circuit keyed on; that completion path was unreachable.
-                # The turn loop is always the path that completes the run.
+                # the turn loop is always the path that completes the run.
                 async for event in self._run_planning_capability(
                     context=context,
                     run_state=run_state,
