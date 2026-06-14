@@ -255,7 +255,21 @@ DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
-DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
+# Single source of truth for the per-agent reflection attempt default. Matches
+# the baseline schema's ``server_default="3"`` so no migration is needed; the
+# DB column default, tenant bootstrap, sub-agent service, and agent-catalog
+# upsert all reference this constant.
+DEFAULT_MAX_REFLECTION_ATTEMPTS = 3
+# Saturating ceiling for the per-agent ``max_reflection_attempts`` config knob.
+# A config write above this clamps down (it does not fail) so a draft+judge loop
+# cannot be uncapped from the admin surface. Matches the bounded-optional-knob
+# clamp contract used by other config knobs (limit/offset/max_iterations).
+REFLECTION_ATTEMPTS_CEILING = 5
+# A final no-tool-call draft this short (characters, stripped) on a turn that
+# used no tools is treated as trivial and skips the reflection judge round-trip.
+# Conservative by design: only clearly-trivial answers (greetings, one-liners)
+# qualify, so the judge still runs on any substantive answer.
+REFLECTION_TRIVIAL_DRAFT_MAX_CHARS = 80
 # The reflection judge is a single blocking call on the critical path of a
 # user-visible turn. It must fail fast rather than inherit the 300s request
 # timeout — a slow judge would otherwise blank the UI for minutes before the

@@ -38,6 +38,17 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
+# Substantive drafts (above ``REFLECTION_TRIVIAL_DRAFT_MAX_CHARS``) so the
+# trivial-turn skip does not fire — these tests exercise reflection mechanics,
+# which only run on non-trivial answers.
+_FIRST_DRAFT = "First draft — likely rejected. This is a substantive multi-sentence answer that the judge will assess."
+_REFINED_DRAFT = (
+    "Refined draft — should be kept. This is the substantive corrected answer after the judge rejected the draft."
+)
+_THIRD_DRAFT = (
+    "Third draft — shouldn't be reached. This substantive answer is here only as an unused third reflection turn."
+)
+
 
 class _ReflectionAgent(Agent):
     """Minimal agent that returns a content-only stream on each turn.
@@ -61,13 +72,9 @@ class _ReflectionAgent(Agent):
         self.config.max_reflection_attempts = max(len(reflect_outcomes), 1)
         self._reflect_outcomes = list(reflect_outcomes)
         self._chat_turn = 0
-        # Per-turn text for the preamble / refined draft. Using distinct
-        # strings keeps assertions unambiguous.
-        self._turn_text = [
-            "First draft — likely rejected.",
-            "Refined draft — should be kept.",
-            "Third draft — shouldn't be reached.",
-        ]
+        # Per-turn text for the preamble / refined draft. Distinct strings keep
+        # assertions unambiguous.
+        self._turn_text = [_FIRST_DRAFT, _REFINED_DRAFT, _THIRD_DRAFT]
 
     async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
         self._chat_turn += 1
@@ -219,10 +226,8 @@ async def test_refinement_event_emitted_when_preamble_rejected():
         e for e in events if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
     delta_contents = [e.content for e in root_deltas]
-    assert "Refined draft — should be kept." in delta_contents
-    assert "First draft — likely rejected." not in delta_contents, (
-        "Rejected preamble must never be yielded to the client stream"
-    )
+    assert _REFINED_DRAFT in delta_contents
+    assert _FIRST_DRAFT not in delta_contents, "Rejected preamble must never be yielded to the client stream"
 
     # Ordering: the refining event must appear strictly before the first
     # refined delta so the UI hint renders during the pause rather than
@@ -231,7 +236,7 @@ async def test_refinement_event_emitted_when_preamble_rejected():
     refined_delta_idx = next(
         i
         for i, e in enumerate(events)
-        if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == "Refined draft — should be kept."
+        if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == _REFINED_DRAFT
     )
     assert refining_idx < refined_delta_idx, "refinement must be emitted before the refined response starts"
 
@@ -338,8 +343,8 @@ async def test_verifying_status_streams_before_reflection_round_trip():
         for e in events
         if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
-    assert "Refined draft — should be kept." in root_delta_contents
-    assert "First draft — likely rejected." not in root_delta_contents
+    assert _REFINED_DRAFT in root_delta_contents
+    assert _FIRST_DRAFT not in root_delta_contents
 
     # The refinement (reject) event is unchanged and still fires once.
     reject_events = [
@@ -415,7 +420,7 @@ async def test_verifying_status_streams_even_when_reflection_approves():
         for e in events
         if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
-    assert "First draft — likely rejected." in root_delta_contents
+    assert _FIRST_DRAFT in root_delta_contents
     assert [
         e
         for e in events
@@ -535,7 +540,7 @@ async def test_refinement_event_not_emitted_when_preamble_accepted():
         e for e in events if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
     delta_contents = [e.content for e in root_deltas]
-    assert "First draft — likely rejected." in delta_contents
+    assert _FIRST_DRAFT in delta_contents
 
 
 @pytest.mark.asyncio
@@ -680,13 +685,13 @@ async def test_refinement_event_payload_shape():
     assert len(durable_rows) == 2, f"reject+accept must create two durable rows, got {durable_rows}"
     replaced = [r for r in durable_rows.values() if r["replaced"]]
     kept = [r for r in durable_rows.values() if not r["replaced"]]
-    assert len(replaced) == 1 and replaced[0]["content"] == "First draft — likely rejected.", (
+    assert len(replaced) == 1 and replaced[0]["content"] == _FIRST_DRAFT, (
         f"only the rejected draft's durable row may be superseded, got {durable_rows}"
     )
     assert len(kept) == 1
     final_row = kept[0]
     assert final_row["stream_state"] == "completed"
-    assert final_row["content"] == "Refined draft — should be kept."
+    assert final_row["content"] == _REFINED_DRAFT
 
     # The full reflection-attempt history rides the accepted row's terminal
     # checkpoint ``extra_metadata`` (the single source of truth now that the
@@ -880,8 +885,8 @@ async def test_reflection_refine_verdict_triggers_refine_turn_under_verbose_fals
         for e in events
         if e.type == EventType.DELTA and e.call_id == "root_call" and isinstance(e.content, str)
     ]
-    assert "Refined draft — should be kept." in root_delta_contents
-    assert "First draft — likely rejected." not in root_delta_contents
+    assert _REFINED_DRAFT in root_delta_contents
+    assert _FIRST_DRAFT not in root_delta_contents
 
 
 class _NullToolExecutor:

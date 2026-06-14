@@ -21,6 +21,7 @@ from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
@@ -96,7 +97,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "enable_reflection": config.get("enable_reflection", False),
         "llm_config": _build_llm_config(config),
         "max_turns": config.get("max_turns", 10),
-        "max_reflection_attempts": config.get("max_reflection_attempts", 3),
+        "max_reflection_attempts": config.get("max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS),
     }
     if metadata:
         agent_data["metadata"] = metadata

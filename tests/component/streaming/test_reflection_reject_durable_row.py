@@ -64,9 +64,18 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-_DRAFT_1 = "Draft one: the Q3 figures are $4.1M, sent to boss@example.com."
-_DRAFT_2 = "Draft two: revised — Q3 figures are $4.2M, sent to cfo@example.com."
-_FINAL = "Final answer: Q3 revenue closed at $4.2M."
+# Drafts are kept above ``REFLECTION_TRIVIAL_DRAFT_MAX_CHARS`` so the
+# trivial-turn skip does not fire — these tests exercise the reflect/reject
+# durable-row path, which only runs on substantive answers.
+_DRAFT_1 = (
+    "Draft one: the Q3 figures are $4.1M, sent to boss@example.com for review ahead of the quarterly board meeting."
+)
+_DRAFT_2 = (
+    "Draft two: revised — Q3 figures are $4.2M, sent to cfo@example.com for review ahead of the quarterly meeting."
+)
+_FINAL = (
+    "Final answer: Q3 revenue closed at $4.2M, with the corrected figures circulated to the finance leadership team."
+)
 
 
 class _DurableRowStore:

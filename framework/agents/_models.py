@@ -74,6 +74,12 @@ class TurnState:
     empty_response_retries: int = 0
     continue_after_parent_message_reply: bool = False
     parent_reply_extensions: int = 0
+    # ``max_turns`` slots granted back to refine-loops so a multi-attempt
+    # reflection on a tool-heavy task is not starved of its budget and diverted
+    # into the forced-final wrap-up. Bounded by ``max_reflection_attempts`` (a
+    # reject can only fire that many times), so a pathological judge cannot
+    # uncap the run.
+    reflection_turn_extensions: int = 0
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final
     # fallback so a long, productive run that ends on an empty wrap-up turn

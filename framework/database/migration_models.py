@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -75,7 +76,7 @@ class Agent(Base):
     verbosity = Column(String(50), default="medium", nullable=False)
     enable_planning = Column(Boolean, default=False, nullable=False)
     enable_reflection = Column(Boolean, default=False, nullable=False)
-    max_reflection_attempts = Column(Integer, default=3, nullable=False)
+    max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)
     keep_messages = Column(Integer, default=5, nullable=False)
     extra_metadata = Column(JSON)

@@ -7,7 +7,7 @@ import uuid
 
 from sqlalchemy import select, text
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_TOOL_LLM_CONFIG
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent as AgentModel, AgentSubagents
@@ -94,7 +94,7 @@ class SubAgentService:
             verbosity=verbosity,
             enable_planning=enable_planning,
             enable_reflection=enable_reflection,
-            max_reflection_attempts=3,
+            max_reflection_attempts=DEFAULT_MAX_REFLECTION_ATTEMPTS,
             knowledge_bases=validated_kb_ids,
             max_conversation_messages=50,
             keep_messages=5,

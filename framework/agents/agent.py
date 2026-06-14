@@ -24,6 +24,7 @@ from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_LLM_TIMEOUT,
     DEFAULT_TOOL_TIMEOUT,
+    REFLECTION_TRIVIAL_DRAFT_MAX_CHARS,
 )
 from framework.agents._models import (
     ChatTurnPayload,
@@ -2121,7 +2122,12 @@ class Agent(PromptMixin, Executable):
                 )
 
         # If reflection might reject this turn, buffer client deltas so the
-        # user never sees text that gets discarded.
+        # user never sees text that gets discarded. This is the *buffering*
+        # gate; the draft length is not known until after the LLM call, so the
+        # trivial-turn skip (below, once ``turn_result.content`` exists) is a
+        # later refinement of this decision. Buffering when the judge ends up
+        # skipped is harmless — the buffered events are flushed on the approve
+        # path.
         will_reflect = (
             run_state.effective_capabilities["reflection"]
             and ts.reflection_attempts < run_state.max_reflection_attempts
@@ -2178,6 +2184,14 @@ class Agent(PromptMixin, Executable):
             return
 
         if turn_result.content:
+            # Trivial-turn skip: a very short final draft on a turn that used no
+            # tools (``ts.turn == 1`` — any tool dispatch loops and re-increments
+            # ``turn``, so the first turn is the only one that can finish with
+            # zero tools) is treated as trivial (greeting, one-liner) and skips
+            # the judge round-trip. Conservative on purpose — only clearly-trivial
+            # answers qualify, so the judge still runs on substantive replies.
+            if will_reflect and ts.turn == 1 and len(turn_result.content.strip()) <= REFLECTION_TRIVIAL_DRAFT_MAX_CHARS:
+                will_reflect = False
             reflection_request = None
             if will_reflect:
                 # The final no-tool-call draft was buffered, so the client has
@@ -2244,6 +2258,17 @@ class Agent(PromptMixin, Executable):
                         await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
                     except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
                         _record_context_error(context, "Agent.supersede rejected draft row", exc)
+                # The refine turn re-enters ``_run_turn`` and increments
+                # ``ts.turn``, so without an extension a multi-attempt reflection
+                # on a tool-heavy task can tip ``ts.turn >= max_turns`` and divert
+                # the run into the forced-final wrap-up instead of the
+                # reflection-approved answer. Grant the refine turn its own slot
+                # (mirroring the parent-reply extension), bounded by
+                # ``max_reflection_attempts`` so a pathological judge cannot uncap
+                # the run — a reject can only fire that many times.
+                if run_state.max_turns > 0 and ts.reflection_turn_extensions < run_state.max_reflection_attempts:
+                    ts.reflection_turn_extensions += 1
+                    run_state.max_turns += 1
                 yield None, TurnOutcome.CONTINUE
                 return
 

@@ -17,6 +17,7 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import Auth0User
 from app.schemas.knowledge_bases import RetrievalOptions
+from config.settings import REFLECTION_ATTEMPTS_CEILING
 
 # Import framework components
 from framework.agent_request_options import (
@@ -1479,6 +1480,17 @@ class AgentConfigUpdate(BaseModel):
     @classmethod
     def validate_verbosity_setting(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
+
+    @field_validator("max_reflection_attempts")
+    @classmethod
+    def clamp_max_reflection_attempts(cls, value: int | None) -> int | None:
+        # Saturating clamp to ``[0, REFLECTION_ATTEMPTS_CEILING]`` so a config
+        # write can neither uncap the draft+judge loop nor go negative. ``0``
+        # is a valid value (reflection disabled while ``enable_reflection``
+        # still gates the feature) and passes through unchanged.
+        if value is None:
+            return None
+        return max(0, min(value, REFLECTION_ATTEMPTS_CEILING))
 
     @field_validator("llm_config")
     @classmethod

@@ -9,6 +9,7 @@ from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
@@ -243,7 +244,9 @@ class _AgentCatalogMixin:
                         verbosity=agent_data.get("verbosity", "medium"),
                         enable_planning=agent_data.get("enable_planning", False),
                         enable_reflection=agent_data.get("enable_reflection", False),
-                        max_reflection_attempts=agent_data.get("max_reflection_attempts", 3),
+                        max_reflection_attempts=agent_data.get(
+                            "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS
+                        ),
                         max_conversation_messages=agent_data.get("max_conversation_messages", 50),
                         keep_messages=agent_data.get("keep_messages", 5),
                         extra_metadata=agent_data.get("metadata"),

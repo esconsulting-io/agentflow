@@ -140,6 +140,35 @@ class TestRemovedFieldsRejected:
         assert request.enable_reflection is False
         assert request.max_reflection_attempts == 2
 
+    def test_max_reflection_attempts_clamps_above_ceiling(self):
+        """A config write above the ceiling saturates down (does not fail)."""
+        from config.settings import REFLECTION_ATTEMPTS_CEILING
+
+        request = AgentConfigUpdate(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING + 100)
+        assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
+
+    def test_max_reflection_attempts_clamps_negative_to_zero(self):
+        """Negative attempts saturate to 0 (reflection disabled), not a 422."""
+        request = AgentConfigUpdate(max_reflection_attempts=-5)
+        assert request.max_reflection_attempts == 0
+
+    def test_max_reflection_attempts_zero_passes_through(self):
+        """``0`` is a valid in-range value and is preserved unchanged."""
+        request = AgentConfigUpdate(max_reflection_attempts=0)
+        assert request.max_reflection_attempts == 0
+
+    def test_max_reflection_attempts_in_range_passes_through(self):
+        """An in-range value is preserved unchanged by the clamp."""
+        from config.settings import REFLECTION_ATTEMPTS_CEILING
+
+        request = AgentConfigUpdate(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING)
+        assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
+
+    def test_max_reflection_attempts_none_passes_through(self):
+        """An omitted attempts field stays ``None`` (no clamp applied)."""
+        request = AgentConfigUpdate(enable_reflection=True)
+        assert request.max_reflection_attempts is None
+
     def test_chat_request_does_not_default_capabilities_from_user_settings(self):
         """User settings must NOT silently populate per-request capability flags.
 
