@@ -546,6 +546,12 @@ class ToolInfo(BaseModel):
     has_credentials: bool = False
     is_system_tool: bool = False
     origin: Literal["system", "custom", "customer_toolkit", "mcp"] = "system"
+    # For ``origin == "mcp"`` tools: which connected MCP server the tool came from.
+    # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);
+    # ``mcp_server_name`` is its resolved display name (e.g. "Linear") for the UI.
+    # Both are null for non-MCP tools.
+    mcp_server_id: str | None = None
+    mcp_server_name: str | None = None
     persistent_tool_type: str | None = None
     toolkit_id: str | None = None
     toolkit_version: str | None = None

@@ -50,6 +50,7 @@ from framework.agents.display_name import resolve_agent_display_name, resolve_to
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
+from framework.mcp.service import McpService
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
@@ -337,6 +338,37 @@ async def _build_agent_info(
     )
 
 
+async def _mcp_server_name_map() -> dict[str, str]:
+    """Return ``{server_id: display_name}`` for all MCP servers in the tenant.
+
+    Built once per list endpoint and threaded into ``_build_tool_info`` so MCP
+    tools can name their source server without an N+1 lookup per tool.
+    """
+    try:
+        servers = await McpService.list_servers()
+    except Exception as exc:  # noqa: BLE001 - display enrichment must never break the tool catalog
+        logger.warning(f"Could not resolve MCP server names for tool catalog: {exc}")
+        return {}
+    return {server.id: server.display_name for server in servers}
+
+
+def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | None) -> str | None:
+    """Extract the source MCP ``server_id`` for an MCP tool, else None.
+
+    Prefers the runtime ``McpTool.mcp_config``; falls back to the persisted row's
+    ``configuration.mcp.server_id`` when the runtime object is unavailable.
+    """
+    mcp_config = getattr(tool, "mcp_config", None)
+    server_id = getattr(mcp_config, "server_id", None) if mcp_config is not None else None
+    if server_id:
+        return server_id
+    if persisted_tool is not None and isinstance(persisted_tool.configuration, dict):
+        mcp_cfg = persisted_tool.configuration.get("mcp")
+        if isinstance(mcp_cfg, dict):
+            return mcp_cfg.get("server_id")
+    return None
+
+
 async def _build_tool_info(
     tool,
     agent,
@@ -344,8 +376,14 @@ async def _build_tool_info(
     enabled: bool = True,
     assignment_config: dict[str, Any] | None = None,
     persisted_tool: ToolData | None = None,
+    mcp_server_names: dict[str, str] | None = None,
 ) -> ToolInfo:
-    """Build a ToolInfo response, honoring per-agent approval overrides."""
+    """Build a ToolInfo response, honoring per-agent approval overrides.
+
+    ``mcp_server_names`` is an optional ``{server_id: display_name}`` map for batch
+    server-name resolution on list endpoints. When omitted (single-tool endpoints),
+    the name is resolved with one ``get_server`` lookup.
+    """
     tool_manager = getattr(agent, "tool_manager", None)
     approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
     effective = approval_getter(tool.name) if callable(approval_getter) else getattr(tool, "approval_config", None)
@@ -410,6 +448,14 @@ async def _build_tool_info(
         origin = "system"
     else:
         origin = "custom"
+    mcp_server_id = _mcp_server_id_for_tool(tool, persisted_tool) if origin == "mcp" else None
+    mcp_server_name: str | None = None
+    if mcp_server_id:
+        if mcp_server_names is not None:
+            mcp_server_name = mcp_server_names.get(mcp_server_id)
+        else:
+            server = await McpService.get_server(mcp_server_id)
+            mcp_server_name = server.display_name if server is not None else None
     return ToolInfo(
         id=tool_info_id,
         name=tool.name,
@@ -436,6 +482,8 @@ async def _build_tool_info(
         has_credentials=getattr(tool, "credentials", None) is not None,
         is_system_tool=is_system_tool,
         origin=origin,
+        mcp_server_id=mcp_server_id,
+        mcp_server_name=mcp_server_name,
         persistent_tool_type=persistent_tool_type,
         toolkit_id=metadata.get("toolkit_id"),
         toolkit_version=metadata.get("toolkit_version"),
@@ -702,6 +750,7 @@ async def list_global_tools(
     await _sync_tool_catalog_for_settings()
 
     persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
+    mcp_server_names = await _mcp_server_name_map()
     tool_infos: list[ToolInfo] = []
     for persisted in persisted_tools:
         if not _belongs_in_global_tool_catalog(persisted):
@@ -720,6 +769,7 @@ async def list_global_tools(
                 None,
                 enabled=bool(persisted.is_active),
                 persisted_tool=persisted,
+                mcp_server_names=mcp_server_names,
             )
         )
 
@@ -885,6 +935,7 @@ async def list_tools(
     disabled_tools = _runtime_tools_for_disabled_assignments(disabled_assignments)
 
     all_tools = [*visible_runtime_tools, *disabled_tools]
+    mcp_server_names = await _mcp_server_name_map()
     tool_infos: list[ToolInfo] = []
     for tool in all_tools:
         assignment = assignment_statuses.get(tool.name)
@@ -896,6 +947,7 @@ async def list_tools(
                 enabled=assignment.enabled if assignment is not None else True,
                 assignment_config=assignment.config if assignment is not None else None,
                 persisted_tool=assignment.persisted_tool if assignment is not None else None,
+                mcp_server_names=mcp_server_names,
             )
         )
     return tool_infos

@@ -1480,3 +1480,99 @@ async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatc
     assert exc_info.value.status_code == 422
     assert exc_info.value.detail["message"].startswith("Parameter validation failed for tool '_dry_run_tool'")
     assert "Missing required parameter 'value'" in exc_info.value.detail["message"]
+
+
+def _fake_mcp_tool(*, server_id: str | None) -> SimpleNamespace:
+    """Minimal runtime-tool stand-in carrying just what _build_tool_info reads."""
+    return SimpleNamespace(
+        id="tool-1",
+        name="mcp_linear_get_issue",
+        description="Get a Linear issue",
+        auth=None,
+        supports_async=False,
+        group="MCP",
+        source_type="mcp",
+        tags=[],
+        icon=None,
+        icon_variant=None,
+        icon_color=None,
+        animation_type=None,
+        show_in_timeline=True,
+        show_in_panel=False,
+        client_dependencies=[],
+        credentials=None,
+        version=1,
+        updated_at=None,
+        execution_timeout=10.0,
+        label=None,
+        persistent_metadata={},
+        persistent_tool_type="mcp",
+        function_code=None,
+        input_schema_openai={"type": "object", "properties": {}},
+        approval_config=None,
+        mcp_config=None if server_id is None else SimpleNamespace(server_id=server_id),
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_exposes_mcp_server_from_batch_map() -> None:
+    tool = _fake_mcp_tool(server_id="srv-123")
+
+    info = await management._build_tool_info(
+        tool, agent=None, agent_id=None, enabled=True, mcp_server_names={"srv-123": "Linear"}
+    )
+
+    assert info.origin == "mcp"
+    assert info.mcp_server_id == "srv-123"
+    assert info.mcp_server_name == "Linear"
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_resolves_mcp_server_without_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _fake_mcp_tool(server_id="srv-123")
+
+    async def _get_server(server_id: str) -> Any:
+        assert server_id == "srv-123"
+        return SimpleNamespace(id="srv-123", display_name="Linear")
+
+    monkeypatch.setattr(management.McpService, "get_server", _get_server)
+
+    # No batch map (single-tool endpoint path) -> falls back to one get_server lookup.
+    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True)
+
+    assert info.mcp_server_id == "srv-123"
+    assert info.mcp_server_name == "Linear"
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
+    tool = SimpleNamespace(
+        id="tool-2",
+        name="calculator",
+        description="Adds numbers",
+        auth=None,
+        supports_async=False,
+        group="Calculator",
+        source_type=None,
+        tags=[],
+        icon=None,
+        show_in_timeline=True,
+        show_in_panel=False,
+        client_dependencies=[],
+        credentials=None,
+        version=1,
+        updated_at=None,
+        execution_timeout=10.0,
+        label=None,
+        persistent_metadata={},
+        persistent_tool_type="custom",
+        function_code="def calculator():\n    return 1\n",
+        input_schema_openai={"type": "object", "properties": {}},
+        approval_config=None,
+    )
+
+    info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True)
+
+    assert info.origin != "mcp"
+    assert info.mcp_server_id is None
+    assert info.mcp_server_name is None
