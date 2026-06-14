@@ -106,6 +106,29 @@ class RuntimeContextInvariants:
     prefixes: list[str] = dataclasses.field(default_factory=list)
 
 
+@dataclasses.dataclass(frozen=True)
+class LLMCallOverrides:
+    """The LLM tuning knobs for one agent run, resolved once in
+    ``Agent._prepare_run`` and threaded as a single value through the chat
+    turn loop, tool dispatch, and the executor's per-turn snapshot.
+
+    Frozen so a per-turn variant (the post-first-turn ``tool_choice`` reset and
+    the forced-final ``tool_choice="none"`` override) is produced with
+    ``dataclasses.replace`` rather than mutating the shared run-wide value.
+    """
+
+    model: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    top_p: float | None = None
+    frequency_penalty: float | None = None
+    presence_penalty: float | None = None
+    verbosity: str | None = None
+    reasoning_effort: str | None = None
+    reasoning_summary: str | None = None
+    tool_choice: str | dict[str, Any] | None = None
+
+
 @dataclasses.dataclass
 class _RunState:
     """Aggregate state assembled by ``Agent._prepare_run`` and consumed by
@@ -119,7 +142,10 @@ class _RunState:
     request_context: "RuntimeContext"
     response_chain: "ResponseChainManager"
     executor: "ToolExecutor"
-    chat_kwargs: dict[str, Any]
+    params: LLMCallOverrides
+    system_messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    injection_invariants: "RuntimeContextInvariants"
     max_turns: int
     max_reflection_attempts: int
     effective_capabilities: dict[str, bool]

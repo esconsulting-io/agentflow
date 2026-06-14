@@ -8,7 +8,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import ExecutionContext
@@ -30,9 +37,10 @@ class _RecordingLLMService(MockLLMService):
         return await super().create_response(*args, **kwargs)
 
 
-async def _run_chat(agent: Agent, **chat_kwargs) -> None:
+async def _run_chat(agent: Agent, **param_kwargs) -> None:
     context = ExecutionContext(call_id="call_1", root_call_id="call_1")
-    async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, **chat_kwargs):
+    params = LLMCallOverrides(**param_kwargs) if param_kwargs else None
+    async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, params=params):
         pass
 
 
@@ -197,10 +205,10 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
         request_context=object(),
         response_chain=object(),
         executor=object(),
-        chat_kwargs={
-            "tool_choice": "required",
-            "tools": [{"type": "function", "function": {"name": "calculator", "parameters": {}}}],
-        },
+        params=LLMCallOverrides(tool_choice="required"),
+        system_messages=[],
+        tools=[{"type": "function", "function": {"name": "calculator", "parameters": {}}}],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=3,
         max_reflection_attempts=0,
         effective_capabilities={"reflection": False},
@@ -221,5 +229,5 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
             outcome = turn_outcome
 
     assert outcome == TurnOutcome.COMPLETED
-    assert calls[0]["tool_choice"] == "required"
-    assert run_state.chat_kwargs["tool_choice"] is None
+    assert calls[0]["params"].tool_choice == "required"
+    assert run_state.params.tool_choice is None

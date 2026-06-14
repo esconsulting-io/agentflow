@@ -2,7 +2,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, TurnOutcome, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
@@ -24,7 +31,10 @@ def _run_state() -> _RunState:
         request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
         executor=SimpleNamespace(),
-        chat_kwargs={},
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=3,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "retrieval": False, "reflection": False},

@@ -15,6 +15,7 @@ from fastapi import HTTPException
 import litellm
 import pytest
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.models.executable import EventType, ExecutionContext
@@ -75,7 +76,7 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
                 {"role": "user", "content": "hi"},
             ],
             context=context,
-            model="openai/gpt-5.4",
+            params=LLMCallOverrides(model="openai/gpt-5.4"),
             tools=[],
         ):
             events.append(event)
@@ -135,7 +136,7 @@ async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjecti
         async for event in agent.chat(
             messages=list(canonical_history),
             context=context,
-            model="openai/gpt-5.4",
+            params=LLMCallOverrides(model="openai/gpt-5.4"),
             tools=[],
             system_messages=[],
         )

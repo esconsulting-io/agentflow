@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import TurnOutcome, TurnState, _RunState
+from framework.agents._models import (
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
@@ -28,7 +34,10 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         request_context=RuntimeContext(),
         response_chain=None,  # type: ignore[arg-type]
         executor=None,  # type: ignore[arg-type]
-        chat_kwargs={},
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},

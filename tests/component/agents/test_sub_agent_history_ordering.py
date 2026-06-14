@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.history_rebuilder import (
     build_sub_agent_scoped_history,
@@ -318,11 +319,13 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                max_tokens=321,
-                top_p=0.55,
-                frequency_penalty=-0.25,
-                presence_penalty=0.75,
-                reasoning_effort="high",
+                params=LLMCallOverrides(
+                    max_tokens=321,
+                    top_p=0.55,
+                    frequency_penalty=-0.25,
+                    presence_penalty=0.75,
+                    reasoning_effort="high",
+                ),
             ):
                 pass
 
@@ -430,11 +433,13 @@ class TestInitialSeqPropagation:
                 tool_calls=tool_calls,
                 context=context,
                 content="",
-                max_tokens=222,
-                top_p=0.42,
-                frequency_penalty=0.1,
-                presence_penalty=-0.4,
-                reasoning_effort="medium",
+                params=LLMCallOverrides(
+                    max_tokens=222,
+                    top_p=0.42,
+                    frequency_penalty=0.1,
+                    presence_penalty=-0.4,
+                    reasoning_effort="medium",
+                ),
             ):
                 pass
 

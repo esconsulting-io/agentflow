@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 from pydantic import BaseModel, ConfigDict
 import pytest
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
@@ -430,7 +431,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
             tool_calls=tool_calls,
             context=context,
             content="",
-            reasoning_effort="low",
+            params=LLMCallOverrides(reasoning_effort="low"),
             request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
         )
     ]
@@ -573,7 +574,7 @@ async def _execute_model_override_capture(
             tool_calls=tool_calls,
             context=context,
             content="",
-            model=model,
+            params=LLMCallOverrides(model=model),
             request_context=request_context,
         )
     ]

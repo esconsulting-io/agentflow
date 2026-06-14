@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from framework.agents._models import TurnState, _RunState
+from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext
@@ -33,7 +33,10 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
         request_context=RuntimeContext(),
         response_chain=None,
         executor=None,
-        chat_kwargs={},
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},

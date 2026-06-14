@@ -22,7 +22,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
@@ -43,9 +49,12 @@ def _context() -> ExecutionContext:
 def _run_state(*, max_turns: int) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(),
-        response_chain=SimpleNamespace(),
+        response_chain=None,  # type: ignore[arg-type]  # real-LLM forced-final test lets chat() build its own chain
         executor=SimpleNamespace(),
-        chat_kwargs={},
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=max_turns,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},
@@ -169,10 +178,10 @@ async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, 
     # to the user during an earlier tool-calling turn.
     run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
 
-    async def _tool_then_empty(self, context, tool_choice=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
         # Turn 1: request a tool (consumes the only turn). Forced-final
         # turns (tool_choice == "none") come back empty no matter how often retried.
-        if tool_choice == "none":
+        if params is not None and params.tool_choice == "none":
             yield (
                 None,
                 ChatTurnResult(
@@ -223,7 +232,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1)
-    run_state.chat_kwargs = {"tools": [lookup_tool_definition]}
+    run_state.tools = [lookup_tool_definition]
 
     seen_system_messages: list[str] = []
     forced_system_kwargs: list[list[dict[str, str]]] = []
@@ -233,12 +242,12 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     async def _process(  # noqa: ANN001, ARG001
         self,
         context,
+        params=None,
         tools=None,
-        tool_choice=None,
         system_messages=None,
         **_kwargs,
     ):
-        if tool_choice == "none":
+        if params is not None and params.tool_choice == "none":
             forced_tools.append(tools)
             forced_system_kwargs.append(system_messages)
             # Capture the temporary trailing steering instruction visible only during the wrap-up call.
@@ -368,7 +377,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
         ]
     )
     run_state = _run_state(max_turns=1)
-    run_state.chat_kwargs = {"tools": [lookup_tool_definition]}
+    run_state.tools = [lookup_tool_definition]
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
@@ -410,8 +419,8 @@ async def test_forced_final_cleanup_removes_prompt_and_disables_changed_seq_map(
     )
     run_state = _run_state(max_turns=1)
 
-    async def _reuse_seq_slot_then_raise(self, context, tool_choice=None, **_kwargs):  # noqa: ANN001, ARG001
-        assert tool_choice == "none"
+    async def _reuse_seq_slot_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        assert params is not None and params.tool_choice == "none"
         forced_index = len(context.conversation_history) - 1
         assert context.conversation_history[forced_index]["role"] == MessageRole.SYSTEM
         assert context.conversation_history_seq_map == [1, 2, None]
@@ -442,8 +451,8 @@ async def test_forced_final_cleanup_disables_seq_map_when_prompt_was_already_rem
     )
     run_state = _run_state(max_turns=1)
 
-    async def _remove_prompt_then_raise(self, context, tool_choice=None, **_kwargs):  # noqa: ANN001, ARG001
-        assert tool_choice == "none"
+    async def _remove_prompt_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        assert params is not None and params.tool_choice == "none"
         assert context.conversation_history[-1]["role"] == MessageRole.SYSTEM
         context.conversation_history.pop()
         raise RuntimeError("forced-final missing prompt cleanup probe")
@@ -466,8 +475,8 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
     context = _context()
     run_state = _run_state(max_turns=1)
 
-    async def _always_empty(self, context, tool_choice=None, **_kwargs):  # noqa: ANN001, ARG001
-        if tool_choice == "none":
+    async def _always_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        if params is not None and params.tool_choice == "none":
             yield (
                 None,
                 ChatTurnResult(
@@ -645,8 +654,8 @@ async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
 
     # Turn 1: pre-tool preamble + tool call. ``durable_text_part_id`` is set
     # exactly as production streaming sets it for a root agent.
-    async def _pretool_then_empty(self, context, tool_choice=None, **_kwargs):  # noqa: ANN001, ARG001
-        if tool_choice == "none":
+    async def _pretool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        if params is not None and params.tool_choice == "none":
             yield (
                 None,
                 ChatTurnResult(

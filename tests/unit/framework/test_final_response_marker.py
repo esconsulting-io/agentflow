@@ -15,7 +15,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, TurnState, _RunState
+from framework.agents._models import (
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnState,
+    _RunState,
+)
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
@@ -41,7 +47,10 @@ def _run_state() -> _RunState:
         request_context=RuntimeContext(),
         response_chain=MagicMock(),
         executor=MagicMock(),
-        chat_kwargs={"model": "openai/gpt-5.4"},
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
         max_turns=10,
         max_reflection_attempts=1,
         effective_capabilities={"planning": False, "reflection": False},

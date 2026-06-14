@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
@@ -187,6 +188,15 @@ class _ToolCallBatch:
 
     One per ``ToolExecutor.execute()``; passed explicitly into each
     ``_run_single_tool`` task instead of closure-captured.
+
+    The per-turn LLM-call snapshot (``params``, ``mcp_use_user_credential``,
+    ``request_context``, and the turn reasoning anchors) is pinned here rather
+    than on the executor: ``ToolExecutor.execute()`` runs once per tool turn
+    but the executor instance lives for the whole ``_do()``. A tool task that
+    fails to unwind within the post-abort gather would otherwise survive into
+    the next turn and read the next turn's overrides off the executor. Pinning
+    onto the batch — already threaded into every task — keeps each task reading
+    its own turn's values.
     """
 
     context: ExecutionContext
@@ -197,6 +207,11 @@ class _ToolCallBatch:
     history_cutoff_seq: int
     completed_count: int
     expected_tools: int
+    params: LLMCallOverrides
+    mcp_use_user_credential: bool
+    request_context: RuntimeContext | None
+    turn_reasoning_items: dict[str, Any] | None
+    turn_reasoning_anchor_call_id: str | None
     assistant_tool_turn_index: int = 0
 
 
@@ -455,13 +470,7 @@ class ToolExecutor:
         reasoning_content: str = "",
         thinking_blocks: list[dict[str, Any]] | None = None,
         reasoning_items: dict[str, Any] | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
-        reasoning_effort: str | None = None,
+        params: LLMCallOverrides = LLMCallOverrides(),
         mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
     ) -> "AsyncIterator[Event]":
@@ -504,18 +513,14 @@ class ToolExecutor:
         if not tool_calls:
             return
 
-        # Store per-execute LLM overrides on self (ToolExecutor is single-use per _do()).
-        self._model_override = (
-            normalize_supported_model_id(model, field_name="model override") if model is not None else None
+        turn_params = dataclasses.replace(
+            params,
+            model=(
+                normalize_supported_model_id(params.model, field_name="model override")
+                if params.model is not None
+                else None
+            ),
         )
-        self._temperature_override = temperature
-        self._max_tokens_override = max_tokens
-        self._top_p_override = top_p
-        self._frequency_penalty_override = frequency_penalty
-        self._presence_penalty_override = presence_penalty
-        self._reasoning_effort = reasoning_effort
-        self._mcp_use_user_credential = mcp_use_user_credential
-        self._request_context = request_context
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
@@ -552,8 +557,8 @@ class ToolExecutor:
         # request (stale previous_response_id fallback) replays reasoning
         # items next to this turn's function_call items, and persisted on the
         # turn's first tool_request row so DB rebuilds round-trip it.
-        self._turn_reasoning_items = reasoning_items or None
-        self._turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items else None
+        turn_reasoning_items = reasoning_items or None
+        turn_reasoning_anchor_call_id = tool_calls[0].get("id") if reasoning_items else None
         if reasoning_items:
             assistant_msg["reasoning_items"] = reasoning_items
         assistant_tool_turn_index = len(context.conversation_history)
@@ -569,6 +574,11 @@ class ToolExecutor:
             assistant_tool_turn_index=assistant_tool_turn_index,
             completed_count=0,
             expected_tools=len(tool_calls),
+            params=turn_params,
+            mcp_use_user_credential=mcp_use_user_credential,
+            request_context=request_context,
+            turn_reasoning_items=turn_reasoning_items,
+            turn_reasoning_anchor_call_id=turn_reasoning_anchor_call_id,
         )
 
         from framework.observability.tracing import start_span as _te_start_span
@@ -820,7 +830,7 @@ class ToolExecutor:
         # Prefer the resolved model pinned on the context (set by the owning
         # Agent in ``_run_with_history_budget_event``) so the per-call token
         # ceiling fires even when no per-execute ``model`` override is passed.
-        # ``self._model_override`` only covers the rare path where a per-tool
+        # ``batch.params.model`` only covers the rare path where a per-tool
         # call overrides the model.
         background_compaction_scheduled = False
 
@@ -843,7 +853,7 @@ class ToolExecutor:
                 allow_background_cold_start=proactive_compaction,
                 parent_call_id=context.call_id if is_sub_agent else None,
                 root_call_id=context.root_call_id,
-                active_model=self._model_override or context.active_model,
+                active_model=batch.params.model or context.active_model,
                 trigger_reason="context_usage_threshold" if proactive_compaction else None,
                 on_background_summarization_scheduled=(
                     _mark_background_compaction_scheduled if proactive_compaction else None
@@ -932,18 +942,18 @@ class ToolExecutor:
             "parent_call_id": context.call_id,
             "root_call_id": context.root_call_id,
             "raw_args": raw_args,
-            "model": self._model_override,
-            "temperature": self._temperature_override,
-            "max_tokens": self._max_tokens_override,
-            "top_p": self._top_p_override,
-            "frequency_penalty": self._frequency_penalty_override,
-            "presence_penalty": self._presence_penalty_override,
-            "reasoning_effort": self._reasoning_effort,
-            "request_context": self._request_context.to_payload() if self._request_context is not None else None,
+            "model": batch.params.model,
+            "temperature": batch.params.temperature,
+            "max_tokens": batch.params.max_tokens,
+            "top_p": batch.params.top_p,
+            "frequency_penalty": batch.params.frequency_penalty,
+            "presence_penalty": batch.params.presence_penalty,
+            "reasoning_effort": batch.params.reasoning_effort,
+            "request_context": batch.request_context.to_payload() if batch.request_context is not None else None,
         }
         if extra_config:
             config_payload.update(extra_config)
-        if self._mcp_use_user_credential:
+        if batch.mcp_use_user_credential:
             config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
         metadata = JobMetadata(
@@ -1178,7 +1188,7 @@ class ToolExecutor:
                 context,
                 executable_name=tool_name,
                 executable_role=_llmobs_exec_role,
-                request_context=self._request_context,
+                request_context=batch.request_context,
             )
             tool_llmobs_handle = start_llmobs_span(
                 _llmobs_span_kind,
@@ -1278,8 +1288,8 @@ class ToolExecutor:
                     # tool_request row so history rebuilds can re-attach it to
                     # the reconstructed assistant tool turn.
                     request_extra_metadata: dict[str, Any] | None = None
-                    if self._turn_reasoning_items is not None and tool_call_id == self._turn_reasoning_anchor_call_id:
-                        request_extra_metadata = {"reasoning_items": self._turn_reasoning_items}
+                    if batch.turn_reasoning_items is not None and tool_call_id == batch.turn_reasoning_anchor_call_id:
+                        request_extra_metadata = {"reasoning_items": batch.turn_reasoning_items}
                     # This call's Gemini thought signature (split out of the
                     # LiteLLM-encoded tool call id by the agent stream loop).
                     # Persisted per tool_request row so history rebuilds can
@@ -1357,25 +1367,25 @@ class ToolExecutor:
                 # the parent run override here.
                 sa_model_override = (
                     _sub_agent_model_override(
-                        self._request_context.sub_agent_model if self._request_context is not None else None,
+                        batch.request_context.sub_agent_model if batch.request_context is not None else None,
                         source="request context",
                         tool_name=tool_name,
                     )
-                    or self._model_override
+                    or batch.params.model
                 )
                 sa_reasoning_effort = (
                     tool_args.get("reasoning_effort") if "reasoning_effort" in sub_agent_control_field_names else None
                 )
                 if sa_reasoning_effort is None:
                     sa_reasoning_effort = (
-                        self._request_context.sub_agent_reasoning_effort if self._request_context is not None else None
+                        batch.request_context.sub_agent_reasoning_effort if batch.request_context is not None else None
                     )
                 if sa_reasoning_effort is None:
-                    sa_reasoning_effort = self._reasoning_effort
+                    sa_reasoning_effort = batch.params.reasoning_effort
                 sa_temperature = (
                     tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
                 )
-                sa_temperature_override = sa_temperature if sa_temperature is not None else self._temperature_override
+                sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
                 sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None
                 sa_style_override = tool_args.get("style") if "style" in sub_agent_control_field_names else None
                 sa_verbosity_override = (
@@ -1439,16 +1449,16 @@ class ToolExecutor:
                         initial_seq=context.seq_counter,
                         model=sa_model_override,
                         temperature=sa_temperature_override,
-                        max_tokens=self._max_tokens_override,
-                        top_p=self._top_p_override,
-                        frequency_penalty=self._frequency_penalty_override,
-                        presence_penalty=self._presence_penalty_override,
+                        max_tokens=batch.params.max_tokens,
+                        top_p=batch.params.top_p,
+                        frequency_penalty=batch.params.frequency_penalty,
+                        presence_penalty=batch.params.presence_penalty,
                         reasoning_effort=sa_reasoning_effort,
                         voice=sa_voice_override,
                         style=sa_style_override,
                         verbosity=sa_verbosity_override,
-                        request_context=self._request_context,
-                        mcp_use_user_credential=self._mcp_use_user_credential,
+                        request_context=batch.request_context,
+                        mcp_use_user_credential=batch.mcp_use_user_credential,
                         cancellation_token=context.cancellation_token,
                         skip_initial_pending_injection_check=True,
                         depth=context.depth + 1,
@@ -1490,9 +1500,9 @@ class ToolExecutor:
                         "conversation_id": context.conversation_id,
                         "message_id": context.message_id,
                         "conversation_history": context.conversation_history,
-                        "model": self._model_override,
-                        "temperature": self._temperature_override,
-                        "request_context": self._request_context,
+                        "model": batch.params.model,
+                        "temperature": batch.params.temperature,
+                        "request_context": batch.request_context,
                         "cancellation_token": context.cancellation_token,
                     }
                     if self.tool_manager.has_approval_override(tool_name):
@@ -1505,7 +1515,7 @@ class ToolExecutor:
                         and has_timeout_override(tool_name)
                     ):
                         run_kwargs["execution_timeout_override"] = get_timeout_override(tool_name)
-                    if self._mcp_use_user_credential:
+                    if batch.mcp_use_user_credential:
                         run_kwargs["mcp_use_user_credential"] = True
                     runner = tool_obj.run(**run_kwargs)
             else:

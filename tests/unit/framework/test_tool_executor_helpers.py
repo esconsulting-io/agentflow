@@ -11,6 +11,7 @@ import logging
 
 import pytest
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.tool_executor import (
     ToolExecutor,
     _build_non_blocking_result,
@@ -458,6 +459,11 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         history_cutoff_seq=0,
         completed_count=0,
         expected_tools=3,
+        params=LLMCallOverrides(),
+        mcp_use_user_credential=False,
+        request_context=None,
+        turn_reasoning_items=None,
+        turn_reasoning_anchor_call_id=None,
     )
 
     # Mutation of one batch's dicts must not leak through to a fresh instance.
@@ -473,6 +479,11 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
         history_cutoff_seq=0,
         completed_count=0,
         expected_tools=3,
+        params=LLMCallOverrides(),
+        mcp_use_user_credential=False,
+        request_context=None,
+        turn_reasoning_items=None,
+        turn_reasoning_anchor_call_id=None,
     )
     assert fresh.tool_results == {}
     assert fresh.completed_count == 0
@@ -887,3 +898,87 @@ async def test_execute_omits_reasoning_content_key_when_empty():
     assistant_turns = [m for m in ctx.conversation_history if m.get("tool_calls")]
     assert len(assistant_turns) == 1
     assert "reasoning_content" not in assistant_turns[0]
+
+
+@pytest.mark.asyncio
+async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypatch):
+    """A tool task from turn N that has not unwound when turn N+1's
+    ``execute()`` runs on the SAME executor must read turn N's LLM params.
+
+    ``ToolExecutor.execute()`` runs once per tool turn but the executor
+    instance lives for the whole ``_do()``. Pinning the per-turn snapshot
+    onto ``_ToolCallBatch`` (not the executor) keeps a straggling task from
+    reading the next turn's params. ``run()`` is invoked synchronously inside
+    the dispatch task, so the ``model`` it receives is the batch's snapshot —
+    this asserts the straggler captured its own turn's value while the next
+    turn's ``execute()`` was already in flight with a different one.
+    """
+    turn1_started = asyncio.Event()
+    turn1_release = asyncio.Event()
+    seen_models: dict[str, str | None] = {}
+
+    class _ModelProbeTool:
+        id = "tool_model_probe"
+        name = "model_probe"
+        role = ExecutionType.TOOL
+        auth = None
+        supports_async = False
+
+        def get_display_metadata(self):
+            return {}
+
+        def run(self, **kwargs):
+            seen_models[kwargs["call_id"]] = kwargs["model"]
+
+            async def _events():
+                if kwargs["call_id"] == "turn1_call":
+                    turn1_started.set()
+                    await turn1_release.wait()
+                yield Event.end(call_id=kwargs["call_id"], result={"ok": True})
+
+            return _events()
+
+    class _ModelProbeToolManager(_StubToolManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tool = _ModelProbeTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+        def has_approval_override(self, _name: str) -> bool:
+            return False
+
+    executor = ToolExecutor(
+        tool_manager=_ModelProbeToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call")
+    ctx.conversation_history = [{"role": "user", "content": "hi"}]
+    turn1_call = {"id": "turn1_call", "type": "function", "function": {"name": "model_probe", "arguments": "{}"}}
+    turn2_call = {"id": "turn2_call", "type": "function", "function": {"name": "model_probe", "arguments": "{}"}}
+
+    async def _drain_turn1():
+        async for _ in executor.execute(
+            tool_calls=[turn1_call], context=ctx, params=LLMCallOverrides(model="openai/gpt-5.4")
+        ):
+            pass
+
+    turn1_task = asyncio.create_task(_drain_turn1())
+    await asyncio.wait_for(turn1_started.wait(), timeout=2)
+
+    # Turn 2 runs on the SAME executor while turn 1's task is still blocked.
+    # In the pre-fix design this overwrote the executor's per-turn overrides
+    # and the straggling turn-1 task would have read turn 2's model.
+    async for _ in executor.execute(
+        tool_calls=[turn2_call], context=ctx, params=LLMCallOverrides(model="openai/gpt-5.4-mini")
+    ):
+        pass
+
+    turn1_release.set()
+    await asyncio.wait_for(turn1_task, timeout=2)
+
+    assert seen_models["turn1_call"] == "openai/gpt-5.4"
+    assert seen_models["turn2_call"] == "openai/gpt-5.4-mini"

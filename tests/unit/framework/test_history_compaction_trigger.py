@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import (
     ConversationMemoryManager,
@@ -206,7 +207,7 @@ async def _drain_executor(
         agent_state_scope_key=agent_state_scope_key,
     )
     events: list[Event] = []
-    async for ev in executor.execute(tool_calls=[_tool_call()], context=context, model=model):
+    async for ev in executor.execute(tool_calls=[_tool_call()], context=context, params=LLMCallOverrides(model=model)):
         events.append(ev)
     return events
 

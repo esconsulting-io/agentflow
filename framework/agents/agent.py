@@ -9,6 +9,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable
 import contextlib
+import dataclasses
 from datetime import datetime
 from functools import cached_property
 import hashlib
@@ -26,6 +27,7 @@ from config.settings import (
 )
 from framework.agents._models import (
     ChatTurnResult,
+    LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
     TurnState,
@@ -719,16 +721,7 @@ class Agent(PromptMixin, Executable):
         self,
         messages: list[dict[str, Any]],
         context: ExecutionContext,
-        model: str | None = None,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
-        verbosity: str | None = None,
-        reasoning_effort: str | None = None,
-        reasoning_summary: str | None = None,
-        tool_choice: str | dict[str, Any] | None = None,
+        params: LLMCallOverrides | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
@@ -738,10 +731,12 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Chat with LLM and stream response.
 
-        ``tool_choice`` overrides the derived default ("auto" when tools are
-        attached, "none" otherwise). The forced final turn passes "none" while
-        keeping tools attached so prior tool-call history remains valid.
+        ``params.tool_choice`` overrides the derived default ("auto" when tools
+        are attached, "none" otherwise). The forced final turn passes "none"
+        while keeping tools attached so prior tool-call history remains valid.
         """
+        if params is None:
+            params = LLMCallOverrides()
         if tools is None:
             tools = self._resolve_selected_tool_definitions(selected_tools)
         working_messages = list(messages)  # never mutate caller-provided history
@@ -764,12 +759,12 @@ class Agent(PromptMixin, Executable):
         )
 
         llm_config = self.config.llm_config.copy()
-        if model is not None:
-            llm_config["model"] = normalize_supported_model_id(model, field_name="model override")
-        if temperature is not None:
-            llm_config["temperature"] = temperature
-        if max_tokens is not None:
-            llm_config["max_tokens"] = max_tokens
+        if params.model is not None:
+            llm_config["model"] = normalize_supported_model_id(params.model, field_name="model override")
+        if params.temperature is not None:
+            llm_config["temperature"] = params.temperature
+        if params.max_tokens is not None:
+            llm_config["max_tokens"] = params.max_tokens
         self._validate_llm_config(llm_config)
         target_model = llm_config.get("model")
         if not isinstance(target_model, str) or not target_model:
@@ -792,27 +787,29 @@ class Agent(PromptMixin, Executable):
             "temperature": llm_config["temperature"],
             "stream": True,
             "tools": tools,
-            "tool_choice": self._tool_choice_for_llm_request(tool_choice, tools),
+            "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
             "context": context,
             # Per-call override > agent llm_config > None (no cap param sent).
             "max_tokens": llm_config.get("max_tokens"),
-            "top_p": top_p if top_p is not None else llm_config.get("top_p"),
+            "top_p": params.top_p if params.top_p is not None else llm_config.get("top_p"),
             "frequency_penalty": (
-                frequency_penalty if frequency_penalty is not None else llm_config.get("frequency_penalty")
+                params.frequency_penalty
+                if params.frequency_penalty is not None
+                else llm_config.get("frequency_penalty")
             ),
             "presence_penalty": (
-                presence_penalty if presence_penalty is not None else llm_config.get("presence_penalty")
+                params.presence_penalty if params.presence_penalty is not None else llm_config.get("presence_penalty")
             ),
-            "verbosity": verbosity if verbosity is not None else self.config.verbosity,
+            "verbosity": params.verbosity if params.verbosity is not None else self.config.verbosity,
             "reasoning_effort": (
-                reasoning_effort if reasoning_effort is not None else llm_config.get("reasoning_effort")
+                params.reasoning_effort if params.reasoning_effort is not None else llm_config.get("reasoning_effort")
             ),
-            "reasoning_summary": reasoning_summary,
+            "reasoning_summary": params.reasoning_summary,
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
             "service_tier": get_chat_service_tier(),
             "model_use_case": "sub_agent" if context.depth > 0 else "agent",
-            "allow_model_policy_fallback": model is None,
+            "allow_model_policy_fallback": params.model is None,
         }
         # ``create_response`` returns a stream that owns an LLM concurrency
         # slot, released only when the stream is ``aclose()``d
@@ -1236,16 +1233,7 @@ class Agent(PromptMixin, Executable):
         self,
         context: ExecutionContext,
         *,
-        model: str | None = None,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        frequency_penalty: float | None = None,
-        presence_penalty: float | None = None,
-        verbosity: str | None = None,
-        reasoning_effort: str | None = None,
-        reasoning_summary: str | None = None,
-        tool_choice: str | dict[str, Any] | None = None,
+        params: LLMCallOverrides | None = None,
         selected_tools: list[str] | None = None,
         request_context: RuntimeContext | None = None,
         response_chain: ResponseChainManager | None = None,
@@ -1388,16 +1376,7 @@ class Agent(PromptMixin, Executable):
             async for event in self.chat(
                 messages=context.conversation_history,
                 context=context,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                top_p=top_p,
-                frequency_penalty=frequency_penalty,
-                presence_penalty=presence_penalty,
-                verbosity=verbosity,
-                reasoning_effort=reasoning_effort,
-                reasoning_summary=reasoning_summary,
-                tool_choice=tool_choice,
+                params=params,
                 selected_tools=selected_tools,
                 request_context=request_context,
                 response_chain=response_chain,
@@ -1888,23 +1867,18 @@ class Agent(PromptMixin, Executable):
             allowed_tool_names=self._tool_names_from_definitions(cached_tools),
         )
 
-        chat_kwargs: dict[str, Any] = {
-            "model": normalized_model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "top_p": top_p,
-            "frequency_penalty": frequency_penalty,
-            "presence_penalty": presence_penalty,
-            "verbosity": verbosity if verbosity is not None else self.config.verbosity,
-            "reasoning_effort": reasoning_effort,
-            "reasoning_summary": reasoning_summary,
-            "tool_choice": tool_choice,
-            "request_context": request_context,
-            "response_chain": response_chain,
-            "system_messages": cached_system_messages,
-            "tools": cached_tools,
-            "injection_invariants": injection_invariants,
-        }
+        params = LLMCallOverrides(
+            model=normalized_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            top_p=top_p,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
+            verbosity=verbosity if verbosity is not None else self.config.verbosity,
+            reasoning_effort=reasoning_effort,
+            reasoning_summary=reasoning_summary,
+            tool_choice=tool_choice,
+        )
 
         llmobs_handle = start_llmobs_span(
             "agent",
@@ -1929,7 +1903,10 @@ class Agent(PromptMixin, Executable):
                 request_context=request_context,
                 response_chain=response_chain,
                 executor=executor,
-                chat_kwargs=chat_kwargs,
+                params=params,
+                system_messages=cached_system_messages,
+                tools=cached_tools,
+                injection_invariants=injection_invariants,
                 max_turns=resolved_max_turns,
                 max_reflection_attempts=max_reflection_attempts,
                 effective_capabilities=effective_capabilities,
@@ -1968,8 +1945,8 @@ class Agent(PromptMixin, Executable):
             root_call_id=context.root_call_id,
             conversation_id=context.conversation_id,
             message_id=context.message_id,
-            model=run_state.chat_kwargs.get("model"),
-            temperature=run_state.chat_kwargs.get("temperature"),
+            model=run_state.params.model,
+            temperature=run_state.params.temperature,
         ):
             yield event
 
@@ -2087,11 +2064,11 @@ class Agent(PromptMixin, Executable):
             resource=self.name,
             tags={"turn": ts.turn, "agent.name": self.name},
         ):
-            turn_kwargs = {**run_state.chat_kwargs}
-            if turn_kwargs.get("tool_choice") not in (None, "auto"):
+            turn_params = run_state.params
+            if turn_params.tool_choice not in (None, "auto"):
                 # Forced tool_choice applies only to the first LLM call in a run;
                 # later tool/result iterations must be free to finish with text.
-                run_state.chat_kwargs["tool_choice"] = None
+                run_state.params = dataclasses.replace(run_state.params, tool_choice=None)
             # Durable checkpointing stays on even while reflection may reject,
             # so a crash mid-draft recovers the partial answer instead of
             # losing it. A reject (``_run_reflection`` -> CONTINUE) supersedes
@@ -2102,7 +2079,12 @@ class Agent(PromptMixin, Executable):
             async for event, result in self._process_chat_turn(
                 context,
                 durable_stream=True,
-                **turn_kwargs,
+                params=turn_params,
+                request_context=run_state.request_context,
+                response_chain=run_state.response_chain,
+                system_messages=run_state.system_messages,
+                tools=run_state.tools,
+                injection_invariants=run_state.injection_invariants,
             ):
                 if event is not None:
                     if will_reflect:
@@ -2270,7 +2252,7 @@ class Agent(PromptMixin, Executable):
             yield None, TurnOutcome.CONTINUE
             return
 
-        model_name = run_state.chat_kwargs.get("model") or self.config.llm_config.get("model", "unknown")
+        model_name = run_state.params.model or self.config.llm_config.get("model", "unknown")
         error_msg = (
             f"LLM returned neither content nor tool calls on turn {ts.turn}. "
             f"This indicates an LLM service or configuration issue. Model: {model_name}"
@@ -2366,7 +2348,6 @@ class Agent(PromptMixin, Executable):
         if persistence_tasks:
             await asyncio.gather(*persistence_tasks)
 
-        kw = run_state.chat_kwargs
         async for tool_event in run_state.executor.execute(
             tool_calls=turn_result.tool_calls,
             context=context,
@@ -2374,13 +2355,7 @@ class Agent(PromptMixin, Executable):
             reasoning_content=turn_result.reasoning,
             thinking_blocks=turn_result.thinking_blocks,
             reasoning_items=turn_result.reasoning_items,
-            model=kw.get("model"),
-            temperature=kw.get("temperature"),
-            max_tokens=kw.get("max_tokens"),
-            top_p=kw.get("top_p"),
-            frequency_penalty=kw.get("frequency_penalty"),
-            presence_penalty=kw.get("presence_penalty"),
-            reasoning_effort=kw.get("reasoning_effort"),
+            params=run_state.params,
             mcp_use_user_credential=run_state.mcp_use_user_credential,
             request_context=run_state.request_context,
         ):
@@ -2428,8 +2403,8 @@ class Agent(PromptMixin, Executable):
             root_call_id=context.root_call_id,
             conversation_id=context.conversation_id,
             message_id=context.message_id,
-            model=run_state.chat_kwargs.get("model"),
-            temperature=run_state.chat_kwargs.get("temperature"),
+            model=run_state.params.model,
+            temperature=run_state.params.temperature,
         ):
             yield event, None
             if (
@@ -2606,11 +2581,7 @@ class Agent(PromptMixin, Executable):
                 "work completed so far."
             ),
         }
-        forced_chat_kwargs = {
-            **run_state.chat_kwargs,
-            "system_messages": [],
-            "tool_choice": "none",
-        }
+        forced_params = dataclasses.replace(run_state.params, tool_choice="none")
         context.conversation_history.append(forced_final_message)
         if context.conversation_history_seq_map is not None:
             context.conversation_history_seq_map.append(None)
@@ -2680,7 +2651,12 @@ class Agent(PromptMixin, Executable):
                 forced_result = None
                 async for event, result in self._process_chat_turn(
                     context,
-                    **forced_chat_kwargs,
+                    params=forced_params,
+                    request_context=run_state.request_context,
+                    response_chain=run_state.response_chain,
+                    system_messages=[],
+                    tools=run_state.tools,
+                    injection_invariants=run_state.injection_invariants,
                 ):
                     if event is not None:
                         yield event
