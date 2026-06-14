@@ -609,7 +609,110 @@ def test_timeline_builder_renders_compaction_event_nested_under_sub_agent():
     compaction_events = [e for e in sub_agent_events if e.get("type") == "event"]
     assert len(compaction_events) == 1
     assert "Compacted 8 earlier messages" in compaction_events[0]["content"]
-    assert compaction_events[0]["metadata"]["trigger_type"] == "history_compaction"
+    event_metadata = compaction_events[0]["metadata"]
+    assert event_metadata["trigger_type"] == "history_compaction"
+    # The SPA needs the coverage boundary + count to render the
+    # "N earlier turns compacted" divider and tint the covered turns on reload.
+    assert event_metadata["covered_until_seq"] == 50
+    assert event_metadata["compacted_count"] == 8
+    assert event_metadata["trigger_display"] == "Compacted 8 earlier messages into a summary"
+
+
+def test_timeline_builder_surfaces_root_compaction_marker_on_reload():
+    """A persisted root-level compaction system_event reconstructs into a
+    visible timeline event carrying the coverage boundary, count, and summary.
+
+    This is the reload path: the SPA fetches the conversation timeline and must
+    receive a durable marker (not a synthetic in-memory bubble) so the summary
+    survives a page refresh and pre-summary turns can be marked.
+    """
+    parts = [
+        ConversationPartData(
+            id="user_1",
+            conversation_id="conv_root",
+            part_type="user",
+            seq=1,
+            content="hello",
+            started_at=datetime(2026, 5, 1, 10, 0, 0, tzinfo=timezone.utc),
+        ),
+        ConversationPartData(
+            id="ctx_compaction_visible_conv_root_root_42",
+            conversation_id="conv_root",
+            part_type="system_event",
+            seq=2,
+            content="<system_events><history_compacted_visible>"
+            "Compacted 12 earlier messages into a summary"
+            "</history_compacted_visible></system_events>",
+            extra_metadata={
+                "trigger_type": "history_compaction",
+                "trigger_display": "Compacted 12 earlier messages into a summary",
+                "compacted_count": 12,
+                "covered_until_seq": 42,
+                "summary_text": "Earlier the user discussed Q3 revenue targets.",
+                "show_in_timeline": True,
+            },
+            started_at=datetime(2026, 5, 1, 10, 0, 1, tzinfo=timezone.utc),
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    events = [m for m in messages if m.get("role") == "event"]
+    assert len(events) == 1
+    marker = events[0]
+    assert marker["metadata"]["trigger_type"] == "history_compaction"
+    assert marker["metadata"]["covered_until_seq"] == 42
+    assert marker["metadata"]["compacted_count"] == 12
+    assert marker["metadata"]["summary_text"] == "Earlier the user discussed Q3 revenue targets."
+    # Non-destructive: the original user turn is still present and intact.
+    user_msgs = [m for m in messages if m.get("role") == "user"]
+    assert len(user_msgs) == 1
+    assert user_msgs[0]["content"] == "hello"
+
+
+def test_timeline_builder_logs_when_compaction_marker_fields_malformed(monkeypatch):
+    """A compaction event with a malformed coverage boundary / count logs loudly
+    and omits the field, instead of silently emitting an incomplete marker.
+
+    ``covered_until_seq`` and ``compacted_count`` are written together with the
+    event, so a non-int (or bool) value signals a write-side defect the SPA
+    would otherwise render as a contentless divider with no server-side trace.
+    """
+    import framework.services.timeline_service as timeline_service
+
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        timeline_service.logger,
+        "warning",
+        lambda message, **_kwargs: warnings.append(message),
+    )
+
+    parts = [
+        ConversationPartData(
+            id="ctx_compaction_visible_conv_bad_root_0",
+            conversation_id="conv_bad",
+            part_type="system_event",
+            seq=1,
+            content="<system_events><history_compacted_visible>x</history_compacted_visible></system_events>",
+            extra_metadata={
+                "trigger_type": "history_compaction",
+                "trigger_display": "History summarized",
+                "covered_until_seq": "not-an-int",
+                "compacted_count": True,  # bool is rejected even though it is an int subclass
+                "show_in_timeline": True,
+            },
+            started_at=datetime(2026, 5, 1, 10, 0, 0, tzinfo=timezone.utc),
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    marker = next(m for m in messages if m.get("role") == "event")
+    assert "covered_until_seq" not in marker["metadata"]
+    assert "compacted_count" not in marker["metadata"]
+    assert marker["metadata"]["trigger_type"] == "history_compaction"
+    assert any("missing/malformed covered_until_seq" in w for w in warnings)
+    assert any("missing/malformed compacted_count" in w for w in warnings)
 
 
 @pytest.mark.asyncio

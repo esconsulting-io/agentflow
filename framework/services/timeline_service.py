@@ -430,9 +430,7 @@ class TimelineBuilder:
                             "call_type": call_type,
                             "call_name": ep.tool_name,
                             "seq": seq_cursor,
-                            "metadata": {
-                                "trigger_type": str(child_extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE)),
-                            },
+                            "metadata": self._system_event_metadata(child_extra),
                         }
                     )
                     seq_cursor += 1
@@ -540,7 +538,7 @@ class TimelineBuilder:
                         "content": str(sc_extra.get("trigger_display", "System update")),
                         "timestamp": self._to_timestamp_ms(p.started_at, p.completed_at),
                         "seq": p.seq,
-                        "metadata": {"trigger_type": str(sc_extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))},
+                        "metadata": self._system_event_metadata(sc_extra),
                     }
                 )
             else:
@@ -981,3 +979,52 @@ class TimelineBuilder:
         if part_type in AGENT_TRANSCRIPT_PART_TYPES:
             return "agent"
         return part_type
+
+    @staticmethod
+    def _system_event_metadata(extra: dict[str, Any]) -> dict[str, Any]:
+        """Build the timeline metadata for a durable ``system_event`` part.
+
+        Every system event carries ``trigger_type``. ``history_compaction``
+        events additionally carry the data the SPA needs to render the
+        "History summarized — N earlier turns compacted" divider and tint the
+        turns the checkpoint covers: ``covered_until_seq`` (the boundary up to
+        which earlier turns were folded into the summary), ``compacted_count``
+        (how many messages were folded), the agent-facing ``summary_text``, and
+        the server-authored ``trigger_display`` label. These are surfaced only
+        when present so non-compaction events keep their minimal shape.
+        """
+        trigger_type = str(extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))
+        metadata: dict[str, Any] = {"trigger_type": trigger_type}
+        if trigger_type != "history_compaction":
+            return metadata
+        trigger_display = extra.get("trigger_display")
+        if isinstance(trigger_display, str) and trigger_display:
+            metadata["trigger_display"] = trigger_display
+        # ``covered_until_seq`` and ``compacted_count`` are written together with
+        # the compaction event in ``_record_compaction_event``, so a missing or
+        # malformed value here means the SPA renders an incomplete marker — a
+        # write-side defect that must be visible rather than silently dropped.
+        # ``bool`` is an ``int`` subclass but is never a valid value for either
+        # field, so reject it explicitly.
+        covered_until_seq = extra.get("covered_until_seq")
+        if isinstance(covered_until_seq, int) and not isinstance(covered_until_seq, bool):
+            metadata["covered_until_seq"] = covered_until_seq
+        else:
+            logger.warning(
+                "history_compaction event missing/malformed covered_until_seq",
+                data={"covered_until_seq": covered_until_seq, "trigger_display": trigger_display},
+            )
+        compacted_count = extra.get("compacted_count")
+        if isinstance(compacted_count, int) and not isinstance(compacted_count, bool):
+            metadata["compacted_count"] = compacted_count
+        else:
+            logger.warning(
+                "history_compaction event missing/malformed compacted_count",
+                data={"compacted_count": compacted_count, "trigger_display": trigger_display},
+            )
+        # ``summary_text`` is written only when the summary is non-empty, so its
+        # absence is a valid state (count-only marker) and is not logged.
+        summary_text = extra.get("summary_text")
+        if isinstance(summary_text, str) and summary_text.strip():
+            metadata["summary_text"] = summary_text.strip()
+        return metadata
