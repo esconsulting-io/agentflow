@@ -1343,7 +1343,7 @@ async def _conversation_stream_events(
     # on a different API worker. Lazy import — the module-level edge is
     # execution.py -> conversations.py. Attach to every in-flight run's
     # root_call_id; presence for a non-detached run id is a harmless no-op.
-    from app.endpoints.execution import (
+    from app.endpoints.detached_stream import (
         detached_run_subscriber_attached,
         detached_run_subscriber_detached,
         detached_run_subscriber_refresh,
@@ -1872,7 +1872,7 @@ async def add_conversation_message(
     )
     tag_span("conversation_id", conversation_id)
 
-    from app.endpoints.execution import _reserve_seq_and_persist_user_message
+    from app.endpoints.chat_preparation import _reserve_seq_and_persist_user_message
 
     message_id = payload.message_id or build_call_id("msg")
     await _reserve_seq_and_persist_user_message(

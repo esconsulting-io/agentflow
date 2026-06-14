@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from app.endpoints import execution as exec_mod
+from app.endpoints import chat_preparation as exec_mod
 
 pytestmark = pytest.mark.unit
 

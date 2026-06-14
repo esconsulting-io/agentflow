@@ -1,5 +1,13 @@
 # Endpoints module
 
+# Endpoint modules split out of ``execution`` that register routes on the shared
+# ``execution_router`` / ``internal_execution_router`` objects via decorators.
+# Imported for their registration side effects so the routers carry every route.
+from app.endpoints import (  # noqa: F401
+    conversation_compression as _conversation_compression,
+    direct_runs as _direct_runs,
+    internal_evals as _internal_evals,
+)
 from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
 from app.endpoints.artifact_types import router as artifact_types_router

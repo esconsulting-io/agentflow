@@ -1,0 +1,766 @@
+"""Direct tool and sub-agent execution endpoints."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+import uuid
+
+from fastapi import Depends, Header, HTTPException, Path
+from fastapi.security import HTTPAuthorizationCredentials
+
+from app.endpoints.chat_preparation import _prepare_agent_chat_run
+from app.endpoints.execution import (
+    _acquire_request_lock_and_slot,
+    _apply_user_setting_defaults,
+    _build_runtime_kwargs,
+    _conversation_creation_payload_from_request,
+    _ensure_runtime_call_id_available,
+    _error_info,
+    _execute_prepared_run,
+    _ExecutionLifecycle,
+    _existing_chat_turn_response,
+    _guard_conversation_turn_serialization,
+    _http_exception_message,
+    _init_authenticated_request,
+    _is_duplicate_user_message_error,
+    _managed_access_grant_sources_for_request,
+    _require_stream_conversation_run,
+    _resolve_and_validate_tools,
+    _resolve_or_create_conversation,
+    _runtime_call_id,
+    router,
+)
+from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from app.endpoints.shared import (
+    ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    SubAgentCallRequest,
+    ToolCallRequest,
+    _existing_chat_response_payload,
+    _persist_error_assistant_message,
+    _resolve_agent_db_id,
+    get_agent_by_id,
+    logger,
+    require_sub_agent,
+)
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from framework.context.tool_context import (
+    set_agent_id,
+    set_agent_name,
+    set_artifacts,
+    set_knowledge_bases,
+    set_memory_policy,
+    set_skills,
+)
+from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventType
+from framework.observability.tracing import tag_span
+from framework.security.redaction import redact_text
+from framework.services import agent_chat_runtime
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_service import enqueue_outbox
+from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.tools.auth import require_tool_runtime_policy
+from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
+from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT
+
+
+def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:
+    if request.idempotency_key is not None:
+        return request.idempotency_key
+    if idempotency_key_header is None:
+        return None
+    if not idempotency_key_header:
+        raise HTTPException(status_code=422, detail="Idempotency-Key must be a non-empty string")
+    if idempotency_key_header != idempotency_key_header.strip():
+        raise HTTPException(status_code=422, detail="Idempotency-Key cannot include leading or trailing whitespace")
+    return idempotency_key_header
+
+
+def _reject_direct_tool_non_blocking(request: ToolCallRequest) -> None:
+    """Direct tool execution is synchronous; background dispatch belongs to agent tool calls."""
+    if "blocking" in request.arguments and request.arguments["blocking"] is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Direct tool execution only supports blocking=true; omit blocking or set it to true.",
+        )
+
+
+def _execution_output_data(result: Any) -> dict[str, Any] | None:
+    serialized = tool_result_to_jsonable(result)
+    if isinstance(serialized, dict):
+        return serialized
+    if isinstance(serialized, str):
+        return {"result": serialized, "type": "string"}
+    if serialized is None:
+        return None
+    return {"result": serialized, "type": type(serialized).__name__}
+
+
+async def _complete_direct_tool_execution_part(
+    *,
+    conversation_id: str,
+    call_id: str,
+    result: Any,
+    error_info: dict[str, Any] | None,
+    status: str,
+    seq: int | None,
+) -> None:
+    output_data = _execution_output_data(result)
+    if status == "cancelled":
+        if output_data is None:
+            output_data = {"cancelled": True}
+        else:
+            output_data["cancelled"] = True
+
+    try:
+        await enqueue_outbox(
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": call_id,
+                "output_data": output_data,
+                "error_info": error_info if status == "failed" else None,
+                "status": status,
+                "seq": seq,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            f"Failed to durably complete direct tool execution conversation_id={conversation_id} call_id={call_id}"
+        ) from exc
+
+
+async def _direct_tool_persisting_stream(
+    *,
+    event_generator: Any,
+    conversation_id: str,
+    call_id: str,
+    execution_part_started: bool,
+) -> AsyncIterator[Any]:
+    """Forward direct-tool events only after the terminal row is durable."""
+    completion_recorded = False
+    completion_attempted = False
+
+    async def record_completion(
+        *,
+        result: Any,
+        error_info: dict[str, Any] | None,
+        status: str,
+        seq: int | None,
+    ) -> None:
+        nonlocal completion_attempted, completion_recorded
+        if completion_recorded or not execution_part_started:
+            return
+        completion_attempted = True
+        await _complete_direct_tool_execution_part(
+            conversation_id=conversation_id,
+            call_id=call_id,
+            result=result,
+            error_info=error_info,
+            status=status,
+            seq=seq,
+        )
+        completion_recorded = True
+
+    try:
+        async for event in event_generator:
+            if isinstance(event, Event) and event.call_id == call_id:
+                if event.type == EventType.END and isinstance(event.content, dict):
+                    final_result = event.content.get("result")
+                    error_info = agent_chat_runtime.error_info_from_end_result(final_result)
+                    await record_completion(
+                        result=final_result,
+                        error_info=error_info,
+                        status="failed" if error_info else "completed",
+                        seq=event.seq,
+                    )
+                elif event.type == EventType.ERROR:
+                    error_info = agent_chat_runtime.error_info_from_event(event)
+                    await record_completion(
+                        result=event.content,
+                        error_info=error_info,
+                        status="cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed",
+                        seq=event.seq,
+                    )
+            yield event
+    except asyncio.CancelledError:
+        # Guard the completion write so an outbox failure inside
+        # ``record_completion`` (which can raise ``RuntimeError`` from
+        # ``_complete_direct_tool_execution_part``) doesn't shadow the
+        # original cancellation. The bare ``raise`` below must always
+        # propagate the CancelledError — that's the asyncio cancellation
+        # contract and downstream cleanup depends on it.
+        if not completion_recorded and not completion_attempted:
+            try:
+                await record_completion(
+                    result=None,
+                    error_info={
+                        "error_type": "OperationCancelled",
+                        "error_message": "Direct tool execution was cancelled.",
+                    },
+                    status="cancelled",
+                    seq=None,
+                )
+            except Exception as record_exc:  # noqa: BLE001
+                logger.warning(f"record_completion failed during cancellation: {record_exc}")
+        raise
+    except Exception as exc:  # noqa: BLE001
+        # Same guard: preserve the original exception's identity even if
+        # the completion write fails.
+        if not completion_recorded and not completion_attempted:
+            try:
+                await record_completion(
+                    result=None,
+                    error_info={
+                        "error_type": redact_text(type(exc).__name__, max_chars=256),
+                        "error_message": redact_text(str(exc)),
+                    },
+                    status="failed",
+                    seq=None,
+                )
+            except Exception as record_exc:  # noqa: BLE001
+                logger.warning(f"record_completion failed during error handling: {record_exc}")
+        raise
+    else:
+        if not completion_recorded and not completion_attempted:
+            await record_completion(result=None, error_info=None, status="completed", seq=None)
+
+
+@router.post("/{id}/tools/{tool_id}/run", name="run_tool")
+async def run_tool_directly(
+    request: ToolCallRequest,
+    id: str = Path(..., description="The agent ID"),
+    tool_id: str = Path(..., description="The tool ID or name"),
+    idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
+    lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
+    try:
+        await _set_request_tool_context(
+            current_user=current_user,
+            credentials=credentials,
+        )
+
+        agent = await get_agent_by_id(id)
+        tool_owner = agent
+        if tool_owner._db_agent_id:
+            set_agent_id(tool_owner._db_agent_id)
+            set_agent_name(tool_owner.name)
+
+        # Try to look up tool by ID (UUID) first, then by name
+        tool = None
+        is_uuid = False
+        try:
+            uuid.UUID(tool_id)
+            is_uuid = True
+            tool = agent.tool_manager.get_tool_by_id(tool_id)
+        except (ValueError, TypeError):
+            # Not a valid UUID - try looking up by name
+            tool = agent.tool_manager.get_tool(tool_id)
+
+        # If tool not found on main agent, search sub-agents by the same identifier.
+        if not tool:
+            sub_agent_ids = agent.list_sub_agent_ids()
+            sub_agents = await asyncio.gather(
+                *(agent.get_sub_agent(sid) for sid in sub_agent_ids),
+                return_exceptions=True,
+            )
+            for sub_agent in sub_agents:
+                if isinstance(sub_agent, BaseException):
+                    logger.debug(f"Sub-agent load failed during tool lookup: {sub_agent}")
+                    continue
+                if not sub_agent:
+                    continue
+                if is_uuid:
+                    tool = sub_agent.tool_manager.get_tool_by_id(tool_id)
+                else:
+                    tool = sub_agent.tool_manager.get_tool(tool_id)
+                if tool:
+                    tool_owner = sub_agent
+                    logger.info(f"Found tool '{tool_id}' on sub-agent '{sub_agent.name}'")
+                    break
+
+        if not tool:
+            raise HTTPException(status_code=404, detail=f"Tool '{tool_id}' not found")
+        if getattr(tool, "role", None) == ExecutionType.SUB_AGENT:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"'{tool.name}' is a sub-agent. Use "
+                    f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
+                ),
+            )
+        _reject_direct_tool_non_blocking(request)
+        try:
+            require_tool_runtime_policy(
+                tool_name=tool.name,
+                auth=getattr(tool, "auth", None),
+                supports_async=getattr(tool, "supports_async", False),
+                blocking=True,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        agent_scope_id = _resolve_agent_db_id(agent, id)
+        # Unconditional so a sub-agent owner without ``_db_agent_id``
+        # clears the parent's value set above instead of letting it
+        # leak into the tool's execution context. Same applies to the
+        # name — without the paired clear, a tool routed to a sub-agent
+        # would still attribute LLM calls to the parent.
+        set_agent_id(tool_owner._db_agent_id)
+        set_agent_name(tool_owner.name)
+        tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
+
+        idempotency_key = _direct_tool_idempotency_key(request, idempotency_key_header)
+        message_id = request.message_id or idempotency_key or f"msg_{uuid.uuid4().hex}"
+
+        # Idempotency lock first — only client-supplied ``idempotency_key``
+        # requests get dedup, and they short-circuit before any DB work to
+        # avoid creating a conversation row for a duplicate retry. The lock
+        # keys on (agent, tool, idempotency_key) since the actual conversation
+        # id is server-generated and not known yet. One-shot direct tool calls
+        # (random ``message_id``) skip the lock — there's nothing meaningful
+        # to dedup against.
+        lock_id = idempotency_key
+        lock_conversation_key = f"direct_tool:{id}:{tool_id}"
+        lifecycle = await _acquire_request_lock_and_slot(
+            current_user=current_user,
+            stream=request.stream,
+            lock_conversation_id=lock_conversation_key if lock_id else None,
+            lock_message_id=lock_id,
+            lock_ttl_sec=DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30,
+            duplicate_detail="Duplicate direct tool request: idempotency_key is already processing.",
+            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
+        )
+
+        # Wrap *everything* between the lock acquisition and the existing
+        # streaming/non-streaming try-finally blocks in this outer
+        # try/finally so an exception in `run_kwargs` construction or
+        # `tool.run()` releases the lock instead of leaking it for `ttl_sec`.
+        # The streaming path hands the lifecycle to the detached stream so the
+        # generator's own finally doesn't double-release the request lock.
+        try:
+            # Resolve the conversation now that the duplicate dedup gate has
+            # passed. With ``idempotency_key`` set we stamp ``origin_id`` so
+            # the same idempotent retry maps onto the same conversation row
+            # even across processes/restarts (the in-memory lock above only
+            # guards live concurrent requests).
+            (
+                conv_metadata,
+                origin_type,
+                origin_id,
+                origin_metadata,
+                access_grants,
+                context_refs,
+            ) = _conversation_creation_payload_from_request(
+                request,
+                default_origin_type="direct_tool_chat",
+                default_surface="direct_tool",
+                extra_metadata={
+                    "direct_tool": True,
+                    "tool_id": tool_id,
+                    "tool_name": tool.name,
+                },
+            )
+            if request.conversation_id is None and idempotency_key:
+                origin_id = f"{id}:{tool_id}:{idempotency_key}"
+            conversation = (
+                await _resolve_or_create_conversation(
+                    requested_conversation_id=request.conversation_id,
+                    current_user=current_user,
+                    agent_id=agent_scope_id,
+                    metadata=conv_metadata,
+                    origin_type=origin_type,
+                    origin_id=origin_id,
+                    origin_metadata=origin_metadata,
+                    access_grants=access_grants,
+                    context_refs=context_refs,
+                    managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+                )
+            ).conversation
+            conversation_id = conversation.id
+            lifecycle.runtime_call_id = build_call_id("tool")
+            await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+
+            if request.stream:
+                lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    root_call_id=lifecycle.runtime_call_id,
+                    user_id=current_user.auth0_user_id,
+                    agent_id=tool_owner_db_id,
+                    stream=True,
+                    origin_type=origin_type,
+                )
+                lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct tool")
+            else:
+                lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    root_call_id=lifecycle.runtime_call_id,
+                    user_id=current_user.auth0_user_id,
+                    agent_id=tool_owner_db_id,
+                    stream=False,
+                    origin_type=origin_type,
+                )
+
+            tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+            execution_part_started = False
+            await ExecutionService.start_execution_part(
+                call_id=lifecycle.runtime_call_id,
+                conversation_id=conversation_id,
+                tool_name=tool.name,
+                part_type="tool_request",
+                input_data=request.arguments,
+                parent_call_id=None,
+                root_call_id=lifecycle.runtime_call_id,
+                display_metadata=tool.get_display_metadata() if hasattr(tool, "get_display_metadata") else None,
+                seq=tool_seq,
+                status="running",
+            )
+            execution_part_started = True
+
+            run_kwargs: dict[str, Any] = {
+                "input": request.arguments,
+                "call_id": lifecycle.runtime_call_id,
+                "root_call_id": lifecycle.runtime_call_id,
+                "conversation_id": conversation_id,
+                "message_id": message_id,
+                "stream": request.stream,
+            }
+            if tool_owner.tool_manager.has_approval_override(tool.name):
+                run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
+            if request.mcp_use_user_credential:
+                run_kwargs["mcp_use_user_credential"] = True
+
+            event_generator = _direct_tool_persisting_stream(
+                event_generator=tool.run(**run_kwargs),
+                conversation_id=conversation_id,
+                call_id=lifecycle.runtime_call_id,
+                execution_part_started=execution_part_started,
+            )
+
+            async def _build_direct_tool_response(
+                events: list[Any], _final_status: str, _error: dict[str, Any] | None
+            ) -> dict[str, Any]:
+                return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+
+            return await _execute_prepared_run(
+                lifecycle=lifecycle,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                user_id=current_user.auth0_user_id,
+                tenant_name=current_user.tenant_name,
+                agent_id=getattr(tool_owner, "_db_agent_id", None),
+                stream=request.stream,
+                surface="direct_tool",
+                event_generator=event_generator,
+                schedule_memory=False,
+                persist_error_on_failure=False,
+                cancelled_message="Direct tool request was cancelled.",
+                build_non_stream_response=_build_direct_tool_response,
+                detached_description=f"detached direct tool execution {conversation_id}",
+            )
+        finally:
+            await lifecycle.release_lock_if_unhanded()
+
+    except asyncio.CancelledError:
+        await lifecycle.fail(
+            status="cancelled",
+            error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
+        )
+        raise
+    except HTTPException as http_exc:
+        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
+        await lifecycle.fail(status="failed", error_info=http_error_info)
+        raise
+    except Exception as e:
+        await lifecycle.fail(
+            status="failed",
+            error_info={
+                "error_type": redact_text(type(e).__name__, max_chars=256),
+                "error_message": redact_text(str(e)),
+            },
+        )
+        logger.exception("Error running tool")
+        raise HTTPException(status_code=500, detail="Internal error") from e
+
+
+@router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
+async def run_sub_agent_directly(
+    request: SubAgentCallRequest,
+    id: str = Path(..., description="The agent ID"),
+    subagent_id: str = Path(..., description="The sub-agent ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
+    _persisted_conversation_id: str | None = None
+    lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
+    try:
+        user_settings, agent = await _init_authenticated_request(
+            current_user=current_user,
+            credentials=credentials,
+            agent_id=id,
+        )
+
+        sub_agent = await require_sub_agent(agent, subagent_id)
+        if request.regenerate_after_user_part_id:
+            raise HTTPException(
+                status_code=400,
+                detail="regenerate_after_user_part_id is only supported by the main chat endpoint.",
+            )
+        if sub_agent._db_agent_id:
+            set_agent_id(sub_agent._db_agent_id)
+        set_agent_name(sub_agent.name)
+        sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
+        tool_approval_policy_context = _resolve_and_validate_tools(sub_agent, request, current_user)
+
+        requested_conversation_id, message_id = extract_client_continuation_ids(request)
+        request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
+        lifecycle = await _acquire_request_lock_and_slot(
+            current_user=current_user,
+            stream=request.stream,
+            lock_conversation_id=requested_conversation_id,
+            lock_message_id=message_id,
+            lock_ttl_sec=request_lock_ttl_sec,
+            duplicate_detail=(
+                "Duplicate request: a previous direct sub-agent submission with this "
+                "conversation_id and message_id is still processing. Wait for it to complete "
+                "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
+            ),
+            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
+        )
+
+        # New-thread requests skip the request lock because there is no stable
+        # client conversation id to key on before the server-generated row
+        # exists (the chat endpoint additionally dedups first submits via the
+        # per-user new-thread lock namespace; that first-submit dedup is not
+        # ported here — turn serialization for EXISTING conversations below is).
+        # Origin-based dedup still catches same-origin retries during
+        # resolution below.
+        #
+        # The conversation is persisted under the sub-agent's id so the
+        # sub-agent's per-agent-scoped recall
+        # (auto-recall + ``search_past_conversations`` + ``read_conversation``)
+        # can see it on later turns. Sub-agent invocations from inside a
+        # parent's turn keep the parent's conversation id — that path goes
+        # through ``part_type='sub_agent'`` parts, not this endpoint.
+        (
+            conv_metadata,
+            origin_type,
+            origin_id,
+            origin_metadata,
+            access_grants,
+            context_refs,
+        ) = _conversation_creation_payload_from_request(
+            request,
+            default_origin_type="direct_sub_agent_chat",
+            default_surface="direct_sub_agent",
+            extra_metadata={
+                "direct_sub_agent": True,
+                "sub_agent_id": subagent_id,
+            },
+        )
+        resolve_result = await _resolve_or_create_conversation(
+            requested_conversation_id=requested_conversation_id,
+            current_user=current_user,
+            agent_id=sub_agent_db_id,
+            metadata=conv_metadata,
+            origin_type=origin_type,
+            origin_id=origin_id,
+            origin_metadata=origin_metadata,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        )
+        is_new_conversation = resolve_result.was_created
+        conversation = resolve_result.conversation
+        conversation_id = conversation.id
+        tag_span("conversation_id", conversation_id)
+
+        # Serialize turns on an existing conversation. This endpoint persists
+        # into the same conversation tables as chat, so without the guard two
+        # concurrent submits with DIFFERENT message_ids to one conversation
+        # both pass the per-turn request lock and stream two interleaved
+        # assistant answers into the same thread. Regenerate is already
+        # rejected for this endpoint above, and brand-new conversations cannot
+        # yet have a concurrent turn.
+        if not is_new_conversation:
+            await _guard_conversation_turn_serialization(
+                lifecycle=lifecycle,
+                current_user=current_user,
+                conversation_id=conversation_id,
+                lock_ttl_sec=request_lock_ttl_sec,
+            )
+
+        _apply_user_setting_defaults(request, user_settings, include_model=False)
+
+        set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
+        allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
+            agent_db_id=getattr(sub_agent, "_db_agent_id", None),
+            agent_name=sub_agent.name,
+            requested_kb_ids=request.knowledge_bases,
+            current_user=current_user,
+        )
+        if allowed_kb_ids is not None:
+            set_knowledge_bases(allowed_kb_ids)
+        if request.skills is not None:
+            set_skills(request.skills)
+        if request.artifacts is not None:
+            set_artifacts(request.artifacts)
+
+        # Prime the streaming middleware's per-tenant artifact-type cache.
+        await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
+
+        try:
+            prepared_run = await _prepare_agent_chat_run(
+                request=request,
+                current_user=current_user,
+                agent=sub_agent,
+                request_agent_id=subagent_id,
+                agent_db_id=sub_agent_db_id,
+                user_settings=user_settings,
+                allowed_kb_ids=allowed_kb_ids,
+                conversation=conversation,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                is_new_conversation=is_new_conversation,
+                origin_type=origin_type,
+                gather_label="direct_sub_agent",
+                kb_failure_label="Direct sub-agent knowledge base search",
+                context_refs_failure_label="Direct sub-agent context reference resolution",
+                log_label="direct sub-agent",
+            )
+        except HTTPException as exc:
+            # Mirror the chat path: a duplicate-part retry that loses the DB
+            # insert race replays the already-accepted turn's terminal payload
+            # instead of surfacing a raw 409.
+            if not _is_duplicate_user_message_error(exc):
+                raise
+            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if existing_response is None:
+                raise
+            response = await _existing_chat_turn_response(
+                existing_response=existing_response,
+                stream=request.stream,
+                lock_lease=lifecycle.lock_lease,
+            )
+            lifecycle.hand_off()
+            return response
+        if tool_approval_policy_context is not None:
+            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
+        kwargs = _build_runtime_kwargs(
+            request,
+            # Pass through capability overrides so the
+            # sub-agent body's overrides reach the runtime (mirrors chat).
+            include_capability_overrides=True,
+            include_llm_overrides=True,
+        )
+        _persisted_conversation_id = conversation_id
+
+        lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
+        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+        if request.stream:
+            lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=lifecycle.runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=sub_agent_db_id,
+                stream=True,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
+            lifecycle.run_id = _require_stream_conversation_run(lifecycle.run_id, surface="Direct sub-agent")
+        else:
+            lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=lifecycle.runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=sub_agent_db_id,
+                stream=False,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            )
+        # Run row now exists — the in-flight-run query gates further submits,
+        # so drop the conversation-turn lock for the next legitimate turn
+        # instead of holding it for the run (mirrors the chat endpoint).
+        await lifecycle.release_conversation_turn_lock()
+        event_generator = sub_agent.execute_as_tool(
+            message=prepared_run.agent_input,
+            stream=request.stream,
+            verbose=request.verbose,
+            call_id=lifecycle.runtime_call_id,
+            root_call_id=lifecycle.runtime_call_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            conversation_history=prepared_run.conversation_history,
+            history_preloaded=True,
+            initial_seq=prepared_run.initial_seq,
+            request_context=prepared_run.request_context,
+            **kwargs,
+        )
+
+        async def _build_direct_sub_agent_response(
+            events: list[Any], _final_status: str, _error: dict[str, Any] | None
+        ) -> dict[str, Any]:
+            return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+
+        return await _execute_prepared_run(
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name,
+            agent_id=getattr(sub_agent, "_db_agent_id", None),
+            stream=request.stream,
+            surface="direct_sub_agent",
+            event_generator=event_generator,
+            schedule_memory=False,
+            persist_error_on_failure=True,
+            cancelled_message="Direct sub-agent request was cancelled.",
+            build_non_stream_response=_build_direct_sub_agent_response,
+            detached_description=f"detached direct sub-agent execution {conversation_id}",
+        )
+    except asyncio.CancelledError:
+        await lifecycle.fail(
+            status="cancelled",
+            error_info={
+                "error_type": "CancelledError",
+                "error_message": "Direct sub-agent request was cancelled.",
+            },
+        )
+        raise
+    except HTTPException as http_exc:
+        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
+        await lifecycle.fail(status="failed", error_info=http_error_info)
+        # After hand-off the shielded run owns failure persistence; persisting
+        # here too would write a duplicate error assistant message.
+        if _persisted_conversation_id and not lifecycle.handed_off:
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(http_exc).__name__,
+                error_message=_http_exception_message(http_exc),
+                error_info=http_error_info,
+            )
+        raise
+    except Exception as e:
+        internal_error_info = _error_info(e, lifecycle.runtime_call_id)
+        logger.exception("Error running sub-agent")
+        await lifecycle.fail(status="failed", error_info=internal_error_info)
+        if _persisted_conversation_id and not lifecycle.handed_off:
+            await _persist_error_assistant_message(
+                _persisted_conversation_id,
+                error_type=type(e).__name__,
+                error_message=str(e),
+                error_info=internal_error_info,
+            )
+        raise HTTPException(status_code=500, detail="Internal error") from e
+    finally:
+        await lifecycle.release_lock_if_unhanded()

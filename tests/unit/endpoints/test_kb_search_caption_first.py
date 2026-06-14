@@ -7,7 +7,7 @@ LLM call is mocked deterministically via ``build_retrieval_query_text``.
 
 import pytest
 
-from app.endpoints import execution as execution_module
+from app.endpoints import chat_preparation as chat_preparation_module
 from app.endpoints.shared import BaseAgentRequest
 
 pytestmark = [pytest.mark.unit]
@@ -35,7 +35,7 @@ def _capture_search(monkeypatch):
         captured["kb_ids"] = kb_ids
         return {"results": [{"id": "r1"}], "total_results": 1}
 
-    monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _fake_search)
+    monkeypatch.setattr(chat_preparation_module, "search_knowledge_bases_by_ids", _fake_search)
     return captured
 
 
@@ -44,9 +44,9 @@ async def test_image_caption_is_embedded_in_kb_search_query(monkeypatch, _captur
         assert image_contents == [_image_content()]
         return f"{message}\n\n[image: a revenue bar chart]"
 
-    monkeypatch.setattr(execution_module, "build_retrieval_query_text", _fake_build)
+    monkeypatch.setattr(chat_preparation_module, "build_retrieval_query_text", _fake_build)
 
-    outcome = await execution_module._search_knowledge_bases_best_effort(
+    outcome = await chat_preparation_module._search_knowledge_bases_best_effort(
         _request(attachment_ids=["att-1"]),
         ["kb-1"],
         conversation_history_for_rewrite=None,
@@ -63,9 +63,9 @@ async def test_text_only_query_searches_with_plain_message(monkeypatch, _capture
         assert image_contents == []
         return message
 
-    monkeypatch.setattr(execution_module, "build_retrieval_query_text", _fake_build)
+    monkeypatch.setattr(chat_preparation_module, "build_retrieval_query_text", _fake_build)
 
-    await execution_module._search_knowledge_bases_best_effort(
+    await chat_preparation_module._search_knowledge_bases_best_effort(
         _request(message="quarterly revenue"),
         ["kb-1"],
         conversation_history_for_rewrite=None,

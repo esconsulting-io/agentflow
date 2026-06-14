@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.endpoints import chat_preparation as prep_mod
 from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
@@ -164,15 +165,15 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "_generate_title_background", _noop_title_background)
-    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(exec_mod, "_build_request_context", _fake_build_request_context)
-    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
     monkeypatch.setattr(
         exec_mod,
         "resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
 
 
 def _stub_attachment_authz_seam(monkeypatch):

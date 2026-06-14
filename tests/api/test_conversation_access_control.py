@@ -3,7 +3,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import conversations as conversations_endpoints, execution as execution_endpoints
+from app.endpoints import (
+    conversation_compression as conversation_compression_endpoints,
+    conversations as conversations_endpoints,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
@@ -203,16 +206,16 @@ async def test_agent_conversation_endpoints_require_conversation_access(
 
 
 async def test_agent_compress_endpoint_requires_conversation_access(_auth_override, monkeypatch):
-    """The agent-scoped compress endpoint is a streaming execution action and
-    stays in ``execution.py``; patch the access-control helper there."""
+    """The agent-scoped compress endpoint is a streaming execution action that
+    lives in ``conversation_compression.py``; patch the access-control helper there."""
     access_checks: list[tuple[str, str, str]] = []
 
     async def _deny_access(conversation_id: str, user_id: str, **kwargs):
         access_checks.append((conversation_id, user_id, kwargs.get("required_access_level", "viewer")))
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _deny_access)
-    monkeypatch.setattr(execution_endpoints, "create_sse_response", _unexpected_sync_call)
+    monkeypatch.setattr(conversation_compression_endpoints, "require_conversation_access", _deny_access)
+    monkeypatch.setattr(conversation_compression_endpoints, "create_sse_response", _unexpected_sync_call)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

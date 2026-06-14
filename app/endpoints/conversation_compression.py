@@ -1,0 +1,258 @@
+"""Manual conversation-history compression endpoint."""
+
+import asyncio
+import contextlib
+from typing import Any
+
+from fastapi import Depends, Path
+
+from app.endpoints.conversation_compression_jobs import (
+    conversation_compression_result,
+    fail_manual_compression_job,
+    fail_manual_compression_job_best_effort,
+    finish_manual_compression_job,
+    manual_compression_job_id,
+    manual_compression_job_payload,
+    prepare_manual_compression_job,
+)
+from app.endpoints.execution import (
+    MANUAL_COMPRESSION_MAX_WAIT_SECONDS,
+    MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS,
+    router,
+)
+from app.endpoints.shared import get_agent_by_id, logger
+from app.middleware.auth0_middleware import Auth0User, get_current_user
+from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.security.redaction import redact_text
+from framework.services.access_control_service import require_conversation_access
+from framework.services.conversation_service import ConversationService
+from framework.utils.async_tasks import fire_and_forget
+from framework.utils.kwargs_utils import build_call_id
+from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
+
+
+@router.post("/{id}/conversations/{conversation_id}/compress")
+async def compress_conversation_history(
+    id: str = Path(..., description="The agent ID"),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Compress (summarize) conversation history on-demand and stream the result.
+
+    Loads full conversation from DB, applies chat-history compaction (system +
+    persisted summary + recent N), persists the compact checkpoint to
+    conversation metadata, and streams progress as SSE. The full
+    conversation_parts timeline is left untouched.
+    """
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+    background_job_id = manual_compression_job_id(
+        tenant_id=current_user.tenant_name,
+        user_id=current_user.auth0_user_id,
+        conversation_id=conversation_id,
+    )
+    compression_call_id = build_call_id("compress")
+
+    async def compress_stream():
+        call_id = compression_call_id
+        ctx = ExecutionContext(call_id=call_id)
+        compaction_task: asyncio.Task[dict[str, Any]] | None = None
+        pre_compaction_failure_recorded = False
+        try:
+            agent = await get_agent_by_id(id)
+
+            yield Event.start(
+                call_id=call_id,
+                name="Compress Conversation",
+                role="tool",
+                input={"conversation_id": conversation_id},
+                metadata=EventMetadata(
+                    icon="sparkles",
+                    display_name="Summarizing conversation",
+                    description="Compressing older messages while preserving recent context",
+                ),
+                seq=ctx.next_seq(),
+            )
+
+            from framework.agents.agent import Agent
+
+            message_dicts = await Agent._rebuild_llm_history_from_parts(
+                conversation_id,
+                parent_call_id=None,
+            )
+            for md in message_dicts:
+                if hasattr(md.get("role"), "value"):
+                    md["role"] = md["role"].value  # type: ignore[index]
+
+            yield Event.delta(
+                call_id=call_id,
+                content=f"Loaded {len(message_dicts)} messages from database...",
+                seq=ctx.next_seq(),
+            )
+
+            memory_manager = ConversationMemoryManager(
+                MemoryConfig.from_agent(agent),
+                llm_service=agent.llm_service,
+            )
+
+            yield Event.delta(
+                call_id=call_id,
+                content=(
+                    "Summarizing older chat history. You can keep working; "
+                    "if this takes too long it will continue in the background."
+                ),
+                metadata=EventMetadata(content_type="text"),
+                seq=ctx.next_seq(),
+            )
+
+            async def _run_compaction() -> dict[str, Any]:
+                try:
+                    pruned = await memory_manager.manage_conversation_history(
+                        message_dicts,
+                        conversation_id=conversation_id,
+                        persist_checkpoint=True,
+                        # This is an explicit user action, so attempt compaction
+                        # even below the automatic message-count threshold. Do not
+                        # force a full rebuild: existing checkpoints should be
+                        # reused and incrementally refreshed instead of turning a
+                        # manual click into an expensive all-history LLM call.
+                        summarize_even_if_under_limit=True,
+                        allow_background_checkpoint_refresh=False,
+                        force_refresh_summary=False,
+                    )
+                    checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
+                    result = conversation_compression_result(
+                        conversation_id=conversation_id,
+                        original_message_count=len(message_dicts),
+                        pruned=pruned,
+                        checkpoint=checkpoint if isinstance(checkpoint, dict) else None,
+                    )
+                    result["background_job_id"] = background_job_id
+                    result["background_job"] = manual_compression_job_payload(background_job_id)
+                    await finish_manual_compression_job(background_job_id, result)
+                    return result
+                except asyncio.CancelledError as exc:
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        await fail_manual_compression_job(background_job_id, exc)
+                    raise
+                except Exception as exc:
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        await fail_manual_compression_job(background_job_id, exc)
+                    raise
+
+            compaction_task = fire_and_forget(
+                _run_compaction(),
+                description=f"manual conversation compression {conversation_id}",
+            )
+
+            deadline = asyncio.get_running_loop().time() + MANUAL_COMPRESSION_MAX_WAIT_SECONDS
+            progress_count = 0
+            compaction_result: dict[str, Any] | None = None
+            while not compaction_task.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    compaction_result = await asyncio.wait_for(
+                        asyncio.shield(compaction_task),
+                        timeout=min(MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS, remaining),
+                    )
+                except asyncio.TimeoutError:
+                    progress_count += 1
+                    yield Event.delta(
+                        call_id=call_id,
+                        content={
+                            "status": "running",
+                            "message": "Still summarizing chat history...",
+                            "elapsed_seconds": int(progress_count * MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS),
+                        },
+                        metadata=EventMetadata(content_type="json"),
+                        seq=ctx.next_seq(),
+                    )
+
+            if compaction_result is None and compaction_task.done():
+                compaction_result = compaction_task.result()
+
+            if compaction_result is None:
+                compaction_result = {
+                    "conversation_id": conversation_id,
+                    "status": "running_background",
+                    "original_message_count": len(message_dicts),
+                    "compressed_message_count": None,
+                    "summary_created": False,
+                    "summary_text": None,
+                    "messages_dropped": None,
+                    "checkpoint_persisted": False,
+                    "checkpoint_covered_until_seq": None,
+                    "checkpoint_updated_at": None,
+                    "message": (
+                        "Chat history summarization is still running in the background. "
+                        "The compact summary will be used automatically once it is ready."
+                    ),
+                    "background_job_id": background_job_id,
+                    "background_job": manual_compression_job_payload(background_job_id),
+                }
+
+            yield Event.delta(
+                call_id=call_id,
+                content=compaction_result,
+                metadata=EventMetadata(content_type="json"),
+                seq=ctx.next_seq(),
+            )
+
+            yield Event.end(
+                call_id=call_id,
+                result=compaction_result,
+                metadata=EventMetadata(content_type="json"),
+                seq=ctx.next_seq(),
+            )
+
+        except Exception as e:  # noqa: BLE001 — SSE generator must yield error event, not crash
+            logger.error(f"Error compressing conversation {conversation_id}: {e}", exc_info=True)
+            if compaction_task is None:
+                await fail_manual_compression_job_best_effort(background_job_id, e)
+                pre_compaction_failure_recorded = True
+            yield Event.error(
+                call_id=call_id,
+                error_message=redact_text(str(e)),
+                error_type=redact_text(type(e).__name__, max_chars=256),
+                seq=ctx.next_seq(),
+            )
+        finally:
+            if compaction_task is None and not pre_compaction_failure_recorded:
+                await fail_manual_compression_job_best_effort(
+                    background_job_id,
+                    RuntimeError("Chat history summarization stream closed before background work started"),
+                )
+
+    manual_compression_job_prepared = False
+    try:
+        await prepare_manual_compression_job(
+            job_id=background_job_id,
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+            conversation_id=conversation_id,
+            agent_id=id,
+        )
+        manual_compression_job_prepared = True
+        async with sse_slot_or_503(
+            tenant_id=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+            acquire=try_acquire_sse_slot,
+            release=release_sse_slot,
+        ) as sse_lease:
+            response = create_sse_response(compress_stream(), cancel_on_disconnect=False)
+            sse_lease.handed_off = True
+            return response
+    except asyncio.CancelledError as exc:
+        if manual_compression_job_prepared:
+            await fail_manual_compression_job_best_effort(background_job_id, exc)
+        raise
+    except Exception as exc:
+        if manual_compression_job_prepared:
+            await fail_manual_compression_job_best_effort(background_job_id, exc)
+        raise

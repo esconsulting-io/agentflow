@@ -234,11 +234,11 @@ async def test_capture_policy_drains_remaining_generator_items():
 
 
 def test_execution_endpoint_collectors_fail_closed():
-    execution_path = Path(__file__).resolve().parents[3] / "app" / "endpoints" / "execution.py"
-    tree = ast.parse(execution_path.read_text())
+    endpoints_dir = Path(__file__).resolve().parents[3] / "app" / "endpoints"
     calls = [
         node
-        for node in ast.walk(tree)
+        for module in ("execution.py", "direct_runs.py")
+        for node in ast.walk(ast.parse((endpoints_dir / module).read_text()))
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "collect_events_to_json"
     ]
 

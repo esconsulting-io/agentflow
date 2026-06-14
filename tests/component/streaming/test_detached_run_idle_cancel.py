@@ -20,8 +20,8 @@ import math
 
 import pytest
 
-from app.endpoints import execution as exec_mod
-from app.endpoints.execution import (
+from app.endpoints import detached_stream as exec_mod
+from app.endpoints.detached_stream import (
     _DETACHED_RUN_IDLE_WATCHDOGS,
     _DetachedSseRelay,
     _finish_detached_run_watchdog,

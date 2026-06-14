@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import execution as execution_module
+from app.endpoints import chat_preparation as prep_mod, execution as execution_module
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
@@ -233,22 +233,22 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
 
         return _empty_event_stream()
 
-    monkeypatch.setattr(execution_module, "_reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
     monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
     monkeypatch.setattr(execution_module, "_init_authenticated_request", _stub_init_authenticated_request)
     monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
     monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
-    monkeypatch.setattr(execution_module, "resolve_entities", _stub_resolve_entities)
-    monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
-    monkeypatch.setattr(execution_module, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
-    monkeypatch.setattr(execution_module, "recall_archival_for_memory_policy", _stub_recall_archival)
-    monkeypatch.setattr(execution_module, "recall_conversations_for_memory_policy", _stub_recall_conversations)
-    monkeypatch.setattr(execution_module, "_fetch_user_profile", _stub_fetch_user_profile)
-    monkeypatch.setattr(execution_module, "_load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
+    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
+    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", _stub_recall_archival)
+    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", _stub_recall_conversations)
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _stub_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(
-        execution_module,
+        prep_mod,
         "gather_authorized_attachment_contents",
         _stub_gather_authorized_attachment_contents,
     )
@@ -270,11 +270,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _stub_auto_skip_pending_question_requests,
     )
     monkeypatch.setattr(execution_module, "_build_runtime_kwargs", _stub_build_runtime_kwargs)
-    monkeypatch.setattr(execution_module, "_build_request_context", _stub_build_request_context)
+    monkeypatch.setattr(prep_mod, "_build_request_context", _stub_build_request_context)
     monkeypatch.setattr(execution_module, "schedule_memory_creation", _stub_schedule_memory_creation)
     monkeypatch.setattr(execution_module, "_conversation_needs_auto_title", lambda _conversation: False)
     monkeypatch.setattr(execution_module, "fire_and_forget", _stub_fire_and_forget)
-    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
+    monkeypatch.setattr(prep_mod, "cancel_active_runs_for_conversation", _stub_cancel_active_runs)
     monkeypatch.setattr(ConversationService, "get_conversation_part", staticmethod(_stub_get_conversation_part))
     monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
@@ -487,7 +487,7 @@ def test_regenerate_cancels_active_runs_before_cascade(regenerate_client, monkey
         captured["marked_replaced_calls"].append((conversation_id, from_seq))
         return captured["marked_replaced_return"]
 
-    monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _ordered_cancel)
+    monkeypatch.setattr(prep_mod, "cancel_active_runs_for_conversation", _ordered_cancel)
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_ordered_mark))
 
     response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())

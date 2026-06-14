@@ -1,10 +1,11 @@
 import asyncio
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints import conversation_compression_jobs as jobs_mod, execution as exec_mod
+from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
 from app.middleware.auth0_middleware import Auth0User
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -224,7 +225,7 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
         tenant_name="test-tenant",
     )
 
-    with pytest.raises(exec_mod.HTTPException) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         await exec_mod.compress_conversation_history(
             id="MainAgent",
             conversation_id="conv-manual",
@@ -421,7 +422,7 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
         tenant_name="test-tenant",
     )
 
-    with pytest.raises(exec_mod.HTTPException) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         await exec_mod.compress_conversation_history(
             id="MainAgent",
             conversation_id="conv-manual",
@@ -452,7 +453,7 @@ async def test_prepare_manual_compression_job_maps_create_race_to_existing_job(m
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_job", _create_job)
 
-    with pytest.raises(jobs_mod.HTTPException) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         await jobs_mod.prepare_manual_compression_job(
             job_id="manual_conversation_compression:new-job",
             tenant_id="test-tenant",
@@ -531,7 +532,7 @@ async def test_prepare_manual_compression_job_maps_retry_create_race_to_existing
     monkeypatch.setattr(jobs_mod, "create_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
 
-    with pytest.raises(jobs_mod.HTTPException) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         await jobs_mod.prepare_manual_compression_job(
             job_id="manual_conversation_compression:new-job",
             tenant_id="test-tenant",

@@ -1,0 +1,1294 @@
+"""Chat-run preparation: pre-LLM gather, prompt-block preload, user-message
+persistence, context-loading warnings, and history rebuild for agent chat."""
+
+import asyncio
+from typing import Any, Literal, NamedTuple
+
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+
+from app.endpoints.attachment_access import gather_authorized_attachment_contents
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
+from app.endpoints.shared import (
+    AGENTFLOW_ERROR_CODE_HEADER,
+    ERROR_CODE_ALREADY_PROCESSED,
+    ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
+    BaseAgentRequest,
+    _inject_memory_reminders,
+    conflict_error,
+    logger,
+    prompt_block_payloads_for_principal,
+    recall_archival_for_memory_policy,
+    recall_conversations_for_memory_policy,
+)
+from app.middleware.auth0_middleware import Auth0User
+from config.settings import (
+    DEFAULT_RETRIEVAL_SEARCH_TYPE,
+    DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+    DEFAULT_RETRIEVAL_TOP_K,
+)
+from framework.context.entity_resolvers import resolve_entities
+from framework.context.tool_context import set_agent_id, set_agent_name
+from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from framework.database.base import USER_VISIBLE_CHAT_ORIGIN_TYPES, AttachmentLinkingError, ConversationData
+from framework.execution.attachments import build_user_content
+from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
+from framework.execution.runtime_context import RuntimeContext
+from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.query_media import build_retrieval_query_text
+from framework.knowledge.search_models import SearchParams
+from framework.observability.metrics import safe_increment
+from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
+from framework.prompts.context_snapshots import build_context_snapshot_map
+from framework.prompts.db_blocks import (
+    build_registered_prompt_blocks,
+    filter_db_prompt_blocks_for_agent,
+    load_db_prompt_blocks,
+    registered_prompt_block_overrides,
+    runtime_db_prompt_blocks,
+)
+from framework.prompts.runtime_blocks import (
+    add_system_blocks_to_request_context,
+    add_user_blocks_to_request_context,
+    build_user_turn_input_with_runtime_context,
+    extract_runtime_user_context_blocks,
+    route_configured_registered_prompt_blocks,
+    route_prompt_blocks,
+)
+from framework.prompts.system_context import conversation_summary_event
+from framework.services import agent_chat_runtime
+from framework.services.conversation_service import (
+    SYSTEM_CHAT_ORIGIN_TYPE,
+    WORKFLOW_CHAT_ORIGIN_TYPE,
+    ConversationService,
+)
+from framework.vision import get_default_vision_model, supports_vision_model
+from framework.vision.message_formatter import is_vision_file
+from tools.conversations._render import format_conversation_recall_best_effort
+
+# Per-task timeouts for the parallel pre-LLM gather. Critical tasks
+# (conversation history, attachments) have no timeout; enrichment tasks
+# degrade gracefully on timeout so the request proceeds without them.
+_GATHER_TIMEOUT_CONTEXT_REFS = 8.0
+
+
+_GATHER_TIMEOUT_KB_SEARCH = 10.0
+
+
+_GATHER_TIMEOUT_CONTEXT_BLOCKS = 8.0
+
+
+_GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
+
+
+_GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
+
+
+# ``format_conversation_recall`` re-hydrates each matched conversation via
+# ``Agent._rebuild_llm_history_from_parts`` (DB read per match). The recall
+# search itself is bounded by ``_GATHER_TIMEOUT_CONVERSATION_RECALL`` above;
+# this bounds the rendering step so a stalled DB connection on the rebuild
+# side can't hang the turn either.
+_FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
+
+
+_GATHER_TIMEOUT_USER_PROFILE = 5.0
+
+
+_GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
+
+
+_GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
+
+
+_CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
+
+
+_CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
+
+
+_USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS = 3
+
+
+class _UserMessageSeqCollision(Exception):
+    """Raised when a user message insert loses the conversation seq race."""
+
+
+def _is_user_message_duplicate_part(exc: IntegrityError) -> bool:
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_PKEY_CONSTRAINT
+
+
+def _is_user_message_seq_collision(exc: IntegrityError) -> bool:
+    return sqlstate(exc) == PG_UNIQUE_VIOLATION and constraint_name(exc) == _CONVERSATION_PART_SEQ_CONSTRAINT
+
+
+async def _with_timeout(coro, timeout_sec: float, default, label: str):
+    """Run a coroutine with a timeout, returning *default* on expiry."""
+    return (await _with_timeout_tracked(coro, timeout_sec, default, label)).value
+
+
+class _GatherOutcome(NamedTuple):
+    """A pre-LLM gather result plus whether it degraded to its fallback.
+
+    ``degraded`` distinguishes "timed out / failed, fell back to the default"
+    from "succeeded and happened to return an empty default" — the two are
+    indistinguishable from the returned value alone (both ``{}`` / ``[]``),
+    yet only the former should raise a context-loading warning to the model.
+    """
+
+    value: Any
+    degraded: bool
+
+
+async def _with_timeout_tracked(coro, timeout_sec: float, default, label: str) -> _GatherOutcome:
+    """Like :func:`_with_timeout`, but also reports timeout degradation.
+
+    Returns ``degraded=True`` when the coroutine timed out, so the caller can
+    surface the otherwise-silent enrichment loss as a context-loading warning
+    instead of letting the model answer with a gutted system prompt. Exactly
+    like :func:`_with_timeout`, non-timeout exceptions propagate: an outright
+    failure of a pre-LLM gather task fails the turn loudly rather than
+    silently degrading it.
+    """
+    try:
+        return _GatherOutcome(await asyncio.wait_for(coro, timeout=timeout_sec), False)
+    except asyncio.TimeoutError:
+        logger.warning(f"Pre-LLM gather task '{label}' timed out after {timeout_sec:.1f}s — proceeding without it")
+        return _GatherOutcome(default, True)
+
+
+async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
+    """Cancel started tasks and observe their results before the caller exits."""
+    if not tasks:
+        return
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _gather_or_cancel(tasks: list[asyncio.Task[Any]]) -> list[Any]:
+    try:
+        return await asyncio.gather(*tasks)
+    except (asyncio.CancelledError, Exception):
+        await _cancel_and_drain_tasks(tasks)
+        raise
+
+
+def _prompt_config_for_agent(prompt_configs: Any, agent: Any) -> dict[str, Any] | None:
+    if not isinstance(prompt_configs, dict):
+        return None
+    agent_id = getattr(agent, "_db_agent_id", None)
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    config = prompt_configs.get(agent_id)
+    return config if isinstance(config, dict) else None
+
+
+async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
+    try:
+        sub_agent_ids = list(parent_agent.list_sub_agent_ids())
+    except AttributeError:
+        return []
+    if not sub_agent_ids:
+        return []
+
+    results = await _with_timeout(
+        asyncio.gather(
+            *(parent_agent.get_sub_agent(sub_agent_id) for sub_agent_id in sub_agent_ids),
+            return_exceptions=True,
+        ),
+        _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+        [],
+        "sub_agent_prompt_block_agent_load",
+    )
+    loaded: list[tuple[str, Any]] = []
+    for sub_agent_id, result in zip(sub_agent_ids, results, strict=False):
+        if isinstance(result, BaseException):
+            logger.warning(f"Could not preload prompt blocks for sub-agent {sub_agent_id!r}: {result}")
+            continue
+        if result is not None:
+            loaded.append((sub_agent_id, result))
+    return loaded
+
+
+async def _build_prompt_block_sources_for_agent(
+    agent: Any,
+    *,
+    prompt_configs: Any,
+    preload_only: bool,
+    label: str,
+    db_prompt_blocks: list[dict[str, Any]] | None = None,
+) -> tuple[Any, list[dict[str, Any]]]:
+    if getattr(agent, "_db_agent_id", None):
+        set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
+    prompt_config = None if preload_only else _prompt_config_for_agent(prompt_configs, agent)
+    fallback_db_prompt_blocks = (
+        filter_db_prompt_blocks_for_agent(db_prompt_blocks, agent.name, include_disabled=True)
+        if db_prompt_blocks is not None
+        else []
+    )
+    try:
+        build_kwargs: dict[str, Any] = {
+            "registry": prompt_block_registry,
+            "preload_only": preload_only,
+            "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
+        }
+        if db_prompt_blocks is not None:
+            build_kwargs["db_prompt_blocks"] = db_prompt_blocks
+        return await _with_timeout(
+            build_registered_prompt_blocks(agent.name, **build_kwargs),
+            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            (None, fallback_db_prompt_blocks),
+            label,
+        )
+    except Exception as exc:  # noqa: BLE001 - prompt blocks are non-critical pre-LLM context
+        logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
+        return None, fallback_db_prompt_blocks
+
+
+async def _build_prompt_block_sources_for_agent_and_children(
+    agent: Any,
+    *,
+    prompt_configs: Any,
+    preload_only: bool,
+    label: str,
+    db_prompt_blocks: list[dict[str, Any]],
+) -> tuple[tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]]:
+    root_source = await _build_prompt_block_sources_for_agent(
+        agent,
+        prompt_configs=prompt_configs,
+        preload_only=preload_only,
+        label=label,
+        db_prompt_blocks=db_prompt_blocks,
+    )
+    child_agents = await _load_child_sub_agents(agent)
+    if not child_agents:
+        return root_source, []
+
+    child_tasks = [
+        asyncio.create_task(
+            _build_prompt_block_sources_for_agent(
+                sub_agent,
+                prompt_configs=prompt_configs,
+                preload_only=preload_only,
+                label=f"{label}:{sub_agent.name}",
+                db_prompt_blocks=db_prompt_blocks,
+            )
+        )
+        for _sub_agent_id, sub_agent in child_agents
+    ]
+    child_results = await asyncio.gather(*child_tasks)
+    child_snapshots = [
+        (sub_agent, sub_agent_id, child_source[0])
+        for (sub_agent_id, sub_agent), child_source in zip(child_agents, child_results, strict=False)
+    ]
+    return root_source, child_snapshots
+
+
+async def _persist_user_message(
+    *,
+    conversation_id: str,
+    message_id: str,
+    content: str,
+    seq: int,
+    log_label: str,
+    enrichment_data: dict[str, Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+    turn_input: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
+) -> None:
+    """Persist the raw user message and link attachments."""
+    try:
+        add_message_kwargs: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "content": content,
+            "seq": seq,
+            "part_id": message_id,
+        }
+        if enrichment_data is not None:
+            add_message_kwargs["enrichment_data"] = enrichment_data
+        if extra_metadata is not None:
+            add_message_kwargs["extra_metadata"] = extra_metadata
+        if turn_input is not None:
+            add_message_kwargs["turn_input"] = turn_input
+        if attachment_ids:
+            add_message_kwargs["attachment_ids"] = attachment_ids
+
+        await ConversationService.add_user_message_part(**add_message_kwargs)
+    except IntegrityError as e:
+        db_sqlstate = sqlstate(e)
+        db_constraint = constraint_name(e)
+        if _is_user_message_seq_collision(e):
+            logger.warning(
+                f"User message conversation seq collision conversation_id={conversation_id} "
+                f"message_id={message_id} seq={seq} constraint={db_constraint} sqlstate={db_sqlstate}; "
+                "will retry with a fresh reserved seq",
+                exc_info=True,
+            )
+            raise _UserMessageSeqCollision() from e
+
+        if not _is_user_message_duplicate_part(e):
+            logger.error(
+                f"Failed to persist {log_label} user message due to database integrity error "
+                f"conversation_id={conversation_id} message_id={message_id} seq={seq} "
+                f"constraint={db_constraint} sqlstate={db_sqlstate}",
+                exc_info=True,
+            )
+            raise
+
+        logger.info(
+            f"Duplicate user message part conversation_id={conversation_id} message_id={message_id} "
+            f"constraint={db_constraint} sqlstate={db_sqlstate}; treating request as already processed"
+        )
+        raise conflict_error(
+            error_code=ERROR_CODE_ALREADY_PROCESSED,
+            message=(
+                "Message has already been processed. Reconnect to "
+                f"/api/v1/conversations/{conversation_id}/stream or fetch conversation history."
+            ),
+            extra={"conversation_id": conversation_id, "message_id": message_id},
+        ) from e
+    except AttachmentLinkingError as e:
+        logger.error(
+            f"Failed to link attachments to user message conversation_id={conversation_id} "
+            f"message_id={message_id} attachment_ids={list(e.attachment_ids)}"
+        )
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(
+            f"Failed to persist {log_label} user message conversation_id={conversation_id} "
+            f"message_id={message_id} error={e}",
+            exc_info=True,
+        )
+        raise
+
+
+async def _reserve_seq_and_persist_user_message(
+    *,
+    conversation_id: str | None,
+    message_id: str | None,
+    content: str,
+    log_label: str,
+    enrichment_data: dict[str, Any] | None = None,
+    extra_metadata: dict[str, Any] | None = None,
+    turn_input: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
+) -> int:
+    """Reserve sequence range and persist the user message + link attachments.
+
+    Both the seq reservation and the DB write are awaited to guarantee the
+    message is persisted before the agent starts processing.
+    """
+    initial_seq = (
+        await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
+    )
+
+    if conversation_id and message_id:
+        seq_to_persist = initial_seq
+        for attempt in range(1, _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS + 1):
+            try:
+                await _persist_user_message(
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    content=content,
+                    seq=seq_to_persist,
+                    log_label=log_label,
+                    enrichment_data=enrichment_data,
+                    extra_metadata=extra_metadata,
+                    turn_input=turn_input,
+                    attachment_ids=attachment_ids,
+                )
+                initial_seq = seq_to_persist + 1
+                break
+            except _UserMessageSeqCollision as exc:
+                if attempt >= _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS:
+                    safe_increment(
+                        "conversation.user_message_seq_collision.exhausted",
+                        tags=[
+                            f"attempts:{attempt}",
+                            f"error_code:{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
+                        ],
+                    )
+                    logger.error(
+                        f"Exhausted user message seq collision retries conversation_id={conversation_id} "
+                        f"message_id={message_id} attempts={attempt} last_seq={seq_to_persist} "
+                        f"error_code={ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
+                        exc_info=True,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail=(
+                            f"{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}: "
+                            "Could not reserve a conversation message sequence after multiple attempts. "
+                            "Retry the request."
+                        ),
+                        headers={
+                            AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
+                        },
+                    ) from exc
+
+                recovered_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id)
+                logger.warning(
+                    f"Recovered user message seq collision conversation_id={conversation_id} "
+                    f"message_id={message_id} attempt={attempt} original_seq={seq_to_persist} "
+                    f"recovered_seq={recovered_seq}"
+                )
+                seq_to_persist = recovered_seq
+
+    return initial_seq
+
+
+def _build_persisted_turn_input(
+    content: Any,
+    *,
+    request_context: RuntimeContext,
+    runtime_prompt_groups: Any,
+    registered_prompt_groups: Any | None = None,
+    reminder_blocks: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build hidden replay input for the exact turn context added at runtime.
+
+    The user-facing transcript remains the raw user message. Runtime prompt
+    blocks that are injected on the active user message are persisted here so
+    future history rebuilds can show the model the same per-turn context.
+    """
+    prefixes = list(runtime_prompt_groups.sorted_user_prefixes())
+    reminders = list(runtime_prompt_groups.sorted_user_reminders())
+    if registered_prompt_groups is not None:
+        prefixes.extend(registered_prompt_groups.sorted_user_prefixes())
+        reminders.extend(registered_prompt_groups.sorted_user_reminders())
+    if reminder_blocks:
+        reminders.extend(reminder_blocks)
+    replay_content = build_user_turn_input_with_runtime_context(
+        content,
+        prefixes=prefixes,
+        context_blocks=extract_runtime_user_context_blocks(request_context),
+        reminders=reminders,
+    )
+    return build_turn_input_artifact(replay_content)
+
+
+def _effective_enable_query_rewrite(request: Any) -> bool:
+    retrieval_options = getattr(request, "retrieval_options", None)
+    if retrieval_options and retrieval_options.enable_query_rewrite is not None:
+        return retrieval_options.enable_query_rewrite
+    return bool(getattr(request, "enable_query_rewrite", False))
+
+
+def _build_retrieval_search_params(
+    request: Any,
+    *,
+    query_text: str,
+    conversation_history: list[dict[str, Any]] | None = None,
+) -> SearchParams:
+    retrieval_options = getattr(request, "retrieval_options", None)
+    if retrieval_options:
+        return retrieval_options.to_search_params(
+            query=query_text,
+            default_top_k=DEFAULT_RETRIEVAL_TOP_K,
+            default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+            default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+            fallback_enable_query_rewrite=getattr(request, "enable_query_rewrite", False),
+            conversation_history=conversation_history,
+        )
+
+    return SearchParams(
+        query=query_text,
+        top_k=DEFAULT_RETRIEVAL_TOP_K,
+        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
+        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+        enable_query_rewrite=_effective_enable_query_rewrite(request),
+        conversation_history=conversation_history,
+    )
+
+
+ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "system_prompt"]
+ContextLoadingWarningCode = Literal[
+    "resolution_failed",
+    "resolution_timeout",
+    "search_failed",
+    "search_timeout",
+    "prompt_blocks_degraded",
+    "prompt_config_degraded",
+]
+
+
+class ContextLoadingWarning(NamedTuple):
+    source: ContextLoadingWarningSource
+    code: ContextLoadingWarningCode
+    message: str
+    requested_count: int | None = None
+
+    def as_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "source": self.source,
+            "code": self.code,
+            "message": self.message,
+        }
+        if self.requested_count is not None:
+            payload["requested_count"] = self.requested_count
+        return payload
+
+
+class ContextResolutionOutcome(NamedTuple):
+    entities: list[dict[str, Any]]
+    warnings: list[ContextLoadingWarning]
+
+
+class KnowledgeSearchOutcome(NamedTuple):
+    results: dict[str, Any] | None
+    warnings: list[ContextLoadingWarning]
+
+
+async def _resolve_context_refs_best_effort(
+    context_refs: list[dict[str, Any]] | None,
+    *,
+    failure_label: str,
+) -> ContextResolutionOutcome:
+    requested_count = len(context_refs) if context_refs else None
+    try:
+        if not context_refs:
+            return ContextResolutionOutcome([], [])
+        return ContextResolutionOutcome(await resolve_entities(context_refs), [])
+    except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
+        logger.warning(f"{failure_label} failed (non-fatal): {e}")
+        return ContextResolutionOutcome(
+            [],
+            [
+                ContextLoadingWarning(
+                    source="context_refs",
+                    code="resolution_failed",
+                    message="Selected context references could not be loaded for this turn.",
+                    requested_count=requested_count,
+                )
+            ],
+        )
+
+
+async def _search_knowledge_bases_best_effort(
+    request: BaseAgentRequest,
+    allowed_kb_ids: list[str] | None,
+    *,
+    conversation_history_for_rewrite: list[dict[str, Any]] | None,
+    failure_label: str,
+    image_contents: list[dict[str, Any]] | None = None,
+) -> KnowledgeSearchOutcome:
+    if not allowed_kb_ids:
+        return KnowledgeSearchOutcome(None, [])
+    try:
+        query_text = await build_retrieval_query_text(
+            request.message,
+            image_contents or [],
+            model=request.model,
+        )
+        search_params = _build_retrieval_search_params(
+            request,
+            query_text=query_text,
+            conversation_history=(
+                conversation_history_for_rewrite if _effective_enable_query_rewrite(request) else None
+            ),
+        )
+        search_result = await search_knowledge_bases_by_ids(
+            kb_ids=allowed_kb_ids,
+            params=search_params,
+            limit=search_params.top_k,
+        )
+        if search_result.get("results") and search_result["total_results"] > 0:
+            return KnowledgeSearchOutcome(search_result, [])
+    except HTTPException:
+        # Surface user-facing errors verbatim (e.g. the 409 raised by
+        # `raise_if_any_website_requires_refresh` when a website KB needs a
+        # recrawl). The explicit re-raise keeps the broad `except Exception`
+        # below from swallowing the 409 as a non-fatal warning.
+        raise
+    except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
+        # Warn whenever a search fails, regardless of how the KBs were
+        # selected. The agent's own configured KBs degrade just as silently
+        # as an explicit request.knowledge_bases selection — without the
+        # warning the model answers confidently with no retrieval.
+        logger.warning(f"{failure_label} failed (non-fatal): {e}")
+        return KnowledgeSearchOutcome(
+            None,
+            [
+                ContextLoadingWarning(
+                    source="knowledge_bases",
+                    code="search_failed",
+                    message="Selected knowledge bases could not be searched for this turn.",
+                    requested_count=len(allowed_kb_ids),
+                )
+            ],
+        )
+    return KnowledgeSearchOutcome(None, [])
+
+
+def _context_loading_timeout_warning(
+    source: ContextLoadingWarningSource,
+    *,
+    requested_count: int | None = None,
+) -> ContextLoadingWarning:
+    if source == "context_refs":
+        return ContextLoadingWarning(
+            source="context_refs",
+            code="resolution_timeout",
+            message="Selected context references timed out before they could be loaded for this turn.",
+            requested_count=requested_count,
+        )
+    if source == "knowledge_bases":
+        return ContextLoadingWarning(
+            source="knowledge_bases",
+            code="search_timeout",
+            message="Selected knowledge bases timed out before they could be searched for this turn.",
+            requested_count=requested_count,
+        )
+    raise ValueError(f"Unsupported context warning source: {source}")
+
+
+def _context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str | None:
+    if not warnings:
+        return None
+    lines = ["<context_loading_warnings>"]
+    for warning in warnings:
+        lines.append(f"- {warning.source} ({warning.code}): {warning.message}")
+    lines.append("</context_loading_warnings>")
+    return "\n".join(lines)
+
+
+def _prepare_enriched_llm_input(
+    request: BaseAgentRequest,
+    *,
+    kb_results: dict[str, Any] | None,
+    file_contents: list[dict[str, Any]],
+    all_entities: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any] | None, bool]:
+    """Build context-tagged text and choose a vision model when needed."""
+    has_images = any(is_vision_file(content) for content in file_contents)
+    if has_images and (not request.model or not supports_vision_model(request.model)):
+        request.model = get_default_vision_model()
+
+    llm_input = request.message
+    enrichment_data: dict[str, Any] | None = None
+    if kb_results or file_contents or all_entities:
+        packed = build_llm_input_with_context_tags(
+            message=llm_input,
+            kb_results=kb_results,
+            file_contents=file_contents,
+            entities=all_entities,
+        )
+        llm_input = packed.llm_input
+        enrichment_data = packed.enrichment_data
+    return llm_input, enrichment_data, has_images
+
+
+def _select_chat_vision_payload_inclusion(
+    request: BaseAgentRequest,
+    attachment_metadata: list[dict[str, Any]],
+) -> bool:
+    """Return whether chat attachment fetches should include transient image bytes."""
+    has_image_attachments = any(is_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
+    if not has_image_attachments:
+        return False
+
+    if not request.model or not supports_vision_model(request.model):
+        request.model = get_default_vision_model()
+
+    return bool(request.model and supports_vision_model(request.model))
+
+
+def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Use already-authorized rebuilt history as query-rewrite context."""
+    rewrite_history: list[dict[str, Any]] = []
+    for message in history or []:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in {"user", "assistant"}:
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            rewrite_history.append({"role": role, "content": content})
+    return rewrite_history[-ConversationService.REWRITE_HISTORY_TURNS :]
+
+
+# Memory-write suppression fallback: origin types whose kickoff turn carries no
+# human-typed message, used only when ``request.automated`` is unset. This is a
+# separate axis from titling — titling keys off conversation visibility (see
+# ``USER_VISIBLE_CHAT_ORIGIN_TYPES``), so ``workflow_chat`` appears in both sets
+# for different reasons: it is user-visible (gets a title) yet its autonomous
+# kickoff turn is machine-authored (no memory write by default).
+_MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES = frozenset({SYSTEM_CHAT_ORIGIN_TYPE, WORKFLOW_CHAT_ORIGIN_TYPE})
+
+
+def _should_auto_title(origin_type: str | None) -> bool:
+    """Whether a conversation of this origin is surfaced in the chat UI.
+
+    User-visible conversations need a human-readable title so they are
+    findable; headless origins (system jobs, raw API surfaces) do not.
+    """
+    return origin_type in USER_VISIBLE_CHAT_ORIGIN_TYPES
+
+
+def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) -> bool:
+    """Whether THIS turn was machine-initiated (no human author).
+
+    Honors the explicit per-turn ``request.automated`` flag. When unset, falls
+    back to the conservative origin-based inference so today's behavior — no
+    memory writes for workflow/system kickoffs — is preserved until callers
+    send the flag.
+    """
+    if request.automated is not None:
+        return request.automated
+    return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
+
+
+class ChatRunPreparation(NamedTuple):
+    agent_input: Any
+    request_context: RuntimeContext
+    conversation_history: Any
+    preloaded_last_response: tuple[str, str] | None
+    should_auto_title: bool
+    schedule_memory: bool
+    initial_seq: int
+
+
+def _resolve_checkpoint_window(
+    agent: Any,
+    conversation: Any,
+) -> tuple[int | None, str | None]:
+    """Check if a compatible memory checkpoint can window the parts query.
+
+    Extracts the checkpoint from the conversation metadata directly
+    (no additional DB call). Returns (min_seq, summary_text). If no
+    usable checkpoint exists, both are None.
+    """
+    try:
+        conv_metadata = getattr(conversation, "metadata", None) or {}
+        raw = conv_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        if not isinstance(raw, dict) or not raw.get("summary_text"):
+            return None, None
+
+        agent_cfg = agent.config
+        if (
+            raw.get("max_conversation_messages") != agent_cfg.max_conversation_messages
+            or raw.get("keep_messages") != agent_cfg.keep_messages
+        ):
+            return None, None
+
+        covered_until_seq = raw.get("covered_until_seq")
+        if not isinstance(covered_until_seq, int) or covered_until_seq <= 0:
+            return None, None
+
+        return covered_until_seq, raw["summary_text"]
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"Checkpoint window check failed: {e}")
+        return None, None
+
+
+async def _rebuild_chat_history_for_request(
+    *,
+    request: BaseAgentRequest,
+    agent: Any,
+    conversation: ConversationData,
+    conversation_id: str,
+    is_new_conversation: bool,
+    origin_type: str,
+    current_user: Auth0User,
+) -> tuple[Any, tuple[str, str] | None, str | None]:
+    """Rebuild history and handle regenerate-replaced-at cascades.
+
+    Each returned message carries its source part seq under ``_seq``.
+    """
+    checkpoint_invalidated = False
+    conversation_metadata = getattr(conversation, "metadata", None)
+    if not isinstance(conversation_metadata, dict):
+        conversation_metadata = {}
+    regenerate_after_user_part_id = request.regenerate_after_user_part_id
+    if regenerate_after_user_part_id:
+        if is_new_conversation:
+            raise HTTPException(
+                status_code=404,
+                detail="Cannot regenerate in a new conversation: the target user message does not exist.",
+            )
+        target_part = await ConversationService.get_conversation_part(regenerate_after_user_part_id)
+        if target_part is None or target_part.conversation_id != conversation_id:
+            raise HTTPException(
+                status_code=404,
+                detail=(f"Regenerate target part not found: {regenerate_after_user_part_id}"),
+            )
+        if target_part.part_type != "user":
+            raise HTTPException(
+                status_code=400,
+                detail="Regenerate target must be a user message.",
+            )
+        if target_part.replaced_at is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Regenerate target has already been replaced.",
+            )
+
+        # Flip the cancel token on any in-flight run for this conversation BEFORE
+        # the cascade, so the prior turn stops streaming into rows being replaced.
+        cancelled_root_call_ids = await cancel_active_runs_for_conversation(
+            conversation_id,
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+        )
+        if cancelled_root_call_ids:
+            logger.info(
+                "Regenerate cancelled in-flight runs before cascade",
+                data={
+                    "conversation_id": conversation_id,
+                    "cancelled_root_call_ids": cancelled_root_call_ids,
+                },
+            )
+
+        replaced_count = await ConversationService.mark_parts_replaced_from_seq(
+            conversation_id=conversation_id,
+            from_seq=target_part.seq,
+        )
+        logger.info(
+            "Regenerate marked conversation parts replaced",
+            data={
+                "conversation_id": conversation_id,
+                "from_seq": target_part.seq,
+                "rows_replaced": replaced_count,
+                "target_part_id": target_part.id,
+            },
+        )
+        # The request lock keys on (conversation_id, message_id), so two regenerates
+        # with different message_ids can run in parallel. The loser sees no rows
+        # replaced and must bail before persisting under a superseded ancestor.
+        if replaced_count == 0:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Regenerate target was concurrently replaced by another request; reload the conversation and retry."
+                ),
+            )
+
+        checkpoint_raw = conversation_metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY)
+        covered_until = checkpoint_raw.get("covered_until_seq") if isinstance(checkpoint_raw, dict) else None
+        if isinstance(covered_until, int) and target_part.seq <= covered_until:
+            await ConversationService.invalidate_memory_checkpoint(conversation_id)
+            checkpoint_invalidated = True
+
+    preloaded_last_response: tuple[str, str] | None = None
+    conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
+    # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
+    # rewritten metadata, and the cached response id may point at a replaced turn.
+    if not regenerate_after_user_part_id:
+        raw_state = conversation_metadata.get(ConversationService.LAST_RESPONSE_ID_METADATA_KEY)
+        preloaded_last_response = ConversationService._deserialize_last_response_state(raw_state)
+
+    if not is_new_conversation:
+        from framework.agents.agent import Agent
+
+        if checkpoint_invalidated:
+            checkpoint_min_seq, summary_text = None, None
+        else:
+            checkpoint_min_seq, summary_text = _resolve_checkpoint_window(
+                agent,
+                conversation,
+            )
+
+        try:
+            history = await Agent._rebuild_llm_history_from_parts(
+                conversation_id,
+                parent_call_id=None,
+                min_seq=checkpoint_min_seq,
+                user_timezone=request.client_timezone,
+            )
+            if summary_text and history is not None:
+                # Synthesized summary carries no DB part seq.
+                summary_msg = {
+                    "role": "user",
+                    "content": conversation_summary_event(summary_text),
+                }
+                history.insert(0, summary_msg)
+            return history, preloaded_last_response, conversation_origin_type
+        except ValueError as e:
+            logger.warning(
+                f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
+            )
+
+    return [], preloaded_last_response, conversation_origin_type
+
+
+async def _prepare_agent_chat_run(
+    *,
+    request: BaseAgentRequest,
+    current_user: Auth0User,
+    agent: Any,
+    request_agent_id: str,
+    agent_db_id: str,
+    user_settings: dict[str, Any],
+    allowed_kb_ids: Any,
+    conversation: ConversationData,
+    conversation_id: str,
+    message_id: str,
+    is_new_conversation: bool,
+    origin_type: str,
+    gather_label: str = "chat",
+    kb_failure_label: str = "Knowledge base search",
+    context_refs_failure_label: str = "Context reference resolution",
+    log_label: str = "agent",
+) -> ChatRunPreparation:
+    """Gather turn context, build agent input, and persist the user message."""
+
+    def timeout_label(name: str) -> str:
+        return name if gather_label == "chat" else f"{gather_label} {name}"
+
+    if not is_new_conversation and not request.regenerate_after_user_part_id:
+        await _with_timeout(
+            agent_chat_runtime.auto_skip_pending_question_requests(
+                conversation_id=conversation_id,
+                user_id=current_user.auth0_user_id,
+            ),
+            _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS,
+            None,
+            timeout_label("auto_skip_pending_questions"),
+        )
+
+    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+    history_task = asyncio.create_task(
+        _rebuild_chat_history_for_request(
+            request=request,
+            agent=agent,
+            conversation=conversation,
+            conversation_id=conversation_id,
+            is_new_conversation=is_new_conversation,
+            origin_type=origin_type,
+            current_user=current_user,
+        )
+    )
+
+    file_contents_task = asyncio.create_task(
+        gather_authorized_attachment_contents(
+            request.attachment_ids,
+            current_user,
+            include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
+                request,
+                attachment_metadata,
+            ),
+        )
+    )
+
+    async def _image_contents_for_kb_search() -> list[dict[str, Any]] | None:
+        """Image attachments for caption-first KB search.
+
+        Only blocks on the attachment fetch when the turn actually carries
+        attachments, so text-only turns keep their original timing and never
+        couple KB search to attachment loading.
+        """
+        if not request.attachment_ids:
+            return None
+        return await asyncio.shield(file_contents_task)
+
+    def _kb_search_timeout_outcome() -> KnowledgeSearchOutcome:
+        # A KB-search timeout degrades retrieval just like a failure. Warn
+        # whenever there were KBs to search, regardless of how they were
+        # selected, so the model never confidently answers without retrieval.
+        return KnowledgeSearchOutcome(
+            None,
+            [
+                _context_loading_timeout_warning(
+                    "knowledge_bases",
+                    requested_count=len(allowed_kb_ids),
+                )
+            ]
+            if allowed_kb_ids
+            else [],
+        )
+
+    async def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
+        # Caption image attachments into the search text before embedding so a
+        # multimodal turn searches over its images, not just request.message.
+        image_contents = await _image_contents_for_kb_search()
+        return await _with_timeout(
+            _search_knowledge_bases_best_effort(
+                request,
+                allowed_kb_ids,
+                conversation_history_for_rewrite=conversation_history_for_rewrite,
+                image_contents=image_contents,
+                failure_label=kb_failure_label,
+            ),
+            _GATHER_TIMEOUT_KB_SEARCH,
+            _kb_search_timeout_outcome(),
+            timeout_label("kb_search"),
+        )
+
+    async def _search_kb_with_authorized_history():
+        """Start KB search as soon as access-checked history is available."""
+        conversation_history, _, _ = await asyncio.shield(history_task)
+        return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
+
+    kb_search_awaitable = (
+        _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
+    )
+    context_refs_task = asyncio.create_task(
+        _with_timeout(
+            _resolve_context_refs_best_effort(
+                request.context_refs,
+                failure_label=context_refs_failure_label,
+            ),
+            _GATHER_TIMEOUT_CONTEXT_REFS,
+            ContextResolutionOutcome(
+                [],
+                [
+                    _context_loading_timeout_warning(
+                        "context_refs",
+                        requested_count=len(request.context_refs) if isinstance(request.context_refs, list) else None,
+                    )
+                ]
+                if request.context_refs
+                else [],
+            ),
+            timeout_label("context_refs"),
+        )
+    )
+    kb_search_task = asyncio.create_task(kb_search_awaitable)
+    archival_recall_task = asyncio.create_task(
+        recall_archival_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            message=request.message,
+            agent_id=agent_db_id,
+            timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
+            label=f"{gather_label} archival_recall",
+        )
+    )
+    conversation_recall_task = asyncio.create_task(
+        recall_conversations_for_memory_policy(
+            memory_policy=request.memory_policy,
+            user_id=current_user.auth0_user_id,
+            agent_id=agent_db_id,
+            query=request.message,
+            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+            label=f"{gather_label} conversation_recall",
+        )
+    )
+    user_profile_task = asyncio.create_task(
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile"))
+    )
+    pre_llm_tasks = [
+        history_task,
+        file_contents_task,
+        context_refs_task,
+        kb_search_task,
+        archival_recall_task,
+        conversation_recall_task,
+        user_profile_task,
+    ]
+    all_db_prompt_blocks_task = asyncio.create_task(
+        _with_timeout_tracked(
+            load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
+            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+            [],
+            timeout_label("prompt_block_rows"),
+        )
+    )
+    prompt_configs_task = asyncio.create_task(
+        _with_timeout_tracked(
+            _load_prompt_configs(current_user.auth0_user_id),
+            _GATHER_TIMEOUT_PROMPT_CONFIGS,
+            {},
+            "prompt_configs",
+        )
+    )
+
+    async def _build_prompt_block_sources_after_dependencies() -> tuple[
+        tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]
+    ]:
+        prompt_configs_outcome, all_db_prompt_blocks_outcome = await asyncio.gather(
+            prompt_configs_task, all_db_prompt_blocks_task
+        )
+        return await _build_prompt_block_sources_for_agent_and_children(
+            agent,
+            prompt_configs=prompt_configs_outcome.value,
+            preload_only=False,
+            label=timeout_label("prompt_blocks"),
+            db_prompt_blocks=all_db_prompt_blocks_outcome.value,
+        )
+
+    prompt_blocks_task = asyncio.create_task(_build_prompt_block_sources_after_dependencies())
+    (
+        conv_history_result,
+        file_contents,
+        context_resolution,
+        kb_search,
+        archival_recall_results,
+        conversation_recall_matches,
+        user_profile,
+        prompt_configs_outcome,
+        all_db_prompt_blocks_outcome,
+        prompt_block_sources,
+    ) = await _gather_or_cancel(
+        [
+            *pre_llm_tasks,
+            prompt_configs_task,
+            all_db_prompt_blocks_task,
+            prompt_blocks_task,
+        ]
+    )
+    prompt_configs = prompt_configs_outcome.value
+    all_db_prompt_blocks = all_db_prompt_blocks_outcome.value
+    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
+
+    (
+        conversation_history,
+        preloaded_last_response,
+        conversation_origin_type,
+    ) = conv_history_result  # type: ignore[misc]
+    should_auto_title = _should_auto_title(conversation_origin_type)
+    schedule_memory = not _resolve_automated_turn(request, conversation_origin_type)
+    root_prompt_block_sources, child_prompt_block_sources = prompt_block_sources  # type: ignore[misc]
+    context_blocks_snapshot, db_prompt_blocks = root_prompt_block_sources
+    all_entities = context_resolution.entities
+    kb_results = kb_search.results
+    # The root agent's registered-block snapshot is ``None`` only when the
+    # build timed out or raised (a successful build always returns a dict,
+    # possibly empty). Treat that — and a degraded prompt-config / db-block
+    # load that feeds it — as silent system-prompt degradation worth warning
+    # the model about, so it doesn't answer as if its full instructions loaded.
+    context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
+    if context_blocks_snapshot is None or all_db_prompt_blocks_outcome.degraded:
+        context_loading_warnings.append(
+            ContextLoadingWarning(
+                source="system_prompt",
+                code="prompt_blocks_degraded",
+                message="Part of the agent's configured system prompt could not be loaded for this turn.",
+            )
+        )
+    if prompt_configs_outcome.degraded:
+        context_loading_warnings.append(
+            ContextLoadingWarning(
+                source="system_prompt",
+                code="prompt_config_degraded",
+                message="The agent's prompt configuration could not be loaded for this turn.",
+            )
+        )
+    context_snapshot_map = build_context_snapshot_map(
+        agent,
+        request_agent_id,
+        context_blocks_snapshot,
+        registered_agent_snapshots=child_prompt_block_sources,
+    )
+
+    if request.attachment_ids and not file_contents:
+        raise HTTPException(status_code=400, detail="No valid attachments found")
+
+    llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
+        request,
+        kb_results=kb_results,
+        file_contents=file_contents,
+        all_entities=all_entities,
+    )
+
+    if request.memory_policy is not None and conversation_recall_matches:
+        conversation_recall_body = await format_conversation_recall_best_effort(
+            conversation_recall_matches,
+            max_total_chars=request.memory_policy.conversation_max_chars,
+            max_matches=request.memory_policy.conversation_limit,
+            timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
+            label=f"{gather_label} format_conversation_recall",
+        )
+    else:
+        conversation_recall_body = None
+
+    memory_reminder_blocks: list[str] = []
+    enrichment_data = _inject_memory_reminders(
+        archival_recall_results,
+        conversation_recall_body,
+        memory_reminder_blocks,
+        enrichment_data,
+    )
+    context_warning_block = _context_loading_warning_block(context_loading_warnings)
+    if context_warning_block is not None:
+        memory_reminder_blocks.append(context_warning_block)
+        enrichment_data = enrichment_data or {}
+        enrichment_data["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
+
+    agent_input = build_user_content(
+        enriched_text=llm_input,
+        file_contents=file_contents,
+        model=request.model,
+        image_detail=request.image_detail,
+        has_images=has_images,
+    )
+    request_context = _build_request_context(
+        current_user=current_user,
+        agent_name=agent.name,
+        user_settings=user_settings,
+        client_timezone=request.client_timezone,
+        user_profile=user_profile,
+        prompt_configs=prompt_configs,
+        session_context=request.session_context,
+    )
+    request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
+    request_context.skills = list(request.skills) if request.skills is not None else None
+    request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
+    response_preference_overrides = {
+        field: value
+        for field in ("voice", "style", "verbosity")
+        if (value := getattr(request, field, None)) is not None
+    }
+    if response_preference_overrides:
+        request_context.set_agent_response_preferences(response_preference_overrides)
+    if request.memory_policy:
+        request_context.set_memory_policy(request.memory_policy.model_dump())
+    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    if prompt_block_overrides:
+        request_context.set_prompt_block_overrides(prompt_block_overrides)
+
+    prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
+    if request.prompt_blocks:
+        prompt_block_payloads.extend(
+            await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
+        )
+    runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
+    registered_prompt_groups = route_configured_registered_prompt_blocks(
+        context_blocks_snapshot,
+        agent_name=agent.name,
+        prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+        prompt_block_overrides=prompt_block_overrides,
+    )
+    add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
+    add_user_blocks_to_request_context(
+        request_context,
+        prefixes=runtime_prompt_groups.sorted_user_prefixes(),
+        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
+    )
+    persisted_turn_input = _build_persisted_turn_input(
+        agent_input,
+        request_context=request_context,
+        runtime_prompt_groups=runtime_prompt_groups,
+        registered_prompt_groups=registered_prompt_groups,
+        reminder_blocks=memory_reminder_blocks,
+    )
+    # Snapshot for the _prepare_request_context cache.
+    # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
+    request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
+    request_context.set_context_snapshots(context_snapshot_map)
+
+    initial_seq = await _reserve_seq_and_persist_user_message(
+        conversation_id=conversation_id,
+        message_id=message_id,
+        content=request.message,
+        log_label=log_label,
+        enrichment_data=enrichment_data,
+        turn_input=persisted_turn_input,
+        attachment_ids=request.attachment_ids,
+    )
+    return ChatRunPreparation(
+        agent_input=agent_input,
+        request_context=request_context,
+        conversation_history=conversation_history,
+        preloaded_last_response=preloaded_last_response,
+        should_auto_title=should_auto_title,
+        schedule_memory=schedule_memory,
+        initial_seq=initial_seq,
+    )

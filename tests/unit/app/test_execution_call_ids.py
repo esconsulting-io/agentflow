@@ -2,11 +2,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.execution import (
-    _direct_tool_idempotency_key,
-    _error_info,
-    _http_exception_message,
-)
+from app.endpoints.direct_runs import _direct_tool_idempotency_key
+from app.endpoints.execution import _error_info, _http_exception_message
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]

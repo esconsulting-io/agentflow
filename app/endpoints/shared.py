@@ -1,9 +1,11 @@
 """Shared components for agent endpoints."""
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import re
 from typing import Annotated, Any, Literal, cast
+import uuid
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
@@ -27,10 +29,13 @@ from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import (
+    AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_ORIGIN_ID_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPES,
+    CONVERSATION_RUN_TERMINAL_STATUSES,
+    ConversationPartData,
     ConversationRecallMatch,
     validate_conversation_grant_values,
 )
@@ -39,7 +44,10 @@ from framework.logging.enhanced_logger import get_logger
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
 from framework.prompts.configuration import normalize_prompt_custom_instructions
-from framework.utils.event_collection import collect_events_to_json  # noqa: F401 — re-exported for endpoint modules
+from framework.security.redaction import redact_text
+from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.conversation_service import ConversationService
+from framework.services.execution_service import ExecutionService
 
 logger = get_logger()
 
@@ -1726,3 +1734,144 @@ def config_to_dict(config_obj: object) -> dict:
     if hasattr(config_obj, "__dict__"):
         return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
     return {}
+
+
+async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
+    if not root_call_id:
+        return {}
+    parts = await ConversationService.get_conversation_parts(
+        conversation_id,
+        part_type=AGENT_TEXT_PART_TYPE,
+        root_call_id=root_call_id,
+    )
+    assistant_parts = [part for part in sorted(parts, key=lambda p: p.seq) if part.part_type == AGENT_TEXT_PART_TYPE]
+    assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
+    if not assistant_message:
+        return {}
+    return {
+        "assistant_message": assistant_message,
+        "assistant_part_id": assistant_parts[-1].id if assistant_parts else None,
+    }
+
+
+# Grace window for a persisted user message that has no run row yet. The user
+# message is persisted before the run row is created, so a dedup replay can
+# momentarily observe a partless message for a turn that is genuinely still
+# spinning up. Within this window we report it as ``running`` (the run row is
+# about to appear); past it, the gap means the run row was never created — a
+# crash between message persistence and run creation — so we report a
+# non-running ``unknown`` status instead of wedging the message_id at
+# ``in_progress: true`` forever, letting the client recover/resubmit. Sized to
+# comfortably cover normal run-row creation latency without stranding a
+# crashed turn for long.
+NO_RUN_ROW_RUNNING_GRACE_SEC = 90
+
+
+def _no_run_row_replay_status(existing_part: ConversationPartData) -> tuple[str, bool]:
+    """Status for a persisted user message that has no run row yet.
+
+    Returns ``("running", True)`` while the part is young enough that the run
+    row is plausibly still being created (the message is persisted before the
+    run row), and ``("unknown", False)`` once it is older than
+    ``NO_RUN_ROW_RUNNING_GRACE_SEC`` — at that age the absent run row means
+    the turn crashed between message persistence and run creation, so reporting
+    a non-running status lets the client recover/resubmit instead of replaying
+    ``in_progress: true`` forever.
+    """
+    started_at = existing_part.started_at
+    if started_at is None:
+        return "unknown", False
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    age_sec = (datetime.now(timezone.utc) - started_at).total_seconds()
+    if age_sec <= NO_RUN_ROW_RUNNING_GRACE_SEC:
+        return "running", True
+    return "unknown", False
+
+
+async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
+    existing_part = await ConversationService.get_conversation_part(message_id)
+    if existing_part is None or existing_part.conversation_id != conversation_id:
+        return None
+
+    runs = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
+    run = runs[0] if runs else None
+    if run is not None:
+        run_status = run.status
+        in_progress = run_status not in CONVERSATION_RUN_TERMINAL_STATUSES
+        root_call_id = run.root_call_id
+        error_info = run.error_info if run.error_info else None
+    else:
+        run_status, in_progress = _no_run_row_replay_status(existing_part)
+        root_call_id = None
+        error_info = None
+    return {
+        "success": True,
+        "events": [],
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "already_processed": True,
+        "in_progress": in_progress,
+        "run_status": run_status,
+        "error": error_info,
+        **(await _agent_text_response_payload(conversation_id, root_call_id)),
+    }
+
+
+def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, Any]:
+    """Build a terminal SSE event for a retry of an already accepted chat turn."""
+    conversation_id = existing_response["conversation_id"]
+    message_id = existing_response["message_id"]
+    content: dict[str, Any] = {
+        "terminal": True,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
+        "already_processed": True,
+        "in_progress": existing_response.get("in_progress", False),
+        "run_status": existing_response.get("run_status"),
+        "message": "Message has already been accepted. Use the conversation stream to recover the current state.",
+    }
+    for key in ("assistant_message", "assistant_part_id", "error"):
+        if key in existing_response:
+            content[key] = existing_response[key]
+    return {
+        "type": "stream_recovery",
+        "content": content,
+    }
+
+
+async def _persist_error_assistant_message(
+    conversation_id: str,
+    error_type: str,
+    error_message: str,
+    error_info: dict[str, Any] | None = None,
+) -> None:
+    """Persist an error assistant message so it survives page refresh."""
+    safe_error_type = redact_text(error_type, max_chars=256)
+    safe_error_message = redact_text(error_message)
+    classified_error_info = error_info or enrich_error_info(
+        {
+            "error_type": safe_error_type,
+            "error_message": safe_error_message,
+        }
+    )
+    try:
+        error_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation_id,
+            call_id=f"err_{uuid.uuid4().hex[:12]}",
+            parent_call_id=None,
+            root_call_id=None,
+            content="**Error**: Agent run failed.",
+            seq=error_seq,
+            extra_metadata={
+                "is_error": True,
+                "error_type": safe_error_type,
+                "error_message": safe_error_message,
+                "error_info": classified_error_info,
+                **classification_from_error_info(classified_error_info),
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
+        logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")

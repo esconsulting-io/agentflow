@@ -8,7 +8,12 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import execution as execution_endpoints
+from app.endpoints import (
+    chat_preparation as chat_preparation_endpoints,
+    detached_stream as detached_stream_endpoints,
+    direct_runs as direct_run_endpoints,
+    execution as execution_endpoints,
+)
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.agents.agent import Agent
@@ -123,9 +128,11 @@ def test_registry(monkeypatch):
 
     monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(request_preparation_module, "_load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
-    monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _mock_fetch_user_profile)
-    monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks)
+    monkeypatch.setattr(chat_preparation_endpoints, "_load_prompt_configs", _mock_load_prompt_configs)
+    monkeypatch.setattr(chat_preparation_endpoints, "_fetch_user_profile", _mock_fetch_user_profile)
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "build_registered_prompt_blocks", _mock_build_registered_prompt_blocks
+    )
     monkeypatch.setattr(
         Agent,
         "_rebuild_llm_history_from_parts",
@@ -136,9 +143,9 @@ def test_registry(monkeypatch):
         "prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints,
         "recall_conversations_for_memory_policy",
         AsyncMock(return_value=None),
     )
@@ -167,8 +174,8 @@ def test_registry(monkeypatch):
         "finish_conversation_run_best_effort",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
-    monkeypatch.setattr(execution_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
+    monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
+    monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
     try:
         yield registry
     finally:
@@ -384,9 +391,9 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 5
 
-    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints,
         "recall_conversations_for_memory_policy",
         AsyncMock(return_value=None),
     )
@@ -436,7 +443,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert recall_kwargs["user_id"] == "auth0|test-user"
     assert recall_kwargs["message"] == "What should I do about Acme?"
     assert recall_kwargs["agent_id"] == "db-sub-agent-memory"
-    assert recall_kwargs["timeout_sec"] == execution_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
+    assert recall_kwargs["timeout_sec"] == chat_preparation_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
     assert recall_kwargs["label"] == "direct_sub_agent archival_recall"
     assert recall_kwargs["memory_policy"].archival_auto_recall is True
     assert recall_kwargs["memory_policy"].archival_limit == 3
@@ -533,17 +540,17 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
         staticmethod(_mock_rebuild_llm_history_from_parts),
     )
     monkeypatch.setattr(
-        execution_endpoints,
+        direct_run_endpoints,
         "resolve_requested_agent_knowledge_base_scope",
         AsyncMock(return_value=["kb-1"]),
     )
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints,
         "gather_authorized_attachment_contents",
         AsyncMock(return_value=attachment_payload),
     )
-    monkeypatch.setattr(execution_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
-    monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
+    monkeypatch.setattr(chat_preparation_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
+    monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
 
     InputCapturingSubAgent.captured_input = None
     InputCapturingSubAgent.captured_request_context = None
@@ -633,7 +640,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints,
         "gather_authorized_attachment_contents",
         AsyncMock(return_value=image_payload),
     )
@@ -842,8 +849,10 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
-    monkeypatch.setattr(execution_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall)
+    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1153,7 +1162,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(
         execution_endpoints,
         "collect_events_to_json",
@@ -1225,10 +1234,10 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
-    monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
-    monkeypatch.setattr(execution_endpoints, "create_sse_response", _raise_create_sse_response)
+    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
+    monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1304,8 +1313,8 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     )
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "_start_detached_sse_response", start_detached)
-    monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
+    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1360,7 +1369,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     reserve_and_persist = AsyncMock(return_value=10)
     start_run = AsyncMock(return_value="run-sub-capacity")
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
-    monkeypatch.setattr(execution_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
+    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
     transport = ASGITransport(app=app)
@@ -1643,7 +1652,7 @@ async def test_tool_run_direct_rejects_blocking_false(test_registry, monkeypatch
     resolve_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
     )
-    monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1672,7 +1681,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     resolve_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
     )
-    monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1703,9 +1712,9 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
-    monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
-    monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", start_execution_part)
+    monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1745,9 +1754,9 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     release_sse_slot = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
-    monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_conversation)
+    monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
-    monkeypatch.setattr(execution_endpoints.ExecutionService, "start_execution_part", start_execution_part)
+    monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1908,8 +1917,8 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(execution_endpoints, "fire_and_forget", fire_and_forget)
-    monkeypatch.setattr(execution_endpoints, "create_sse_response", _raise_create_sse_response)
+    monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
+    monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

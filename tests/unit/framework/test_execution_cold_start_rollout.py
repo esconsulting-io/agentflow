@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
 from app.middleware.auth0_middleware import Auth0User
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
@@ -390,7 +391,6 @@ def test_workflow_updated_context_rejects_padded_node_key():
 
 @pytest.mark.asyncio
 async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
-    from app.endpoints import execution as exec_mod
 
     child_agent = SimpleNamespace(name="RecordsAgent", _db_agent_id="records-db-id")
 
@@ -408,9 +408,9 @@ async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
     async def _fake_build_registered_prompt_blocks(agent_name, **_kwargs):
         return {f"{agent_name}_context": f"<{agent_name}_context />"}, [{"name": agent_name}]
 
-    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
 
-    root_source, child_sources = await exec_mod._build_prompt_block_sources_for_agent_and_children(
+    root_source, child_sources = await prep_mod._build_prompt_block_sources_for_agent_and_children(
         _ParentAgent(),
         prompt_configs={},
         preload_only=False,
@@ -535,29 +535,29 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
     monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
-    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
-    monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+    monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     from framework.utils import request_dedup as request_dedup_module
 
-    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
+    monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
-    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
-    monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
@@ -684,21 +684,21 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
-    monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
+    monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     from framework.utils import request_dedup as request_dedup_module
 
-    monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
+    monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
-    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
-    monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
-    monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(exec_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
+    monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
+    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run",
@@ -710,7 +710,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
-    monkeypatch.setattr(exec_mod, "create_sse_response", _identity_sse_response)
+    monkeypatch.setattr(det_mod, "create_sse_response", _identity_sse_response)
     # Continuation path runs the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
 
@@ -760,7 +760,6 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
 @pytest.mark.asyncio
 async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monkeypatch):
-    from app.endpoints import execution as exec_mod
     from framework.models.executable import Event
     from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 
@@ -778,11 +777,11 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
             seq=7,
         )
 
-    monkeypatch.setattr(exec_mod, "enqueue_outbox", _fake_enqueue)
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
 
     events = [
         event
-        async for event in exec_mod._direct_tool_persisting_stream(
+        async for event in direct_run_mod._direct_tool_persisting_stream(
             event_generator=_events(),
             conversation_id="conv_tool",
             call_id="tool_1",
@@ -809,7 +808,6 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
 async def test_direct_tool_persisting_stream_does_not_yield_terminal_event_when_completion_is_not_durable(
     monkeypatch,
 ):
-    from app.endpoints import execution as exec_mod
     from framework.models.executable import Event
 
     async def _failing_enqueue(_handler_name, _payload):
@@ -818,11 +816,11 @@ async def test_direct_tool_persisting_stream_does_not_yield_terminal_event_when_
     async def _events():
         yield Event.end(call_id="tool_1", root_call_id="tool_1", result={"ok": True}, seq=7)
 
-    monkeypatch.setattr(exec_mod, "enqueue_outbox", _failing_enqueue)
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _failing_enqueue)
 
     events = []
     with pytest.raises(RuntimeError, match="durably complete direct tool execution"):
-        async for event in exec_mod._direct_tool_persisting_stream(
+        async for event in direct_run_mod._direct_tool_persisting_stream(
             event_generator=_events(),
             conversation_id="conv_tool",
             call_id="tool_1",

@@ -13,7 +13,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
-from app.endpoints import execution as execution_endpoints
+from app.endpoints import chat_preparation as chat_preparation_endpoints, execution as execution_endpoints
 from app.endpoints.knowledge_bases import (
     create_from_files as create_from_files_endpoints,
     list_get as list_get_endpoints,
@@ -537,12 +537,14 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 
     monkeypatch.setattr(execution_endpoints, "_init_authenticated_request", init_authenticated_request)
     monkeypatch.setattr(execution_endpoints, "_resolve_or_create_conversation", resolve_or_create_conversation)
-    monkeypatch.setattr(execution_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr(execution_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(execution_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
-    monkeypatch.setattr(execution_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(chat_preparation_endpoints, "_fetch_user_profile", _fake_fetch_user_profile)
+    monkeypatch.setattr(chat_preparation_endpoints, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks
+    )
+    monkeypatch.setattr(chat_preparation_endpoints.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    monkeypatch.setattr(
+        chat_preparation_endpoints,
         "gather_authorized_attachment_contents",
         _fake_gather_authorized_attachment_contents,
     )
@@ -552,15 +554,15 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
-    monkeypatch.setattr(execution_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        execution_endpoints,
+        chat_preparation_endpoints,
         "recall_conversations_for_memory_policy",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
-    monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
     return {
         "agent": fake_agent,
         "resolve_or_create_conversation": resolve_or_create_conversation,

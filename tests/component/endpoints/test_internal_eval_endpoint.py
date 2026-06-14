@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import execution
+from app.endpoints import execution, internal_evals
 from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
 from app.middleware.auth0_middleware import Auth0User
 
@@ -47,7 +47,7 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     client = TestClient(app)
 
     chat_mock = AsyncMock(return_value={"events": [{"type": "end"}]})
-    monkeypatch.setattr(execution, "chat_with_agent", chat_mock)
+    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -74,7 +74,7 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
     client = TestClient(app)
 
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr(execution, "chat_with_agent", chat_mock)
+    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
 
     response = client.post(
         "/internal/evals/agent-123/chat",
@@ -117,11 +117,11 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", AsyncMock(return_value=set()))
 
     monkeypatch.setattr(
-        execution,
+        internal_evals,
         "get_agent_display_name_overrides",
         AsyncMock(return_value={}),
     )
@@ -142,10 +142,10 @@ def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", AsyncMock(return_value={"agent-2"}))
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", AsyncMock(return_value={"agent-2"}))
     monkeypatch.setattr(
-        execution,
+        internal_evals,
         "get_agent_display_name_overrides",
         AsyncMock(return_value={}),
     )
@@ -162,10 +162,10 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     client = TestClient(app)
 
     load_children_mock = AsyncMock(return_value={"agent-2"})
-    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(execution, "_load_sub_agent_child_ids", load_children_mock)
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", load_children_mock)
     monkeypatch.setattr(
-        execution,
+        internal_evals,
         "get_agent_display_name_overrides",
         AsyncMock(return_value={"MainAgent": "Atlas"}),
     )
@@ -197,10 +197,10 @@ async def test_load_sub_agent_child_ids_fails_closed_on_query_error(monkeypatch)
         def async_session_factory(self):
             return _BrokenSession()
 
-    monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_BrokenDB()))
+    monkeypatch.setattr(internal_evals, "get_database", AsyncMock(return_value=_BrokenDB()))
 
     with pytest.raises(HTTPException) as exc_info:
-        await execution._load_sub_agent_child_ids()
+        await internal_evals._load_sub_agent_child_ids()
 
     assert exc_info.value.status_code == 503
     assert str(exc_info.value.detail).startswith("Unable to apply eval sub-agent filter. error_id=")
@@ -211,7 +211,7 @@ def test_internal_eval_agents_rejects_user_principal(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _user_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(execution, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
 
     response = client.get("/internal/evals/agents")
 

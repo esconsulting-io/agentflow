@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-import app.endpoints.execution as execution_endpoint
+import app.endpoints.chat_preparation as chat_preparation_endpoint
 from app.endpoints.execution import _apply_user_setting_defaults
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
@@ -191,10 +191,10 @@ class TestRemovedFieldsRejected:
         async def _never_finishes(*_args, **_kwargs):
             await asyncio.Event().wait()
 
-        monkeypatch.setattr(execution_endpoint, "build_registered_prompt_blocks", _never_finishes)
-        monkeypatch.setattr(execution_endpoint, "_GATHER_TIMEOUT_CONTEXT_BLOCKS", 0.001)
+        monkeypatch.setattr(chat_preparation_endpoint, "build_registered_prompt_blocks", _never_finishes)
+        monkeypatch.setattr(chat_preparation_endpoint, "_GATHER_TIMEOUT_CONTEXT_BLOCKS", 0.001)
 
-        snapshot, rows = await execution_endpoint._build_prompt_block_sources_for_agent(
+        snapshot, rows = await chat_preparation_endpoint._build_prompt_block_sources_for_agent(
             agent,
             prompt_configs={},
             preload_only=False,
