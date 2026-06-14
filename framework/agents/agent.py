@@ -104,6 +104,7 @@ from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.vision.content_parts import extract_text_from_content
 
 if TYPE_CHECKING:
     pass
@@ -127,27 +128,6 @@ class AgentStreamEventError(RuntimeError):
         self.error_type = error_type
         self.error_message = error_message
         super().__init__(f"{error_type}: {error_message}")
-
-
-def _stringify_user_input_for_capabilities(user_input: Any) -> str:
-    """Normalize user input into text for planning/retrieval/reflection tools.
-
-    The agent core can carry multimodal user input as OpenAI-style content-part
-    lists (for vision turns). Capability tools still accept a text ``query``
-    argument, so this helper extracts text parts while ignoring non-text media.
-    """
-    if isinstance(user_input, str):
-        return user_input
-    if isinstance(user_input, list):
-        text_parts: list[str] = []
-        for part in user_input:
-            if isinstance(part, dict) and part.get("type") == "text":
-                text = part.get("text")
-                if isinstance(text, str) and text:
-                    text_parts.append(text)
-        if text_parts:
-            return "\n\n".join(text_parts)
-    return str(user_input)
 
 
 def _reflection_attempt_metadata(
@@ -1603,7 +1583,7 @@ class Agent(PromptMixin, Executable):
             )
             return
 
-        normalized_capability_query = _stringify_user_input_for_capabilities(
+        normalized_capability_query = extract_text_from_content(
             capability_query if capability_query is not None else input
         )
 
@@ -1781,7 +1761,12 @@ class Agent(PromptMixin, Executable):
                 context.add_custom_metric("last_response_provider", preloaded_provider)
 
         history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
-        normalized_user_input = capability_query or _stringify_user_input_for_capabilities(input)
+        # ``normalized_user_input`` is the text-only view consumed by planning.
+        # ``original_user_content`` preserves the raw input (a multimodal
+        # content-part list on vision turns) so reflection can judge the
+        # answer against the actual images.
+        normalized_user_input = capability_query or extract_text_from_content(input)
+        original_user_content = input
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for
         # the config default.
@@ -1912,6 +1897,7 @@ class Agent(PromptMixin, Executable):
                 effective_capabilities=effective_capabilities,
                 mcp_use_user_credential=mcp_use_user_credential,
                 normalized_user_input=normalized_user_input,
+                original_user_content=original_user_content,
                 reflection_history=[],
                 turn_state=TurnState(),
                 llmobs_handle=llmobs_handle,
@@ -2395,7 +2381,7 @@ class Agent(PromptMixin, Executable):
         reflection_result = None
         async for event in self.reflect(
             turn_result.content,
-            run_state.normalized_user_input,
+            run_state.original_user_content,
             context.conversation_history[-10:],
             call_id=reflection_call_id,
             verbose=context.verbose,
@@ -3218,7 +3204,7 @@ class Agent(PromptMixin, Executable):
     async def reflect(
         self,
         response: str,
-        original_query: str,
+        original_query: str | list[dict[str, Any]],
         conversation_history: list[dict[str, Any]] | None = None,
         call_id: str | None = None,
         verbose: bool | None = None,
@@ -3229,13 +3215,19 @@ class Agent(PromptMixin, Executable):
         model: str | None = None,
         temperature: float | None = None,
     ) -> AsyncIterator[Event]:
-        """Execute reflection capability."""
+        """Execute reflection capability.
+
+        ``original_query`` is the raw user input for the turn — a plain string
+        on text-only turns, or a multimodal content-part list on vision turns.
+        The reflection tool decides whether to forward images based on the
+        reflection model's vision capability.
+        """
         _reflect_handle = start_llmobs_span(
             "task",
             name="agent.reflect",
             ml_app=resolve_ml_app(getattr(self, "name", "agent")),
             session_id=conversation_id or root_call_id or call_id,
-            input_data=f"query={original_query}",
+            input_data=f"query={extract_text_from_content(original_query)}",
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
         )
         try:

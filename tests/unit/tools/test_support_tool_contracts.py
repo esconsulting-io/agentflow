@@ -55,7 +55,11 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
 
     reflection_schema = _schema_for(reflection.reflection)
     assert reflection_schema["properties"]["response"]["maxLength"] == reflection.MAX_REFLECTION_RESPONSE_CHARS
-    assert reflection_schema["properties"]["original_query"]["maxLength"] == reflection.MAX_REFLECTION_QUERY_CHARS
+    # original_query is a union: a bounded text string or a bounded content-part list.
+    query_text_branch = _schema_branch(reflection_schema, "original_query", "string")
+    query_list_branch = _schema_branch(reflection_schema, "original_query", "array")
+    assert query_text_branch["maxLength"] == reflection.MAX_REFLECTION_QUERY_CHARS
+    assert query_list_branch["maxItems"] == reflection.MAX_REFLECTION_QUERY_PARTS
 
 
 def test_account_research_tool_schemas_share_account_id_contract() -> None:

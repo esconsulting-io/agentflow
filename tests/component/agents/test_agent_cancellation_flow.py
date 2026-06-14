@@ -42,6 +42,7 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},
         normalized_user_input="cancel during tool",
+        original_user_content="cancel during tool",
         reflection_history=[],
         turn_state=TurnState(),
         llmobs_handle=None,

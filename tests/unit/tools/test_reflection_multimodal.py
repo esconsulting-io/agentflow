@@ -1,0 +1,243 @@
+"""Tests for the multimodal-aware reflection capability tool.
+
+Reflection used to be structurally text-only: ``original_query`` was validated
+``must be str`` and string-interpolated into a single text prompt, so on a
+vision turn the judge never saw the image. These tests pin the new behaviour:
+
+- a vision turn whose reflection model is vision-capable forwards the image
+  content part to the LLM call (the composed user message preserves it);
+- a text-only turn composes the same plain-text request as before (no media,
+  no ``require_vision_model`` flag);
+- when the reflection model is NOT vision-capable, a vision turn falls back to
+  text extraction so text-only-model setups never break;
+- the input validation caps the text portion and part count.
+
+The LLM boundary is stubbed by capturing the exact ``messages`` /
+``require_vision_model`` the tool sends — that captured request is the real
+artifact under test, not a mock of the tool's own logic.
+"""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from framework.exceptions import ToolError
+from tools.internal import reflection as reflection_module
+from tools.internal.reflection import (
+    MAX_REFLECTION_QUERY_CHARS,
+    MAX_REFLECTION_QUERY_PARTS,
+    _build_original_request_content,
+    _validate_original_query,
+    reflection,
+)
+
+pytestmark = pytest.mark.unit
+
+VISION_MODEL = "openai/gpt-5.4-mini"  # supports_vision == True in the registry
+TEXT_ONLY_MODEL = "xai/grok-4.20"  # registry model without vision support
+
+_ADEQUATE_JSON = '{"adequate": true, "critique": ""}'
+
+_IMAGE_PART = {
+    "type": "image_url",
+    # Base64 payload far larger than MAX_REFLECTION_QUERY_CHARS so a regression
+    # that lets the blob into the text portion would trip the char cap.
+    "image_url": {"url": "data:image/png;base64," + "A" * (MAX_REFLECTION_QUERY_CHARS + 4000), "detail": "low"},
+}
+
+
+class _CapturingLLMService:
+    """Fake LLM service that records the request and returns a canned verdict."""
+
+    def __init__(self, content: str = _ADEQUATE_JSON):
+        self.captured: dict[str, Any] = {}
+        self._content = content
+
+    async def create_chat_completion(self, **kwargs: Any) -> Any:
+        self.captured = kwargs
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self._content))])
+
+
+async def _run_reflection(original_query: Any, *, model: str) -> _CapturingLLMService:
+    """Invoke the reflection tool with a model override and capture the LLM call."""
+    fake = _CapturingLLMService()
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="The image shows a single red sports car.",
+                original_query=original_query,
+                conversation_history=[],
+                _context={"llm_config_override": {"model": model}},
+            )
+        ]
+    assert len(results) == 1
+    return fake
+
+
+def _image_parts(content: Any) -> list[dict[str, Any]]:
+    if not isinstance(content, list):
+        return []
+    return [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
+
+
+# ---------------------------------------------------------------------------
+# Vision turn + vision model: image reaches the LLM call
+# ---------------------------------------------------------------------------
+
+
+async def test_vision_turn_forwards_image_part_to_llm() -> None:
+    original_query = [
+        {"type": "text", "text": "What car is in this photo?"},
+        _IMAGE_PART,
+    ]
+
+    fake = await _run_reflection(original_query, model=VISION_MODEL)
+
+    messages = fake.captured["messages"]
+    # System rubric, original-request user message, evaluate-instruction message.
+    assert [m["role"] for m in messages] == ["system", "user", "user"]
+    request_message = messages[1]
+    image_parts = _image_parts(request_message["content"])
+    assert len(image_parts) == 1
+    assert image_parts[0]["image_url"]["url"] == _IMAGE_PART["image_url"]["url"]
+    # The vision request must flag a vision model so any tenant remap also
+    # lands on a vision-capable model.
+    assert fake.captured["require_vision_model"] is True
+
+
+async def test_vision_turn_preserves_user_text_alongside_image() -> None:
+    original_query = [
+        {"type": "text", "text": "Identify the make and model."},
+        _IMAGE_PART,
+    ]
+
+    fake = await _run_reflection(original_query, model=VISION_MODEL)
+
+    request_message = fake.captured["messages"][1]
+    text_parts = [p for p in request_message["content"] if p.get("type") == "text"]
+    joined = " ".join(p["text"] for p in text_parts)
+    assert "Identify the make and model." in joined
+
+
+# ---------------------------------------------------------------------------
+# Text-only turn: composes plain text, no media, no vision flag
+# ---------------------------------------------------------------------------
+
+
+async def test_text_only_turn_composes_plain_text_request() -> None:
+    fake = await _run_reflection("Summarize the quarterly report.", model=VISION_MODEL)
+
+    messages = fake.captured["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "user"]
+    request_message = messages[1]
+    assert isinstance(request_message["content"], str)
+    assert "Summarize the quarterly report." in request_message["content"]
+    assert fake.captured["require_vision_model"] is False
+
+
+async def test_text_only_turn_has_no_image_parts() -> None:
+    fake = await _run_reflection("Plain text question.", model=VISION_MODEL)
+
+    for message in fake.captured["messages"]:
+        assert not _image_parts(message["content"])
+
+
+# ---------------------------------------------------------------------------
+# Non-vision model: vision turn falls back to text extraction
+# ---------------------------------------------------------------------------
+
+
+async def test_non_vision_model_falls_back_to_text_for_vision_turn() -> None:
+    original_query = [
+        {"type": "text", "text": "Describe the chart trend."},
+        _IMAGE_PART,
+    ]
+
+    fake = await _run_reflection(original_query, model=TEXT_ONLY_MODEL)
+
+    request_message = fake.captured["messages"][1]
+    # No image survives — the text portion is extracted into a plain string.
+    assert isinstance(request_message["content"], str)
+    assert "Describe the chart trend." in request_message["content"]
+    assert fake.captured["require_vision_model"] is False
+
+
+def test_build_request_content_text_fallback_is_not_multimodal() -> None:
+    content, send_media = _build_original_request_content(
+        [{"type": "text", "text": "hi"}, _IMAGE_PART],
+        reflection_model=TEXT_ONLY_MODEL,
+    )
+    assert send_media is False
+    assert isinstance(content, str)
+    assert "hi" in content
+
+
+def test_build_request_content_vision_keeps_parts() -> None:
+    content, send_media = _build_original_request_content(
+        [{"type": "text", "text": "hi"}, _IMAGE_PART],
+        reflection_model=VISION_MODEL,
+    )
+    assert send_media is True
+    assert isinstance(content, list)
+    assert any(p.get("type") == "image_url" for p in content)
+
+
+# ---------------------------------------------------------------------------
+# Validation: text caps and part caps
+# ---------------------------------------------------------------------------
+
+
+def test_validate_accepts_plain_string() -> None:
+    assert _validate_original_query("  hello  ") == "hello"
+
+
+def test_validate_rejects_empty_string() -> None:
+    with pytest.raises(ToolError):
+        _validate_original_query("   ")
+
+
+def test_validate_rejects_oversized_text() -> None:
+    with pytest.raises(ToolError):
+        _validate_original_query("x" * (MAX_REFLECTION_QUERY_CHARS + 1))
+
+
+def test_validate_accepts_multimodal_list() -> None:
+    query = [{"type": "text", "text": "what is this"}, _IMAGE_PART]
+    assert _validate_original_query(query) == query
+
+
+def test_validate_accepts_image_only_turn() -> None:
+    # An image-only turn (no text part) is a legitimate vision turn: the base64
+    # blob must not count against MAX_REFLECTION_QUERY_CHARS, so validation passes.
+    query = [_IMAGE_PART]
+    assert _validate_original_query(query) == query
+
+
+def test_validate_accepts_empty_text_plus_image_turn() -> None:
+    query = [{"type": "text", "text": ""}, _IMAGE_PART]
+    assert _validate_original_query(query) == query
+
+
+def test_validate_rejects_oversized_multimodal_text_portion() -> None:
+    query = [{"type": "text", "text": "x" * (MAX_REFLECTION_QUERY_CHARS + 1)}, _IMAGE_PART]
+    with pytest.raises(ToolError):
+        _validate_original_query(query)
+
+
+def test_validate_rejects_too_many_parts() -> None:
+    query = [{"type": "text", "text": "x"}] * (MAX_REFLECTION_QUERY_PARTS + 1)
+    with pytest.raises(ToolError):
+        _validate_original_query(query)
+
+
+def test_validate_rejects_empty_list() -> None:
+    with pytest.raises(ToolError):
+        _validate_original_query([])
+
+
+def test_validate_rejects_non_str_non_list() -> None:
+    with pytest.raises(ToolError):
+        _validate_original_query(42)  # type: ignore[arg-type]

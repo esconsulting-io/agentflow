@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.agents._models import ChatTurnResult
-from framework.agents.agent import _stringify_user_input_for_capabilities
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
@@ -500,14 +499,16 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     assert registry.invalidations == [None]
 
 
-def test_stringify_user_input_for_capabilities_extracts_text_parts():
+def test_extract_text_from_content_extracts_text_parts():
+    from framework.vision.content_parts import extract_text_from_content
+
     user_input = [
         {"type": "text", "text": "Please summarize this image"},
         {"type": "image_url", "image_url": {"url": "https://example.com/cat.png", "detail": "auto"}},
         {"type": "text", "text": "Focus on errors in the graph."},
     ]
 
-    normalized = _stringify_user_input_for_capabilities(user_input)
+    normalized = extract_text_from_content(user_input)
 
     assert normalized == "Please summarize this image\n\nFocus on errors in the graph."
 

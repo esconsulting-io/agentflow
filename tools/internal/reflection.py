@@ -3,10 +3,16 @@ Reflection capability tool for agents.
 
 Uses @tool decorator and shared LLM service for clean, consistent execution.
 Performs single LLM call to assess adequacy and provide critique if needed.
+
+The reflection judge composes a multi-message request: a system rubric, the
+original user request (preserving images on vision turns when the reflection
+model is vision-capable), and the agent's draft answer. On text-only turns —
+or when the reflection model cannot see images — the original request is sent
+as plain text, matching the prior behaviour exactly.
 """
 
 from collections.abc import AsyncGenerator
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import Field
 
@@ -15,22 +21,123 @@ from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionResult
 from framework.models.core_models import LLMParams
-from framework.prompts.templates import REFLECTION_PROMPT
+from framework.prompts.templates import (
+    REFLECTION_ANSWER_TEMPLATE,
+    REFLECTION_CONVERSATION_TEMPLATE,
+    REFLECTION_RUBRIC,
+    REFLECTION_USER_PREAMBLE,
+)
 from framework.prompts.utils import format_conversation_history
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.serialization import safe_json_loads
+from framework.vision.content_parts import (
+    content_has_media,
+    content_text_length,
+    extract_text_from_content,
+)
 
 logger = get_logger()
 
 MAX_REFLECTION_RESPONSE_CHARS = 24000
 MAX_REFLECTION_QUERY_CHARS = 8000
 
+# A multimodal content-part list has no single char cap (image payloads are
+# bounded separately by ``MAX_IMAGE_SIZE``). Bound the structural size so a
+# pathological number of parts can't blow up the request; the text portion is
+# still capped at ``MAX_REFLECTION_QUERY_CHARS``.
+MAX_REFLECTION_QUERY_PARTS = 64
+
 ReflectionResponse = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_RESPONSE_CHARS)]
-ReflectionQuery = Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_QUERY_CHARS)]
+# ``original_query`` is either a plain text query or a full multimodal
+# content-part list (str | list[dict]). Each branch carries its schema-level
+# bound — the string length and the list part-count — so the tool stays
+# bounded-and-explicit; the tool body additionally caps the list's text
+# portion (which the schema can't express) and rejects empty/text-less input.
+ReflectionQuery = (
+    Annotated[str, Field(min_length=1, max_length=MAX_REFLECTION_QUERY_CHARS)]
+    | Annotated[list[dict[str, Any]], Field(min_length=1, max_length=MAX_REFLECTION_QUERY_PARTS)]
+)
+
+
+def _validate_original_query(original_query: ReflectionQuery) -> ReflectionQuery:
+    """Validate and normalize the original user request.
+
+    Accepts either a non-empty text string or a multimodal content-part list.
+    Caps the text portion at ``MAX_REFLECTION_QUERY_CHARS`` and the number of
+    parts at ``MAX_REFLECTION_QUERY_PARTS``. Returns the stripped string for
+    text input, or the original list for multimodal input.
+    """
+    if isinstance(original_query, str):
+        stripped = original_query.strip()
+        if not stripped or len(stripped) > MAX_REFLECTION_QUERY_CHARS:
+            raise ToolError(
+                f"original_query must be a non-empty string no longer than {MAX_REFLECTION_QUERY_CHARS} characters.",
+                tool_name="reflection",
+            )
+        return stripped
+
+    if isinstance(original_query, list):
+        if not original_query:
+            raise ToolError("original_query content list must not be empty.", tool_name="reflection")
+        if len(original_query) > MAX_REFLECTION_QUERY_PARTS:
+            raise ToolError(
+                f"original_query content list must not exceed {MAX_REFLECTION_QUERY_PARTS} parts.",
+                tool_name="reflection",
+            )
+        if content_text_length(original_query) > MAX_REFLECTION_QUERY_CHARS:
+            raise ToolError(
+                f"original_query text portion must not exceed {MAX_REFLECTION_QUERY_CHARS} characters.",
+                tool_name="reflection",
+            )
+        if not extract_text_from_content(original_query).strip() and not content_has_media(original_query):
+            raise ToolError(
+                "original_query content list must contain text or media parts.",
+                tool_name="reflection",
+            )
+        return original_query
+
+    raise ToolError(
+        "original_query must be a string or a list of content parts.",
+        tool_name="reflection",
+    )
+
+
+def _build_original_request_content(
+    original_query: ReflectionQuery,
+    *,
+    reflection_model: str | None,
+) -> tuple[Any, bool]:
+    """Build the user-message content carrying the original request.
+
+    Returns ``(content, send_media)`` where ``content`` is the list of content
+    parts (preamble text + the original parts) when media is sent, or a plain
+    string when sending text only. ``send_media`` is True only when the input
+    actually contains media AND the reflection model is vision-capable — so
+    text-only turns and text-only models never pay the vision cost and never
+    break on a non-vision model.
+    """
+    has_media = content_has_media(original_query)
+    model_can_see = bool(reflection_model) and supports_vision(reflection_model)
+
+    if has_media and model_can_see:
+        parts: list[dict[str, Any]] = [{"type": "text", "text": REFLECTION_USER_PREAMBLE}]
+        parts.extend(part for part in original_query if isinstance(part, dict))
+        return parts, True
+
+    if has_media and not model_can_see:
+        logger.info(
+            "Reflection model is not vision-capable; evaluating vision turn against extracted text only",
+            event="reflection.vision_fallback",
+            data={"model": reflection_model},
+        )
+
+    query_text = extract_text_from_content(original_query)
+    return f"{REFLECTION_USER_PREAMBLE}\n{query_text}", False
 
 
 @tool(
@@ -66,16 +173,7 @@ async def reflection(
             tool_name="reflection",
         )
     response = response.strip()
-    if (
-        not isinstance(original_query, str)
-        or not original_query.strip()
-        or len(original_query.strip()) > MAX_REFLECTION_QUERY_CHARS
-    ):
-        raise ToolError(
-            f"original_query must be a non-empty string no longer than {MAX_REFLECTION_QUERY_CHARS} characters.",
-            tool_name="reflection",
-        )
-    original_query = original_query.strip()
+    original_query = _validate_original_query(original_query)
 
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
@@ -100,16 +198,23 @@ async def reflection(
         ["adequate", "critique"],
     )
 
-    # Format the reflection prompt with actual content
-    reflection_prompt = REFLECTION_PROMPT.format(
-        original_user_query=original_query,
-        conversation_history_text=conversation_text,
-        agent_answer=response,
+    # Compose the reflection request as discrete messages: the rubric as a
+    # system instruction, then the original user request (multimodal when the
+    # turn has media and the reflection model can see images), then the
+    # conversation context plus the draft answer to evaluate.
+    request_content, send_media = _build_original_request_content(
+        original_query, reflection_model=llm_config.get("model")
     )
 
-    # Prepare LLM messages
-    messages = [
-        {"role": "user", "content": reflection_prompt},
+    user_followup = ""
+    if conversation_text:
+        user_followup += REFLECTION_CONVERSATION_TEMPLATE.format(conversation_history_text=conversation_text)
+    user_followup += REFLECTION_ANSWER_TEMPLATE.format(agent_answer=response)
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": REFLECTION_RUBRIC},
+        {"role": "user", "content": request_content},
+        {"role": "user", "content": user_followup},
     ]
 
     # Create LLM call params (no streaming — we need the full response before processing)
@@ -124,6 +229,7 @@ async def reflection(
         reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
         model_use_case="reflection",
+        require_vision_model=send_media,
     )
 
     reflection_content = ""

@@ -49,7 +49,6 @@ from framework.prompts.templates import (
     PLANNING_PROMPT,
     QUERY_REWRITE_PROMPT,
     REFINEMENT_PROMPT,
-    REFLECTION_PROMPT,
 )
 from framework.prompts.utils import format_conversation_history
 
@@ -77,7 +76,6 @@ __all__ = [
     "format_single_file_attachment",
     # Templates (used by agent capabilities)
     "PLANNING_PROMPT",
-    "REFLECTION_PROMPT",
     "REFINEMENT_PROMPT",
     "QUERY_REWRITE_PROMPT",
     # Utilities

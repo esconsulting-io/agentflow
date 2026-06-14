@@ -5,9 +5,8 @@ loop — they're testable without standing up a real agent instance. They
 encode real invariants (multimodal input flattening, interrupted-turn
 detection) that regressions in would cause silent user-visible failures:
 
-- ``_stringify_user_input_for_capabilities`` normalizes vision-turn
-  content-part arrays so planning/retrieval/reflection tools keep
-  receiving plain strings.
+- ``extract_text_from_content`` normalizes vision-turn content-part arrays
+  so the planning tool keeps receiving plain strings.
 - ``history_contains_interrupted_tool_turn`` gates response_id chain
   clearing — missing it would cause the Responses API to reject the
   next request with a "No tool output found" error.
@@ -24,25 +23,25 @@ import pytest
 from framework.agents.agent import (
     Agent,
     _reflection_attempt_metadata,
-    _stringify_user_input_for_capabilities,
 )
 from framework.agents.history_rebuilder import history_contains_interrupted_tool_turn
 from framework.models.enums import MessageRole
+from framework.vision.content_parts import extract_text_from_content
 
 pytestmark = pytest.mark.unit
 
 
 # ---------------------------------------------------------------------------
-# _stringify_user_input_for_capabilities
+# extract_text_from_content
 # ---------------------------------------------------------------------------
 
 
 def test_stringify_plain_string_passes_through():
-    assert _stringify_user_input_for_capabilities("hello") == "hello"
+    assert extract_text_from_content("hello") == "hello"
 
 
 def test_stringify_empty_string_passes_through():
-    assert _stringify_user_input_for_capabilities("") == ""
+    assert extract_text_from_content("") == ""
 
 
 def test_stringify_extracts_text_parts_from_content_list():
@@ -51,11 +50,11 @@ def test_stringify_extracts_text_parts_from_content_list():
         {"type": "image_url", "image_url": {"url": "..."}},
         {"type": "text", "text": "second paragraph"},
     ]
-    assert _stringify_user_input_for_capabilities(parts) == "first paragraph\n\nsecond paragraph"
+    assert extract_text_from_content(parts) == "first paragraph\n\nsecond paragraph"
 
 
 def test_stringify_single_text_part():
-    assert _stringify_user_input_for_capabilities([{"type": "text", "text": "only"}]) == "only"
+    assert extract_text_from_content([{"type": "text", "text": "only"}]) == "only"
 
 
 def test_stringify_ignores_text_parts_with_non_string_text():
@@ -65,21 +64,21 @@ def test_stringify_ignores_text_parts_with_non_string_text():
         {"type": "text", "text": {"nested": "bad"}},
         {"type": "text"},  # missing text key
     ]
-    assert _stringify_user_input_for_capabilities(parts) == "good"
+    assert extract_text_from_content(parts) == "good"
 
 
 def test_stringify_ignores_empty_text_strings():
     parts = [{"type": "text", "text": ""}, {"type": "text", "text": "real"}]
-    assert _stringify_user_input_for_capabilities(parts) == "real"
+    assert extract_text_from_content(parts) == "real"
 
 
-def test_stringify_image_only_list_falls_back_to_str():
-    # No text parts — must not return empty string silently. The helper
-    # falls through to ``str(user_input)`` which at least surfaces what
-    # the caller passed, even if unhelpful.
+def test_image_only_list_yields_empty_without_leaking_media():
+    # An image-only content list has no text parts, so it yields "" — the
+    # image URL/base64 must never leak into the text portion.
     parts = [{"type": "image_url", "image_url": {"url": "https://x"}}]
-    result = _stringify_user_input_for_capabilities(parts)
-    assert "image_url" in result
+    result = extract_text_from_content(parts)
+    assert result == ""
+    assert "image_url" not in result
 
 
 def test_tool_call_deltas_use_index_for_interleaved_argument_fragments():
@@ -140,14 +139,14 @@ def test_tool_call_deltas_do_not_append_idless_fragment_to_single_open_call():
 
 def test_stringify_non_list_non_string_falls_back_to_str():
     # Some callers pass dicts or numbers — must not raise.
-    assert _stringify_user_input_for_capabilities({"a": 1}) == "{'a': 1}"
-    assert _stringify_user_input_for_capabilities(42) == "42"
+    assert extract_text_from_content({"a": 1}) == "{'a': 1}"
+    assert extract_text_from_content(42) == "42"
 
 
-def test_stringify_list_of_strings_falls_back_to_str():
-    # ``list[str]`` is neither a content-part list nor a plain string —
-    # the helper only knows how to extract from dicts with ``type=text``.
-    assert _stringify_user_input_for_capabilities(["a", "b"]) == "['a', 'b']"
+def test_list_of_bare_strings_joins_them():
+    # A content list may carry bare-string parts; they are kept and joined,
+    # matching the content-part flattening used elsewhere.
+    assert extract_text_from_content(["a", "b"]) == "a\n\nb"
 
 
 # ---------------------------------------------------------------------------

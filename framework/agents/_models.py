@@ -150,6 +150,10 @@ class _RunState:
     max_reflection_attempts: int
     effective_capabilities: dict[str, bool]
     normalized_user_input: str
+    # Raw user input for this turn: a plain string on text-only turns, or a
+    # multimodal content-part list on vision turns. Reflection consumes this
+    # so it can judge the answer against the original images.
+    original_user_content: str | list[dict[str, Any]]
     reflection_history: list[dict[str, Any]]
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"

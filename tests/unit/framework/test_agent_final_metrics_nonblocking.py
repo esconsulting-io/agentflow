@@ -41,6 +41,7 @@ def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},
         normalized_user_input="hi",
+        original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(turn=0, completed=False),
         llmobs_handle=None,
