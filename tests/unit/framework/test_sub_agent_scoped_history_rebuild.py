@@ -43,13 +43,15 @@ def _agent_text_part(
     *,
     final: bool = False,
     thinking_blocks: list[dict] | None = None,
+    reasoning_items: dict | None = None,
 ) -> ConversationPartData:
     extra: dict = {}
-    if final or thinking_blocks:
-        if final:
-            extra["final_response"] = True
-        if thinking_blocks:
-            extra["thinking_blocks"] = thinking_blocks
+    if final:
+        extra["final_response"] = True
+    if thinking_blocks:
+        extra["thinking_blocks"] = thinking_blocks
+    if reasoning_items:
+        extra["reasoning_items"] = reasoning_items
     return ConversationPartData(
         id=f"agent_text_{seq}",
         conversation_id=CONV,
@@ -574,12 +576,15 @@ def _root_agent_text_part(
     *,
     final: bool = False,
     thinking_blocks: list[dict] | None = None,
+    reasoning_items: dict | None = None,
 ) -> ConversationPartData:
     extra: dict = {}
     if final:
         extra["final_response"] = True
     if thinking_blocks:
         extra["thinking_blocks"] = thinking_blocks
+    if reasoning_items:
+        extra["reasoning_items"] = reasoning_items
     return ConversationPartData(
         id=f"root_agent_text_{seq}",
         conversation_id=CONV,
@@ -985,3 +990,183 @@ def test_sub_agent_emits_reasoning_only_final_turn():
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
     final = history[3]
     assert final["reasoning_content"] == "final reasoning with no text body"
+
+
+# ---------------------------------------------------------------------------
+# Rebuild-fidelity fixes: UI-only stripping, tool-less reasoning_items,
+# None-seq chronology, sub-agent result bounding, cross-scope pairing guard.
+# ---------------------------------------------------------------------------
+
+
+def test_root_rebuild_strips_ui_only_artifact_fields_from_planning_tool_result():
+    """The live path strips ``artifact_id``/``artifact_type`` from planning-tool
+    results before the LLM sees them, but persists the RAW result in
+    ``output_data``. A resumed conversation must feed the model the same
+    stripped shape — not the UI-only routing keys it never saw live."""
+    raw_output = {
+        "plan": ["step one", "step two"],
+        "artifact_id": "artifact_abc123",
+        "artifact_type": "plan",
+    }
+    parts = [
+        _root_user_part(1, "make a plan"),
+        _root_agent_text_part(2, ""),
+        _root_tool_request_part(3, call_id="tc_1", tool_name="planning", args={"goal": "x"}),
+        _root_tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
+        _root_agent_text_part(5, "here is the plan", final=True),
+    ]
+    history = _rebuild_root(parts)
+
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    parsed = json.loads(tool_msg["content"])
+    assert "artifact_id" not in parsed
+    assert "artifact_type" not in parsed
+    assert parsed["plan"] == ["step one", "step two"]
+
+
+def test_root_rebuild_keeps_artifact_fields_for_non_ui_tool():
+    """The UI-only strip is scoped to the artifact-emitting tools; an ordinary
+    tool whose result happens to contain an ``artifact_id`` key is untouched."""
+    raw_output = {"value": 1, "artifact_id": "keep_me"}
+    parts = [
+        _root_user_part(1, "compute"),
+        _root_agent_text_part(2, ""),
+        _root_tool_request_part(3, call_id="tc_1", tool_name="calculator", args={}),
+        _root_tool_response_part(4, call_id="tc_1", tool_name="calculator", output=raw_output),
+        _root_agent_text_part(5, "done", final=True),
+    ]
+    history = _rebuild_root(parts)
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    parsed = json.loads(tool_msg["content"])
+    assert parsed["artifact_id"] == "keep_me"
+
+
+def test_root_rebuild_round_trips_reasoning_items_on_tool_less_final_turn():
+    """A tool-LESS final OpenAI turn that emitted encrypted reasoning items
+    persists them on its ``agent_text`` row (no tool_request row exists to
+    carry them). The rebuild must re-attach them to the standalone assistant
+    message so a non-chained Responses request replays them."""
+    parts = [
+        _root_user_part(1, "answer directly"),
+        _root_agent_text_part(2, "the answer is 42", final=True, reasoning_items=_REASONING_ITEMS_PAYLOAD),
+    ]
+    history = _rebuild_root(parts)
+
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    final = history[1]
+    assert "tool_calls" not in final
+    assert final["content"] == "the answer is 42"
+    assert final["reasoning_items"] == _REASONING_ITEMS_PAYLOAD
+
+
+def test_sub_agent_rebuild_round_trips_reasoning_items_on_tool_less_final_turn():
+    parts = [
+        _user_part(1, "answer directly"),
+        _agent_text_part(2, "the answer is 42", final=True, reasoning_items=_REASONING_ITEMS_PAYLOAD),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    assert [m["role"] for m in history] == ["user", "assistant"]
+    final = history[1]
+    assert "tool_calls" not in final
+    assert final["reasoning_items"] == _REASONING_ITEMS_PAYLOAD
+
+
+def test_root_rebuild_none_seq_part_does_not_jump_ahead_of_real_seq_parts():
+    """A part with no integer ``seq`` must fall back to its persisted position
+    (started_at / original order), NOT collapse to 0 and sort ahead of every
+    real-seq message — which would scramble chronology."""
+    # ``seq`` is a required int on ``ConversationPartData``; a None-seq row only
+    # arises transiently before a seq is assigned. ``model_construct`` bypasses
+    # validation to mirror that row exactly as the rebuilder duck-types it.
+    none_seq_text = ConversationPartData.model_construct(
+        id="root_agent_text_none",
+        conversation_id=CONV,
+        part_type="agent_text",
+        seq=None,
+        content="trailing thought",
+        call_id=_ROOT_AGENT_CALL,
+        parent_call_id=None,
+        root_call_id=ROOT_CALL_ID,
+        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        enrichment_data=None,
+        extra_metadata={"final_response": True},
+    )
+    parts = [
+        _root_user_part(1, "first user turn"),
+        _root_agent_text_part(2, "first answer"),
+        none_seq_text,
+    ]
+    history = _rebuild_root(parts)
+
+    # The None-seq trailing row must stay LAST, not leapfrog the user turn.
+    # (Root user turns are wrapped with a datetime reminder, so match loosely.)
+    assert [m["role"] for m in history] == ["user", "assistant", "assistant"]
+    assert "first user turn" in history[0]["content"]
+    assert history[1]["content"] == "first answer"
+    assert history[-1]["content"] == "trailing thought"
+
+
+def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
+    """A large sub-agent tool result must be size-bounded on rebuild exactly as
+    the live ``ToolExecutor`` bounds it — a plain ``json.dumps`` would replay a
+    full-size result the model never saw live."""
+    from framework.tools.result_serialization import MAX_TOOL_HISTORY_RESULT_CHARS
+
+    huge = "x" * (MAX_TOOL_HISTORY_RESULT_CHARS * 3)
+    parts = [
+        _user_part(1, "fetch a lot"),
+        _agent_text_part(2, ""),
+        _tool_request_part(3, call_id="tc_1", tool_name="bigfetch", args={}),
+        _tool_response_part(4, call_id="tc_1", tool_name="bigfetch", output={"blob": huge}),
+        _agent_text_part(5, "done", final=True),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    # Bounded well under a raw json.dumps of the 3x-oversized payload.
+    assert len(tool_msg["content"]) < len(huge)
+    assert "truncated" in tool_msg["content"]
+
+
+def test_sub_agent_rebuild_strips_ui_only_fields_from_artifact_tool_result():
+    raw_output = {"plan": ["a"], "artifact_id": "art_1", "artifact_type": "plan"}
+    parts = [
+        _user_part(1, "plan it"),
+        _agent_text_part(2, ""),
+        _tool_request_part(3, call_id="tc_1", tool_name="planning", args={}),
+        _tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
+        _agent_text_part(5, "done", final=True),
+    ]
+    history = build_sub_agent_scoped_history(parts)
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    parsed = json.loads(tool_msg["content"])
+    assert "artifact_id" not in parsed
+    assert "artifact_type" not in parsed
+    assert parsed["plan"] == ["a"]
+
+
+def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():
+    """Guard for cross-scope tool pairing: a tool_request admitted into root
+    scope must bring its tool_response with it (both share parent_call_id +
+    root_call_id, so the scoping anchor that admits the request also admits the
+    response). Confirms ``_validate_integrity`` does not strip a valid turn for
+    a request whose response was excluded by scoping.
+
+    Investigated for the rebuild-fidelity work: NOT reproducible, because
+    ``complete_execution_part_atomic`` copies the request row's
+    parent_call_id/root_call_id onto the response row verbatim. Kept as a
+    regression guard."""
+    parts = [
+        _root_user_part(1, "deep"),
+        _root_agent_text_part(2, ""),
+        _root_tool_request_part(3, call_id="tc_1", tool_name="search", args={"q": "x"}),
+        _root_tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": 1}),
+        _root_agent_text_part(5, "done", final=True),
+    ]
+    history = _rebuild_root(parts)
+    roles = [m["role"] for m in history]
+    # The tool turn survives: assistant-with-tool_calls + its tool result.
+    assert "tool" in roles
+    assistant_with_tools = next(m for m in history if m["role"] == "assistant" and m.get("tool_calls"))
+    assert assistant_with_tools["tool_calls"][0]["id"] == "tc_1"
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    assert tool_msg["tool_call_id"] == "tc_1"

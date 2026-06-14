@@ -34,6 +34,7 @@ from framework.prompts.context_aggregation import (
 from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.shared_cache import SharedCache
@@ -293,6 +294,46 @@ def _min_seq(values: list[int | None]) -> int | None:
     return min(ints) if ints else None
 
 
+def _chronological_sort(parts: list[Any]) -> list[Any]:
+    """Stable-sort scoped parts into chronological order.
+
+    Parts with an integer ``seq`` sort by it. A part missing ``seq`` (rare —
+    e.g. a row written before its seq was assigned) must NOT collapse to 0 and
+    jump ahead of every real-seq part; it falls back to its ``started_at`` and,
+    failing that, its original position. ``started_at`` is bucketed against the
+    seq axis by carrying forward the seq of the most recent preceding real-seq
+    part, so a None-seq row stays adjacent to the rows it was persisted between
+    rather than at the front. The original index is the final tiebreak, making
+    the sort stable for equal keys.
+    """
+
+    def started_at_value(part: Any) -> datetime | None:
+        value = getattr(part, "started_at", None)
+        return value if isinstance(value, datetime) else None
+
+    indexed = list(enumerate(parts))
+
+    def key(item: tuple[int, Any]) -> tuple[int, float, int]:
+        idx, part = item
+        seq = part.seq if isinstance(part.seq, int) else None
+        if seq is not None:
+            return (seq, 0.0, idx)
+        # No seq: anchor after the last preceding real-seq part (or at the very
+        # front when none precedes), then order None-seq peers by started_at.
+        carried = 0
+        for prior_idx in range(idx - 1, -1, -1):
+            prior_seq = parts[prior_idx].seq
+            if isinstance(prior_seq, int):
+                carried = prior_seq
+                break
+        started = started_at_value(part)
+        ts = started.timestamp() if started is not None else 0.0
+        return (carried, ts, idx)
+
+    indexed.sort(key=key)
+    return [part for _idx, part in indexed]
+
+
 def _is_reasoning_segment(part: Any) -> bool:
     return getattr(part, "part_type", None) == AGENT_REASONING_PART_TYPE
 
@@ -310,6 +351,10 @@ class _TextSegment:
     seq: int | None
     thinking_blocks: list[dict[str, Any]] | None
     reasoning: str | None
+    # OpenAI encrypted reasoning payload persisted on the agent_text row of a
+    # tool-LESS turn (``_complete_or_record_turn_text``). ``None`` when the row
+    # carried none, mirroring how a tool turn reads it off its tool_request row.
+    reasoning_items: dict[str, Any] | None = None
 
 
 class _HistoryRebuilder:
@@ -385,11 +430,10 @@ class _HistoryRebuilder:
                         if child_id is not None:
                             seen_part_ids.add(child_id)
                         scoped.append(child)
-            scoped.sort(key=lambda p: p.seq if p.seq is not None else 0)
+            scoped = _chronological_sort(scoped)
         else:
             # Sub-agent scope: only parts under the given parent
-            scoped = children_by_parent.get(self._parent_call_id, [])
-            scoped.sort(key=lambda p: p.seq if p.seq is not None else 0)
+            scoped = _chronological_sort(children_by_parent.get(self._parent_call_id, []))
 
         self._scoped_parts = scoped
 
@@ -483,6 +527,7 @@ class _HistoryRebuilder:
                             seq=cur.seq if isinstance(cur.seq, int) else None,
                             thinking_blocks=_thinking_blocks_from_part(cur),
                             reasoning="\n\n".join(pending_reasoning) if pending_reasoning else None,
+                            reasoning_items=_reasoning_items_from_part(cur),
                         )
                     )
                     pending_reasoning = []
@@ -555,6 +600,7 @@ class _HistoryRebuilder:
                     seq=last.seq,
                     thinking_blocks=last.thinking_blocks,
                     reasoning=reasoning_content,
+                    reasoning_items=last.reasoning_items,
                 )
             )
         elif reasoning_content:
@@ -576,14 +622,14 @@ class _HistoryRebuilder:
         Rows with neither content, reasoning, nor signed thinking blocks carry
         nothing the LLM needs and are skipped.
         """
-        if not seg.content and not seg.reasoning and not seg.thinking_blocks:
+        if not seg.content and not seg.reasoning and not seg.thinking_blocks and not seg.reasoning_items:
             return
         msg: dict[str, Any] = {"role": MessageRole.ASSISTANT, "content": seg.content or ""}
         _attach_assistant_reasoning(
             msg,
             reasoning_content=seg.reasoning,
             thinking_blocks=seg.thinking_blocks,
-            reasoning_items=None,
+            reasoning_items=seg.reasoning_items,
         )
         self._append(msg, seg.seq)
 
@@ -810,7 +856,7 @@ class _HistoryRebuilder:
         cached = extra.get("cached_tool_result")
         if isinstance(cached, dict) and cached:
             return tool_result_to_json_string(
-                cached,
+                llm_facing_result(cached, source.tool_name),
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
@@ -818,13 +864,18 @@ class _HistoryRebuilder:
 
         if source.output_data:
             return tool_result_to_json_string(
-                source.output_data,
+                llm_facing_result(source.output_data, source.tool_name),
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
             )
         if source.error_info:
-            return json.dumps(source.error_info) if isinstance(source.error_info, dict) else str(source.error_info)
+            return tool_result_to_json_string(
+                source.error_info,
+                tool_name=source.tool_name,
+                tool_call_id=tp.call_id,
+                include_retrieval_hint=True,
+            )
         if tp.status in {"running", "queued"} and response_part is None:
             return json.dumps({"status": tp.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
         if source.status == "cancelled":
@@ -988,6 +1039,22 @@ def _attach_assistant_reasoning(
         msg["reasoning_items"] = reasoning_items
 
 
+def _reasoning_items_from_part(part: Any) -> dict[str, Any] | None:
+    """Read the OpenAI encrypted reasoning payload persisted on one part.
+
+    A tool-calling turn writes ``reasoning_items`` on its first tool_request
+    row; a tool-LESS final turn writes it on its ``agent_text`` row (via
+    ``_complete_or_record_turn_text``). Both round-trip the same payload so
+    ``_messages_to_responses_input`` can replay reasoning items when the
+    conversation is rebuilt without ``previous_response_id``.
+    """
+    extra = getattr(part, "extra_metadata", None)
+    if not isinstance(extra, dict):
+        return None
+    payload = extra.get("reasoning_items")
+    return payload if isinstance(payload, dict) and payload else None
+
+
 def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | None:
     """Read the turn's persisted OpenAI encrypted reasoning payload.
 
@@ -998,11 +1065,8 @@ def _reasoning_items_from_tool_parts(tool_parts: list[Any]) -> dict[str, Any] | 
     ``previous_response_id``.
     """
     for part in tool_parts:
-        extra = getattr(part, "extra_metadata", None)
-        if not isinstance(extra, dict):
-            continue
-        payload = extra.get("reasoning_items")
-        if isinstance(payload, dict) and payload:
+        payload = _reasoning_items_from_part(part)
+        if payload is not None:
             return payload
     return None
 
@@ -1048,17 +1112,27 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
 
 
 def format_tool_response_content(part: Any) -> str:
-    """Serialize a persisted tool_response part's output into a tool-message content string."""
+    """Serialize a persisted tool_response part's output into a tool-message content string.
+
+    Routes through ``tool_result_to_json_string`` so the sub-agent rebuild
+    applies the same size-bounding and UI-only-field stripping the root rebuild
+    (``_build_tool_result``) and the live ``ToolExecutor.execute()`` path apply —
+    an oversized result must be truncated identically on rebuild and live.
+    """
     if part.output_data is not None:
-        try:
-            return json.dumps(part.output_data)
-        except (TypeError, ValueError):
-            return str(part.output_data)
+        return tool_result_to_json_string(
+            llm_facing_result(part.output_data, part.tool_name),
+            tool_name=part.tool_name,
+            tool_call_id=part.call_id,
+            include_retrieval_hint=True,
+        )
     if part.error_info is not None:
-        try:
-            return json.dumps(part.error_info)
-        except (TypeError, ValueError):
-            return str(part.error_info)
+        return tool_result_to_json_string(
+            part.error_info,
+            tool_name=part.tool_name,
+            tool_call_id=part.call_id,
+            include_retrieval_hint=True,
+        )
     return part.content or ""
 
 
@@ -1222,12 +1296,15 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             pending_assistant_seq = part_seq if isinstance(part_seq, int) else None
             # Reasoning rows persisted before this agent_text belong to this
             # iteration; Anthropic signed thinking blocks ride on the text row's
-            # ``extra_metadata``. Attach both now and clear the reasoning buffer.
+            # ``extra_metadata``. A tool-LESS final turn also persists its OpenAI
+            # ``reasoning_items`` on this row (a tool turn instead carries them on
+            # its first tool_request row, re-attached in ``_flush_assistant``).
+            # Attach all three now and clear the reasoning buffer.
             _attach_assistant_reasoning(
                 pending_assistant,
                 reasoning_content=pending_reasoning,
                 thinking_blocks=_thinking_blocks_from_part(part),
-                reasoning_items=None,
+                reasoning_items=_reasoning_items_from_part(part),
             )
             pending_reasoning = None
             continue

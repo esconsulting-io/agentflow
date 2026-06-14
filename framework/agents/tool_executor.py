@@ -57,6 +57,7 @@ from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.result_summarizers import cache_large_result
+from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 
 if TYPE_CHECKING:
@@ -169,19 +170,6 @@ def _read_max_concurrent_tools_from_env() -> int:
 # 100-tool response or a pathological prompt would otherwise exhaust DB
 # pools / API limits / asyncio. Excess calls queue on the semaphore.
 MAX_CONCURRENT_TOOLS = _read_max_concurrent_tools_from_env()
-
-# UI-only fields the frontend needs for inline cards + sidebar re-open but
-# the LLM doesn't. Stripped at the LLM-history boundary only — the event
-# stream and DB output_data keep the full dict (timeline rehydration).
-_UI_ONLY_ARTIFACT_TOOLS: frozenset[str] = frozenset({"planning", "update_plan", "model_council"})
-_UI_ONLY_RESULT_FIELDS: frozenset[str] = frozenset({"artifact_id", "artifact_type"})
-
-
-def _llm_facing_result(result: Any, tool_name: str | None) -> Any:
-    """Drop UI-only routing fields before the tool result reaches the LLM."""
-    if tool_name in _UI_ONLY_ARTIFACT_TOOLS and isinstance(result, dict):
-        return {k: v for k, v in result.items() if k not in _UI_ONLY_RESULT_FIELDS}
-    return result
 
 
 @dataclasses.dataclass(frozen=True)
@@ -786,7 +774,7 @@ class ToolExecutor:
                 # result. The raw dict is still used for output_data (DB) and
                 # event streaming — both need the full fields.
                 content_for_history = tool_result_to_json_string(
-                    _llm_facing_result(cached if cached is not None else llm_result, tool_name),
+                    llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                 )

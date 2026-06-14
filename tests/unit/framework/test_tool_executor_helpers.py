@@ -16,7 +16,6 @@ from framework.agents.tool_executor import (
     _build_non_blocking_result,
     _emit_non_blocking_start,
     _is_well_formed_tool_call,
-    _llm_facing_result,
     _normalize_background_status,
     _read_max_concurrent_tools_from_env,
     _record_background_task,
@@ -26,6 +25,7 @@ from framework.agents.tool_executor import (
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.ui_only_fields import llm_facing_result
 
 pytestmark = [pytest.mark.unit]
 
@@ -677,13 +677,13 @@ async def test_execute_appends_reasoning_content_when_supplied():
 
 
 class TestLLMFacingResult:
-    """``_llm_facing_result`` strips UI-only routing fields for tools whose
+    """``llm_facing_result`` strips UI-only routing fields for tools whose
     artifact is rendered separately, but only at the LLM-history boundary —
     the raw dict still flows into ``output_data`` for DB/event paths."""
 
     def test_strips_artifact_fields_for_listed_tools(self):
         raw = {"artifact_id": "art_abc", "artifact_type": "model_council", "answer": "ok", "rounds_run": 2}
-        trimmed = _llm_facing_result(raw, "model_council")
+        trimmed = llm_facing_result(raw, "model_council")
         assert trimmed == {"answer": "ok", "rounds_run": 2}
         # Input dict must NOT be mutated — DB/event paths still need the full fields.
         assert "artifact_id" in raw
@@ -692,24 +692,24 @@ class TestLLMFacingResult:
     def test_strips_for_planning_and_update_plan_too(self):
         raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "plan_steps": []}
         for name in ("planning", "update_plan"):
-            trimmed = _llm_facing_result(raw, name)
+            trimmed = llm_facing_result(raw, name)
             assert "artifact_id" not in trimmed
             assert trimmed["plan_uuid"] == "uuid"
 
     def test_passes_through_for_unlisted_tools(self):
         raw = {"artifact_id": "art_abc", "answer": "ok"}
         # Not in the allowlist → must return as-is (same dict reference is fine).
-        assert _llm_facing_result(raw, "search_web") is raw
+        assert llm_facing_result(raw, "search_web") is raw
 
     def test_passes_through_non_dict_results(self):
         # Strings, lists, None — nothing to strip.
-        assert _llm_facing_result("raw string", "model_council") == "raw string"
-        assert _llm_facing_result([1, 2, 3], "model_council") == [1, 2, 3]
-        assert _llm_facing_result(None, "model_council") is None
+        assert llm_facing_result("raw string", "model_council") == "raw string"
+        assert llm_facing_result([1, 2, 3], "model_council") == [1, 2, 3]
+        assert llm_facing_result(None, "model_council") is None
 
     def test_handles_missing_tool_name(self):
         raw = {"artifact_id": "art_abc", "answer": "ok"}
-        assert _llm_facing_result(raw, None) is raw
+        assert llm_facing_result(raw, None) is raw
 
 
 @pytest.mark.asyncio

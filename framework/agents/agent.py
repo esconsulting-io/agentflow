@@ -2967,6 +2967,16 @@ class Agent(PromptMixin, Executable):
                 extra_metadata = {}
             extra_metadata["thinking_blocks"] = turn_result.thinking_blocks
 
+        # OpenAI encrypted reasoning items are replayed next to the turn that
+        # produced them. A tool-calling turn persists them on its first
+        # tool_request row, but a tool-LESS final turn has no such row — persist
+        # them on the assistant text row so the rebuild can re-attach them
+        # (matching what the live path carried on the in-memory turn).
+        if turn_result.reasoning_items:
+            if extra_metadata is None:
+                extra_metadata = {}
+            extra_metadata["reasoning_items"] = turn_result.reasoning_items
+
         async def _enqueue_text_segment(part_id: str) -> None:
             """Persist the segment via the idempotent outbox keyed on ``part_id``.
 
