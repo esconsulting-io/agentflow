@@ -43,7 +43,7 @@ from framework.agents.history_rebuilder import (
     history_contains_interrupted_tool_turn,
     rebuild as _rebuild_conversation_history,
 )
-from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY, evict_stale_tool_results
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
 from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
 from framework.artifacts import Artifact, list_artifacts
@@ -819,7 +819,17 @@ class Agent(PromptMixin, Executable):
             try:
                 prior_history_for_recovery = context.conversation_history
                 prior_seq_map_for_recovery = context.conversation_history_seq_map
-                canonical_history_for_recovery = list(prior_history_for_recovery or messages)
+                # ``conversation_history`` is the only history the seq map is
+                # aligned to. When it is empty we recover from ``messages``, but
+                # that list has no matching seq map — pairing the context seq
+                # map with it would make ``remap_history_seq_map``'s
+                # ``zip(strict=True)`` raise inside this handler and mask the
+                # real ContextWindowExceeded error. None the seq map in that case.
+                if prior_history_for_recovery:
+                    canonical_history_for_recovery = list(prior_history_for_recovery)
+                else:
+                    canonical_history_for_recovery = list(messages)
+                    prior_seq_map_for_recovery = None
                 recovered_history = await self.memory_manager.reactive_recovery(
                     canonical_history_for_recovery,
                     model=target_model,
@@ -848,6 +858,11 @@ class Agent(PromptMixin, Executable):
                         prior_seq_map=prior_seq_map_for_recovery,
                         pruned_history=recovered_history,
                     )
+                else:
+                    # Fallback to ``messages`` was taken: the context seq map (if
+                    # any) does not align with the recovered history, so drop it
+                    # rather than carry a stale, mismatched mapping forward.
+                    context.conversation_history_seq_map = None
                 create_response_kwargs["messages"] = working_messages
                 response_metadata.clear()
                 stream_generator = await asyncio.wait_for(
@@ -1587,34 +1602,50 @@ class Agent(PromptMixin, Executable):
             capability_query if capability_query is not None else input
         )
 
-        run_state = await self._prepare_run(
-            input=input,
-            context=context,
-            execution_start=execution_start,
-            max_turns=max_turns,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            verbosity=verbosity,
-            reasoning_effort=reasoning_effort,
-            reasoning_summary=reasoning_summary,
-            tool_choice=tool_choice,
-            enable_planning=enable_planning,
-            enable_reflection=enable_reflection,
-            selected_tools=selected_tools,
-            mcp_use_user_credential=mcp_use_user_credential,
-            request_context=request_context,
-            capability_query=normalized_capability_query,
-            conversation_history_seq_map=conversation_history_seq_map,
-            history_preloaded=history_preloaded,
-            preloaded_last_response=preloaded_last_response,
-            last_response_prechecked=last_response_prechecked,
-            allow_background_cold_start_summary=allow_background_cold_start_summary,
-            skip_initial_pending_injection_check=skip_initial_pending_injection_check,
-        )
+        try:
+            run_state = await self._prepare_run(
+                input=input,
+                context=context,
+                execution_start=execution_start,
+                max_turns=max_turns,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
+                verbosity=verbosity,
+                reasoning_effort=reasoning_effort,
+                reasoning_summary=reasoning_summary,
+                tool_choice=tool_choice,
+                enable_planning=enable_planning,
+                enable_reflection=enable_reflection,
+                selected_tools=selected_tools,
+                mcp_use_user_credential=mcp_use_user_credential,
+                request_context=request_context,
+                capability_query=normalized_capability_query,
+                conversation_history_seq_map=conversation_history_seq_map,
+                history_preloaded=history_preloaded,
+                preloaded_last_response=preloaded_last_response,
+                last_response_prechecked=last_response_prechecked,
+                allow_background_cold_start_summary=allow_background_cold_start_summary,
+                skip_initial_pending_injection_check=skip_initial_pending_injection_check,
+            )
+        except HistoryBudgetExceeded as exc:
+            # Turn-start compaction enforces the per-call token ceiling and can
+            # raise here, before any turn loop runs. Emit the same in-stream
+            # error event the mid-turn tool-executor path emits so the client
+            # sees a clean SSE error rather than only the endpoint's bare 413.
+            yield Event.error(
+                call_id=context.call_id,
+                error_message=str(exc),
+                error_type="HistoryBudgetExceeded",
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                seq=context.next_seq(),
+                metadata=context.metadata,
+            )
+            raise
 
         try:
             # ``max_turns=0`` is an explicit no-LLM budget used by dry-run and
@@ -1804,15 +1835,32 @@ class Agent(PromptMixin, Executable):
                 checkpoint_scope_key=checkpoint_scope_key,
                 parent_call_id=context.call_id if is_sub_agent_call else None,
                 root_call_id=context.root_call_id,
+                # Enforce the per-call token ceiling on the recent tail at turn
+                # start too — not just on the tool-executor's mid-turn pass —
+                # so the first LLM call of a run can't blow the window.
+                active_model=context.active_model,
             )
 
-        _, context.conversation_history = await asyncio.gather(
+        # ``_manage_memory`` can raise ``HistoryBudgetExceeded`` at turn start
+        # (the per-call token ceiling is now enforced here too). A bare
+        # ``asyncio.gather`` would leave the sibling ``response_chain.load()`` —
+        # an in-flight DB read — orphaned when memory raises, so run them as
+        # explicit tasks and cancel/drain the sibling before propagating.
+        load_task = asyncio.ensure_future(
             response_chain.load(
                 history_has_interrupted_turn=history_has_interrupted,
                 prechecked=last_response_prechecked,
-            ),
-            _manage_memory(),
+            )
         )
+        memory_task = asyncio.ensure_future(_manage_memory())
+        try:
+            _, context.conversation_history = await asyncio.gather(load_task, memory_task)
+        except BaseException:
+            for task in (load_task, memory_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(load_task, memory_task, return_exceptions=True)
+            raise
         history_seq_map = remap_history_seq_map(
             prior_history=pre_prune_history,
             prior_seq_map=pre_prune_seq_map,
@@ -2018,7 +2066,13 @@ class Agent(PromptMixin, Executable):
                         context.conversation_id
                     )
                 for part in injected_parts:
-                    context.conversation_history.append({"role": "user", "content": part.content})
+                    # Stamp as a parent-agent continuation so the hydration
+                    # sweep does not treat it as a fresh user turn (which would
+                    # age this sub-agent's own in-flight tool results past the
+                    # TTL). The LLM service strips the marker before the call.
+                    context.conversation_history.append(
+                        {"role": "user", "content": part.content, INJECTED_CONTINUATION_KEY: True}
+                    )
                     if isinstance(context.conversation_history_seq_map, list):
                         context.conversation_history_seq_map.append(part.seq)
                     seen_injection_ids.add(part.id)

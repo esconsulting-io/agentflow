@@ -4294,9 +4294,6 @@ async def compress_conversation_history(
                 include_seq_map=True,
             )
             message_dicts, seq_map = history_result
-            for md in message_dicts:
-                if hasattr(md.get("role"), "value"):
-                    md["role"] = md["role"].value  # type: ignore[index]
 
             yield Event.delta(
                 call_id=call_id,

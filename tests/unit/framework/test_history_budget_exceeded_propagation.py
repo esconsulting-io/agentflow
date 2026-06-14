@@ -90,6 +90,76 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_turn_start_compaction_emits_event_error_before_reraise(monkeypatch):
+    """When turn-start ``manage_conversation_history`` raises
+    HistoryBudgetExceeded (the per-call token ceiling is now enforced at turn
+    start too), ``_do`` yields a structured Event.error with
+    error_type='HistoryBudgetExceeded' BEFORE re-raising — UX parity with the
+    mid-turn tool-executor path, so the client gets a clean in-stream error
+    rather than only the endpoint's bare 413."""
+    agent = Agent(name="TestAgent")
+
+    async def _raise_budget(*_args, **_kwargs):
+        raise HistoryBudgetExceeded(
+            message_tokens=50_000,
+            budget_tokens=4_000,
+            model="openai/gpt-5.4",
+        )
+
+    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _raise_budget)
+
+    # ``_do`` is the generator that yields the in-stream Event.error. Drive it
+    # directly so the structured error is observable: the ``run()`` lifecycle
+    # wrapper consumes a terminal Event.error and returns cleanly rather than
+    # re-raising, so asserting on ``run()`` would hide the in-stream event.
+    context = _make_context()
+    context.conversation_history.append({"role": "user", "content": "hi"})
+    events = []
+    with pytest.raises(HistoryBudgetExceeded):
+        async for event in agent._do("hi", context, model="openai/gpt-5.4"):
+            events.append(event)
+
+    error_events = [ev for ev in events if ev.type == EventType.ERROR]
+    assert error_events, "expected an Event.error before re-raise on the turn-start path"
+    assert error_events[-1].content.get("error_type") == "HistoryBudgetExceeded"
+
+
+@pytest.mark.asyncio
+async def test_turn_start_compaction_forwards_active_model(monkeypatch):
+    """``_prepare_run`` pins the resolved run model on ``context.active_model``
+    and forwards it to the turn-start ``manage_conversation_history`` call so
+    the per-call token ceiling is sized against the model actually serving the
+    run (not re-resolved downstream). Pin the passthrough: capture the kwargs
+    and assert ``active_model`` equals the resolved model."""
+    agent = Agent(name="TestAgent")
+    run_model = "openai/gpt-5.4"
+
+    captured: dict[str, object] = {}
+
+    class _Stop(Exception):
+        pass
+
+    async def _capture(_conversation_history, **kwargs):
+        captured["active_model"] = kwargs.get("active_model")
+        # Halt the run right after the turn-start memory pass so the test
+        # exercises only the passthrough, not the full turn loop / LLM call.
+        raise _Stop
+
+    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _capture)
+
+    context = _make_context()
+    context.conversation_history.append({"role": "user", "content": "hi"})
+    with pytest.raises(_Stop):
+        async for _event in agent._do("hi", context, model=run_model):
+            pass
+
+    assert "active_model" in captured, "manage_conversation_history was never called"
+    assert captured["active_model"] == run_model
+    # The forwarded value must be exactly the model pinned on context by the run.
+    assert captured["active_model"] == context.active_model
+
+
+@pytest.mark.asyncio
 async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjection(monkeypatch):
     agent = Agent(name="TestAgent")
     canonical_history = [
@@ -147,6 +217,71 @@ async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjecti
     assert context.conversation_history == recovered_history
     assert context.conversation_history_seq_map == [3]
     assert captured["llm_messages"][1] == [*recovered_history, {"role": "user", "content": "INJECTED_RUNTIME_CONTEXT"}]
+    assert any(event.type == EventType.DELTA for event in events)
+
+
+@pytest.mark.asyncio
+async def test_reactive_recovery_empty_history_falls_back_to_messages_without_seq_crash(monkeypatch):
+    """When ``conversation_history`` is an empty list, recovery falls back to
+    ``messages`` — which has no matching seq map. Pairing the context seq map
+    with that mismatched-length list would make ``remap_history_seq_map``'s
+    ``zip(strict=True)`` raise ValueError inside the ContextWindowExceeded
+    handler, masking the real error. The seq map must be dropped instead."""
+    agent = Agent(name="TestAgent")
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "q2"},
+    ]
+    recovered_history = [messages[-1]]
+    captured: dict[str, list[dict] | None] = {"recovery_messages": None}
+
+    def _inject_runtime_context_into_messages(*, messages, request_context, invariants):  # noqa: ARG001
+        return list(messages)
+
+    async def _reactive_recovery(messages, **_kwargs):
+        captured["recovery_messages"] = list(messages)
+        return recovered_history
+
+    async def _create_response(**kwargs):  # noqa: ARG001
+        if not getattr(_create_response, "_raised", False):
+            _create_response._raised = True  # type: ignore[attr-defined]
+            raise litellm.exceptions.ContextWindowExceededError(
+                message="window exceeded",
+                model="openai/gpt-5.4",
+                llm_provider="openai",
+            )
+
+        async def _stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))])
+
+        return _stream()
+
+    monkeypatch.setattr(agent, "_inject_runtime_context_into_messages", _inject_runtime_context_into_messages)
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    context = _make_context()
+    # Empty history with a (mismatched-length) seq map present.
+    context.conversation_history = []
+    context.conversation_history_seq_map = [1, 2, 3, 4]
+
+    events = [
+        event
+        async for event in agent.chat(
+            messages=list(messages),
+            context=context,
+            params=LLMCallOverrides(model="openai/gpt-5.4"),
+            tools=[],
+            system_messages=[],
+        )
+    ]
+
+    # Recovery ran against the messages fallback and did not crash on the seq map.
+    assert captured["recovery_messages"] == messages
+    assert context.conversation_history == recovered_history
+    # The mismatched seq map was dropped (None'd) rather than remapped.
+    assert context.conversation_history_seq_map is None
     assert any(event.type == EventType.DELTA for event in events)
 
 

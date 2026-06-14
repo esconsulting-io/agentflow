@@ -10,6 +10,14 @@ from typing import Any
 
 # === CORE MESSAGE & EXECUTION ENUMS ===
 
+# Key stamped on parent-agent continuation messages injected mid-task into a
+# sub-agent's working history (see ``Agent`` injection loop). The LLM layer
+# strips it before the provider call; hydration retention reads it to tell a
+# system-authored continuation from a real user turn. Defined on this low,
+# dependency-free module so both the LLM layer and the agents layer can import
+# it without an import cycle.
+INJECTED_CONTINUATION_KEY = "_injected_continuation"
+
 
 class MessageRole(str, Enum):
     """Standard roles used in chat messages."""

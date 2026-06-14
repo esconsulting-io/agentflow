@@ -329,7 +329,7 @@ async def test_reactive_recovery_extracts_prior_summary_when_old_msgs_starts_wit
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "fresh recovery summary"

@@ -14,6 +14,7 @@ from datetime import datetime
 import json
 from typing import Any, Literal, overload
 
+from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -778,8 +779,16 @@ class _HistoryRebuilder:
             getattr(part, "started_at", None),
             user_tz=self._user_timezone,
         )
+        message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
+        # Parent-agent continuation injections replay as user-role rows but are
+        # not real user turns. Carry the hydration-retention marker so the
+        # eviction sweep treats them the same as the live-injected dicts; the
+        # LLM service strips it before the provider call.
+        extra = part.extra_metadata if isinstance(getattr(part, "extra_metadata", None), dict) else {}
+        if extra.get("injected") and extra.get("message_kind") == "parent_agent_message":
+            message[INJECTED_CONTINUATION_KEY] = True
         self._append(
-            {"role": MessageRole.USER, "content": user_content},
+            message,
             part.seq if isinstance(part.seq, int) else None,
         )
 

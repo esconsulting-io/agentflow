@@ -265,6 +265,54 @@ def test_missing_tool_call_id_is_skipped():
     assert history[2]["content"] == original_content
 
 
+def test_system_event_replay_does_not_age_hydration():
+    """Durable system-event rows replay as user-role messages. They must not
+    count as a user turn, so a sub-agent's own in-flight tool result is not
+    evicted just because a compaction/context marker replayed after it."""
+    from framework.prompts.system_context import system_event_block
+
+    call_id = "call_sys_event"
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call("load_skill", call_id=call_id),
+        _tool_message("load_skill", tool_call_id=call_id),
+        # A durable system-event row replays as role=user with a <system_events>
+        # envelope — not a real user turn.
+        {"role": MessageRole.USER, "content": system_event_block("history_compacted", "summarized")},
+    ]
+    original_content = history[2]["content"]
+
+    evict_stale_tool_results(history)
+
+    # The tool result survives: no genuine user turn followed it.
+    assert history[2]["content"] == original_content
+
+
+def test_injected_continuation_does_not_age_hydration():
+    """A parent-agent continuation injected mid-task is stamped with the
+    internal marker; it must not count as a fresh user turn against the
+    sub-agent's own working tool results."""
+    from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+
+    call_id = "call_inject"
+    history = [
+        _user("first request"),
+        _assistant_with_tool_call("load_skill", call_id=call_id),
+        _tool_message("load_skill", tool_call_id=call_id),
+        {"role": MessageRole.USER, "content": "keep going", INJECTED_CONTINUATION_KEY: True},
+    ]
+    original_content = history[2]["content"]
+
+    evict_stale_tool_results(history)
+
+    assert history[2]["content"] == original_content
+
+    # A real user turn after the injection DOES age it.
+    history.append(_user("genuinely new request"))
+    evict_stale_tool_results(history)
+    _assert_stub(history[2]["content"], tool_name="load_skill", call_id=call_id)
+
+
 @pytest.fixture(autouse=True)
 async def _fresh_db_instance():
     await close_database()

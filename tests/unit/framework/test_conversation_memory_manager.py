@@ -10,6 +10,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
+from framework.utils.async_tasks import drain_background_tasks
 
 
 class _FakeLLMService:
@@ -762,10 +763,29 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     assert checkpoint_store["conv_retry"]["covered_until_seq"] == 5
 
 
-def test_count_messages_covered_by_seq_handles_non_monotonic_order():
-    seqs = [12, 11, 12, 13]
-    covered = ConversationMemoryManager._count_messages_covered_by_seq(seqs, 11)
-    assert covered == 1
+def test_count_messages_covered_by_seq_is_positional_over_real_seqs():
+    # All-real, monotonic: every message up to and including the last real seq
+    # within coverage is covered (positional).
+    seqs = [10, 11, 12, 13]
+    is_real = [True, True, True, True]
+    assert ConversationMemoryManager._count_messages_covered_by_seq(seqs, is_real, 11) == 2
+
+
+def test_count_messages_covered_by_seq_ignores_synthetic_seq_collision():
+    # A synthetic ordering seq (is_real False) that numerically collides with a
+    # later real seq must NOT be compared against the checkpoint boundary. Here
+    # index 2 carries synthetic seq 3 colliding with index 3's real seq 3.
+    seqs = [1, 2, 3, 3, 4]
+    is_real = [True, True, False, True, True]
+    # Coverage boundary = real seq 2 → positional count includes idx 0 and 1.
+    assert ConversationMemoryManager._count_messages_covered_by_seq(seqs, is_real, 2) == 2
+    # Coverage boundary = real seq 3 → last covered real is idx 3; the synthetic
+    # at idx 2 (chronologically before it) is included positionally → count 4.
+    assert ConversationMemoryManager._count_messages_covered_by_seq(seqs, is_real, 3) == 4
+
+
+def test_count_messages_covered_by_seq_negative_is_zero():
+    assert ConversationMemoryManager._count_messages_covered_by_seq([1, 2], [True, True], -1) == 0
 
 
 @pytest.mark.asyncio
@@ -1163,3 +1183,297 @@ async def test_load_checkpoint_repairs_scoped_stored_summary(monkeypatch):
     assert checkpoint_store[(conv_id, scope_key)]["summary_text"] == f"Scoped summary included {_ARTIFACT_PLACEHOLDER}"
     assert persisted["conversation_id"] == conv_id
     assert persisted["scope_key"] == scope_key
+
+
+def _summary_headed_history(prior_summary_text: str, *pairs: tuple[str, str]) -> list[dict]:
+    """History whose head is a prior-compaction ``conversation_summary`` event,
+    matching what the execution endpoint injects at ``history[0]``."""
+    result: list[dict] = [{"role": "user", "content": conversation_summary_event(prior_summary_text)}]
+    result.append({"role": "system", "content": "system prompt"})
+    for role, content in pairs:
+        result.append({"role": role, "content": content})
+    return result
+
+
+@pytest.mark.asyncio
+async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
+    """A history that already starts with a prior summary must fold that
+    summary into ``prior_summary`` rather than anchoring it and stacking a
+    fresh summary in front of it (the multi-compaction stale-pin bug)."""
+    checkpoint_store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    captured: dict[str, object] = {}
+
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+        captured["messages"] = list(messages)
+        captured["prior_summary"] = prior_summary
+        return "rebuilt summary"
+
+    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    conv_id = "conv_summary_headed"
+    # seq map: summary head is None (synthetic), real rows follow.
+    history = _summary_headed_history(
+        "prior summary text",
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+    seq_map: list[int | None] = [None, None, 1, 2, 3, 4, 5]
+
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id=conv_id,
+        seq_map=seq_map,
+    )
+
+    # Exactly one conversation_summary message in the pruned output.
+    summary_msgs = [m for m in pruned if isinstance(m.get("content"), str) and "<conversation_summary>" in m["content"]]
+    assert len(summary_msgs) == 1
+    # The prior summary was folded in, not re-summarized as a message.
+    assert captured["prior_summary"] == "prior summary text"
+    assert all(
+        "<conversation_summary>" not in (m.get("content") or "")
+        for m in captured["messages"]
+        if isinstance(m.get("content"), str)
+    )
+
+
+@pytest.mark.asyncio
+async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monkeypatch):
+    """A None-seq message mid-history is assigned a synthetic ordering seq that
+    can numerically collide with a later real part seq. Coverage must be
+    counted positionally (last real seq within coverage) so the incremental
+    delta slice is neither short nor duplicated."""
+    # Existing checkpoint covers real seq 2.
+    checkpoint_store: dict[str, dict] = {
+        "conv_synth_collision": {
+            "summary_text": "covers through seq 2",
+            "covered_until_seq": 2,
+            "max_conversation_messages": 4,
+            "keep_messages": 2,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    captured: dict[str, object] = {}
+
+    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+        captured["delta"] = [m.get("content") for m in messages]
+        captured["prior_summary"] = prior_summary
+        return "updated summary"
+
+    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _fake_summarize)
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    # body messages: m1(seq1) m2(seq2) m3(None→synthetic 3) m4(seq3) m5(seq4) m6(seq5)
+    # The synthetic seq for m3 is 3, which collides with m4's real seq 3.
+    history = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "m1"},
+        {"role": "assistant", "content": "m2"},
+        {"role": "user", "content": "m3-noseq"},
+        {"role": "assistant", "content": "m4"},
+        {"role": "user", "content": "m5"},
+        {"role": "assistant", "content": "m6"},
+    ]
+    seq_map: list[int | None] = [None, 1, 2, None, 3, 4, 5]
+
+    await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_synth_collision",
+        seq_map=seq_map,
+        # Block background path so the incremental synchronous delta is taken.
+        allow_background_checkpoint_refresh=False,
+    )
+
+    # Checkpoint covers through real seq 2 (positionally body index 1 = m2).
+    # keep_messages=2 → recent = last 2 (m5, m6); old = m1..m4. Delta after
+    # the covered boundary = m3-noseq, m4. A value-wise count would wrongly
+    # treat synthetic-3 == real-3 and drop/duplicate; positional slicing keeps
+    # exactly the uncovered messages.
+    assert captured["delta"] == ["m3-noseq", "m4"]
+    assert captured["prior_summary"] == "covers through seq 2"
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
+    """When the target boundary message has a synthetic (None) seq, the existing
+    checkpoint must still be READ (so no full re-summary), even though the
+    durable WRITE is gated off."""
+    load_calls = {"count": 0}
+    checkpoint_store: dict[str, dict] = {
+        "conv_synth_boundary": {
+            "summary_text": "existing summary",
+            "covered_until_seq": 2,
+            "max_conversation_messages": 4,
+            "keep_messages": 2,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        load_calls["count"] += 1
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id, checkpoint, expected_updated_at):  # noqa: ARG001
+        raise AssertionError("synthetic boundary must not persist a checkpoint")
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    # The boundary (last old message) has a synthetic seq.
+    history = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "m1"},
+        {"role": "assistant", "content": "m2"},
+        {"role": "user", "content": "m3-noseq"},
+        {"role": "assistant", "content": "m4"},
+        {"role": "user", "content": "m5"},
+    ]
+    # m1=1, m2=2, m3=None(synthetic 3), m4=None(synthetic 4), m5=None(synthetic 5).
+    # With keep_messages=2, old = m1..m3, boundary = m3 (synthetic).
+    seq_map: list[int | None] = [None, 1, 2, None, None, None]
+
+    pruned = await manager.manage_conversation_history(
+        history,
+        conversation_id="conv_synth_boundary",
+        seq_map=seq_map,
+        allow_background_checkpoint_refresh=False,
+    )
+
+    # Checkpoint was loaded despite the synthetic boundary seq.
+    assert load_calls["count"] >= 1
+    # The existing summary was reused (no AssertionError from the write guard).
+    summary_msgs = [m for m in pruned if isinstance(m.get("content"), str) and "<conversation_summary>" in m["content"]]
+    assert len(summary_msgs) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
+    """A second compaction pass while a background summary covering the same
+    boundary is still pending must NOT fire another summarizer task."""
+    import asyncio
+
+    checkpoint_store: dict[str, dict] = {
+        "conv_inflight": {
+            "summary_text": "stale summary",
+            "covered_until_seq": 1,
+            "max_conversation_messages": 4,
+            "keep_messages": 2,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+
+    # Gate the background summarizer so the task stays pending across both
+    # passes; release it at the end so no task leaks.
+    gate = asyncio.Event()
+    summarize_calls = {"count": 0}
+
+    async def _gated_summarize(self, messages, *, prior_summary=None, usage_context=None):  # noqa: ARG001
+        summarize_calls["count"] += 1
+        await gate.wait()
+        return "updated summary"
+
+    monkeypatch.setattr(ConversationMemoryManager, "_summarize_messages", _gated_summarize)
+
+    async def _compare_and_set(conversation_id, checkpoint, expected_updated_at):  # noqa: ARG001
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+    seq_map = _seq_map_for(history)
+
+    async def _wait_until(predicate, *, timeout=2.0):
+        """Yield to the loop until *predicate* holds.
+
+        Background settling spans several await hops (gate release → persist →
+        record → finally). A fixed ``sleep`` is too short for that chain under
+        CI load + coverage tracing, so poll the loop instead of guessing a
+        duration.
+        """
+        deadline = asyncio.get_event_loop().time() + timeout
+        while not predicate():
+            assert asyncio.get_event_loop().time() < deadline, "condition not reached before timeout"
+            await asyncio.sleep(0)
+
+    # First pass schedules + fires the background refresh. The registry slot is
+    # set synchronously when scheduling, so it is populated the moment the call
+    # returns; wait for the task to actually reach the gated summarizer.
+    await manager.manage_conversation_history(history, conversation_id="conv_inflight", seq_map=seq_map)
+    await _wait_until(lambda: summarize_calls["count"] == 1)
+    assert len(manager._inflight_summaries) == 1
+    (pending_seq,) = manager._inflight_summaries.values()
+    assert pending_seq == 3
+
+    # Second pass with the same boundary must dedup — no new summarizer task.
+    await manager.manage_conversation_history(history, conversation_id="conv_inflight", seq_map=seq_map)
+    await asyncio.sleep(0)
+    assert summarize_calls["count"] == 1
+
+    # Release the gated task and drain it deterministically so its ``finally``
+    # (which clears the registry slot) has definitely run before asserting.
+    gate.set()
+    await drain_background_tasks()
+    assert manager._inflight_summaries == {}

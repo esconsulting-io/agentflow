@@ -10,9 +10,14 @@ file) is unchanged, so the model can re-fetch on demand. The audit trail
 
 from typing import Any
 
+from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import MessageRole, normalize_role
+from framework.models.enums import (
+    INJECTED_CONTINUATION_KEY,
+    MessageRole,
+    normalize_role,
+)
 from framework.registry import tool_registry
 
 logger = get_logger()
@@ -25,6 +30,21 @@ _STUB_MARKER = "[Evicted "
 
 def _build_stub(tool_name: str, call_id: str) -> str:
     return f"[Evicted {tool_name} result. To re-fetch, call get_cached_result with cache_id='{call_id}'.]"
+
+
+def _counts_as_user_turn(message: dict[str, Any]) -> bool:
+    """A user-role message ages tool hydration only if it is a *real* user turn.
+
+    Durable system-event rows replay as user-role messages (provider
+    compatibility) and parent-agent continuation injections are stamped as
+    such; neither is a fresh user turn, so neither should evict a sub-agent's
+    own in-flight tool results past the TTL.
+    """
+    if normalize_role(message.get("role")) != MessageRole.USER.value:
+        return False
+    if message.get(INJECTED_CONTINUATION_KEY):
+        return False
+    return not ConversationMemoryManager._is_system_event_message(message)
 
 
 def evict_stale_tool_results(
@@ -55,7 +75,7 @@ def evict_stale_tool_results(
     for idx in range(len(history) - 1, -1, -1):
         user_turn_suffix_counts[idx] = running
         message = history[idx]
-        if isinstance(message, dict) and normalize_role(message.get("role")) == MessageRole.USER.value:
+        if isinstance(message, dict) and _counts_as_user_turn(message):
             running += 1
 
     for idx, message in enumerate(history):

@@ -11,6 +11,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
+from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
@@ -163,7 +164,11 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     assert phases == ["parent_message_reply"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
     assert context.conversation_history[-2:] == [
-        {"role": "user", "content": "Can you give me a progress update?"},
+        {
+            "role": "user",
+            "content": "Can you give me a progress update?",
+            INJECTED_CONTINUATION_KEY: True,
+        },
         {"role": "assistant", "content": "I have finished source review and am checking the account notes."},
     ]
 
@@ -331,7 +336,11 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
     assert phases == ["parent_message_reply"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
     assert context.conversation_history[-2:] == [
-        {"role": "user", "content": "Can you give me a progress update?"},
+        {
+            "role": "user",
+            "content": "Can you give me a progress update?",
+            INJECTED_CONTINUATION_KEY: True,
+        },
         {"role": "assistant", "content": "I checked the lookup and found the blocker."},
     ]
 

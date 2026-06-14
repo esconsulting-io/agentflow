@@ -390,6 +390,7 @@ async def test_background_summarize_schedule_callback_success_is_logged(monkeypa
     manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
+        conversation_seq_is_real=[True, True, True, True, True, True],
         target_covered_count=4,
         target_covered_seq=4,
         existing_checkpoint=None,
@@ -443,6 +444,7 @@ async def test_background_summarize_schedule_callback_errors_are_logged(monkeypa
     manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
+        conversation_seq_is_real=[True, True, True, True, True, True],
         target_covered_count=4,
         target_covered_seq=4,
         existing_checkpoint=None,
@@ -493,6 +495,7 @@ async def test_background_summarize_unhandled_errors_are_logged(monkeypatch):
     manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
+        conversation_seq_is_real=[True, True, True, True, True, True],
         target_covered_count=4,
         target_covered_seq=4,
         existing_checkpoint=None,
@@ -543,6 +546,7 @@ async def test_background_summarize_cancelled_errors_propagate(monkeypatch):
     manager._schedule_background_summarization(
         old_msgs=_long_history(),
         conversation_seqs=[1, 2, 3, 4, 5, 6],
+        conversation_seq_is_real=[True, True, True, True, True, True],
         target_covered_count=4,
         target_covered_seq=4,
         existing_checkpoint=None,

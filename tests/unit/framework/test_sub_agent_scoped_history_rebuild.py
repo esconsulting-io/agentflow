@@ -508,6 +508,34 @@ def test_main_rebuilder_restores_thought_signatures_per_tool_call():
     assert "provider_specific_fields" not in tool_calls[1]
 
 
+def test_rebuild_marks_injected_parent_continuation_user_message():
+    """A durably-replayed parent-agent continuation must carry the
+    hydration-retention marker so the eviction sweep does not treat it as a
+    fresh user turn (matching the live-injected dict)."""
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+    from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+
+    injected = ConversationPartData(
+        id="inject_1",
+        conversation_id=CONV,
+        part_type="user",
+        seq=7,
+        content="keep going",
+        parent_call_id=SUB_CALL_ID,
+        root_call_id=ROOT_CALL_ID,
+        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        extra_metadata={"injected": True, "message_kind": "parent_agent_message"},
+    )
+    plain = _user_part(1, "real user turn")
+
+    rb = _HistoryRebuilder(conversation_id=CONV, parent_call_id=SUB_CALL_ID, all_parts=[])
+    rb._append_user_message(injected)
+    rb._append_user_message(plain)
+
+    assert rb._history[0].get(INJECTED_CONTINUATION_KEY) is True
+    assert INJECTED_CONTINUATION_KEY not in rb._history[1]
+
+
 # ---------------------------------------------------------------------------
 # Root-scope ``_HistoryRebuilder`` reasoning round-trip (item 1 fix) and
 # cross-scope assembly parity (item 2 unification).

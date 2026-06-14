@@ -103,6 +103,7 @@ from framework.llm.usage_helpers import usage_field
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
+from framework.models.enums import INJECTED_CONTINUATION_KEY
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
     annotate_llmobs_span,
@@ -4187,6 +4188,9 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
+            # Internal hydration-retention marker on parent-agent continuation
+            # injections; never a provider field.
+            nm.pop(INJECTED_CONTINUATION_KEY, None)
             # Responses-API-only replay payload (OpenAI encrypted reasoning).
             # History rebuilt from a conversation that previously ran on an
             # OpenAI model can carry it into this path after a model switch;
@@ -5679,6 +5683,9 @@ class LiteLLMService:
             normalized_message["role"] = role
             if role != "user" and "name" in normalized_message:
                 normalized_message.pop("name", None)
+            # Internal hydration-retention marker on parent-agent continuation
+            # injections; never a provider field.
+            normalized_message.pop(INJECTED_CONTINUATION_KEY, None)
             normalized_messages.append(normalized_message)
 
         # Build input: minimal continuation for server-side state, full history otherwise
