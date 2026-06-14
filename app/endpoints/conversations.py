@@ -1338,43 +1338,51 @@ async def _conversation_stream_events(
     # This stream is the reconnect path for a detached run whose originating
     # SSE has closed. While it is connected it is a subscriber for that run,
     # so report presence to the run's idle watchdog: reconnecting within the
-    # idle window keeps the run alive and resets the clock. Lazy import — the
-    # module-level edge is execution.py -> conversations.py. Attach to every
-    # in-flight run's root_call_id; the registry only holds detached runs, so
-    # a non-detached run id is a harmless no-op.
+    # idle window keeps the run alive. Presence is recorded in the shared
+    # cross-worker store, so this keeps the run alive even when it is consumed
+    # on a different API worker. Lazy import — the module-level edge is
+    # execution.py -> conversations.py. Attach to every in-flight run's
+    # root_call_id; presence for a non-detached run id is a harmless no-op.
     from app.endpoints.execution import (
         detached_run_subscriber_attached,
         detached_run_subscriber_detached,
+        detached_run_subscriber_refresh,
     )
 
-    watched_root_call_ids: list[str] = []
-    watched_root_call_id_set: set[str] = set()
-    attached_root_call_ids: list[str] = []
-    missing_watchdog_root_call_ids: list[str] = []
+    seen_root_call_ids: set[str] = set()
+    # Only ids we actually attached (token captured) are detached on close, so
+    # an attach that raised never decrements another subscriber's presence.
+    attached_subscribers: list[tuple[str, str]] = []
+    failed_attach_root_call_ids: list[str] = []
     in_flight_runs = await ConversationService.list_runs(
         conversation_id,
         statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
     )
     for run in in_flight_runs:
         root_call_id = _exact_non_empty_string(run.root_call_id)
-        if root_call_id is None or root_call_id in watched_root_call_id_set:
+        if root_call_id is None or root_call_id in seen_root_call_ids:
             continue
-        watched_root_call_id_set.add(root_call_id)
-        watched_root_call_ids.append(root_call_id)
+        seen_root_call_ids.add(root_call_id)
         try:
-            watchdog = await detached_run_subscriber_attached(root_call_id)
+            subscriber_token = await detached_run_subscriber_attached(root_call_id)
         except Exception as exc:  # noqa: BLE001 - recovery should still stream the current snapshot.
             logger.warning(f"Conversation stream subscriber attach failed for root call {root_call_id}: {exc}")
-            missing_watchdog_root_call_ids.append(root_call_id)
+            failed_attach_root_call_ids.append(root_call_id)
             continue
-        if watchdog is None:
-            missing_watchdog_root_call_ids.append(root_call_id)
-        else:
-            attached_root_call_ids.append(root_call_id)
+        attached_subscribers.append((root_call_id, subscriber_token))
 
     try:
         db = None
         while True:
+            # Re-anchor presence each iteration so a watch that outlives the
+            # hard-ceiling TTL is not evicted mid-stream and its run wrongly
+            # exposed to idle-cancel. Best-effort: a refresh blip must not break
+            # the recovery stream.
+            for root_call_id, subscriber_token in attached_subscribers:
+                try:
+                    await detached_run_subscriber_refresh(root_call_id, subscriber_token)
+                except Exception as exc:  # noqa: BLE001 - presence refresh is best-effort.
+                    logger.warning(f"Conversation stream subscriber refresh failed for root call {root_call_id}: {exc}")
             if snapshot is None:
                 if db is None:
                     db = await get_database()
@@ -1429,11 +1437,11 @@ async def _conversation_stream_events(
                                 "last_seen_seq": resume_seq,
                             }
                         )
-                    if watched_root_call_ids:
+                    if attached_subscribers or failed_attach_root_call_ids:
                         recovery["detached_run_watchdog"] = {
-                            "mode": "process_local_best_effort",
-                            "attached_root_call_ids": attached_root_call_ids,
-                            "missing_root_call_ids": missing_watchdog_root_call_ids,
+                            "mode": "redis_shared_best_effort",
+                            "attached_root_call_ids": [root_call_id for root_call_id, _token in attached_subscribers],
+                            "failed_root_call_ids": failed_attach_root_call_ids,
                         }
                     if recovery:
                         event["recovery"] = recovery
@@ -1464,9 +1472,9 @@ async def _conversation_stream_events(
             await asyncio.sleep(poll_interval)
             snapshot = None
     finally:
-        for root_call_id in watched_root_call_ids:
+        for root_call_id, subscriber_token in attached_subscribers:
             try:
-                await detached_run_subscriber_detached(root_call_id)
+                await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
                 logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
 

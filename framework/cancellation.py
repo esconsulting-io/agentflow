@@ -22,6 +22,7 @@ import uuid
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.redis_pool import redis_key_segment
 
 logger = get_logger()
 
@@ -44,13 +45,7 @@ DEFAULT_STALE_CALL_MAX_AGE_SECONDS = 24 * 3600
 _DISTRIBUTED_CANCEL_TTL_SECONDS = DEFAULT_STALE_CALL_MAX_AGE_SECONDS
 
 
-def _redis_key_segment(value: str | None) -> str:
-    normalized = str(value or "dev").strip().lower()
-    segment = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in normalized)
-    return segment or "dev"
-
-
-_DISTRIBUTED_KEY_NAMESPACE = _redis_key_segment(settings.ENVIRONMENT)
+_DISTRIBUTED_KEY_NAMESPACE = redis_key_segment(settings.ENVIRONMENT)
 _DISTRIBUTED_CANCEL_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:cancel:"
 _DISTRIBUTED_ACTIVE_KEY_PREFIX = f"agentflow:{_DISTRIBUTED_KEY_NAMESPACE}:active_call:"
 

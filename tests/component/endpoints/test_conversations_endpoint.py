@@ -1725,18 +1725,18 @@ async def test_conversation_stream_events_marks_snapshot_recovery_from_resume_cu
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_recovery_reports_process_local_watchdog_attachment():
+async def test_conversation_stream_recovery_reports_shared_watchdog_attachment():
     snapshot = {
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
     runs = [
-        _make_run(run_id="run_attached", conversation_id="conv_resume", root_call_id="root-attached"),
-        _make_run(run_id="run_missing", conversation_id="conv_resume", root_call_id="root-missing"),
+        _make_run(run_id="run_a", conversation_id="conv_resume", root_call_id="root-a"),
+        _make_run(run_id="run_b", conversation_id="conv_resume", root_call_id="root-b"),
     ]
 
-    async def _attach(root_call_id: str):
-        return object() if root_call_id == "root-attached" else None
+    async def _attach(root_call_id: str) -> str:
+        return f"token-{root_call_id}"
 
     detach = AsyncMock(return_value=None)
     with (
@@ -1757,12 +1757,13 @@ async def test_conversation_stream_recovery_reports_process_local_watchdog_attac
 
     watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
     assert watchdog_recovery == {
-        "mode": "process_local_best_effort",
-        "attached_root_call_ids": ["root-attached"],
-        "missing_root_call_ids": ["root-missing"],
+        "mode": "redis_shared_best_effort",
+        "attached_root_call_ids": ["root-a", "root-b"],
+        "failed_root_call_ids": [],
     }
-    assert detach.await_args_list[0].args == ("root-attached",)
-    assert detach.await_args_list[1].args == ("root-missing",)
+    # Each id is detached with the exact token its attach returned.
+    assert detach.await_args_list[0].args == ("root-a", "token-root-a")
+    assert detach.await_args_list[1].args == ("root-b", "token-root-b")
 
 
 @pytest.mark.asyncio
@@ -1775,7 +1776,7 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
         _make_run(run_id="run_first", conversation_id="conv_resume", root_call_id="root-shared"),
         _make_run(run_id="run_second", conversation_id="conv_resume", root_call_id="root-shared"),
     ]
-    attach = AsyncMock(return_value=object())
+    attach = AsyncMock(return_value="token-shared")
     detach = AsyncMock(return_value=None)
 
     with (
@@ -1797,24 +1798,31 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
     watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
     assert watchdog_recovery["attached_root_call_ids"] == ["root-shared"]
     attach.assert_awaited_once_with("root-shared")
-    detach.assert_awaited_once_with("root-shared")
+    detach.assert_awaited_once_with("root-shared", "token-shared")
 
 
 @pytest.mark.asyncio
-async def test_conversation_stream_recovery_continues_after_watchdog_attach_failure():
+async def test_conversation_stream_recovery_does_not_detach_after_failed_attach():
+    """A run whose attach raised must NOT be detached on close.
+
+    The run row exists before its watchdog registers, so a recovery stream
+    opening in that window can miss the attach. Detaching it anyway would
+    decrement the ORIGINATING relay's subscriber count and re-arm the idle
+    poll under a live subscriber. Only successfully-attached ids are detached.
+    """
     snapshot = {
         "is_active": False,
         "cursor": {"max_seq": 11},
     }
     runs = [
         _make_run(run_id="run_broken", conversation_id="conv_resume", root_call_id="root-broken"),
-        _make_run(run_id="run_attached", conversation_id="conv_resume", root_call_id="root-attached"),
+        _make_run(run_id="run_ok", conversation_id="conv_resume", root_call_id="root-ok"),
     ]
 
-    async def _attach(root_call_id: str):
+    async def _attach(root_call_id: str) -> str:
         if root_call_id == "root-broken":
             raise RuntimeError("watchdog attach failed")
-        return object()
+        return f"token-{root_call_id}"
 
     detach = AsyncMock(return_value=None)
     with (
@@ -1835,11 +1843,13 @@ async def test_conversation_stream_recovery_continues_after_watchdog_attach_fail
 
     watchdog_recovery = events[0]["recovery"]["detached_run_watchdog"]
     assert watchdog_recovery == {
-        "mode": "process_local_best_effort",
-        "attached_root_call_ids": ["root-attached"],
-        "missing_root_call_ids": ["root-broken"],
+        "mode": "redis_shared_best_effort",
+        "attached_root_call_ids": ["root-ok"],
+        "failed_root_call_ids": ["root-broken"],
     }
-    assert [call.args for call in detach.await_args_list] == [("root-broken",), ("root-attached",)]
+    # Only the successfully-attached id is detached — the failed one is never
+    # detached, so it cannot decrement another subscriber's presence.
+    assert [call.args for call in detach.await_args_list] == [("root-ok", "token-root-ok")]
 
 
 @pytest.mark.asyncio
@@ -1854,9 +1864,12 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
     ]
     detach = AsyncMock(side_effect=[RuntimeError("detach failed"), None])
 
+    async def _attach(root_call_id: str) -> str:
+        return f"token-{root_call_id}"
+
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.execution.detached_run_subscriber_attached", new=AsyncMock(return_value=object())),
+        patch("app.endpoints.execution.detached_run_subscriber_attached", new=_attach),
         patch("app.endpoints.execution.detached_run_subscriber_detached", new=detach),
     ):
         events = [
@@ -1871,7 +1884,10 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
         ]
 
     assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
-    assert [call.args for call in detach.await_args_list] == [("root-first",), ("root-second",)]
+    assert [call.args for call in detach.await_args_list] == [
+        ("root-first", "token-root-first"),
+        ("root-second", "token-root-second"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1883,7 +1899,7 @@ async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
     runs = [
         _make_run(run_id="run_malformed", conversation_id="conv_resume", root_call_id=" root-trimmed "),
     ]
-    attach = AsyncMock(return_value=object())
+    attach = AsyncMock(return_value="token-trimmed")
     detach = AsyncMock(return_value=None)
 
     with (

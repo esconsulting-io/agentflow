@@ -1917,6 +1917,59 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
 
 
 @pytest.mark.asyncio
+async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(monkeypatch):
+    """The accepted event has no run id (run row created later); the follow-up does.
+
+    Clients correlate the stream to ``/cancel/run/{run_id}`` via the
+    ``stream_run_started`` event published once ``start_conversation_run``
+    returns in the detached background path.
+    """
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    start_run_mock = AsyncMock(return_value="run-correlated")
+    captured: dict[str, Any] = {}
+
+    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
+        captured["event_generator"] = event_generator
+        captured["kwargs"] = kwargs
+        return {"stream": True}
+
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", start_run_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(exec_mod, "create_sse_response", _fake_create_sse_response)
+    scheduled: list[tuple[str, Any]] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append((description, coro))
+        return None
+
+    monkeypatch.setattr(exec_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True, origin_type="system_chat"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    await scheduled[0][1]
+    events = await _collect_until_event(captured["event_generator"], "stream_run_started")
+
+    accepted = events[0]
+    assert accepted["type"] == "stream_accepted"
+    # The accepted event cannot carry the run id — the row does not exist yet.
+    assert "conversation_run_id" not in accepted["content"]
+
+    run_started = events[-1]
+    assert run_started["type"] == "stream_run_started"
+    assert run_started["content"]["conversation_run_id"] == "run-correlated"
+    assert run_started["call_id"] == run_started["root_call_id"]
+    start_run_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_forget_returns_none(monkeypatch):
     from app.endpoints import execution as exec_mod
 
@@ -2541,14 +2594,16 @@ async def test_detached_relay_streams_when_watchdog_attach_fails(monkeypatch):
 
     assert events == [{"type": "delta", "seq": 1}]
     attach_mock.assert_awaited_once_with("agent-root")
-    detach_mock.assert_awaited_once_with("agent-root")
+    # Attach raised, so no token was captured — detach must not run, otherwise
+    # it would decrement a subscriber count this stream never incremented.
+    detach_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_detached_relay_closes_when_watchdog_detach_fails(monkeypatch):
     from app.endpoints import execution as exec_mod
 
-    attach_mock = AsyncMock(return_value=None)
+    attach_mock = AsyncMock(return_value="subscriber-token")
     detach_mock = AsyncMock(side_effect=RuntimeError("watchdog detach failed"))
     monkeypatch.setattr(exec_mod, "detached_run_subscriber_attached", attach_mock)
     monkeypatch.setattr(exec_mod, "detached_run_subscriber_detached", detach_mock)
@@ -2562,7 +2617,7 @@ async def test_detached_relay_closes_when_watchdog_detach_fails(monkeypatch):
     assert events == [{"type": "delta", "seq": 1}]
     assert relay._closed is True
     attach_mock.assert_awaited_once_with("agent-root")
-    detach_mock.assert_awaited_once_with("agent-root")
+    detach_mock.assert_awaited_once_with("agent-root", "subscriber-token")
 
 
 @pytest.mark.asyncio

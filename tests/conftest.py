@@ -148,6 +148,7 @@ if parent_dir not in sys.path:
 
 from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
 from framework.utils import (  # noqa: E402 — must follow sys.path setup above
+    detached_run_state as _detached_run_state,
     redis_pool as _redis_pool,
     request_dedup as _request_dedup,
     shared_cache as _shared_cache,
@@ -206,6 +207,7 @@ def clean_test_environment():
     # poison this one before its own teardown runs.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
+    _detached_run_state._reset_for_testing()
     yield
 
     # Clean up after test
@@ -236,6 +238,7 @@ def clean_test_environment():
     # state so request-dedup is order- and loop-independent per test.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
+    _detached_run_state._reset_for_testing()
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:

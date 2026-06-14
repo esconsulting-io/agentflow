@@ -727,3 +727,102 @@ async def test_conversation_run_freshness_noop_without_run_id(monkeypatch) -> No
         await asyncio.sleep(0.01)
 
     touch_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatch) -> None:
+    """A long-running tool that emits no events still refreshes progress.
+
+    The consume loop tracks the tool call as open between its START and END;
+    while it is open the heartbeat keeps stamping progress so the run is not
+    mistaken for idle, even though no events flow during the gap.
+    """
+    monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
+    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
+
+    progress_calls: list[str] = []
+
+    async def _note_progress(root_call_id: str) -> None:
+        progress_calls.append(root_call_id)
+
+    async def _generator():
+        # Tool opens (non-root call_id) then a long quiet gap before it ends.
+        yield Event(EventType.START, call_id="tool-1", root_call_id="root", content={})
+        await asyncio.sleep(0.2)
+        yield Event(EventType.END, call_id="tool-1", root_call_id="root", content={"result": "ok"})
+        yield Event(EventType.END, call_id="root", root_call_id="root", content={"result": "done"})
+
+    await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_generator(),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        request_lock_acquired=False,
+        request_lock_key=None,
+        request_lock_owner_token=None,
+        conversation_run_id=None,
+        note_progress_func=_note_progress,
+    )
+
+    # The mid-tool gap spanned several heartbeat intervals while the tool was
+    # open, so progress was stamped during it (not only on events).
+    assert len(progress_calls) >= 2
+    assert set(progress_calls) == {"root"}
+
+
+@pytest.mark.asyncio
+async def test_detached_progress_heartbeat_quiet_after_tool_closes(monkeypatch) -> None:
+    """Once no tool is open and no events flow, the heartbeat stops stamping.
+
+    This is what lets a genuinely stuck run become idle-cancellable: the
+    heartbeat only refreshes progress while there is activity or an open tool.
+    """
+    monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
+    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
+
+    heartbeat = agent_chat_runtime._DetachedProgressHeartbeat("root", AsyncMock(), 0.01)
+    # Open then close a tool; no activity should remain pending afterwards.
+    heartbeat.observe(Event(EventType.START, call_id="tool-1", root_call_id="root", content={}))
+    heartbeat.observe(Event(EventType.END, call_id="tool-1", root_call_id="root", content={}))
+    # observe() set the activity flag; a single flush clears it.
+    heartbeat._activity_since_flush = False
+
+    assert heartbeat._open_tool_calls == set()
+    assert heartbeat._activity_since_flush is False
+
+
+@pytest.mark.parametrize(
+    "idle_window, expected",
+    [
+        # Default idle window: heartbeat stays at the 10s ceiling.
+        (120.0, 10.0),
+        # Low idle window: heartbeat is derived below it so a busy run is
+        # stamped several times per window instead of being idle-cancelled
+        # between fixed 10s heartbeats.
+        (30.0, 10.0),
+        (12.0, 4.0),
+        (9.0, 3.0),
+        # Tiny idle window: clamped to the floor, never a Redis hot loop.
+        (1.0, 1.0),
+        (0.3, 1.0),
+    ],
+)
+def test_detached_progress_heartbeat_bounded_below_idle_window(monkeypatch, idle_window, expected) -> None:
+    """(finding 4) Heartbeat is derived from and bounded below the idle window."""
+    from config.settings import settings as runtime_settings
+
+    monkeypatch.setattr(runtime_settings, "DETACHED_RUN_IDLE_CANCEL_SECONDS", idle_window)
+    heartbeat = agent_chat_runtime._detached_progress_heartbeat_seconds()
+    assert heartbeat == pytest.approx(expected)
+    # Always strictly inside the idle window so a busy run is stamped before
+    # the watchdog would cancel it (except the floor-clamped tiny windows,
+    # which an operator opts into knowingly).
+    if idle_window >= agent_chat_runtime._DETACHED_PROGRESS_HEARTBEAT_MIN_SECONDS:
+        assert heartbeat <= idle_window

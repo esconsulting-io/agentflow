@@ -9,7 +9,7 @@ request-lock cleanup.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
 from datetime import timedelta
@@ -48,11 +48,38 @@ class AgentChatEventSink(Protocol):
         """Signal transport completion."""
 
 
-class ChatRuntimeWatchdog(Protocol):
-    """Optional detached-run progress hook."""
+# Ceiling for the coarse interval at which the consume loop flushes a progress
+# stamp to the shared detached-run store. Bounds progress writes to one per
+# interval regardless of event volume, and is the granularity at which a
+# mid-flight tool call (between its START and END) keeps refreshing progress so
+# a long tool that emits no events is not mistaken for an idle run.
+_DETACHED_PROGRESS_HEARTBEAT_MAX_SECONDS = 10.0
+# Lower bound so an aggressively-short idle window cannot drive the heartbeat
+# down to a hot loop that hammers Redis every tick.
+_DETACHED_PROGRESS_HEARTBEAT_MIN_SECONDS = 1.0
+# Heartbeats that must fit inside the idle window: the busy-run progress stamp
+# has to land comfortably before the idle watchdog would cancel, so the
+# heartbeat is bounded below the operator-configurable idle window rather than
+# being a fixed constant a low idle setting could outrun.
+_DETACHED_PROGRESS_HEARTBEAT_IDLE_DIVISOR = 3
 
-    def note_progress(self) -> None:
-        """Mark progress for the owning transport watchdog."""
+
+def _detached_progress_heartbeat_seconds() -> float:
+    """Heartbeat interval bounded below the configured idle-cancel window.
+
+    Derived from ``DETACHED_RUN_IDLE_CANCEL_SECONDS`` so a low idle window
+    (≤ ~30s) still gets several progress stamps per window instead of being
+    idle-cancelled between fixed 10s heartbeats; clamped to a sane floor so a
+    tiny idle window cannot turn the heartbeat into a Redis hot loop.
+    """
+    from config.settings import settings
+
+    idle_window = settings.DETACHED_RUN_IDLE_CANCEL_SECONDS
+    derived = idle_window / _DETACHED_PROGRESS_HEARTBEAT_IDLE_DIVISOR
+    return max(
+        _DETACHED_PROGRESS_HEARTBEAT_MIN_SECONDS,
+        min(_DETACHED_PROGRESS_HEARTBEAT_MAX_SECONDS, derived),
+    )
 
 
 @dataclass(slots=True)
@@ -436,6 +463,52 @@ async def record_conversation_run_event_markers(
         logger.warning(f"Failed to resolve {kind} marker/run status {marker_id}: {e}")
 
 
+class _DetachedProgressHeartbeat:
+    """Flushes a detached run's progress stamp to the shared store on a timer.
+
+    The consume loop records activity synchronously (per emitted event, and
+    by tracking which non-root tool/sub-agent calls are open between their
+    ``START`` and ``END``). This task flushes a single progress stamp per
+    coarse interval whenever there was activity since the last flush OR a
+    tool call is currently in flight — so a long-running tool that emits no
+    events for longer than the idle window still refreshes progress and is
+    not mistaken for an abandoned run, while a genuinely stuck run (no events,
+    no open tool) stops refreshing and becomes idle-cancellable.
+    """
+
+    def __init__(self, root_call_id: str, note_progress: Callable[[str], Awaitable[None]], interval: float) -> None:
+        self._root_call_id = root_call_id
+        self._note_progress = note_progress
+        self._interval = interval
+        self._open_tool_calls: set[str] = set()
+        self._activity_since_flush = False
+
+    def observe(self, event: Any) -> None:
+        """Record per-event activity and open/close tool-call tracking."""
+        self._activity_since_flush = True
+        call_id, _parent_call_id, event_root_call_id = event_call_ids(event)
+        if not call_id or call_id == (event_root_call_id or self._root_call_id):
+            # Root-call events are the run itself, not a nested tool/sub-agent.
+            return
+        event_type = event_type_value(event)
+        if event_type == EventType.START.value:
+            self._open_tool_calls.add(call_id)
+        elif event_type == EventType.END.value:
+            self._open_tool_calls.discard(call_id)
+
+    async def run(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._interval)
+                if self._activity_since_flush or self._open_tool_calls:
+                    self._activity_since_flush = False
+                    await self._note_progress(self._root_call_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — background heartbeat: log loudly, never leak
+            logger.exception(f"Detached-run progress heartbeat for {self._root_call_id} failed")
+
+
 async def consume_agent_chat_stream(
     *,
     event_generator: Any,
@@ -450,7 +523,7 @@ async def consume_agent_chat_stream(
     request_lock_owner_token: str | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
-    watchdog: ChatRuntimeWatchdog | None = None,
+    note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
     finish_run_func: Callable[..., Any] | None = None,
@@ -495,10 +568,22 @@ async def consume_agent_chat_stream(
             _refresh_conversation_run_until_stopped(run_id=conversation_run_id, stop_event=run_freshness_stop),
             name=f"conversation_run_freshness_{conversation_run_id}",
         )
+    progress_heartbeat: _DetachedProgressHeartbeat | None = None
+    progress_heartbeat_task: asyncio.Task[None] | None = None
+    if note_progress_func is not None:
+        progress_heartbeat = _DetachedProgressHeartbeat(
+            root_call_id,
+            note_progress_func,
+            _detached_progress_heartbeat_seconds(),
+        )
+        progress_heartbeat_task = asyncio.create_task(
+            progress_heartbeat.run(),
+            name=f"detached_progress_heartbeat_{root_call_id}",
+        )
     try:
         async for event in event_generator:
-            if watchdog is not None:
-                watchdog.note_progress()
+            if progress_heartbeat is not None:
+                progress_heartbeat.observe(event)
             await record_markers(
                 event=event,
                 conversation_id=conversation_id,
@@ -555,6 +640,10 @@ async def consume_agent_chat_stream(
                     exc_info=True,
                 )
     finally:
+        if progress_heartbeat_task is not None:
+            progress_heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await progress_heartbeat_task
         try:
             try:
                 await _stop_run_freshness_task(
