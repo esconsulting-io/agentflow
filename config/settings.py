@@ -288,6 +288,12 @@ DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.1
 DEFAULT_RETRIEVAL_SEARCH_TYPE = "hybrid"
 DEFAULT_RETRIEVAL_CONTEXT_WINDOW = 1024
 
+# Caption-first retrieval: when a chat turn carries image attachments, the KB
+# search query text is enriched with a short vision-model caption of each image
+# (instead of dropping the image). These bound the per-turn captioning cost.
+RETRIEVAL_QUERY_CAPTION_MAX_IMAGES = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_IMAGES", "4"))
+RETRIEVAL_QUERY_CAPTION_MAX_CHARS = int(os.getenv("RETRIEVAL_QUERY_CAPTION_MAX_CHARS", "600"))
+
 # ============ RESEARCH TOOL CONFIGURATION ============
 DEFAULT_RESEARCH_MAX_ITERATIONS = 2
 DEFAULT_RESEARCH_QUALITY_THRESHOLD = 0.8
@@ -581,6 +587,8 @@ __all__ = [
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
     "DEFAULT_RETRIEVAL_CONTEXT_WINDOW",
+    "RETRIEVAL_QUERY_CAPTION_MAX_IMAGES",
+    "RETRIEVAL_QUERY_CAPTION_MAX_CHARS",
     # Transcript summary defaults
     "DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL",
     "DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE",

@@ -124,6 +124,7 @@ from framework.execution.request_preparation import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
@@ -813,12 +814,13 @@ def _effective_enable_query_rewrite(request: Any) -> bool:
 def _build_retrieval_search_params(
     request: Any,
     *,
+    query_text: str,
     conversation_history: list[dict[str, Any]] | None = None,
 ) -> SearchParams:
     retrieval_options = getattr(request, "retrieval_options", None)
     if retrieval_options:
         return retrieval_options.to_search_params(
-            query=request.message,
+            query=query_text,
             default_top_k=DEFAULT_RETRIEVAL_TOP_K,
             default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
             default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -827,7 +829,7 @@ def _build_retrieval_search_params(
         )
 
     return SearchParams(
-        query=request.message,
+        query=query_text,
         top_k=DEFAULT_RETRIEVAL_TOP_K,
         search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
         similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -905,12 +907,19 @@ async def _search_knowledge_bases_best_effort(
     *,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
+    image_contents: list[dict[str, Any]] | None = None,
 ) -> KnowledgeSearchOutcome:
     if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
     try:
+        query_text = await build_retrieval_query_text(
+            request.message,
+            image_contents or [],
+            model=request.model,
+        )
         search_params = _build_retrieval_search_params(
             request,
+            query_text=query_text,
             conversation_history=(
                 conversation_history_for_rewrite if _effective_enable_query_rewrite(request) else None
             ),
@@ -1824,6 +1833,28 @@ async def _prepare_agent_chat_run(
         )
     )
 
+    file_contents_task = asyncio.create_task(
+        gather_authorized_attachment_contents(
+            request.attachment_ids,
+            current_user,
+            include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
+                request,
+                attachment_metadata,
+            ),
+        )
+    )
+
+    async def _image_contents_for_kb_search() -> list[dict[str, Any]] | None:
+        """Image attachments for caption-first KB search.
+
+        Only blocks on the attachment fetch when the turn actually carries
+        attachments, so text-only turns keep their original timing and never
+        couple KB search to attachment loading.
+        """
+        if not request.attachment_ids:
+            return None
+        return await asyncio.shield(file_contents_task)
+
     def _kb_search_timeout_outcome() -> KnowledgeSearchOutcome:
         # A KB-search timeout degrades retrieval just like a failure. Warn
         # whenever there were KBs to search, regardless of how they were
@@ -1840,12 +1871,16 @@ async def _prepare_agent_chat_run(
             else [],
         )
 
-    def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
-        return _with_timeout(
+    async def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
+        # Caption image attachments into the search text before embedding so a
+        # multimodal turn searches over its images, not just request.message.
+        image_contents = await _image_contents_for_kb_search()
+        return await _with_timeout(
             _search_knowledge_bases_best_effort(
                 request,
                 allowed_kb_ids,
                 conversation_history_for_rewrite=conversation_history_for_rewrite,
+                image_contents=image_contents,
                 failure_label=kb_failure_label,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
@@ -1860,16 +1895,6 @@ async def _prepare_agent_chat_run(
 
     kb_search_awaitable = (
         _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
-    )
-    file_contents_task = asyncio.create_task(
-        gather_authorized_attachment_contents(
-            request.attachment_ids,
-            current_user,
-            include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
-                request,
-                attachment_metadata,
-            ),
-        )
     )
     context_refs_task = asyncio.create_task(
         _with_timeout(

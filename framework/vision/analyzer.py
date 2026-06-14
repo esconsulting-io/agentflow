@@ -4,14 +4,23 @@ A centralized service for analyzing images with vision-capable LLMs.
 
 import base64
 import mimetypes
+from typing import Any
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
 from framework.services.service_registry import ServiceRegistry
-from framework.vision.message_formatter import create_vision_message
+from framework.vision.message_formatter import create_vision_message, is_vision_file
 
 logger = get_logger()
+
+# Asks for a short, embedding-friendly description rather than an essay so the
+# caption can be folded into a KB-search query without diluting the text signal.
+_SEARCH_CAPTION_PROMPT = (
+    "Describe the attached image(s) for a knowledge-base search. "
+    "Write one concise sentence per image naming the key visible subjects, objects, "
+    "text, and any chart/diagram content. Be factual and terse — no preamble, no markdown."
+)
 
 
 class VisionAnalyzer:
@@ -101,3 +110,52 @@ class VisionAnalyzer:
         except (ConnectionError, TimeoutError, ValueError, OSError) as e:
             logger.error(f"Error during vision analysis: {e}")
             return f"Vision analysis failed: {e}"
+
+    async def describe_images_for_search(
+        self,
+        image_contents: list[dict[str, Any]],
+        *,
+        model: str,
+        max_chars: int,
+    ) -> str | None:
+        """Caption a batch of image attachments for a KB-search query.
+
+        ``image_contents`` are attachment payload dicts (the shape produced by
+        ``gather_attachment_contents``); non-image entries are ignored. Returns a
+        concise text description of the images in a single vision call, or
+        ``None`` when no usable image content or LLM service is available so the
+        caller can fall back to text-only search. Raises on a genuine vision call
+        failure so the caller can log and degrade rather than silently swallow.
+        """
+        if not self.llm_service:
+            logger.debug("LLM service not available for image captioning.")
+            return None
+
+        images = [content for content in image_contents if is_vision_file(content)]
+        if not images:
+            return None
+
+        vision_message_content = create_vision_message(
+            text=_SEARCH_CAPTION_PROMPT,
+            file_contents=images,
+            has_vision_model=True,
+            image_detail="low",
+        )
+
+        response = await self.llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": vision_message_content}],
+            model=model,
+            temperature=0.1,
+            stream=False,
+            tenant_id=get_tenant_id(),
+            model_use_case="vision",
+            require_vision_model=True,
+        )
+
+        if not (response.choices and response.choices[0].message.content):
+            return None
+
+        caption = response.choices[0].message.content.strip()
+        if not caption:
+            return None
+        return caption[:max_chars].rstrip()
