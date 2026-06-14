@@ -8,7 +8,7 @@ The reflection judge composes a multi-message request: a system rubric, the
 original user request (preserving images on vision turns when the reflection
 model is vision-capable), and the agent's draft answer. On text-only turns —
 or when the reflection model cannot see images — the original request is sent
-as plain text, matching the prior behaviour exactly.
+as plain text.
 """
 
 from collections.abc import AsyncGenerator
@@ -16,7 +16,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import DEFAULT_REFLECTION_LLM_CONFIG
+from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework import tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
@@ -154,7 +154,7 @@ async def reflection(
     response: ReflectionResponse,
     original_query: ReflectionQuery,
     conversation_history: list[dict] | None = None,
-    **kwargs,
+    **kwargs,  # noqa: ARG001 - absorbs framework-injected context (call_id, conversation_id, ...)
 ) -> AsyncGenerator[ReflectionResult, None]:
     """
     Evaluate response quality for the current turn.
@@ -178,19 +178,13 @@ async def reflection(
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
-    # Use default reflection LLM config
+    # The judge always runs on its own dedicated, cheap config — never the
+    # main agent's expensive chat model. Callers do not override it.
     llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()
 
-    # Prepare conversation context
-    conversation_text = ""
-    if conversation_history:
-        conversation_text = format_conversation_history(conversation_history[-5:])
-
-    # Apply LLM config override from tool context if provided
-    llm_config_override = kwargs.get("_context", {}).get("llm_config_override")
-    if llm_config_override:
-        logger.debug(f"Applying LLM config override to reflection: {llm_config_override}")
-        llm_config.update(llm_config_override)
+    # Prepare conversation context. ``format_conversation_history`` applies the
+    # single recency bound, so this is the only place the window is capped.
+    conversation_text = format_conversation_history(conversation_history) if conversation_history else ""
 
     llm_config["response_format"] = strict_json_schema(
         "reflection_result",
@@ -226,41 +220,42 @@ async def reflection(
         temperature=params.temperature,
         response_format=params.response_format,
         stream=False,
-        reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
         model_use_case="reflection",
         require_vision_model=send_media,
+        request_timeout=REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,
     )
 
     reflection_content = ""
     if completion and completion.choices:
         reflection_content = completion.choices[0].message.content or ""
 
-    # Parse reflection result — default to inadequate on parse failure so broken
-    # reflection doesn't silently approve responses.
-    fallback_result = {
-        "adequate": False,
-        "critique": "Reflection produced invalid output; treating as inadequate.",
-    }
+    # The strict JSON schema guarantees an ``{adequate: bool, critique: str}``
+    # object on a successful parse. When the judge instead emits unparseable or
+    # mistyped output we have no trustworthy verdict: approve the draft (so a
+    # judge malfunction never punishes the user) but flag it unverified so the
+    # turn is not recorded as a real adequacy judgement.
+    reflection_data = safe_json_loads(reflection_content, fallback=None, context="reflection_response")
+    if (
+        not isinstance(reflection_data, dict)
+        or not isinstance(reflection_data.get("adequate"), bool)
+        or not isinstance(reflection_data.get("critique"), str)
+    ):
+        logger.warning(
+            "Reflection produced no trustworthy verdict; approving draft as unverified",
+            event="reflection.verdict_missing",
+            data={"raw": reflection_content[:200]},
+        )
+        yield ReflectionResult(adequate=True, critique="", verdict_missing=True)
+        return
 
-    reflection_data = safe_json_loads(reflection_content, fallback=fallback_result, context="reflection_response")
-    if reflection_data is fallback_result:
-        logger.warning(f"Reflection returned unparseable JSON, defaulting to inadequate: {reflection_content[:200]}")
-    if not isinstance(reflection_data, dict):
-        reflection_data = fallback_result
-
-    is_adequate = reflection_data.get("adequate", False)
-    critique = reflection_data.get("critique", "")
-    if not isinstance(is_adequate, bool) or not isinstance(critique, str):
-        reflection_data = fallback_result
-        is_adequate = reflection_data["adequate"]
-        critique = reflection_data["critique"]
+    is_adequate = reflection_data["adequate"]
+    critique = reflection_data["critique"]
 
     logger.info(
-        f"Reflection assessment: adequate={is_adequate}, critique='{critique[:100] if critique else 'None'}...'"
+        "Reflection assessment complete",
+        event="reflection.assessment",
+        data={"adequate": is_adequate, "critique": critique[:100] if critique else None},
     )
 
-    # Create standardized result using Pydantic model
-    result = ReflectionResult(adequate=is_adequate, critique=critique)
-
-    yield result
+    yield ReflectionResult(adequate=is_adequate, critique=critique)

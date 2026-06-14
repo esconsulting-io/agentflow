@@ -200,6 +200,11 @@ class ReflectionResult(BaseModel):
 
     adequate: bool
     critique: str
+    # True when the judge could not produce a trustworthy verdict (unparseable
+    # output). The draft is approved so an infra/parse failure never punishes
+    # the user, but downstream marks the turn as unverified rather than treating
+    # the approval as a real adequacy judgement.
+    verdict_missing: bool = False
 
 
 class PlanStep(BaseModel):

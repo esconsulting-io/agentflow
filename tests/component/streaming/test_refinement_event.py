@@ -105,8 +105,6 @@ class _ReflectionAgent(Agent):
         root_call_id: str | None = None,
         conversation_id: str | None = None,  # noqa: ARG002
         message_id: str | None = None,  # noqa: ARG002
-        model: str | None = None,  # noqa: ARG002
-        temperature: float | None = None,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")

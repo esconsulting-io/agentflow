@@ -256,6 +256,11 @@ DEFAULT_MAX_TURNS = 10
 DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
 DEFAULT_MAX_REFLECTION_ATTEMPTS = 1
+# The reflection judge is a single blocking call on the critical path of a
+# user-visible turn. It must fail fast rather than inherit the 300s request
+# timeout — a slow judge would otherwise blank the UI for minutes before the
+# approve-with-``reflection_verdict_missing`` fallback can run.
+REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS = 25
 
 # ============ CONVERSATION HISTORY MANAGEMENT ============
 # Proactive compaction threshold as a percentage of the model's context window.
@@ -571,6 +576,7 @@ __all__ = [
     "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
+    "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_TURNS",
     # Conversation history management
     "HISTORY_COMPACTION_THRESHOLD_PCT",

@@ -55,12 +55,13 @@ Provide your assessment as a JSON object with EXACTLY this structure:
     "adequate": true,  // Boolean: true if the response is good enough to be \
 passed along. False if it contains obvious hallucinations, is irrelevant, or \
 fails to answer the question entirely.
-    "critique": "If 'adequate' is false, provide a brief one-sentence \
-explanation of the primary issue. If true, this field can be omitted.'"
+    "critique": "When 'adequate' is false you MUST provide a brief one-sentence \
+explanation of the primary issue and what to fix — never leave it empty. When \
+'adequate' is true, use an empty string."
 }
 
 IMPORTANT: Return ONLY the JSON object, no additional text or explanation. \
-If 'adequate' is true, the 'critique' field is optional.
+A non-empty 'critique' is REQUIRED whenever 'adequate' is false.
 """
 )
 
@@ -96,6 +97,18 @@ Critique: {critique}
 """
 )
 
+# Belt-and-suspenders steer for the rare case where the judge rejects a draft
+# but supplies no critique (the rubric forbids this). Without a concrete reason
+# the model would regenerate the same answer, so push it to materially improve
+# the response rather than waste the refinement turn.
+REFINEMENT_PROMPT_NO_CRITIQUE = dedent(
+    """\
+Your previous answer was flagged as inadequate, but no specific reason was \
+given. Re-examine it for accuracy, completeness, and whether it directly \
+answers the request, then output a materially improved answer.
+"""
+)
+
 QUERY_REWRITE_PROMPT = dedent(
     """\
 Given the conversation history and the current user query, rewrite the query \
@@ -121,5 +134,6 @@ __all__ = [
     "REFLECTION_USER_PREAMBLE",
     "REFLECTION_ANSWER_TEMPLATE",
     "REFINEMENT_PROMPT",
+    "REFINEMENT_PROMPT_NO_CRITIQUE",
     "QUERY_REWRITE_PROMPT",
 ]

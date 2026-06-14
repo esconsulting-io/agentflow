@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
+from config.settings import DEFAULT_REFLECTION_LLM_MODEL, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework.exceptions import ToolError
 from tools.internal import reflection as reflection_module
 from tools.internal.reflection import (
@@ -61,16 +62,24 @@ class _CapturingLLMService:
 
 
 async def _run_reflection(original_query: Any, *, model: str) -> _CapturingLLMService:
-    """Invoke the reflection tool with a model override and capture the LLM call."""
+    """Invoke the reflection tool against a given judge model and capture the LLM call.
+
+    The judge always runs on ``DEFAULT_REFLECTION_LLM_CONFIG`` (callers cannot
+    override it), so the model under test is injected by patching that config —
+    mirroring how a deployment would configure the judge model.
+    """
     fake = _CapturingLLMService()
-    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+    judge_config = {"model": model, "temperature": 0.0}
+    with (
+        patch.object(reflection_module.ServiceRegistry, "get", return_value=fake),
+        patch.object(reflection_module, "DEFAULT_REFLECTION_LLM_CONFIG", judge_config),
+    ):
         results = [
             result
             async for result in reflection(
                 response="The image shows a single red sports car.",
                 original_query=original_query,
                 conversation_history=[],
-                _context={"llm_config_override": {"model": model}},
             )
         ]
     assert len(results) == 1
@@ -241,3 +250,59 @@ def test_validate_rejects_empty_list() -> None:
 def test_validate_rejects_non_str_non_list() -> None:
     with pytest.raises(ToolError):
         _validate_original_query(42)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Judge config: dedicated cheap model + tight timeout, no caller override
+# ---------------------------------------------------------------------------
+
+
+async def test_judge_runs_on_dedicated_reflection_model() -> None:
+    """The judge must use the configured reflection model, not whatever the
+    caller passes — there is no override path into the reflection tool."""
+    fake = _CapturingLLMService()
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="A concise answer.",
+                original_query="What is the capital of France?",
+                conversation_history=[],
+                _context={"llm_config_override": {"model": "openai/gpt-5.4"}},
+            )
+        ]
+
+    assert len(results) == 1
+    assert fake.captured["model"] == DEFAULT_REFLECTION_LLM_MODEL
+
+
+async def test_judge_uses_tight_request_timeout() -> None:
+    """The judge call must pass the dedicated short timeout so a slow judge
+    cannot blank the UI for the full 300s request timeout."""
+    fake = await _run_reflection("Plain text question.", model=DEFAULT_REFLECTION_LLM_MODEL)
+    assert fake.captured["request_timeout"] == REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
+
+
+# ---------------------------------------------------------------------------
+# Verdict-missing: unparseable judge output approves-as-unverified
+# ---------------------------------------------------------------------------
+
+
+async def test_unparseable_judge_output_approves_as_unverified() -> None:
+    """A judge that emits non-JSON yields a verdict-missing approval rather than
+    failing the draft closed."""
+    fake = _CapturingLLMService(content="not json at all")
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="A concise answer.",
+                original_query="What is the capital of France?",
+                conversation_history=[],
+            )
+        ]
+
+    assert len(results) == 1
+    assert results[0].adequate is True
+    assert results[0].verdict_missing is True
+    assert results[0].critique == ""

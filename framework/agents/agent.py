@@ -82,7 +82,7 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.prompts.templates import REFINEMENT_PROMPT
+from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
@@ -133,6 +133,7 @@ def _reflection_attempt_metadata(
     *,
     attempt: int,
     max_attempts: int,
+    verdict_missing: bool = False,
 ) -> dict[str, Any]:
     """Normalize a reflection tool result into durable attempt metadata."""
     adequate = bool(reflection_result.get("adequate", True))
@@ -143,12 +144,15 @@ def _reflection_attempt_metadata(
     # ``REFINEMENT_PROMPT.format(critique=...)`` instruction into the
     # next turn, confusing the LLM with no actual feedback.
     critique_str = critique.strip() if isinstance(critique, str) else ""
-    return {
+    entry: dict[str, Any] = {
         "attempt": attempt,
         "max_attempts": max_attempts,
         "adequate": adequate,
         "critique": critique_str,
     }
+    if verdict_missing:
+        entry["verdict_missing"] = True
+    return entry
 
 
 def _reflection_summary_metadata(
@@ -177,6 +181,11 @@ def _reflection_summary_metadata(
         "reflection_forced_final": forced_final,
         "reflection_history": sanitized_history,
     }
+    if latest.get("verdict_missing"):
+        # The draft was approved without a trustworthy judge verdict (parse
+        # failure or judge timeout/error). Surface this so ``reflection_adequate``
+        # is not read as a real adequacy judgement.
+        metadata["reflection_verdict_missing"] = True
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
     return metadata
@@ -2454,19 +2463,25 @@ class Agent(PromptMixin, Executable):
 
         reflection_call_id = build_call_id("reflection")
         reflection_result = None
+        judge_failed = False
         async for event in self.reflect(
             turn_result.content,
             run_state.original_user_content,
-            context.conversation_history[-10:],
+            context.conversation_history,
             call_id=reflection_call_id,
             verbose=context.verbose,
             parent_call_id=context.call_id,
             root_call_id=context.root_call_id,
             conversation_id=context.conversation_id,
             message_id=context.message_id,
-            model=run_state.params.model,
-            temperature=run_state.params.temperature,
         ):
+            if event.type == EventType.ERROR and event.call_id == reflection_call_id:
+                # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
+                # on the reflection call instead of an END result. The draft is
+                # approved-as-unverified below, so suppress this event rather than
+                # leaking an infra error to the client for an answer we keep.
+                judge_failed = True
+                continue
             yield event, None
             if (
                 event.type == EventType.END
@@ -2476,17 +2491,30 @@ class Agent(PromptMixin, Executable):
             ):
                 reflection_result = event.content["result"]
 
-        if not isinstance(reflection_result, dict):
-            # Reflection ran but never surfaced a usable result dict (no END
-            # event captured, or its result was not a dict). Approving the draft
-            # is the safe fallback, but it must be observable — otherwise a
-            # silently broken reflector looks identical to a clean approval.
-            message = (
-                f"Reflection result not captured on attempt {ts.reflection_attempts} "
-                f"for {self.name}; approving draft without an adequacy verdict"
+        verdict_missing = judge_failed or not isinstance(reflection_result, dict)
+        if not verdict_missing and reflection_result.get("verdict_missing"):
+            # The judge ran but could not produce a trustworthy verdict (it
+            # approved the draft and flagged it unverified). Treat it the same as
+            # an infra failure: keep the draft, mark it unverified, don't loop.
+            verdict_missing = True
+
+        if verdict_missing:
+            # No trustworthy adequacy verdict. Approve the draft so an infra/parse
+            # failure never punishes the user, but stamp a durable marker and a
+            # synthetic history entry so the turn is not recorded as a clean pass.
+            logger.warning(
+                "Reflection produced no trustworthy verdict; approving draft as unverified",
+                event="reflection.verdict_missing",
+                data={"agent": self.name, "attempt": ts.reflection_attempts, "judge_failed": judge_failed},
             )
-            logger.warning(message)
-            _record_context_error(context, "Agent.reflection result not captured", RuntimeError(message))
+            run_state.reflection_history.append(
+                _reflection_attempt_metadata(
+                    {"adequate": True, "critique": ""},
+                    attempt=ts.reflection_attempts,
+                    max_attempts=run_state.max_reflection_attempts,
+                    verdict_missing=True,
+                )
+            )
             return
 
         reflection_entry = _reflection_attempt_metadata(
@@ -2536,9 +2564,11 @@ class Agent(PromptMixin, Executable):
             reflection_entry=reflection_entry,
             seq=refinement_seq,
         )
-        if critique:
-            refinement_message = REFINEMENT_PROMPT.format(critique=critique)
-            context.conversation_history.append({"role": MessageRole.SYSTEM, "content": refinement_message})
+        # The rubric requires a non-empty critique on a reject, but if the judge
+        # still emits none, inject a generic steer rather than a no-op refine turn
+        # (an empty ``REFINEMENT_PROMPT`` would just regenerate the same answer).
+        refinement_message = REFINEMENT_PROMPT.format(critique=critique) if critique else REFINEMENT_PROMPT_NO_CRITIQUE
+        context.conversation_history.append({"role": MessageRole.SYSTEM, "content": refinement_message})
         # Terminating yield carries the refine signal; no event of its own.
         yield None, "refine"
 
@@ -3271,8 +3301,6 @@ class Agent(PromptMixin, Executable):
         root_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
     ) -> AsyncIterator[Event]:
         """Execute reflection capability.
 
@@ -3280,6 +3308,10 @@ class Agent(PromptMixin, Executable):
         on text-only turns, or a multimodal content-part list on vision turns.
         The reflection tool decides whether to forward images based on the
         reflection model's vision capability.
+
+        The judge runs on its own dedicated ``DEFAULT_REFLECTION_LLM_CONFIG`` —
+        the agent's chat model/temperature are deliberately not forwarded, so a
+        cheap fixed judge evaluates every agent regardless of its chat model.
         """
         _reflect_handle = start_llmobs_span(
             "task",
@@ -3304,8 +3336,6 @@ class Agent(PromptMixin, Executable):
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=conversation_history,
-                model=model,
-                temperature=temperature,
             ):
                 yield event
         except BaseException:
