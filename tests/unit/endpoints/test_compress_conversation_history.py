@@ -33,7 +33,11 @@ def test_conversation_compression_result_fails_when_summary_is_not_persisted():
     assert "could not be saved" in result["message"]
 
 
-def test_conversation_compression_result_fails_when_checkpoint_is_stale():
+def test_conversation_compression_result_succeeds_when_concurrent_refresh_advances_summary():
+    """A racing background refresh that rewrites ``summary_text`` between the
+    prune and the checkpoint re-read must not flip a valid compaction to
+    ``failed``. Success is judged on monotonic ``covered_until_seq`` advancement,
+    not summary-text string equality."""
     result = jobs_mod.conversation_compression_result(
         conversation_id="conv-manual",
         original_message_count=4,
@@ -44,16 +48,78 @@ def test_conversation_compression_result_fails_when_checkpoint_is_stale():
             },
             {"role": "user", "content": "u2"},
         ],
+        # Re-read checkpoint reflects a concurrent refresh: summary_text differs
+        # from this prune's summary, but coverage advanced past the prior seq.
         checkpoint={
-            "summary_text": "Old summary",
-            "covered_until_seq": 1,
+            "summary_text": "Refreshed-by-another-writer summary",
+            "covered_until_seq": 4,
+            "updated_at": "2026-05-07T00:00:01+00:00",
+        },
+        prior_covered_until_seq=1,
+    )
+
+    assert result["status"] == "summarized"
+    assert result["summary_created"] is True
+    assert result["summary_text"] == "Fresh summary"
+    assert result["checkpoint_persisted"] is True
+    assert result["checkpoint_covered_until_seq"] == 4
+    assert "message" not in result
+
+
+def test_conversation_compression_result_succeeds_when_checkpoint_already_covers_body():
+    """An idempotent manual re-click over an already-covered conversation is a
+    success, not a failure.
+
+    The checkpoint already covers the body (``covered_until_seq`` equals the
+    pre-compaction snapshot), so ``manage_conversation_history`` reuses it and
+    re-prepends its summary without advancing coverage. A durable summary that
+    covers the compacted body is present — this must report ``summarized``.
+    This is why the coverage check is ``>=`` and not ``>``: equality means
+    "already durably summarized", not "lost the race with nothing persisted".
+    """
+    result = jobs_mod.conversation_compression_result(
+        conversation_id="conv-manual",
+        original_message_count=4,
+        pruned=[
+            {
+                "role": "user",
+                "content": "<system_events><conversation_summary>Existing</conversation_summary></system_events>",
+            },
+            {"role": "user", "content": "u2"},
+        ],
+        checkpoint={
+            "summary_text": "Existing",
+            "covered_until_seq": 3,
             "updated_at": "2026-05-07T00:00:00+00:00",
         },
+        prior_covered_until_seq=3,
+    )
+
+    assert result["status"] == "summarized"
+    assert result["checkpoint_persisted"] is True
+    assert result["checkpoint_covered_until_seq"] == 3
+    assert "message" not in result
+
+
+def test_conversation_compression_result_fails_when_no_checkpoint_persisted():
+    """A summary in the pruned history with no durable checkpoint at all is a
+    genuine persistence failure, not a coverage-advancement false positive."""
+    result = jobs_mod.conversation_compression_result(
+        conversation_id="conv-manual",
+        original_message_count=4,
+        pruned=[
+            {
+                "role": "user",
+                "content": "<system_events><conversation_summary>Fresh summary</conversation_summary></system_events>",
+            },
+            {"role": "user", "content": "u2"},
+        ],
+        checkpoint=None,
+        prior_covered_until_seq=1,
     )
 
     assert result["status"] == "failed"
     assert result["summary_created"] is True
-    assert result["summary_text"] == "Fresh summary"
     assert result["checkpoint_persisted"] is False
     assert "could not be saved" in result["message"]
 
@@ -328,6 +394,9 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _raise_manage(self, _history, **_kwargs):  # noqa: ANN001
         raise RuntimeError("summary failed")
 
+    async def _get_checkpoint(_conversation_id: str):
+        return None
+
     async def _try_acquire_sse_slot(**_kwargs) -> bool:
         return True
 
@@ -352,6 +421,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     monkeypatch.setattr(exec_mod, "create_sse_response", lambda event_generator, **_kwargs: event_generator)
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_rebuild_history))
     monkeypatch.setattr(exec_mod.ConversationMemoryManager, "manage_conversation_history", _raise_manage)
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
 
     current_user = Auth0User(
         auth0_user_id="auth0|test",

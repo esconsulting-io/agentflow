@@ -47,6 +47,7 @@ def conversation_compression_result(
     original_message_count: int,
     pruned: list[dict[str, Any]],
     checkpoint: dict[str, Any] | None,
+    prior_covered_until_seq: int | None = None,
 ) -> dict[str, Any]:
     summary_msg = next(
         (m for m in pruned if isinstance(m.get("content"), str) and "<conversation_summary>" in m["content"]),
@@ -55,12 +56,25 @@ def conversation_compression_result(
     messages_dropped = original_message_count - len(pruned)
     summary_created = summary_msg is not None
     summary_text = _conversation_summary_text_from_message(summary_msg)
-    checkpoint_summary_text = (
-        str(checkpoint.get("summary_text") or "").strip() if isinstance(checkpoint, dict) else None
+    # Judge persistence on durable checkpoint coverage, not summary-text
+    # equality. A concurrent background refresh that advances ``summary_text``
+    # (and ``covered_until_seq``) between the prune and the checkpoint re-read
+    # used to make a perfectly valid compaction report ``failed``. Checkpoint
+    # coverage is monotonic under CAS, so any checkpoint whose
+    # ``covered_until_seq`` is at least the pre-compaction coverage proves a
+    # durable summary covers the compacted body — regardless of which writer
+    # (this compaction or a racing refresh) won the write.
+    #
+    # The comparison is ``>=``, not ``>``: success means "a durable summary
+    # covers the body", NOT "this call won the CAS". Equality is the idempotent
+    # manual re-click — the checkpoint already covered the body, so
+    # ``manage_conversation_history`` reused it and re-prepended its summary
+    # without advancing coverage. That is a success; ``>`` would falsely fail it.
+    checkpoint_covered_until_seq = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
+    coverage_present = isinstance(checkpoint_covered_until_seq, int) and (
+        prior_covered_until_seq is None or checkpoint_covered_until_seq >= prior_covered_until_seq
     )
-    checkpoint_persisted = isinstance(checkpoint, dict) and (
-        not summary_created or checkpoint_summary_text == summary_text
-    )
+    checkpoint_persisted = isinstance(checkpoint, dict) and (not summary_created or coverage_present)
     message = None
     if summary_created and checkpoint_persisted:
         status = "summarized"
@@ -82,7 +96,7 @@ def conversation_compression_result(
         "summary_text": summary_text,
         "messages_dropped": messages_dropped,
         "checkpoint_persisted": checkpoint_persisted,
-        "checkpoint_covered_until_seq": checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None,
+        "checkpoint_covered_until_seq": checkpoint_covered_until_seq,
         "checkpoint_updated_at": checkpoint.get("updated_at") if isinstance(checkpoint, dict) else None,
     }
     if message:

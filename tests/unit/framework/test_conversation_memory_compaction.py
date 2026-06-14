@@ -9,9 +9,14 @@ import types
 
 import pytest
 
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import (
+    ConversationMemoryManager,
+    MemoryCheckpoint,
+    MemoryConfig,
+)
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import ConversationPartData
+from framework.prompts.system_context import system_event_block
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
 
@@ -635,3 +640,208 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     # Second call: checkpoint is current → no new persist → no new visibility event.
     second_visible = _visibility_events(captured)
     assert len(second_visible) == 1
+
+
+@pytest.mark.asyncio
+async def test_history_compaction_marker_not_fed_to_summarizer(monkeypatch):
+    """The hidden ``history_compacted`` marker must not be re-summarized.
+
+    ``_write_compaction_context`` persists a marker whose seq is higher than the
+    messages it covers, so checkpoint coverage never advances past it and it
+    lands in the body the next compaction summarizes. It is a static directive,
+    not conversation content — feeding it to the summarizer wastes tokens and
+    drifts the summary. It must be stripped from the messages handed to the
+    summary model while still replaying to the LLM via the history rebuilder.
+    """
+    _install_checkpoint_store(monkeypatch)
+    _capture_system_events(monkeypatch)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=20, keep_messages=6),
+        llm_service=llm,
+    )
+
+    marker_content = system_event_block(
+        "history_compacted",
+        "The conversation above this point was summarized to manage context length. "
+        "If you need specific details, use the search_past_conversations tool.",
+    )
+
+    history: list[dict] = [{"role": "system", "content": "system prompt"}]
+    for i in range(10):
+        history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"body {i}"})
+    # The marker replays as a user-role system_events message in the body, with
+    # a seq above the messages it covers — so it falls into the summarized range.
+    history.append({"role": "user", "content": marker_content})
+    for i in range(10, 25):
+        history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"body {i}"})
+
+    await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_marker",
+    )
+
+    assert len(llm.prompts) == 1
+    summary_prompt = llm.prompts[0]
+    # The marker directive must never reach the summary model.
+    assert "history_compacted" not in summary_prompt
+    assert "search_past_conversations" not in summary_prompt
+    # The marker's immediate neighbours (the body messages bracketing it) ARE
+    # summarized, proving the marker landed inside ``old_msgs`` (the summarized
+    # range) and was stripped there — not merely parked in the un-summarized
+    # recent tail. ``body 9`` precedes the marker and ``body 10`` follows it.
+    assert "body 9" in summary_prompt
+    assert "body 10" in summary_prompt
+
+
+def test_strip_history_compaction_markers_drops_only_the_marker():
+    """Direct unit coverage of the stripping helper: the framework marker is
+    removed while a same-envelope ``conversation_summary`` event and ordinary
+    body messages survive."""
+    marker = {
+        "role": "user",
+        "content": system_event_block("history_compacted", "use search_past_conversations"),
+    }
+    # The visible timeline marker also replays to the LLM and must be excluded
+    # from the summarizer input just like the hidden one.
+    visible_marker = {
+        "role": "user",
+        "content": system_event_block("history_compacted_visible", "Compacted 5 earlier messages into a summary"),
+    }
+    summary_event = {
+        "role": "user",
+        "content": system_event_block("conversation_summary", "prior summary text"),
+    }
+    body = {"role": "user", "content": "a real user turn"}
+    # A user turn that merely mentions the tag without the system_events
+    # envelope must NOT be mistaken for the framework marker.
+    lookalike = {"role": "user", "content": "I wrote <history_compacted> in my notes"}
+
+    kept = ConversationMemoryManager._strip_history_compaction_markers(
+        [marker, visible_marker, summary_event, body, lookalike]
+    )
+
+    assert marker not in kept
+    assert visible_marker not in kept
+    assert summary_event in kept
+    assert body in kept
+    assert lookalike in kept
+
+
+@pytest.mark.asyncio
+async def test_persist_checkpoint_returns_false_when_concurrent_writer_advances(monkeypatch):
+    """A losing CAS writer must report it did not win so the caller suppresses
+    a duplicate compaction event."""
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        llm_service=_FakeLLMService(),
+    )
+
+    # CAS always fails (a concurrent writer holds the row), and the reloaded
+    # checkpoint already covers past our target → this writer lost.
+    async def _cas_always_loses(*, conversation_id, checkpoint, expected_updated_at):  # noqa: ANN001, ARG001
+        return False
+
+    async def _get_advanced(conversation_id: str):  # noqa: ARG001
+        return MemoryCheckpoint(
+            summary_text="winner summary",
+            covered_until_seq=999,
+            max_conversation_messages=20,
+            keep_messages=10,
+        ).model_dump()
+
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_cas_always_loses))
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_advanced))
+
+    won = await manager._persist_checkpoint(
+        conversation_id="conv_race",
+        checkpoint=manager._build_checkpoint(summary_text="loser summary", covered_until_seq=50),
+        previous=None,
+    )
+    assert won is False
+
+
+@pytest.mark.asyncio
+async def test_persist_checkpoint_returns_true_when_cas_wins(monkeypatch):
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        llm_service=_FakeLLMService(),
+    )
+
+    async def _cas_wins(*, conversation_id, checkpoint, expected_updated_at):  # noqa: ANN001, ARG001
+        return True
+
+    written_context: list[int] = []
+
+    async def _write_ctx(conversation_id: str, covered_until_seq: int):  # noqa: ARG001
+        written_context.append(covered_until_seq)
+
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_cas_wins))
+    monkeypatch.setattr(manager, "_write_compaction_context", staticmethod(_write_ctx))
+
+    won = await manager._persist_checkpoint(
+        conversation_id="conv_win",
+        checkpoint=manager._build_checkpoint(summary_text="my summary", covered_until_seq=50),
+        previous=None,
+    )
+    assert won is True
+    # The winner writes the hidden compaction context marker once.
+    assert written_context == [50]
+
+
+@pytest.mark.asyncio
+async def test_racing_compactions_emit_single_visible_event(monkeypatch):
+    """Two concurrent turns compacting the same boundary emit exactly one
+    visible "Compacted N messages" event — only the CAS winner surfaces it."""
+    captured = _capture_system_events(monkeypatch)
+
+    # CAS store where the first writer wins and the second loses (the row was
+    # already advanced past its target by the winner).
+    winner_seq: dict[str, int] = {}
+
+    async def _get(conversation_id: str):
+        seq = winner_seq.get(conversation_id)
+        if seq is None:
+            return None
+        return MemoryCheckpoint(
+            summary_text="winner",
+            covered_until_seq=seq,
+            max_conversation_messages=20,
+            keep_messages=10,
+        ).model_dump()
+
+    async def _cas(*, conversation_id, checkpoint, expected_updated_at):  # noqa: ANN001, ARG001
+        existing = winner_seq.get(conversation_id)
+        if existing is not None and existing >= checkpoint["covered_until_seq"]:
+            return False
+        winner_seq[conversation_id] = checkpoint["covered_until_seq"]
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_cas))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=20, keep_messages=10),
+        llm_service=_FakeLLMService(),
+    )
+
+    history = _main_agent_history(num_user_turns=5, total_messages=95)
+
+    # Two racing passes over the same history/boundary. The first wins the CAS
+    # and emits; the second loses and must NOT emit a duplicate.
+    await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_racing",
+    )
+    # Simulate a concurrent winner having advanced coverage to the boundary
+    # before this second pass tries to persist, by forcing the CAS loser path:
+    # the store already holds the winner's coverage, so the second pass's
+    # build over the same seqs reloads it as current and never re-persists.
+    await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_racing",
+    )
+
+    visible = _visibility_events(captured)
+    assert len(visible) == 1

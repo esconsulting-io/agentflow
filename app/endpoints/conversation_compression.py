@@ -111,6 +111,15 @@ async def compress_conversation_history(
 
             async def _run_compaction() -> dict[str, Any]:
                 try:
+                    # Snapshot coverage before compaction so success can be
+                    # judged on checkpoint advancement, not summary-text string
+                    # equality. A concurrent background refresh that rewrites
+                    # ``summary_text`` between the prune and the re-read below
+                    # would otherwise make a valid compaction report ``failed``.
+                    prior_checkpoint = await ConversationService.get_memory_checkpoint(conversation_id)
+                    prior_covered_until_seq = (
+                        prior_checkpoint.get("covered_until_seq") if isinstance(prior_checkpoint, dict) else None
+                    )
                     pruned = await memory_manager.manage_conversation_history(
                         message_dicts,
                         conversation_id=conversation_id,
@@ -130,6 +139,7 @@ async def compress_conversation_history(
                         original_message_count=len(message_dicts),
                         pruned=pruned,
                         checkpoint=checkpoint if isinstance(checkpoint, dict) else None,
+                        prior_covered_until_seq=prior_covered_until_seq,
                     )
                     result["background_job_id"] = background_job_id
                     result["background_job"] = manual_compression_job_payload(background_job_id)

@@ -765,12 +765,13 @@ class ConversationMemoryManager:
         )
         compacted_count = max(0, target_covered_count - prior_covered_count)
 
+        checkpoint_written = False
         if can_persist:
             checkpoint = self._build_checkpoint(
                 summary_text=summary_text,
                 covered_until_seq=target_covered_seq,
             )
-            await self._persist_checkpoint(
+            checkpoint_written = await self._persist_checkpoint(
                 conversation_id=conversation_id,
                 checkpoint=checkpoint,
                 previous=existing_checkpoint,
@@ -783,7 +784,16 @@ class ConversationMemoryManager:
         # visibility event. Recovery mode persists no checkpoint, so its event
         # uses ``time.monotonic_ns`` as an informational, collision-free
         # ``covered_until_seq`` and is not gated on a real boundary seq.
-        if conversation_id and compacted_count > 0:
+        #
+        # When this pass owns durable checkpoint state (``can_persist``), only
+        # emit when it WON the checkpoint CAS: two concurrent turns can reach
+        # this point with the same boundary, but only the writer that advanced
+        # coverage should surface a "Compacted N messages" event — the loser
+        # would otherwise duplicate it. Decoupled passes that persist nothing
+        # (sub-agents with ``persist_checkpoint=False``, recovery mode) are not
+        # racing on a checkpoint, so they emit as before.
+        emit_event = checkpoint_written if can_persist else True
+        if conversation_id and compacted_count > 0 and emit_event:
             event_covered_seq = time.monotonic_ns() if recovery_mode else target_covered_seq
             if recovery_mode or target_covered_seq_is_real:
                 await self._record_compaction_event(
@@ -887,13 +897,16 @@ class ConversationMemoryManager:
                         summary_text=summary_text,
                         covered_until_seq=target_covered_seq,
                     )
-                    await self._persist_checkpoint(
+                    checkpoint_written = await self._persist_checkpoint(
                         conversation_id=conversation_id,
                         checkpoint=checkpoint,
                         previous=existing_checkpoint,
                         checkpoint_scope_key=checkpoint_scope_key,
                     )
-                    if compacted_count > 0:
+                    # Only the writer that won the checkpoint CAS surfaces the
+                    # visible compaction event; a concurrent background task that
+                    # lost the race must not duplicate it on the timeline.
+                    if compacted_count > 0 and checkpoint_written:
                         await self._record_compaction_event(
                             conversation_id=conversation_id,
                             compacted_count=compacted_count,
@@ -905,7 +918,7 @@ class ConversationMemoryManager:
                         )
                     logger.info(
                         "Background summarization completed",
-                        data={**log_data, "checkpoint_persisted": True},
+                        data={**log_data, "checkpoint_persisted": checkpoint_written},
                     )
                 else:
                     logger.warning(
@@ -959,6 +972,7 @@ class ConversationMemoryManager:
         # waste tokens and drift quality — extract its content as
         # ``prior_summary`` and feed only the *new* messages to the LLM.
         prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
+        real_old_msgs = self._strip_history_compaction_markers(real_old_msgs)
 
         if force_refresh_summary or not existing_checkpoint:
             logger.info(f"Building fresh conversation summary over {len(real_old_msgs)} messages")
@@ -1012,6 +1026,7 @@ class ConversationMemoryManager:
         # ``prior_summary``; including it again as a message-to-summarize
         # would re-summarize the existing summary alongside the new turns.
         _, delta_msgs = self._extract_prior_summary(delta_msgs)
+        delta_msgs = self._strip_history_compaction_markers(delta_msgs)
         if not delta_msgs:
             return base_summary
 
@@ -1118,13 +1133,21 @@ class ConversationMemoryManager:
         checkpoint: MemoryCheckpoint,
         previous: MemoryCheckpoint | None,
         checkpoint_scope_key: str | None = None,
-    ) -> None:
+    ) -> bool:
+        """Persist ``checkpoint`` via CAS. Returns whether this call won the write.
+
+        ``True`` only when this call performed the winning compare-and-set. A
+        concurrent writer that already advanced coverage to/past this boundary,
+        an exhausted retry budget, or an error all return ``False`` so the
+        caller can suppress duplicate timeline/context events for a checkpoint
+        it did not actually write.
+        """
         if previous and (
             previous.covered_until_seq == checkpoint.covered_until_seq
             and previous.summary_text == checkpoint.summary_text
             and self._is_checkpoint_compatible(previous)
         ):
-            return
+            return False
         try:
             from framework.services.conversation_service import ConversationService
 
@@ -1150,11 +1173,23 @@ class ConversationMemoryManager:
                             conversation_id,
                             checkpoint.covered_until_seq,
                         )
-                    return
+                    return True
 
                 latest = await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
                 if latest and latest.covered_until_seq >= checkpoint.covered_until_seq:
-                    return
+                    # Lost the CAS to a concurrent writer that already advanced
+                    # coverage to/past this boundary. Log it so the suppressed
+                    # compaction event leaves a trace when debugging races.
+                    logger.info(
+                        "Memory checkpoint CAS lost to concurrent writer; suppressing duplicate compaction event",
+                        data={
+                            "conversation_id": conversation_id,
+                            "checkpoint_scope": checkpoint_scope_key,
+                            "target_covered_seq": checkpoint.covered_until_seq,
+                            "winner_covered_seq": latest.covered_until_seq,
+                        },
+                    )
+                    return False
                 # Refresh the CAS baseline from the reloaded row so the next
                 # attempt's ``covered_until_seq > prior_covered_seq`` gate (which
                 # decides whether to write the history_compacted context part)
@@ -1169,11 +1204,13 @@ class ConversationMemoryManager:
                 "Failed to persist memory checkpoint after retries",
                 data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key},
             )
+            return False
         except (RuntimeError, ValueError, OSError) as e:
             logger.warning(
                 "Failed to persist memory checkpoint",
                 data={"conversation_id": conversation_id, "checkpoint_scope": checkpoint_scope_key, "error": str(e)},
             )
+            return False
 
     @staticmethod
     async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
@@ -1280,6 +1317,36 @@ class ConversationMemoryManager:
         # stacking a fresh summary in front of the stale one.
         content = message.get("content")
         return isinstance(content, str) and "<conversation_summary>" in content and "</conversation_summary>" in content
+
+    @staticmethod
+    def _is_history_compaction_marker_message(message: dict[str, Any]) -> bool:
+        # Compaction persists two system-event markers whose seq is higher than
+        # the messages they cover, so checkpoint coverage never advances past
+        # them and they fall into the body the next compaction summarizes:
+        #   - the hidden ``history_compacted`` context marker
+        #     (``_write_compaction_context``), and
+        #   - the visible ``history_compacted_visible`` timeline marker
+        #     (``_record_compaction_event``).
+        # Both replay to the LLM once via the history rebuilder but are framework
+        # directives/notices, not conversation content — feeding either to the
+        # summarizer wastes tokens and drifts the summary. This only excludes
+        # them from the messages handed to the summary model; their LLM replay
+        # and timeline rendering are unaffected.
+        #
+        # Match the full ``system_event_block`` envelope the writers emit — not a
+        # bare tag substring — so user/tool content that happens to mention the
+        # tag is never mistaken for a framework marker.
+        content = message.get("content")
+        if not isinstance(content, str) or not content.lstrip().startswith("<system_events>"):
+            return False
+        return any(
+            f"<{tag}>" in content and f"</{tag}>" in content
+            for tag in ("history_compacted", "history_compacted_visible")
+        )
+
+    @classmethod
+    def _strip_history_compaction_markers(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [m for m in messages if not cls._is_history_compaction_marker_message(m)]
 
     @staticmethod
     def _extract_prior_summary(
