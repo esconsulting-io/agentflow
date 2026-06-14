@@ -17,6 +17,7 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.utils import request_dedup as request_dedup_module
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
@@ -1150,7 +1151,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
         _mock_reserve_conversation_part_seq_block,
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run_best_effort", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
@@ -1290,7 +1291,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=True))
     monkeypatch.setattr(execution_endpoints, "release_sse_slot", release_sse_slot)
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -2060,7 +2061,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
     release_lock = AsyncMock(return_value=None)
-    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):

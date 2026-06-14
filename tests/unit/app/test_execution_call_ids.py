@@ -4,7 +4,7 @@ import pytest
 
 from app.endpoints.execution import (
     _direct_tool_idempotency_key,
-    _http_exception_error_info,
+    _error_info,
     _http_exception_message,
 )
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
@@ -68,7 +68,7 @@ def test_http_exception_message_preserves_explicit_empty_detail():
     exc = HTTPException(status_code=403, detail="")
 
     assert _http_exception_message(exc) == ""
-    error_info = _http_exception_error_info(exc, request_id="agent_123")
+    error_info = _error_info(exc, request_id="agent_123")
     assert error_info["error_message"] == ""
     assert error_info["error_category"] == "access_denied"
     assert error_info["request_id"] == "agent_123"

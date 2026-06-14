@@ -101,6 +101,7 @@ from framework.database.base import (
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     AttachmentLinkingError,
     ConversationData,
+    ConversationPartData,
     conversation_access_satisfies,
 )
 from framework.database.connection import get_database, set_current_tenant
@@ -172,8 +173,8 @@ from framework.utils.kwargs_utils import (
     extract_client_continuation_ids,
 )
 from framework.utils.request_dedup import (
+    RequestLockLease,
     get_request_lock_owner_token,
-    release_request_lock,
     try_acquire_request_lock,
 )
 from framework.utils.sse import (
@@ -223,6 +224,17 @@ _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
 # already-processed replay (``in_progress`` until the shielded run finishes)
 # instead of a 409. Completion still releases the lock eagerly.
 NON_STREAM_REQUEST_LOCK_TTL_SEC = 300
+# Grace window for a persisted user message that has no run row yet. The user
+# message is persisted before the run row is created, so a dedup replay can
+# momentarily observe a partless message for a turn that is genuinely still
+# spinning up. Within this window we report it as ``running`` (the run row is
+# about to appear); past it, the gap means the run row was never created — a
+# crash between message persistence and run creation — so we report a
+# non-running ``unknown`` status instead of wedging the message_id at
+# ``in_progress: true`` forever, letting the client recover/resubmit. Sized to
+# comfortably cover normal run-row creation latency without stranding a
+# crashed turn for long.
+NO_RUN_ROW_RUNNING_GRACE_SEC = 90
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS = 5.0
 MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
@@ -1048,13 +1060,51 @@ class _ToolCatalogResolver(Protocol):
     def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]: ...
 
 
-def _validate_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> None:
-    if request.selected_tools is None or not request.selected_tools:
-        return
+def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> set[str]:
+    """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
+
+    A ``None``/empty selection resolves to the agent's full enabled catalog —
+    the same set ``tool_choice`` and ``tool_approval_policies`` validate
+    against.
+    """
     try:
-        tool_catalog.resolve_selected_tool_names(request.selected_tools)
+        return tool_catalog.resolve_selected_tool_names(request.selected_tools)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _request_needs_tool_resolution(request: BaseAgentRequest) -> bool:
+    """Whether any tool-selection field requires resolving the catalog.
+
+    When the request carries no ``selected_tools``, a non-auto ``tool_choice``,
+    or ``tool_approval_policies``, there is nothing to validate against the
+    catalog — skip the resolution entirely so an unconfigured turn never
+    touches the catalog.
+    """
+    return bool(
+        request.selected_tools
+        or (request.tool_choice is not None and request.tool_choice != "auto")
+        or request.tool_approval_policies is not None
+    )
+
+
+def _resolve_and_validate_tools(
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: Auth0User,
+) -> str | dict[str, list[str]] | None:
+    """Resolve the selected-tool catalog once and run every tool-gate check.
+
+    Validates ``selected_tools``, ``tool_choice``, and binds
+    ``tool_approval_policies`` against a single catalog resolution, returning
+    the resolved approval-policy context (or ``None``). Resolution is skipped
+    when the request configures none of those fields.
+    """
+    if not _request_needs_tool_resolution(request):
+        return None
+    selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
+    _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
+    return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)
 
 
 def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
@@ -1067,13 +1117,13 @@ def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str 
     return name if isinstance(name, str) else None
 
 
-def _validate_tool_choice_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> None:
+def _validate_tool_choice_for_request(
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    available_tool_names: set[str],
+) -> None:
     if request.tool_choice is None or request.tool_choice == "auto":
         return
-    try:
-        available_tool_names = tool_catalog.resolve_selected_tool_names(request.selected_tools)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not available_tool_names:
         raise HTTPException(status_code=422, detail="tool_choice requires at least one enabled tool")
     if request.tool_choice == "required":
@@ -1117,6 +1167,7 @@ def _bind_tool_approval_policies(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     current_user: Auth0User,
+    selected_tool_names: set[str],
 ) -> str | dict[str, list[str]] | None:
     policy = request.tool_approval_policies
     if policy is None:
@@ -1130,7 +1181,6 @@ def _bind_tool_approval_policies(
         set_tool_approval_policies(policy)
         return policy
 
-    selected_tool_names = tool_catalog.resolve_selected_tool_names(request.selected_tools)
     always_require_approval = _resolve_policy_tool_names(
         tool_catalog,
         policy.always.tool_names if policy.always else [],
@@ -1171,18 +1221,6 @@ def _conversation_needs_auto_title(conversation: Any) -> bool:
         return False
     normalized = title.strip()
     return not normalized or normalized == _DEFAULT_CONVERSATION_TITLE
-
-
-def _require_conversation_agent_scope(conversation: Any, expected_agent_id: str, *, surface: str) -> None:
-    """Reject continuations/dedup hits that point at a different agent's thread."""
-    actual_agent_id = getattr(conversation, "agent_id", None)
-    if actual_agent_id is None:
-        return
-    if str(actual_agent_id) != str(expected_agent_id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{surface} conversation belongs to a different agent.",
-        )
 
 
 class ConversationResolveResult(NamedTuple):
@@ -1312,6 +1350,28 @@ async def _chat_response_payload(
     }
 
 
+def _no_run_row_replay_status(existing_part: ConversationPartData) -> tuple[str, bool]:
+    """Status for a persisted user message that has no run row yet.
+
+    Returns ``("running", True)`` while the part is young enough that the run
+    row is plausibly still being created (the message is persisted before the
+    run row), and ``("unknown", False)`` once it is older than
+    ``NO_RUN_ROW_RUNNING_GRACE_SEC`` — at that age the absent run row means
+    the turn crashed between message persistence and run creation, so reporting
+    a non-running status lets the client recover/resubmit instead of replaying
+    ``in_progress: true`` forever.
+    """
+    started_at = existing_part.started_at
+    if started_at is None:
+        return "unknown", False
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    age_sec = (datetime.now(timezone.utc) - started_at).total_seconds()
+    if age_sec <= NO_RUN_ROW_RUNNING_GRACE_SEC:
+        return "running", True
+    return "unknown", False
+
+
 async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
     existing_part = await ConversationService.get_conversation_part(message_id)
     if existing_part is None or existing_part.conversation_id != conversation_id:
@@ -1319,17 +1379,24 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
 
     runs = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
     run = runs[0] if runs else None
-    run_status = run.status if run else "running"
-    root_call_id = run.root_call_id if run else None
+    if run is not None:
+        run_status = run.status
+        in_progress = run_status not in CONVERSATION_RUN_TERMINAL_STATUSES
+        root_call_id = run.root_call_id
+        error_info = run.error_info if run.error_info else None
+    else:
+        run_status, in_progress = _no_run_row_replay_status(existing_part)
+        root_call_id = None
+        error_info = None
     return {
         "success": True,
         "events": [],
         "conversation_id": conversation_id,
         "message_id": message_id,
         "already_processed": True,
-        "in_progress": run_status not in CONVERSATION_RUN_TERMINAL_STATUSES,
+        "in_progress": in_progress,
         "run_status": run_status,
-        "error": run.error_info if run and run.error_info else None,
+        "error": error_info,
         **(await _agent_text_response_payload(conversation_id, root_call_id)),
     }
 
@@ -1374,28 +1441,18 @@ async def _existing_chat_turn_response(
     *,
     existing_response: dict[str, Any],
     stream: bool,
-    tenant_name: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
-) -> tuple[Any, bool]:
-    if request_lock_acquired and request_lock_key is not None:
-        await release_request_lock(
-            tenant_name,
-            request_lock_key[0],
-            request_lock_key[1],
-            owner_token=request_lock_owner_token,
-        )
-        request_lock_acquired = False
+    lock_lease: RequestLockLease | None,
+) -> Any:
+    # The turn already ran; free the dedup slot now so a fast-follow retry
+    # replays the persisted turn instead of waiting out the TTL.
+    if lock_lease is not None:
+        await lock_lease.release()
     if stream:
-        return (
-            create_sse_response(
-                _existing_chat_stream_events(existing_response),
-                cancel_on_disconnect=False,
-            ),
-            request_lock_acquired,
+        return create_sse_response(
+            _existing_chat_stream_events(existing_response),
+            cancel_on_disconnect=False,
         )
-    return existing_response, request_lock_acquired
+    return existing_response
 
 
 def _resolve_checkpoint_window(
@@ -1608,14 +1665,12 @@ async def _prepare_agent_chat_run(
         )
     )
 
-    async def _search_kb_with_authorized_history():
-        """Start KB search as soon as access-checked history is available."""
-        conversation_history, _, _, _ = await asyncio.shield(history_task)
-        return await _with_timeout(
+    def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
+        return _with_timeout(
             _search_knowledge_bases_best_effort(
                 request,
                 allowed_kb_ids,
-                conversation_history_for_rewrite=_conversation_history_for_query_rewrite(conversation_history),
+                conversation_history_for_rewrite=conversation_history_for_rewrite,
                 failure_label=kb_failure_label,
                 warn_on_failure=request.knowledge_bases is not None,
             ),
@@ -1634,31 +1689,13 @@ async def _prepare_agent_chat_run(
             timeout_label("kb_search"),
         )
 
+    async def _search_kb_with_authorized_history():
+        """Start KB search as soon as access-checked history is available."""
+        conversation_history, _, _, _ = await asyncio.shield(history_task)
+        return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
+
     kb_search_awaitable = (
-        _search_kb_with_authorized_history()
-        if defer_kb_search_until_history
-        else _with_timeout(
-            _search_knowledge_bases_best_effort(
-                request,
-                allowed_kb_ids,
-                conversation_history_for_rewrite=None,
-                failure_label=kb_failure_label,
-                warn_on_failure=request.knowledge_bases is not None,
-            ),
-            _GATHER_TIMEOUT_KB_SEARCH,
-            KnowledgeSearchOutcome(
-                None,
-                [
-                    _context_loading_timeout_warning(
-                        "knowledge_bases",
-                        requested_count=len(allowed_kb_ids) if allowed_kb_ids else None,
-                    )
-                ]
-                if request.knowledge_bases is not None
-                else [],
-            ),
-            timeout_label("kb_search"),
-        )
+        _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
     )
     file_contents_task = asyncio.create_task(
         gather_authorized_attachment_contents(
@@ -1954,20 +1991,41 @@ def _http_exception_message(http_exc: HTTPException) -> str:
     return str(http_exc.detail)
 
 
-def _http_exception_error_info(http_exc: HTTPException, request_id: str | None) -> dict[str, Any]:
-    return enrich_error_info(
-        {
-            "error_type": redact_text(type(http_exc).__name__, max_chars=256),
-            "error_message": redact_text(_http_exception_message(http_exc)),
-        },
-        exc=http_exc,
-        status_code=http_exc.status_code,
-        request_id=request_id,
-        prefer_status_code=True,
+def _history_budget_error_detail(exc: HistoryBudgetExceeded) -> str:
+    return (
+        f"Context too large to recover: most recent message is "
+        f"{exc.message_tokens} tokens, exceeds the model's per-message "
+        f"budget of {exc.budget_tokens}."
     )
 
 
-def _exception_error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
+def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
+    """Build an enriched error-info payload for any handled exception type.
+
+    Dispatch on the exception class so the status-code and message
+    derivation that each variant needs lives in one place: ``HTTPException``
+    pins its own status code, ``HistoryBudgetExceeded`` surfaces as a 413
+    with a recoverable-context message, and any other exception falls back
+    to its redacted type/message.
+    """
+    if isinstance(exc, HTTPException):
+        return enrich_error_info(
+            {
+                "error_type": redact_text(type(exc).__name__, max_chars=256),
+                "error_message": redact_text(_http_exception_message(exc)),
+            },
+            exc=exc,
+            status_code=exc.status_code,
+            request_id=request_id,
+            prefer_status_code=True,
+        )
+    if isinstance(exc, HistoryBudgetExceeded):
+        return enrich_error_info(
+            {"error_type": "HistoryBudgetExceeded", "error_message": _history_budget_error_detail(exc)},
+            exc=exc,
+            status_code=413,
+            request_id=request_id,
+        )
     return enrich_error_info(
         {
             "error_type": redact_text(type(exc).__name__, max_chars=256),
@@ -1978,47 +2036,11 @@ def _exception_error_info(exc: Exception, request_id: str | None) -> dict[str, A
     )
 
 
-def _history_budget_error_detail(exc: HistoryBudgetExceeded) -> str:
-    return (
-        f"Context too large to recover: most recent message is "
-        f"{exc.message_tokens} tokens, exceeds the model's per-message "
-        f"budget of {exc.budget_tokens}."
-    )
-
-
-def _history_budget_error_info(exc: HistoryBudgetExceeded, request_id: str | None) -> dict[str, Any]:
-    return enrich_error_info(
-        {"error_type": "HistoryBudgetExceeded", "error_message": _history_budget_error_detail(exc)},
-        exc=exc,
-        status_code=413,
-        request_id=request_id,
-    )
-
-
-async def _finish_conversation_run_if_pending(
-    *,
-    run_id: str | None,
-    finalized: bool,
-    status: str,
-    error_info: dict[str, Any] | None = None,
-) -> bool:
-    if run_id and not finalized:
-        await agent_chat_runtime.finish_conversation_run_best_effort(
-            run_id=run_id,
-            status=status,
-            error_info=error_info,
-        )
-        return True
-    return finalized
-
-
 @dataclass
 class _ExecutionLifecycle:
     tenant_name: str
     handed_off: bool = False
-    lock_acquired: bool = False
-    lock_key: tuple[str, str] | None = None
-    lock_owner_token: str | None = None
+    lock_lease: RequestLockLease | None = None
     run_id: str | None = None
     run_finalized: bool = False
     sse_lease: SseSlotLease | None = None
@@ -2036,24 +2058,21 @@ class _ExecutionLifecycle:
                 self.sse_lease = None
 
     async def release_lock_if_unhanded(self) -> None:
-        if self.lock_acquired and self.lock_key is not None and not self.handed_off:
-            await release_request_lock(
-                self.tenant_name,
-                self.lock_key[0],
-                self.lock_key[1],
-                owner_token=self.lock_owner_token,
-            )
-            self.lock_acquired = False
+        # After handoff the detached consumer / shielded task owns the lease
+        # and releases it once execution finishes — releasing here would free
+        # the dedup slot out from under the still-running turn.
+        if self.lock_lease is not None and not self.handed_off:
+            await self.lock_lease.release()
 
     async def fail(self, *, status: str, error_info: dict[str, Any] | None = None) -> None:
         self.release_sse_slot()
-        if not self.handed_off:
-            self.run_finalized = await _finish_conversation_run_if_pending(
+        if not self.handed_off and self.run_id and not self.run_finalized:
+            await agent_chat_runtime.finish_conversation_run_best_effort(
                 run_id=self.run_id,
-                finalized=self.run_finalized,
                 status=status,
                 error_info=error_info,
             )
+            self.run_finalized = True
 
 
 async def _acquire_request_lock_and_slot(
@@ -2067,19 +2086,23 @@ async def _acquire_request_lock_and_slot(
 ) -> _ExecutionLifecycle:
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     if lock_conversation_id is not None and lock_message_id is not None:
-        lifecycle.lock_acquired = await try_acquire_request_lock(
+        acquired = await try_acquire_request_lock(
             tenant_id=current_user.tenant_name,
             conversation_id=lock_conversation_id,
             message_id=lock_message_id,
             ttl_sec=lock_ttl_sec,
         )
-        if not lifecycle.lock_acquired:
+        if not acquired:
             raise HTTPException(status_code=409, detail=duplicate_detail)
-        lifecycle.lock_key = (lock_conversation_id, lock_message_id)
-        lifecycle.lock_owner_token = get_request_lock_owner_token(
+        lifecycle.lock_lease = RequestLockLease(
             tenant_id=current_user.tenant_name,
             conversation_id=lock_conversation_id,
             message_id=lock_message_id,
+            owner_token=get_request_lock_owner_token(
+                tenant_id=current_user.tenant_name,
+                conversation_id=lock_conversation_id,
+                message_id=lock_message_id,
+            ),
         )
 
     try:
@@ -2129,7 +2152,7 @@ async def _finish_conversation_run_from_events(
     return final_status, error_info
 
 
-async def _execute_non_stream_chat_turn(
+async def _execute_non_stream_run(
     *,
     event_generator: Any,
     conversation_id: str,
@@ -2140,13 +2163,14 @@ async def _execute_non_stream_chat_turn(
     root_call_id: str,
     run_id: str | None,
     schedule_memory: bool,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
+    persist_error_on_failure: bool,
+    cancelled_message: str,
+    build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
 
-    Runs in a dedicated task that ``chat_with_agent`` awaits behind
+    Runs in a dedicated task that the request handler awaits behind
     ``asyncio.shield``, so a client disconnect (e.g. the caller's HTTP
     timeout) cancels only the request handler — the run completes and
     persists server-side, and a retry with the same ``message_id`` replays
@@ -2158,6 +2182,11 @@ async def _execute_non_stream_chat_turn(
     cleanup (run finalization, dedup lock release, error persistence); the
     handler's exception clauses skip those steps once execution is handed
     off to this task.
+
+    ``build_response`` shapes the surface-specific success payload from the
+    collected events / derived run status; ``persist_error_on_failure``
+    controls whether a failed run writes an error assistant message (chat and
+    direct sub-agent do; direct tool surfaces failure via its execution part).
     """
     run_finalized = False
     try:
@@ -2186,37 +2215,33 @@ async def _execute_non_stream_chat_turn(
                 tenant_name,
                 agent_id=agent_id,
             )
-        return await _chat_response_payload(
-            events=events,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=root_call_id,
-            run_status=final_status,
-            error_info=error_info,
-        )
+        return await build_response(events, final_status, error_info)
     except (asyncio.CancelledError, Exception) as exc:
+        if run_finalized:
+            # The run already finalized to its durable terminal status (the
+            # run row reflects the true outcome) before this failure — it can
+            # only have come from response shaping (``build_response``'s DB
+            # read). Surfacing it as a failed turn here would corrupt a
+            # conversation that actually succeeded: it would overwrite the
+            # finalized status and persist a spurious is_error part onto a
+            # completed turn. Re-raise so the caller still sees the error,
+            # but leave the finalized run/conversation state untouched.
+            raise
         if isinstance(exc, asyncio.CancelledError):
             status = "cancelled"
             cleanup_error_info: dict[str, Any] = {
                 "error_type": "CancelledError",
-                "error_message": "Agent chat request was cancelled.",
+                "error_message": cancelled_message,
             }
-        elif isinstance(exc, HTTPException):
-            status = "failed"
-            cleanup_error_info = _http_exception_error_info(exc, root_call_id)
-        elif isinstance(exc, HistoryBudgetExceeded):
-            status = "failed"
-            cleanup_error_info = _history_budget_error_info(exc, root_call_id)
         else:
             status = "failed"
-            cleanup_error_info = _exception_error_info(exc, root_call_id)
-        if not run_finalized:
-            await agent_chat_runtime.finish_conversation_run_best_effort(
-                run_id=run_id,
-                status=status,
-                error_info=cleanup_error_info,
-            )
-        if status == "failed":
+            cleanup_error_info = _error_info(exc, root_call_id)
+        await agent_chat_runtime.finish_conversation_run_best_effort(
+            run_id=run_id,
+            status=status,
+            error_info=cleanup_error_info,
+        )
+        if status == "failed" and persist_error_on_failure:
             await _persist_error_assistant_message(
                 conversation_id,
                 error_type=cleanup_error_info["error_type"],
@@ -2227,14 +2252,9 @@ async def _execute_non_stream_chat_turn(
     finally:
         # LLM work is done; release the dedup lock eagerly so fast-follow
         # retries replay the persisted turn instead of waiting out the TTL.
-        if request_lock_acquired and request_lock_key is not None:
+        if lock_lease is not None:
             try:
-                await release_request_lock(
-                    tenant_name,
-                    request_lock_key[0],
-                    request_lock_key[1],
-                    owner_token=request_lock_owner_token,
-                )
+                await lock_lease.release()
             except Exception as release_exc:  # noqa: BLE001 — cleanup must not mask the run outcome
                 logger.warning(f"Failed to release request lock for non-stream chat {conversation_id}: {release_exc}")
 
@@ -2809,13 +2829,16 @@ async def _consume_detached_chat_stream(
     tenant_name: str,
     agent_id: str | None,
     root_call_id: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
 ) -> None:
-    """Consume an agent run independently from the browser's SSE connection."""
+    """Consume an agent run independently from the browser's SSE connection.
+
+    The caller flips ``consume_started`` before invoking this consumer and then
+    bare-``raise``s on failure, trusting the consumer to own all run/lock/relay/
+    watchdog cleanup once consumption is entered.
+    """
     await agent_chat_runtime.consume_agent_chat_stream(
         event_generator=event_generator,
         sink=relay,
@@ -2824,16 +2847,13 @@ async def _consume_detached_chat_stream(
         tenant_name=tenant_name,
         agent_id=agent_id,
         root_call_id=root_call_id,
-        request_lock_acquired=request_lock_acquired,
-        request_lock_key=request_lock_key,
-        request_lock_owner_token=request_lock_owner_token,
+        lock_lease=lock_lease,
         conversation_run_id=conversation_run_id,
         schedule_memory=schedule_memory,
         note_progress_func=detached_run_note_progress,
         finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
         error_event_factory=_detached_stream_error_payload,
         finish_run_func=agent_chat_runtime.finish_conversation_run_best_effort,
-        release_lock_func=release_request_lock,
         schedule_memory_func=schedule_memory_creation,
         record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
     )
@@ -2841,20 +2861,23 @@ async def _consume_detached_chat_stream(
 
 async def _start_detached_sse_response(
     *,
-    event_generator: Any,
     conversation_id: str,
-    user_id: str | None,
-    tenant_name: str,
-    agent_id: str | None,
     root_call_id: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
-    conversation_run_id: str | None,
-    schedule_memory: bool = True,
-    accepted_event: dict[str, Any] | None = None,
+    run_detached: Callable[[_DetachedSseRelay], Awaitable[None]],
     description: str,
+    accepted_event: dict[str, Any] | None = None,
+    event_generator: Any | None = None,
 ) -> Any:
+    """Publish the accepted event and fire ``run_detached`` on a fresh relay.
+
+    Immediate-consume callers (direct tool / sub-agent / non-stream-stream
+    chat tail) pass a ``run_detached`` that invokes
+    ``_consume_detached_chat_stream`` over an already-built ``event_generator``;
+    passing that generator here lets the setup-failure path ``aclose`` it.
+    Preflight callers (chat stream) build their generator *inside*
+    ``run_detached`` and pass no ``event_generator`` — there is nothing to
+    close from this frame on failure.
+    """
     # Register the idle watchdog before creating the relay so the relay's attach
     # path can find it and the never-attached fast path cannot arm early.
     await _register_detached_run_watchdog(root_call_id)
@@ -2862,51 +2885,14 @@ async def _start_detached_sse_response(
         relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
         if accepted_event is not None:
             await relay.publish(accepted_event)
-
-        async def _consume_detached_stream() -> None:
-            await _consume_detached_chat_stream(
-                event_generator=event_generator,
-                relay=relay,
-                conversation_id=conversation_id,
-                user_id=user_id,
-                tenant_name=tenant_name,
-                agent_id=agent_id,
-                root_call_id=root_call_id,
-                request_lock_acquired=request_lock_acquired,
-                request_lock_key=request_lock_key,
-                request_lock_owner_token=request_lock_owner_token,
-                conversation_run_id=conversation_run_id,
-                schedule_memory=schedule_memory,
-            )
-
-        response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
-        fire_and_forget(_consume_detached_stream(), description=description)
-        return response
-    except Exception:
-        await _finish_detached_run_watchdog(root_call_id)
-        if hasattr(event_generator, "aclose"):
-            with contextlib.suppress(Exception):
-                await event_generator.aclose()
-        raise
-
-
-async def _start_preflight_detached_sse_response(
-    *,
-    conversation_id: str,
-    root_call_id: str,
-    accepted_event: dict[str, Any],
-    run_detached: Callable[[_DetachedSseRelay], Awaitable[None]],
-    description: str,
-) -> Any:
-    await _register_detached_run_watchdog(root_call_id)
-    try:
-        relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
-        await relay.publish(accepted_event)
         response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
         fire_and_forget(run_detached(relay), description=description)
         return response
     except Exception:
         await _finish_detached_run_watchdog(root_call_id)
+        if event_generator is not None and hasattr(event_generator, "aclose"):
+            with contextlib.suppress(Exception):
+                await event_generator.aclose()
         raise
 
 
@@ -2914,26 +2900,18 @@ async def _finish_preflight_detached_stream(
     *,
     relay: _DetachedSseRelay,
     root_call_id: str,
-    tenant_name: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
 ) -> None:
     cleanup_error: Exception | None = None
     try:
-        if request_lock_acquired and request_lock_key is not None:
+        if lock_lease is not None:
             try:
-                await release_request_lock(
-                    tenant_name,
-                    request_lock_key[0],
-                    request_lock_key[1],
-                    owner_token=request_lock_owner_token,
-                )
+                await lock_lease.release()
             except Exception as exc:  # noqa: BLE001 - terminal stream cleanup still needs to finish.
                 logger.warning(
                     "Failed to release preflight detached request lock "
-                    f"tenant={tenant_name} conversation_id={request_lock_key[0]} "
-                    f"message_id={request_lock_key[1]}: {exc}"
+                    f"tenant={lock_lease.tenant_id} conversation_id={lock_lease.conversation_id} "
+                    f"message_id={lock_lease.message_id}: {exc}"
                 )
     finally:
         try:
@@ -2976,10 +2954,7 @@ async def _fail_preflight_detached_stream(
     relay: _DetachedSseRelay,
     conversation_id: str,
     root_call_id: str,
-    tenant_name: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
     exc: BaseException,
 ) -> None:
@@ -3014,10 +2989,7 @@ async def _fail_preflight_detached_stream(
             await _finish_preflight_detached_stream(
                 relay=relay,
                 root_call_id=root_call_id,
-                tenant_name=tenant_name,
-                request_lock_acquired=request_lock_acquired,
-                request_lock_key=request_lock_key,
-                request_lock_owner_token=request_lock_owner_token,
+                lock_lease=lock_lease,
             )
 
 
@@ -3027,10 +2999,7 @@ async def _recover_duplicate_detached_stream(
     conversation_id: str,
     message_id: str,
     root_call_id: str,
-    tenant_name: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
 ) -> bool:
     existing_response = await _existing_chat_response_payload(conversation_id, message_id)
     if existing_response is None:
@@ -3041,12 +3010,107 @@ async def _recover_duplicate_detached_stream(
         await _finish_preflight_detached_stream(
             relay=relay,
             root_call_id=root_call_id,
-            tenant_name=tenant_name,
-            request_lock_acquired=request_lock_acquired,
-            request_lock_key=request_lock_key,
-            request_lock_owner_token=request_lock_owner_token,
+            lock_lease=lock_lease,
         )
     return True
+
+
+async def _execute_prepared_run(
+    *,
+    lifecycle: _ExecutionLifecycle,
+    conversation_id: str,
+    message_id: str,
+    user_id: str,
+    tenant_name: str,
+    agent_id: str | None,
+    stream: bool,
+    surface: str,
+    event_generator: Any,
+    schedule_memory: bool,
+    persist_error_on_failure: bool,
+    cancelled_message: str,
+    build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
+    detached_description: str,
+) -> Any:
+    """Run an already-prepared agent generator to a terminal HTTP response.
+
+    Shared tail for the chat / direct-tool / direct-sub-agent endpoints once
+    each has done its own prep (auth, conversation resolve, agent input,
+    ``lifecycle.run_id`` from ``start_conversation_run``). The lifecycle's
+    exactly-once lock/slot release is preserved across every exit:
+
+    * **Stream** — hand the generator to the detached SSE consumer, which owns
+      the lease (passed through ``lifecycle.lock_lease``) and releases it when
+      consumption finishes; ``hand_off()`` flips the lifecycle so the request's
+      own ``release_lock_if_unhanded``/``fail`` become no-ops.
+    * **Non-stream success** — the shielded run task owns the lease release
+      (eagerly, in its ``finally``) and ``hand_off()`` is flipped before the
+      shield await so a client disconnect does not strand the lease.
+    * **Non-stream client disconnect** — the shielded task keeps running and
+      is adopted so it completes, persists, and releases the lease; the
+      handler re-raises ``CancelledError`` with the lease already handed off.
+    * **Setup failure before hand-off** — control returns to the caller's
+      except ladder with the lease still held, where ``fail`` /
+      ``release_lock_if_unhanded`` release it exactly once.
+    """
+    if stream:
+        response = await _start_detached_sse_response(
+            conversation_id=conversation_id,
+            root_call_id=lifecycle.runtime_call_id,
+            event_generator=event_generator,
+            run_detached=lambda relay: _consume_detached_chat_stream(
+                event_generator=event_generator,
+                relay=relay,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                tenant_name=tenant_name,
+                agent_id=agent_id,
+                root_call_id=lifecycle.runtime_call_id,
+                lock_lease=lifecycle.lock_lease,
+                conversation_run_id=lifecycle.run_id,
+                schedule_memory=schedule_memory,
+            ),
+            description=detached_description,
+        )
+        lifecycle.hand_off()
+        return response
+
+    # Consume the agent run in a dedicated task shielded from request
+    # cancellation: a client disconnect (e.g. the caller's HTTP timeout) must
+    # not cancel the run mid-flight. Explicit cancels are unaffected.
+    execution_task = asyncio.create_task(
+        _execute_non_stream_run(
+            event_generator=event_generator,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            user_id=user_id,
+            tenant_name=tenant_name,
+            agent_id=agent_id,
+            root_call_id=lifecycle.runtime_call_id,
+            run_id=lifecycle.run_id,
+            schedule_memory=schedule_memory,
+            lock_lease=lifecycle.lock_lease,
+            persist_error_on_failure=persist_error_on_failure,
+            cancelled_message=cancelled_message,
+            build_response=build_non_stream_response,
+        ),
+        name=f"non_stream_{surface}_{lifecycle.runtime_call_id}",
+    )
+    lifecycle.hand_off()
+    try:
+        return await asyncio.shield(execution_task)
+    except asyncio.CancelledError:
+        if not execution_task.done():
+            # Client disconnected mid-run. Adopt the still-running task so it
+            # completes, persists the run, and drains on shutdown.
+            async def _await_orphaned_execution() -> None:
+                await execution_task
+
+            fire_and_forget(
+                _await_orphaned_execution(),
+                description=f"client-disconnected non-stream {surface} execution {conversation_id}",
+            )
+        raise
 
 
 # --- Context preload ---
@@ -3207,9 +3271,7 @@ async def _chat_with_agent_impl(
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
-        _validate_selected_tools_for_request(agent, request)
-        _validate_tool_choice_for_request(agent, request)
-        tool_approval_policy_context = _bind_tool_approval_policies(agent, request, current_user)
+        tool_approval_policy_context = _resolve_and_validate_tools(agent, request, current_user)
 
         async def _resolve_allowed_kb_ids() -> Any:
             return await resolve_requested_agent_knowledge_base_scope(
@@ -3267,17 +3329,21 @@ async def _chat_with_agent_impl(
         conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
-        if not request.regenerate_after_user_part_id:
+        # A just-created conversation cannot already hold this turn's part, so
+        # skip the two guaranteed-miss dedup queries (get_conversation_part +
+        # list_runs) on its TTFT-critical first turn. The continuation-path
+        # check is not moved behind the accepted event: the upfront hit returns
+        # a direct replay/recovery response via _existing_chat_turn_response,
+        # whose shape differs from the background _recover_duplicate_detached_stream
+        # relay path — deferring it would change the duplicate-response contract.
+        if not is_new_conversation and not request.regenerate_after_user_part_id:
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
-                response, lifecycle.lock_acquired = await _existing_chat_turn_response(
+                response = await _existing_chat_turn_response(
                     existing_response=existing_response,
                     stream=request.stream,
-                    tenant_name=current_user.tenant_name,
-                    request_lock_acquired=lifecycle.lock_acquired,
-                    request_lock_key=lifecycle.lock_key,
-                    request_lock_owner_token=lifecycle.lock_owner_token,
+                    lock_lease=lifecycle.lock_lease,
                 )
                 lifecycle.hand_off()
                 return response
@@ -3290,9 +3356,7 @@ async def _chat_with_agent_impl(
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")
             lifecycle.runtime_call_id = runtime_call_id
-            background_lock_acquired = lifecycle.lock_acquired
-            background_lock_key = lifecycle.lock_key
-            background_lock_owner_token = lifecycle.lock_owner_token
+            background_lock_lease = lifecycle.lock_lease
 
             async def _run_stream_after_accepted(relay: _DetachedSseRelay) -> None:
                 conversation_run_id: str | None = None
@@ -3382,9 +3446,7 @@ async def _chat_with_agent_impl(
                         tenant_name=current_user.tenant_name,
                         agent_id=agent._db_agent_id,
                         root_call_id=runtime_call_id,
-                        request_lock_acquired=background_lock_acquired,
-                        request_lock_key=background_lock_key,
-                        request_lock_owner_token=background_lock_owner_token,
+                        lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
                         schedule_memory=prepared_run.schedule_memory,
                     )
@@ -3398,10 +3460,7 @@ async def _chat_with_agent_impl(
                             conversation_id=conversation_id,
                             message_id=message_id,
                             root_call_id=runtime_call_id,
-                            tenant_name=current_user.tenant_name,
-                            request_lock_acquired=background_lock_acquired,
-                            request_lock_key=background_lock_key,
-                            request_lock_owner_token=background_lock_owner_token,
+                            lock_lease=background_lock_lease,
                         )
                         if recovered:
                             return
@@ -3409,17 +3468,14 @@ async def _chat_with_agent_impl(
                         relay=relay,
                         conversation_id=conversation_id,
                         root_call_id=runtime_call_id,
-                        tenant_name=current_user.tenant_name,
-                        request_lock_acquired=background_lock_acquired,
-                        request_lock_key=background_lock_key,
-                        request_lock_owner_token=background_lock_owner_token,
+                        lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
                         exc=exc,
                     )
                     if isinstance(exc, asyncio.CancelledError):
                         raise
 
-            response = await _start_preflight_detached_sse_response(
+            response = await _start_detached_sse_response(
                 conversation_id=conversation_id,
                 root_call_id=runtime_call_id,
                 accepted_event=_stream_accepted_event(
@@ -3459,13 +3515,10 @@ async def _chat_with_agent_impl(
             if existing_response is None:
                 raise
             await _cancel_and_drain_tasks(chat_setup_tasks)
-            response, lifecycle.lock_acquired = await _existing_chat_turn_response(
+            response = await _existing_chat_turn_response(
                 existing_response=existing_response,
                 stream=request.stream,
-                tenant_name=current_user.tenant_name,
-                request_lock_acquired=lifecycle.lock_acquired,
-                request_lock_key=lifecycle.lock_key,
-                request_lock_owner_token=lifecycle.lock_owner_token,
+                lock_lease=lifecycle.lock_lease,
             )
             lifecycle.hand_off()
             return response
@@ -3519,41 +3572,35 @@ async def _chat_with_agent_impl(
                 _generate_title_background(conversation_id, request.message),
                 description="generate conversation title",
             )
-        # Consume the agent run in a dedicated task shielded from request
-        # cancellation: a client disconnect (e.g. the caller's HTTP timeout)
-        # must not cancel the run mid-flight. Explicit cancels are unaffected.
-        execution_task = asyncio.create_task(
-            _execute_non_stream_chat_turn(
-                event_generator=event_generator,
+
+        async def _build_chat_response(
+            events: list[Any], final_status: str, error_info: dict[str, Any] | None
+        ) -> dict[str, Any]:
+            return await _chat_response_payload(
+                events=events,
                 conversation_id=conversation_id,
                 message_id=message_id,
-                user_id=current_user.auth0_user_id,
-                tenant_name=current_user.tenant_name,
-                agent_id=agent._db_agent_id,
                 root_call_id=lifecycle.runtime_call_id,
-                run_id=lifecycle.run_id,
-                schedule_memory=prepared_run.schedule_memory,
-                request_lock_acquired=lifecycle.lock_acquired,
-                request_lock_key=lifecycle.lock_key,
-                request_lock_owner_token=lifecycle.lock_owner_token,
-            ),
-            name=f"non_stream_chat_{lifecycle.runtime_call_id}",
-        )
-        lifecycle.hand_off()
-        try:
-            return await asyncio.shield(execution_task)
-        except asyncio.CancelledError:
-            if not execution_task.done():
-                # Client disconnected mid-run. Adopt the still-running task
-                # so it completes, persists the run, and drains on shutdown.
-                async def _await_orphaned_execution() -> None:
-                    await execution_task
+                run_status=final_status,
+                error_info=error_info,
+            )
 
-                fire_and_forget(
-                    _await_orphaned_execution(),
-                    description=f"client-disconnected non-stream chat execution {conversation_id}",
-                )
-            raise
+        return await _execute_prepared_run(
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name,
+            agent_id=agent._db_agent_id,
+            stream=False,
+            surface="chat",
+            event_generator=event_generator,
+            schedule_memory=prepared_run.schedule_memory,
+            persist_error_on_failure=True,
+            cancelled_message="Agent chat request was cancelled.",
+            build_non_stream_response=_build_chat_response,
+            detached_description=f"detached chat execution {conversation_id}",
+        )
 
     except asyncio.CancelledError:
         await _cancel_and_drain_tasks(chat_setup_tasks)
@@ -3571,7 +3618,7 @@ async def _chat_with_agent_impl(
         raise
     except HTTPException as http_exc:
         await _cancel_and_drain_tasks(chat_setup_tasks)
-        http_error_info = _http_exception_error_info(http_exc, lifecycle.runtime_call_id)
+        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
         # Release critical capacity guards before best-effort persistence:
         # cancellation during the persistence awaits must not strand the lock
         # or SSE slot until TTL.
@@ -3590,7 +3637,7 @@ async def _chat_with_agent_impl(
         # Surface as 413 Payload Too Large rather than a generic 500 so callers
         # can distinguish "the model can't fit one message" from a server bug.
         detail = _history_budget_error_detail(exc)
-        history_error_info = _history_budget_error_info(exc, lifecycle.runtime_call_id)
+        history_error_info = _error_info(exc, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=history_error_info)
         if _persisted_conversation_id and not lifecycle.handed_off:
@@ -3604,7 +3651,7 @@ async def _chat_with_agent_impl(
     except Exception as e:
         await _cancel_and_drain_tasks(chat_setup_tasks)
         logger.exception("Error chatting with agent")
-        internal_error_info = _exception_error_info(e, lifecycle.runtime_call_id)
+        internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         await lifecycle.release_lock_if_unhanded()
         await lifecycle.fail(status="failed", error_info=internal_error_info)
         if _persisted_conversation_id and not lifecycle.handed_off:
@@ -3926,35 +3973,27 @@ async def run_tool_directly(
                 execution_part_started=execution_part_started,
             )
 
-            if request.stream:
-                response = await _start_detached_sse_response(
-                    event_generator=event_generator,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    tenant_name=current_user.tenant_name,
-                    agent_id=getattr(tool_owner, "_db_agent_id", None),
-                    root_call_id=lifecycle.runtime_call_id,
-                    request_lock_acquired=lifecycle.lock_acquired,
-                    request_lock_key=lifecycle.lock_key,
-                    request_lock_owner_token=lifecycle.lock_owner_token,
-                    conversation_run_id=lifecycle.run_id,
-                    schedule_memory=False,
-                    description=f"detached direct tool execution {conversation_id}",
-                )
-                lifecycle.hand_off()
-                return response
+            async def _build_direct_tool_response(
+                events: list[Any], _final_status: str, _error: dict[str, Any] | None
+            ) -> dict[str, Any]:
+                return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
 
-            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
-            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
-            await _finish_conversation_run_from_events(
-                events=events,
+            return await _execute_prepared_run(
+                lifecycle=lifecycle,
                 conversation_id=conversation_id,
+                message_id=message_id,
                 user_id=current_user.auth0_user_id,
-                run_id=lifecycle.run_id,
-                root_call_id=lifecycle.runtime_call_id,
+                tenant_name=current_user.tenant_name,
+                agent_id=getattr(tool_owner, "_db_agent_id", None),
+                stream=request.stream,
+                surface="direct_tool",
+                event_generator=event_generator,
+                schedule_memory=False,
+                persist_error_on_failure=False,
+                cancelled_message="Direct tool request was cancelled.",
+                build_non_stream_response=_build_direct_tool_response,
+                detached_description=f"detached direct tool execution {conversation_id}",
             )
-            lifecycle.run_finalized = True
-            return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
         finally:
             await lifecycle.release_lock_if_unhanded()
 
@@ -3965,7 +4004,7 @@ async def run_tool_directly(
         )
         raise
     except HTTPException as http_exc:
-        http_error_info = _http_exception_error_info(http_exc, lifecycle.runtime_call_id)
+        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
         await lifecycle.fail(status="failed", error_info=http_error_info)
         raise
     except Exception as e:
@@ -4008,9 +4047,7 @@ async def run_sub_agent_directly(
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
         sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
-        _validate_selected_tools_for_request(sub_agent, request)
-        _validate_tool_choice_for_request(sub_agent, request)
-        tool_approval_policy_context = _bind_tool_approval_policies(sub_agent, request, current_user)
+        tool_approval_policy_context = _resolve_and_validate_tools(sub_agent, request, current_user)
 
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
@@ -4070,11 +4107,6 @@ async def run_sub_agent_directly(
         conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
-        _require_conversation_agent_scope(
-            conversation,
-            sub_agent_db_id,
-            surface="Direct sub-agent",
-        )
 
         _apply_user_setting_defaults(request, user_settings, include_model=False)
 
@@ -4095,24 +4127,41 @@ async def run_sub_agent_directly(
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
-        prepared_run = await _prepare_agent_chat_run(
-            request=request,
-            current_user=current_user,
-            agent=sub_agent,
-            request_agent_id=subagent_id,
-            agent_db_id=sub_agent_db_id,
-            user_settings=user_settings,
-            allowed_kb_ids=allowed_kb_ids,
-            conversation=conversation,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            is_new_conversation=is_new_conversation,
-            origin_type=origin_type,
-            gather_label="direct_sub_agent",
-            kb_failure_label="Direct sub-agent knowledge base search",
-            context_refs_failure_label="Direct sub-agent context reference resolution",
-            log_label="direct sub-agent",
-        )
+        try:
+            prepared_run = await _prepare_agent_chat_run(
+                request=request,
+                current_user=current_user,
+                agent=sub_agent,
+                request_agent_id=subagent_id,
+                agent_db_id=sub_agent_db_id,
+                user_settings=user_settings,
+                allowed_kb_ids=allowed_kb_ids,
+                conversation=conversation,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                is_new_conversation=is_new_conversation,
+                origin_type=origin_type,
+                gather_label="direct_sub_agent",
+                kb_failure_label="Direct sub-agent knowledge base search",
+                context_refs_failure_label="Direct sub-agent context reference resolution",
+                log_label="direct sub-agent",
+            )
+        except HTTPException as exc:
+            # Mirror the chat path: a duplicate-part retry that loses the DB
+            # insert race replays the already-accepted turn's terminal payload
+            # instead of surfacing a raw 409.
+            if not _is_duplicate_user_message_error(exc):
+                raise
+            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if existing_response is None:
+                raise
+            response = await _existing_chat_turn_response(
+                existing_response=existing_response,
+                stream=request.stream,
+                lock_lease=lifecycle.lock_lease,
+            )
+            lifecycle.hand_off()
+            return response
         if tool_approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         kwargs = _build_runtime_kwargs(
@@ -4165,43 +4214,27 @@ async def run_sub_agent_directly(
             **kwargs,
         )
 
-        if request.stream:
-            try:
-                response = await _start_detached_sse_response(
-                    event_generator=event_generator,
-                    conversation_id=conversation_id,
-                    user_id=current_user.auth0_user_id,
-                    tenant_name=current_user.tenant_name,
-                    agent_id=getattr(sub_agent, "_db_agent_id", None),
-                    root_call_id=lifecycle.runtime_call_id,
-                    request_lock_acquired=lifecycle.lock_acquired,
-                    request_lock_key=lifecycle.lock_key,
-                    request_lock_owner_token=lifecycle.lock_owner_token,
-                    conversation_run_id=lifecycle.run_id,
-                    description=f"detached direct sub-agent execution {conversation_id}",
-                )
-                lifecycle.hand_off()
-                return response
-            except asyncio.CancelledError:
-                lifecycle.release_sse_slot()
-                raise
-            except Exception:
-                lifecycle.release_sse_slot()
-                raise
-        else:
-            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
-            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
-            await _finish_conversation_run_from_events(
-                events=events,
-                conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
-                run_id=lifecycle.run_id,
-                root_call_id=lifecycle.runtime_call_id,
-            )
-            lifecycle.run_finalized = True
-            await lifecycle.release_lock_if_unhanded()
-            lifecycle.hand_off()
+        async def _build_direct_sub_agent_response(
+            events: list[Any], _final_status: str, _error: dict[str, Any] | None
+        ) -> dict[str, Any]:
             return {"events": events, "conversation_id": conversation_id, "message_id": message_id}
+
+        return await _execute_prepared_run(
+            lifecycle=lifecycle,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            user_id=current_user.auth0_user_id,
+            tenant_name=current_user.tenant_name,
+            agent_id=getattr(sub_agent, "_db_agent_id", None),
+            stream=request.stream,
+            surface="direct_sub_agent",
+            event_generator=event_generator,
+            schedule_memory=False,
+            persist_error_on_failure=True,
+            cancelled_message="Direct sub-agent request was cancelled.",
+            build_non_stream_response=_build_direct_sub_agent_response,
+            detached_description=f"detached direct sub-agent execution {conversation_id}",
+        )
     except asyncio.CancelledError:
         await lifecycle.fail(
             status="cancelled",
@@ -4212,9 +4245,11 @@ async def run_sub_agent_directly(
         )
         raise
     except HTTPException as http_exc:
-        http_error_info = _http_exception_error_info(http_exc, lifecycle.runtime_call_id)
+        http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
         await lifecycle.fail(status="failed", error_info=http_error_info)
-        if _persisted_conversation_id:
+        # After hand-off the shielded run owns failure persistence; persisting
+        # here too would write a duplicate error assistant message.
+        if _persisted_conversation_id and not lifecycle.handed_off:
             await _persist_error_assistant_message(
                 _persisted_conversation_id,
                 error_type=type(http_exc).__name__,
@@ -4223,7 +4258,7 @@ async def run_sub_agent_directly(
             )
         raise
     except Exception as e:
-        internal_error_info = _exception_error_info(e, lifecycle.runtime_call_id)
+        internal_error_info = _error_info(e, lifecycle.runtime_call_id)
         logger.exception("Error running sub-agent")
         await lifecycle.fail(status="failed", error_info=internal_error_info)
         if _persisted_conversation_id and not lifecycle.handed_off:
@@ -4235,9 +4270,7 @@ async def run_sub_agent_directly(
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:
-        if not lifecycle.handed_off:
-            with contextlib.suppress(Exception):
-                await lifecycle.release_lock_if_unhanded()
+        await lifecycle.release_lock_if_unhanded()
 
 
 @router.post("/{id}/conversations/{conversation_id}/compress")

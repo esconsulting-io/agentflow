@@ -250,12 +250,14 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    from framework.utils import request_dedup as request_dedup_module
+
     monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)
@@ -397,9 +399,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(exec_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
+    from framework.utils import request_dedup as request_dedup_module
+
     monkeypatch.setattr(exec_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(exec_mod, "release_request_lock", _fake_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(exec_mod, "_build_request_context", _empty_request_context)

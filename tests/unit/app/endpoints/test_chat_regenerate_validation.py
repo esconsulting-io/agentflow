@@ -28,6 +28,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_principal, ge
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
+from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -248,7 +249,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _stub_gather_authorized_attachment_contents,
     )
     monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
-    monkeypatch.setattr(execution_module, "release_request_lock", _stub_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", _stub_release_request_lock)
     monkeypatch.setattr(
         execution_module.agent_chat_runtime,
         "start_conversation_run_best_effort",

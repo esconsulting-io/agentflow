@@ -242,7 +242,10 @@ def test_execution_endpoint_collectors_fail_closed():
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "collect_events_to_json"
     ]
 
-    assert len(calls) == 3
+    # The chat / direct-tool / direct-sub-agent non-stream tails share one
+    # collector (``_execute_non_stream_run``), so a single fail-closed call site
+    # covers all three surfaces.
+    assert len(calls) == 1
     for call in calls:
         matching_keywords = [keyword for keyword in call.keywords if keyword.arg == "collection_error_policy"]
         assert len(matching_keywords) == 1

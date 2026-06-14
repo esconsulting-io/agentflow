@@ -10,6 +10,8 @@ import pytest
 
 from framework.models.executable import Event, EventType
 from framework.services import agent_chat_runtime
+from framework.utils import request_dedup as request_dedup_module
+from framework.utils.request_dedup import RequestLockLease
 
 
 class CollectingSink:
@@ -489,7 +491,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         return _SpanHandle()
 
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", schedule_memory)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
@@ -507,9 +509,12 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         tenant_name="tenant-a",
         agent_id="agent_123",
         root_call_id="root",
-        request_lock_acquired=True,
-        request_lock_key=("conv_123", "msg_123"),
-        request_lock_owner_token="owner-token",
+        lock_lease=RequestLockLease(
+            tenant_id="tenant-a",
+            conversation_id="conv_123",
+            message_id="msg_123",
+            owner_token="owner-token",
+        ),
         conversation_run_id="run_123",
     )
 
@@ -560,9 +565,6 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     async def finish_run(**_kwargs: Any) -> None:
         return None
 
-    async def release_lock(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
@@ -570,7 +572,6 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     monkeypatch.setattr(agent_chat_runtime.ConversationService, "touch_run", touch_run)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -582,9 +583,7 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
         tenant_name="tenant-a",
         agent_id="agent_123",
         root_call_id="root",
-        request_lock_acquired=False,
-        request_lock_key=None,
-        request_lock_owner_token=None,
+        lock_lease=None,
         conversation_run_id="run_123",
     )
 
@@ -614,9 +613,6 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
 
-    async def release_lock(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
@@ -624,7 +620,6 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS", 0.001)
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -637,9 +632,7 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
             tenant_name="tenant-a",
             agent_id="agent_123",
             root_call_id="root",
-            request_lock_acquired=False,
-            request_lock_key=None,
-            request_lock_owner_token=None,
+            lock_lease=None,
             conversation_run_id="run_123",
         ),
         timeout=0.3,
@@ -660,14 +653,10 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
 
-    async def release_lock(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
 
@@ -684,9 +673,7 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
         tenant_name="tenant-a",
         agent_id="agent_123",
         root_call_id="root",
-        request_lock_acquired=False,
-        request_lock_key=None,
-        request_lock_owner_token=None,
+        lock_lease=None,
         conversation_run_id="run_123",
     )
 
@@ -739,7 +726,6 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
     """
     monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", AsyncMock(return_value=None))
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
 
     progress_calls: list[str] = []
@@ -762,9 +748,7 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
         tenant_name="tenant-a",
         agent_id="agent_123",
         root_call_id="root",
-        request_lock_acquired=False,
-        request_lock_key=None,
-        request_lock_owner_token=None,
+        lock_lease=None,
         conversation_run_id=None,
         note_progress_func=_note_progress,
     )
@@ -776,17 +760,12 @@ async def test_detached_progress_heartbeat_stamps_during_mid_tool_gap(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_detached_progress_heartbeat_quiet_after_tool_closes(monkeypatch) -> None:
+async def test_detached_progress_heartbeat_quiet_after_tool_closes() -> None:
     """Once no tool is open and no events flow, the heartbeat stops stamping.
 
     This is what lets a genuinely stuck run become idle-cancellable: the
     heartbeat only refreshes progress while there is activity or an open tool.
     """
-    monkeypatch.setattr(agent_chat_runtime, "_detached_progress_heartbeat_seconds", lambda: 0.01)
-    monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "release_request_lock", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", AsyncMock(return_value=None))
-
     heartbeat = agent_chat_runtime._DetachedProgressHeartbeat("root", AsyncMock(), 0.01)
     # Open then close a tool; no activity should remain pending afterwards.
     heartbeat.observe(Event(EventType.START, call_id="tool-1", root_call_id="root", content={}))

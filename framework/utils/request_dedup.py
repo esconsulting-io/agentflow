@@ -49,6 +49,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextvars import ContextVar
+from dataclasses import dataclass
 import time
 from typing import Any
 import uuid
@@ -282,6 +283,36 @@ async def release_request_lock(
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.debug(f"Request-dedup: Redis release failed ({key}): {e}")
     _local_release(key, owner_token=token)
+
+
+@dataclass
+class RequestLockLease:
+    """A held request-dedup lock with idempotent release.
+
+    Bundles the ``(tenant_id, conversation_id, message_id, owner_token)``
+    identity that ``release_request_lock`` needs so it can be threaded as one
+    value instead of as a separate acquired-flag / key-tuple / owner-token
+    triple. ``release()`` is idempotent (guarded by ``released``) so the same
+    lease can be released from whichever exit path reaches it first — request
+    handler or detached consumer — without a double compare-and-delete.
+    """
+
+    tenant_id: str | None
+    conversation_id: str
+    message_id: str
+    owner_token: str | None = None
+    released: bool = False
+
+    async def release(self) -> None:
+        if self.released:
+            return
+        self.released = True
+        await release_request_lock(
+            self.tenant_id,
+            self.conversation_id,
+            self.message_id,
+            owner_token=self.owner_token,
+        )
 
 
 def _emit_metric(outcome: str, backend: str) -> None:

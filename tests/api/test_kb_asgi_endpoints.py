@@ -23,6 +23,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_principal, ge
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.utils import request_dedup as request_dedup_module
 
 pytestmark = [
     pytest.mark.api,
@@ -558,7 +559,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(execution_endpoints, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
     return {
         "agent": fake_agent,

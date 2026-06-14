@@ -26,7 +26,7 @@ from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
 from framework.services.question_manager import get_question_manager
-from framework.utils.request_dedup import release_request_lock
+from framework.utils.request_dedup import RequestLockLease
 
 logger = get_logger()
 
@@ -518,16 +518,13 @@ async def consume_agent_chat_stream(
     tenant_name: str,
     agent_id: str | None,
     root_call_id: str,
-    request_lock_acquired: bool,
-    request_lock_key: tuple[str, str] | None,
-    request_lock_owner_token: str | None,
+    lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
     finish_run_func: Callable[..., Any] | None = None,
-    release_lock_func: Callable[..., Any] | None = None,
     schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
 ) -> AgentChatConsumptionResult:
@@ -540,7 +537,6 @@ async def consume_agent_chat_stream(
     error_info: dict[str, Any] | None = None
     sink_failed = False
     finish_run = finish_run_func or finish_conversation_run_best_effort
-    release_lock = release_lock_func or release_request_lock
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
     run_freshness_stop = asyncio.Event()
@@ -581,6 +577,11 @@ async def consume_agent_chat_stream(
             name=f"detached_progress_heartbeat_{root_call_id}",
         )
     try:
+        # The durable cleanup in this function's ``finally`` (run finalization,
+        # lock release, sink finish, ``finish_watchdog``) is guaranteed once
+        # consumption is entered. The caller registers the watchdog before
+        # invoking this consumer and relies on that guarantee to bare-``raise``
+        # without running its own preflight cleanup.
         async for event in event_generator:
             if progress_heartbeat is not None:
                 progress_heartbeat.observe(event)
@@ -657,14 +658,9 @@ async def consume_agent_chat_stream(
                     error_info=error_info,
                 )
             finally:
-                if request_lock_acquired and request_lock_key is not None:
+                if lock_lease is not None:
                     try:
-                        await release_lock(
-                            tenant_name,
-                            request_lock_key[0],
-                            request_lock_key[1],
-                            owner_token=request_lock_owner_token,
-                        )
+                        await lock_lease.release()
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
                 if schedule_memory and final_status == "completed" and user_id:
