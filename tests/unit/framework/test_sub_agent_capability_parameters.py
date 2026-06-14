@@ -333,7 +333,6 @@ class TestSubAgentCapabilityParameters:
             async for event in sub.execute_as_tool(
                 message=content_parts,
                 conversation_history=history,
-                conversation_history_seq_map=[12],
                 history_preloaded=True,
                 max_turns=3,
                 selected_tools=["lookup"],
@@ -345,8 +344,9 @@ class TestSubAgentCapabilityParameters:
 
         assert events == []
         assert captured_run_kwargs["input"] == content_parts
+        # Seqs ride on the history dicts; there is no separate seq_map kwarg.
         assert captured_run_kwargs["conversation_history"] == history
-        assert captured_run_kwargs["conversation_history_seq_map"] == [12]
+        assert "conversation_history_seq_map" not in captured_run_kwargs
         assert captured_run_kwargs["history_preloaded"] is True
         assert captured_run_kwargs["max_turns"] == 3
         assert captured_run_kwargs["selected_tools"] == ["lookup"]

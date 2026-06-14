@@ -381,7 +381,6 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
         verbose=False,
         conversation_id="conv-fast-path",
         conversation_history=[{"role": MessageRole.USER, "content": "go"}],
-        conversation_history_seq_map=[None],
     )
     executor = ToolExecutor(
         tool_manager=master.tool_manager,
@@ -393,7 +392,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
 
     get_scoped_history.assert_not_awaited()
     assert sub.run_kwargs["conversation_history"] == []
-    assert sub.run_kwargs["conversation_history_seq_map"] == []
+    assert "conversation_history_seq_map" not in sub.run_kwargs
     assert sub.run_kwargs["skip_initial_pending_injection_check"] is True
     assert context.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
     progress_events = [

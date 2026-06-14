@@ -12,9 +12,10 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any, Literal, overload
+from typing import Any
 
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -39,6 +40,7 @@ from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
+
 # ---------------------------------------------------------------------------
 # History snapshot cache — avoids redundant DB queries + rebuilds when
 # conversation history hasn't changed (e.g., during tool-call loops).
@@ -46,11 +48,12 @@ logger = get_logger()
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
 # across replicas. Each entry holds a
-# ``{history, seq_map, replay_version, schema_version}`` dict keyed by
-# ``{tenant}:{conversation_id}:tz:{tz}``. ``history`` / ``seq_map`` are the
-# pre-built LLM-ready messages; ``replay_version`` keys snapshot freshness.
-# Every conversation_part write bumps the conversation's ``replay_version``,
-# so a read whose live version matches the cached version is guaranteed to
+# ``{history, replay_version, schema_version}`` dict keyed by
+# ``{tenant}:{conversation_id}:tz:{tz}``. ``history`` is the pre-built
+# LLM-ready messages, each carrying its source part seq under the reserved
+# ``_seq`` key; ``replay_version`` keys snapshot freshness. Every
+# conversation_part write bumps the conversation's ``replay_version``, so a
+# read whose live version matches the cached version is guaranteed to
 # reflect the same active rows and serves ``history`` without re-querying or
 # re-running the rebuilder. Any version change (new part, regenerate
 # soft-delete) misses the snapshot and full-rebuilds.
@@ -65,8 +68,8 @@ logger = get_logger()
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 3
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 1
+_HISTORY_CACHE_SCHEMA_VERSION = 4
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 2
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -132,15 +135,19 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str 
 async def rebuild(
     conversation_id: str,
     parent_call_id: str | None = None,
-    include_seq_map: bool = False,
     min_seq: int | None = None,
     user_timezone: str | None = None,
-) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
+) -> list[dict[str, Any]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
 
     Fetches parts for the conversation, then filters to the relevant scope.
     For root-level (parent_call_id=None), includes user/agent parts at root
     AND their direct children (tool/sub-agent results).
+
+    Each returned message carries its source part seq under the reserved
+    ``_seq`` key (``None``/absent when the part has no integer seq). Callers
+    must strip that key before sending the history to an LLM (see
+    ``strip_seq_keys``).
 
     If min_seq is provided, only parts with seq > min_seq are loaded —
     used when a memory checkpoint already covers older messages.
@@ -168,17 +175,14 @@ async def rebuild(
             snapshot = None
         if isinstance(snapshot, dict) and snapshot.get("replay_version") == initial_replay_version:
             cached_history = snapshot.get("history")
-            cached_seq_map = snapshot.get("seq_map")
-            if isinstance(cached_history, list) and isinstance(cached_seq_map, list):
+            if isinstance(cached_history, list):
                 # Every conversation_part write bumps ``replay_version``, so a
                 # matching version guarantees the cached history still reflects
-                # the active rows. Return fresh list/seq_map containers so
-                # caller mutations (append, insert) don't leak into the cached
-                # snapshot.
-                fresh_history = list(cached_history)
-                if include_seq_map:
-                    return fresh_history, list(cached_seq_map)
-                return fresh_history
+                # the active rows. Each cached message already carries its
+                # source part seq under ``_seq``. Return a fresh list container
+                # so caller mutations (append, insert) don't leak into the
+                # cached snapshot.
+                return list(cached_history)
 
     # Full rebuild (cache miss, expired, malformed, or version changed)
     all_parts = await ConversationService.get_conversation_parts(
@@ -187,10 +191,10 @@ async def rebuild(
         min_seq=min_seq,
     )
     if not all_parts:
-        return ([], []) if include_seq_map else []
+        return []
 
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
-    history, seq_map = await asyncio.to_thread(rebuilder.run)
+    history = await asyncio.to_thread(rebuilder.run)
 
     if cache_versioned and history:
         # Reuse the replay_version read at the top of the rebuild instead of a
@@ -198,11 +202,11 @@ async def rebuild(
         # the version, so the next reader's own initial read won't match this
         # cached version and falls back to a full rebuild — the read-time
         # comparison above already protects against serving a stale snapshot.
+        # Each message carries its source part seq under ``_seq``.
         cache_key = _cache_key(conversation_id, user_timezone)
         snapshot = {
             "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
             "history": list(history),
-            "seq_map": list(seq_map),
             "replay_version": initial_replay_version,
         }
         _history_cache.set_local(cache_key, snapshot)
@@ -211,8 +215,6 @@ async def rebuild(
             description="history cache snapshot write",
         )
 
-    if include_seq_map:
-        return history, seq_map
     return history
 
 
@@ -228,34 +230,15 @@ async def _get_conversation_replay_version(conversation_id: str) -> int | None:
     return value if isinstance(value, int) else None
 
 
-@overload
 async def get_sub_agent_scoped_history_cached(
     conversation_id: str,
     tool_name: str,
     before_seq: int,
-    *,
-    include_seq_map: Literal[True],
-) -> tuple[list[dict[str, Any]], list[int | None]]: ...
-
-
-@overload
-async def get_sub_agent_scoped_history_cached(
-    conversation_id: str,
-    tool_name: str,
-    before_seq: int,
-    *,
-    include_seq_map: Literal[False] = False,
-) -> list[dict[str, Any]]: ...
-
-
-async def get_sub_agent_scoped_history_cached(
-    conversation_id: str,
-    tool_name: str,
-    before_seq: int,
-    *,
-    include_seq_map: bool = False,
-) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
+) -> list[dict[str, Any]]:
     """Return rebuilt sub-agent history using a replay-version-keyed cache.
+
+    Each message carries its source part seq under the reserved ``_seq`` key;
+    strip it before sending to an LLM (see ``strip_seq_keys``).
 
     The returned list container is caller-owned, but message dictionaries are
     shared cache payloads. Treat message dictionaries as immutable; replace list
@@ -271,47 +254,32 @@ async def get_sub_agent_scoped_history_cached(
             snapshot = None
         if isinstance(snapshot, dict):
             cached_history = snapshot.get("history")
-            cached_seq_map = snapshot.get("seq_map")
             cached_replay_version = snapshot.get("replay_version")
             if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
-                if include_seq_map:
-                    if isinstance(cached_seq_map, list) and len(cached_seq_map) == len(cached_history):
-                        return list(cached_history), list(cached_seq_map)
-                else:
-                    return list(cached_history)
+                return list(cached_history)
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
     )
-    if include_seq_map:
-        history, seq_map = (
-            await asyncio.to_thread(build_sub_agent_scoped_history_with_seq_map, parts) if parts else ([], [])
-        )
-    else:
-        history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
-        seq_map = None
+    history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
 
     if initial_replay_version is not None:
         # Reuse the replay_version read at the top instead of a second point
         # read. The cache key embeds the replay_version, so a concurrent part
         # append during the rebuild bumps the version and the next reader's own
         # initial read keys a different entry — it misses this snapshot and
-        # falls back to a full rebuild rather than serving a stale one.
+        # falls back to a full rebuild rather than serving a stale one. Each
+        # message carries its source part seq under ``_seq``.
         cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
         payload: dict[str, Any] = {
             "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
             "replay_version": initial_replay_version,
             "history": list(history),
         }
-        if seq_map is not None:
-            payload["seq_map"] = list(seq_map)
         await _sub_agent_history_cache.set(cache_key, payload)
 
-    if include_seq_map:
-        assert seq_map is not None
-        return history, seq_map
     return history
 
 
@@ -364,7 +332,6 @@ class _HistoryRebuilder:
         self._user_timezone = user_timezone
 
         self._history: list[dict[str, Any]] = []
-        self._seq_map: list[int | None] = []
 
         # Populated during _scope_parts
         self._scoped_parts: list[Any] = []
@@ -743,25 +710,25 @@ class _HistoryRebuilder:
 
         if removable:
             self._history = [msg for i, msg in enumerate(self._history) if i not in removable]
-            self._seq_map = [seq for i, seq in enumerate(self._seq_map) if i not in removable]
 
     # -- Orchestrator ----------------------------------------------------------
 
-    def run(self) -> tuple[list[dict[str, Any]], list[int | None]]:
-        """Execute all stages and return (history, seq_map)."""
+    def run(self) -> list[dict[str, Any]]:
+        """Execute all stages and return LLM messages with ``_seq`` stamped."""
         if not self._scoped_parts:
-            return [], []
+            return []
 
         self._index_request_response_pairs()
         self._build_messages()
         self._validate_integrity()
-        return self._history, self._seq_map
+        return self._history
 
     # -- Helpers ---------------------------------------------------------------
 
     def _append(self, message: dict[str, Any], seq: int | None) -> None:
+        if seq is not None:
+            message[SEQ_KEY] = seq
         self._history.append(message)
-        self._seq_map.append(seq)
 
     def _append_user_message(self, part: Any) -> None:
         try:
@@ -1125,17 +1092,17 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
     Reasoning rows attach to the corresponding assistant message's
     ``reasoning_content`` field, mirroring how live turns build the
     assistant_msg in ``ToolExecutor`` (see tool_executor.py:341-349).
+
+    Each returned message carries its source part seq under the reserved
+    ``_seq`` key; strip it before sending to an LLM (see ``strip_seq_keys``).
     """
-    history, _seq_map = build_sub_agent_scoped_history_with_seq_map(parts)
-    return history
-
-
-def build_sub_agent_scoped_history_with_seq_map(
-    parts: list[Any] | None,
-) -> tuple[list[dict[str, Any]], list[int | None]]:
-    """Rebuild sub-agent history plus per-message conversation part seqs."""
     if not parts:
-        return [], []
+        return []
+
+    def _stamp(message: dict[str, Any], seq: int | None) -> dict[str, Any]:
+        if seq is not None:
+            message[SEQ_KEY] = seq
+        return message
 
     # Index tool_response rows by call_id for matching against the
     # tool_request rows in the same iteration.
@@ -1145,7 +1112,6 @@ def build_sub_agent_scoped_history_with_seq_map(
             responses_by_call_id.setdefault(part.call_id, []).append(part)
 
     history: list[dict[str, Any]] = []
-    seq_map: list[int | None] = []
     # Buffer for the iteration currently being assembled. ``pending_reasoning``
     # accumulates reasoning rows that come BEFORE the agent_text row of the
     # iteration they belong to (the persistence order is reasoning → text);
@@ -1190,37 +1156,41 @@ def build_sub_agent_scoped_history_with_seq_map(
                 thinking_blocks=None,
                 reasoning_items=_reasoning_items_from_tool_parts(pending_tool_parts),
             )
-        history.append(assistant_msg)
-        seq_map.append(
+        assistant_seq = (
             pending_assistant_seq
             if pending_assistant_seq is not None
             else (pending_tool_calls[0][1] if pending_tool_calls else None)
         )
+        history.append(_stamp(assistant_msg, assistant_seq))
         for tool_call, request_seq in pending_tool_calls:
             call_id = tool_call.get("id")
             response_candidates = responses_by_call_id.get(call_id) if call_id else None
             response = response_candidates[0] if response_candidates else None
             if response is not None:
+                response_seq = getattr(response, "seq", None)
                 history.append(
+                    _stamp(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": tool_call.get("function", {}).get("name", ""),
+                            "content": format_tool_response_content(response),
+                        },
+                        response_seq if isinstance(response_seq, int) else None,
+                    )
+                )
+                continue
+            history.append(
+                _stamp(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": tool_call.get("function", {}).get("name", ""),
-                        "content": format_tool_response_content(response),
-                    }
+                        "content": _INTERRUPTED_TOOL_PLACEHOLDER,
+                    },
+                    request_seq,
                 )
-                response_seq = getattr(response, "seq", None)
-                seq_map.append(response_seq if isinstance(response_seq, int) else None)
-                continue
-            history.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": tool_call.get("function", {}).get("name", ""),
-                    "content": _INTERRUPTED_TOOL_PLACEHOLDER,
-                }
             )
-            seq_map.append(request_seq)
         pending_assistant = None
         pending_assistant_seq = None
         pending_tool_calls = []
@@ -1231,9 +1201,13 @@ def build_sub_agent_scoped_history_with_seq_map(
             _flush_assistant()
             pending_reasoning = None  # orphaned reasoning before a user turn — drop
             if part.content:
-                history.append({"role": "user", "content": part.content})
                 part_seq = getattr(part, "seq", None)
-                seq_map.append(part_seq if isinstance(part_seq, int) else None)
+                history.append(
+                    _stamp(
+                        {"role": "user", "content": part.content},
+                        part_seq if isinstance(part_seq, int) else None,
+                    )
+                )
             continue
         if part.part_type == AGENT_REASONING_PART_TYPE:
             if part.content:
@@ -1297,7 +1271,7 @@ def build_sub_agent_scoped_history_with_seq_map(
             reasoning_items=None,
         )
     _flush_assistant()
-    return history, seq_map
+    return history
 
 
 def history_contains_interrupted_tool_turn(messages: list[dict[str, Any]]) -> bool:

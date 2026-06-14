@@ -187,7 +187,6 @@ class ExecutionContext:
     seq_counter: int = field(default=0)
     depth: int = field(default=0)
     initial_seq: int | None = field(default=None)
-    conversation_history_seq_map: list[int | None] | None = field(default=None)
     # The resolved LLM model for this run, set by the owning Agent before tool
     # execution. Tool-executor compaction reads this so the per-call token
     # ceiling applies even when no per-execute ``model`` override is passed.

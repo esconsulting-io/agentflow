@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents.message_seq import SEQ_KEY
 from framework.context.tool_context import clear_context, set_agent_id, set_full_context, set_tenant_context
 from framework.database.base import ConversationData, ConversationRecallMatch
 from framework.exceptions import ToolError
@@ -41,19 +42,19 @@ def _make_match(conv_id: str, *, anchor_seq: int = 11, score: float = 0.42, titl
 
 
 _HISTORY = [
-    {"role": "user", "content": "When does Acme renewal close?"},
-    {"role": "assistant", "content": "Acme renewal closes Q3 this year."},
+    {"role": "user", "content": "When does Acme renewal close?", SEQ_KEY: 10},
+    {"role": "assistant", "content": "Acme renewal closes Q3 this year.", SEQ_KEY: 11},
     {
         "role": "assistant",
         "content": "",
         "tool_calls": [
             {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"renewal"}'}}
         ],
+        SEQ_KEY: 12,
     },
-    {"role": "tool", "name": "lookup", "content": "Acme: renewal=2026-09-30"},
-    {"role": "assistant", "content": "Confirmed: 2026-09-30."},
+    {"role": "tool", "name": "lookup", "content": "Acme: renewal=2026-09-30", SEQ_KEY: 13},
+    {"role": "assistant", "content": "Confirmed: 2026-09-30.", SEQ_KEY: 14},
 ]
-_SEQ_MAP = [10, 11, 12, 13, 14]
 
 
 async def test_blank_query_raises_tool_error():
@@ -117,7 +118,7 @@ async def test_query_is_forwarded_without_whitespace_repair():
 
 async def test_returns_plain_string_not_dict_and_includes_seq_prefix():
     match = _make_match("conv_abc", anchor_seq=11)
-    rebuild = AsyncMock(return_value=(_HISTORY, _SEQ_MAP))
+    rebuild = AsyncMock(return_value=_HISTORY)
 
     with (
         patch.object(
@@ -131,7 +132,7 @@ async def test_returns_plain_string_not_dict_and_includes_seq_prefix():
 
     assert isinstance(result, str)
     assert '[Conversation] title="Renewal chat" id="conv_abc"' in result
-    # Each rendered message line carries the underlying part seq from the seq_map.
+    # Each rendered message line carries the underlying part seq from ``_seq``.
     assert "[seq:10 | User] When does Acme renewal close?" in result
     assert "[seq:11 | Assistant] Acme renewal closes Q3 this year." in result
     assert "[seq:12 | Tool:lookup]" in result
@@ -196,10 +197,9 @@ async def test_anchor_seq_from_match_drives_window():
     """The window centres on the FTS-ranked anchor seq from the recall layer,
     not on an in-Python search of the rebuilt history. With anchor_seq=14
     (the last seq) we expect the window to land at the end of the history."""
-    history = [{"role": "user", "content": f"msg {i}"} for i in range(20)]
-    seq_map = list(range(20))
+    history = [{"role": "user", "content": f"msg {i}", SEQ_KEY: i} for i in range(20)]
     match = _make_match("conv_window", anchor_seq=18)
-    rebuild = AsyncMock(return_value=(history, seq_map))
+    rebuild = AsyncMock(return_value=history)
 
     with (
         patch.object(
@@ -235,9 +235,9 @@ async def test_render_drops_failed_matches_and_consumes_overfetched_candidates()
     side_effects = [
         SQLAlchemyError("connection lost"),
         SQLAlchemyError("connection lost"),
-        (_HISTORY, _SEQ_MAP),
-        (_HISTORY, _SEQ_MAP),
-        (_HISTORY, _SEQ_MAP),
+        _HISTORY,
+        _HISTORY,
+        _HISTORY,
     ]
     rebuild = AsyncMock(side_effect=side_effects)
 
@@ -302,8 +302,8 @@ async def test_count_rendered_conversations_reflects_rendered_sections_not_raw_m
         side_effect=[
             SQLAlchemyError("connection lost"),
             SQLAlchemyError("connection lost"),
-            (_HISTORY, _SEQ_MAP),
-            (_HISTORY, _SEQ_MAP),
+            _HISTORY,
+            _HISTORY,
         ]
     )
 

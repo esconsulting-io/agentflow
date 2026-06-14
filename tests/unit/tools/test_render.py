@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     EXECUTION_REQUEST_PART_TYPES,
@@ -38,7 +39,7 @@ def test_render_message_lines_renders_short_tool_args_as_full_json():
             }
         ],
     }
-    rendered = render_message_lines(message, seq=10)
+    rendered = render_message_lines({**message, SEQ_KEY: 10})
     assert any(line.startswith("[seq:10 | Assistant] calling tool") for line in rendered)
     args_line = next(line for line in rendered if "Tool:lookup_user" in line)
     assert args_line == '[seq:10 | Tool:lookup_user] args={"user_id": "u_42"}'
@@ -59,7 +60,7 @@ def test_render_message_lines_truncates_long_tool_args_with_excerpt_marker():
             }
         ],
     }
-    rendered = render_message_lines(message, seq=42)
+    rendered = render_message_lines({**message, SEQ_KEY: 42})
     assert len(rendered) == 1
     args_line = rendered[0]
 
@@ -92,7 +93,7 @@ def test_render_message_lines_handles_empty_arguments():
             }
         ],
     }
-    rendered = render_message_lines(message, seq=3)
+    rendered = render_message_lines({**message, SEQ_KEY: 3})
     assert rendered == ["[seq:3 | Tool:no_args] args={}"]
 
 
@@ -125,19 +126,19 @@ def test_render_part_line_renders_assistant_text():
 
 
 def test_render_message_lines_skips_system_role():
-    rendered = render_message_lines({"role": "system", "content": "secret"}, seq=0)
+    rendered = render_message_lines({"role": "system", "content": "secret", SEQ_KEY: 0})
     assert rendered == []
 
 
 def test_render_message_lines_sanitizes_assistant_artifacts():
     message = {"role": "assistant", "content": f"Sure, fetching it now. {PROTOCOL_LEAK}"}
-    rendered = render_message_lines(message, seq=5)
+    rendered = render_message_lines({**message, SEQ_KEY: 5})
     assert rendered == [f"[seq:5 | Assistant] Sure, fetching it now. {ARTIFACT_PLACEHOLDER}"]
 
 
 def test_render_message_lines_leaves_user_artifacts_verbatim():
     message = {"role": "user", "content": f"Why did you output {PROTOCOL_LEAK}?"}
-    rendered = render_message_lines(message, seq=6)
+    rendered = render_message_lines({**message, SEQ_KEY: 6})
     assert len(rendered) == 1
     assert PROTOCOL_LEAK in rendered[0]
     assert ARTIFACT_PLACEHOLDER not in rendered[0]
@@ -156,12 +157,11 @@ def test_render_part_line_sanitizes_assistant_part():
 async def test_render_conversation_recall_prefaces_quoted_records(monkeypatch):
     from framework.agents.agent import Agent
 
-    async def fake_rebuild(*, conversation_id, parent_call_id, include_seq_map):  # noqa: ARG001
-        history = [
-            {"role": "user", "content": "find the renewal email"},
-            {"role": "assistant", "content": "Found it — renewal is due Friday."},
+    async def fake_rebuild(*, conversation_id, parent_call_id):  # noqa: ARG001
+        return [
+            {"role": "user", "content": "find the renewal email", SEQ_KEY: 1},
+            {"role": "assistant", "content": "Found it — renewal is due Friday.", SEQ_KEY: 2},
         ]
-        return history, [1, 2]
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
     now = datetime.now(timezone.utc)
@@ -182,12 +182,11 @@ async def test_render_conversation_recall_prefaces_quoted_records(monkeypatch):
 async def test_render_conversation_recall_keeps_preface_within_char_budget(monkeypatch):
     from framework.agents.agent import Agent
 
-    async def fake_rebuild(*, conversation_id, parent_call_id, include_seq_map):  # noqa: ARG001
-        history = [
-            {"role": "user", "content": "find the renewal email"},
-            {"role": "assistant", "content": "Found it — renewal is due Friday."},
+    async def fake_rebuild(*, conversation_id, parent_call_id):  # noqa: ARG001
+        return [
+            {"role": "user", "content": "find the renewal email", SEQ_KEY: 1},
+            {"role": "assistant", "content": "Found it — renewal is due Friday.", SEQ_KEY: 2},
         ]
-        return history, [1, 2]
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(fake_rebuild))
     now = datetime.now(timezone.utc)

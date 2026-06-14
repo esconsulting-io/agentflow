@@ -16,6 +16,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
+from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
@@ -369,14 +370,11 @@ def _sub_agent_scoped_history_known_empty(
     assistant_tool_turn_index: int,
 ) -> bool:
     """Return True only when in-memory root history proves this sub-agent has no prior segment."""
-    seq_map = context.conversation_history_seq_map
-    if not isinstance(seq_map, list) or len(seq_map) != len(context.conversation_history):
-        return False
-
     prior_messages = context.conversation_history[:assistant_tool_turn_index]
-    prior_seqs = seq_map[:assistant_tool_turn_index]
     if not prior_messages:
         return True
+
+    prior_seqs = [message_seq(message) for message in prior_messages]
 
     if all(seq is None for seq in prior_seqs):
         return len(prior_messages) == 1 and _message_role(prior_messages[0]) == MessageRole.USER
@@ -443,34 +441,6 @@ async def _emit_non_blocking_start(
             seq=context.next_seq(),
         )
     )
-
-
-def remap_history_seq_map(
-    *,
-    prior_history: list[dict[str, Any]],
-    prior_seq_map: list[int | None] | None,
-    pruned_history: list[dict[str, Any]],
-) -> list[int | None] | None:
-    """Re-align a seq_map after history pruning by message identity.
-
-    Returns None for entries with no prior seq (newly appended user
-    messages, freshly synthesised summaries). Callers MUST preserve dict
-    identity for retained messages — deep-cloning between snapshot and
-    prune silently loses every seq and stops checkpoint coverage from
-    advancing; the warning below catches that contract break early.
-    """
-    if prior_seq_map is None:
-        return None
-    seq_by_id = {id(msg): seq for msg, seq in zip(prior_history, prior_seq_map, strict=True)}
-    remapped = [seq_by_id.get(id(msg)) for msg in pruned_history]
-    if pruned_history and any(isinstance(s, int) for s in prior_seq_map) and all(s is None for s in remapped):
-        logger.warning(
-            f"remap_history_seq_map: all {len(pruned_history)} pruned messages lost their seq despite "
-            "prior_seq_map having integer entries. Identity-based remap failed — "
-            "most likely a caller deep-cloned history between snapshot and prune. "
-            "Checkpoint coverage will not advance until this is resolved."
-        )
-    return remapped
 
 
 class ToolExecutor:
@@ -557,21 +527,6 @@ class ToolExecutor:
         )
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
-
-        if isinstance(context.conversation_history_seq_map, list) and len(context.conversation_history_seq_map) != len(
-            context.conversation_history
-        ):
-            logger.warning(
-                f"conversation_history_seq_map length mismatch in ToolExecutor "
-                f"(seq_map={len(context.conversation_history_seq_map)}, "
-                f"history={len(context.conversation_history)}); "
-                f"disabling checkpoint reuse for this prune",
-                data={
-                    "seq_map_len": len(context.conversation_history_seq_map),
-                    "history_len": len(context.conversation_history),
-                },
-            )
-            context.conversation_history_seq_map = None
 
         # ``thinking_blocks`` are Anthropic extended-thinking blocks with
         # cryptographic signatures — Anthropic REJECTS the next request
@@ -846,15 +801,18 @@ class ToolExecutor:
                     seq=_tool_history_seq(tool_call_id),
                 )
 
+        # The assistant tool-call turn was appended before any tool ran, so its
+        # source seq (the earliest persisted tool_request row) is only known
+        # now. Stamp it on the message itself when it lacks one.
         if (
-            isinstance(context.conversation_history_seq_map, list)
-            and batch.tool_request_part_seqs
-            and (
-                0 <= assistant_tool_turn_index < len(context.conversation_history_seq_map)
-                and context.conversation_history_seq_map[assistant_tool_turn_index] is None
-            )
+            batch.tool_request_part_seqs
+            and 0 <= assistant_tool_turn_index < len(context.conversation_history)
+            and message_seq(context.conversation_history[assistant_tool_turn_index]) is None
         ):
-            context.conversation_history_seq_map[assistant_tool_turn_index] = min(batch.tool_request_part_seqs.values())
+            context.conversation_history[assistant_tool_turn_index] = {
+                **context.conversation_history[assistant_tool_turn_index],
+                SEQ_KEY: min(batch.tool_request_part_seqs.values()),
+            }
 
         evict_stale_tool_results(
             context.conversation_history,
@@ -864,13 +822,8 @@ class ToolExecutor:
         if context.cancellation_token and context.cancellation_token.is_set():
             return
 
-        # Prune conversation history if needed
-        pre_prune_history = list(context.conversation_history)
-        pre_prune_seq_map = (
-            list(context.conversation_history_seq_map)
-            if isinstance(context.conversation_history_seq_map, list)
-            else None
-        )
+        # Prune conversation history if needed. Retained messages keep their
+        # ``_seq`` because the memory manager returns the same dict objects.
         is_sub_agent = bool(context.parent_call_id)
         checkpoint_scope_key = self.agent_state_scope_key if is_sub_agent else None
         # Proactive compaction is folded into this single pass. The preceding
@@ -909,7 +862,6 @@ class ToolExecutor:
             context.conversation_history = await self.memory_manager.manage_conversation_history(
                 context.conversation_history or [],
                 conversation_id=context.conversation_id,
-                seq_map=context.conversation_history_seq_map,
                 persist_checkpoint=not is_sub_agent or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
                 force_refresh_summary=False,
@@ -958,11 +910,6 @@ class ToolExecutor:
                 ),
                 context,
             )
-        context.conversation_history_seq_map = remap_history_seq_map(
-            prior_history=pre_prune_history,
-            prior_seq_map=pre_prune_seq_map,
-            pruned_history=context.conversation_history,
-        )
 
     @staticmethod
     def _append_history_message(
@@ -971,9 +918,9 @@ class ToolExecutor:
         *,
         seq: int | None = None,
     ) -> None:
+        if seq is not None:
+            message[SEQ_KEY] = seq
         context.conversation_history.append(message)
-        if isinstance(context.conversation_history_seq_map, list):
-            context.conversation_history_seq_map.append(seq)
 
     async def _dispatch_non_blocking(
         self,
@@ -1214,13 +1161,12 @@ class ToolExecutor:
         execution_part_started: bool,
     ) -> tuple[
         list[dict[str, Any]],
-        list[int | None] | None,
         asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
     ]:
         context = batch.context
         conversation_id = context.conversation_id
         if not conversation_id:
-            return [], None, None
+            return [], None
 
         setup_task = asyncio.create_task(
             self._persist_sub_agent_setup(
@@ -1241,21 +1187,18 @@ class ToolExecutor:
             assistant_tool_turn_index=batch.assistant_tool_turn_index,
         ):
             context.add_custom_metric("sub_agent_scoped_history_empty_fast_path", True)
-            return [], [], setup_task
+            return [], setup_task
 
         scoped_history: list[dict[str, Any]] = []
-        scoped_history_seq_map: list[int | None] | None = None
         try:
-            history_result = await get_sub_agent_scoped_history_cached(
+            scoped_history = await get_sub_agent_scoped_history_cached(
                 conversation_id=conversation_id,
                 tool_name=tool_name,
                 before_seq=history_before_seq,
-                include_seq_map=True,
             )
-            scoped_history, scoped_history_seq_map = history_result
         except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
             _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
-        return scoped_history, scoped_history_seq_map, setup_task
+        return scoped_history, setup_task
 
     def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
         """Fire-and-forget persistence of a foreground interaction event.
@@ -1347,7 +1290,7 @@ class ToolExecutor:
         # sub-agents still await those writes before their runner streams,
         # preserving replay integrity without putting the history rebuild behind
         # setup I/O.
-        scoped_history, scoped_history_seq_map, sub_agent_setup_task = await self._prepare_sub_agent_history(
+        scoped_history, sub_agent_setup_task = await self._prepare_sub_agent_history(
             batch,
             tool_name=tool_name,
             tool_call_id=tool_call_id,
@@ -1400,7 +1343,6 @@ class ToolExecutor:
             "conversation_id": context.conversation_id,
             "message_id": context.message_id,
             "conversation_history": scoped_history,
-            "conversation_history_seq_map": scoped_history_seq_map,
             "initial_seq": child_initial_seq,
             "model": sa_model_override,
             "temperature": sa_temperature_override,
@@ -1420,7 +1362,6 @@ class ToolExecutor:
         }
         dispatch_extra_config = {
             "scoped_history": scoped_history,
-            "scoped_history_seq_map": scoped_history_seq_map,
             "initial_seq": child_initial_seq,
             "model": sa_model_override,
             "temperature": sa_temperature_override,

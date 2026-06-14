@@ -7,6 +7,7 @@ import pytest
 from app.middleware.auth0_middleware import Auth0User
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
+from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
 
@@ -480,19 +481,16 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     async def _fake_rebuild_history(  # noqa: ARG001
         conversation_id,
         parent_call_id=None,
-        include_seq_map=False,
         min_seq=None,
         user_timezone=None,
     ):
-        history = [
-            {"role": "user", "content": "u1"},
-            {"role": "assistant", "content": "a1"},
-            {"role": "user", "content": "u2"},
-            {"role": "assistant", "content": "a2"},
-            {"role": "user", "content": "u3"},
+        return [
+            {"role": "user", "content": "u1", SEQ_KEY: 1},
+            {"role": "assistant", "content": "a1", SEQ_KEY: 2},
+            {"role": "user", "content": "u2", SEQ_KEY: 3},
+            {"role": "assistant", "content": "a2", SEQ_KEY: 4},
+            {"role": "user", "content": "u3", SEQ_KEY: 5},
         ]
-        seq_map = [1, 2, 3, 4, 5]
-        return (history, seq_map) if include_seq_map else history
 
     async def _fake_fetch_user_profile():
         return {}
@@ -641,11 +639,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_rebuild_history(  # noqa: ARG001
         conversation_id,
         parent_call_id=None,
-        include_seq_map=False,
         min_seq=None,
         user_timezone=None,
     ):
-        return ([], []) if include_seq_map else []
+        return []
 
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
 

@@ -26,6 +26,7 @@ from config.settings import (
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
+from framework.agents.message_seq import message_seq
 from framework.llm.litellm_service import _litellm_token_counter
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
@@ -105,9 +106,10 @@ def _per_message_token_counts(
       it via a single ``asyncio.to_thread`` hop so a long history is not
       tokenized N times on the event loop.
     - The memo is keyed by ``id(msg)``. Message dicts are identity-stable for
-      retained turns across the run (``remap_history_seq_map`` relies on the
-      same contract), so a long tail is not re-tokenized every turn — only
-      newly appended messages are counted. To stop ``id()`` reuse from
+      retained turns across the run (the same contract that lets pruning carry
+      each message's ``_seq`` forward by keeping the dict object), so a long
+      tail is not re-tokenized every turn — only newly appended messages are
+      counted. To stop ``id()`` reuse from
       returning a stale count for a recycled object, each entry holds a strong
       reference to its message; the memo is an LRU bounded to
       ``memo_max_entries``. No TTL/reset is needed: cleanup is LRU eviction
@@ -317,7 +319,6 @@ class ConversationMemoryManager:
         history: list[dict[str, Any]],
         *,
         conversation_id: str | None = None,
-        seq_map: list[int | None] | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
         force_refresh_summary: bool = False,
@@ -334,11 +335,12 @@ class ConversationMemoryManager:
         Prepare LLM-ready history from full conversation history.
 
         Args:
-            history: Full message history.
+            history: Full message history. Each message may carry its source
+                     DB part seq under the reserved ``_seq`` key; messages
+                     without it (fresh user turns, synthesized summaries) are
+                     treated as having no durable seq. Checkpoint persistence
+                     requires at least one message with a real seq.
             conversation_id: Conversation ID for checkpoint load/store.
-            seq_map: Per-message DB sequence numbers (same length as history).
-                     Required for checkpoint persistence. If None, summarization
-                     still works but checkpoints are not read or written.
             persist_checkpoint: Whether to persist checkpoint updates.
             checkpoint_scope_key: Optional scoped checkpoint key. Sub-agent
                 callers pass this so their compacted histories do not overwrite
@@ -382,13 +384,14 @@ class ConversationMemoryManager:
         if not history:
             return history
 
-        if conversation_id and seq_map and persist_checkpoint:
+        # Checkpoint persistence needs at least one message with a real DB seq.
+        has_real_seq = any(message_seq(msg) is not None for msg in history)
+        if conversation_id and has_real_seq and persist_checkpoint:
             lock_key = f"{conversation_id}:{checkpoint_scope_key}" if checkpoint_scope_key else conversation_id
             async with self._get_conversation_lock(lock_key):
                 return await self._manage_history_core(
                     history=history,
                     conversation_id=conversation_id,
-                    seq_map=seq_map,
                     persist_checkpoint=True,
                     checkpoint_scope_key=checkpoint_scope_key,
                     force_refresh_summary=force_refresh_summary,
@@ -405,7 +408,6 @@ class ConversationMemoryManager:
         return await self._manage_history_core(
             history=history,
             conversation_id=conversation_id,
-            seq_map=seq_map,
             persist_checkpoint=persist_checkpoint,
             checkpoint_scope_key=checkpoint_scope_key,
             force_refresh_summary=force_refresh_summary,
@@ -449,7 +451,6 @@ class ConversationMemoryManager:
         return await self._manage_history_core(
             history=messages,
             conversation_id=conversation_id,
-            seq_map=None,
             persist_checkpoint=False,
             checkpoint_scope_key=None,
             force_refresh_summary=False,
@@ -465,7 +466,6 @@ class ConversationMemoryManager:
         *,
         history: list[dict[str, Any]],
         conversation_id: str | None,
-        seq_map: list[int | None] | None,
         persist_checkpoint: bool,
         checkpoint_scope_key: str | None,
         force_refresh_summary: bool,
@@ -505,9 +505,9 @@ class ConversationMemoryManager:
         body_seqs: list[int] = []
         body_seq_is_real: list[bool] = []
 
-        raw_seq_map = seq_map or [None] * len(history)
         last_seq = 0
-        for idx, (msg, seq) in enumerate(zip(history, raw_seq_map, strict=False)):
+        for idx, msg in enumerate(history):
+            seq = message_seq(msg)
             if isinstance(seq, int) and seq > last_seq:
                 last_seq = seq
             if (
@@ -601,11 +601,12 @@ class ConversationMemoryManager:
             and target_covered_count <= len(body_seq_is_real)
             and body_seq_is_real[target_covered_count - 1]
         )
-        # Reads only need a conversation + seq_map; a synthetic boundary seq
-        # must not suppress loading an existing checkpoint (otherwise every
-        # pass re-summarizes from scratch). Only the durable WRITE is gated on
-        # the boundary seq being real. Recovery mode owns no checkpoint state.
-        can_load = bool(conversation_id and seq_map and persist_checkpoint and not recovery_mode)
+        # Reads only need a conversation plus at least one message carrying a
+        # real DB part seq (``_seq`` on the dict); a synthetic boundary seq must
+        # not suppress loading an existing checkpoint (otherwise every pass
+        # re-summarizes from scratch). Only the durable WRITE is gated on the
+        # boundary seq being real. Recovery mode owns no checkpoint state.
+        can_load = bool(conversation_id and any(body_seq_is_real) and persist_checkpoint and not recovery_mode)
         can_persist = bool(can_load and target_covered_seq_is_real)
 
         existing_checkpoint = (

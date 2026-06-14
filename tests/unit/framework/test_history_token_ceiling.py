@@ -26,6 +26,7 @@ from framework.agents.conversation_memory import (
     _per_message_token_counts,
     fit_recent_tail_to_budget,
 )
+from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
@@ -78,16 +79,16 @@ class _FakeLLMService:
         )
 
 
-def _seq_map(history: list[dict]) -> list[int | None]:
-    seq_map: list[int | None] = []
+def _stamp_seqs(history: list[dict]) -> list[dict]:
+    """Stamp synthetic ``_seq`` on dicts: none for system, incrementing for others."""
     counter = 0
     for msg in history:
         if msg.get("role") == "system":
-            seq_map.append(None)
+            msg.pop(SEQ_KEY, None)
         else:
             counter += 1
-            seq_map.append(counter)
-    return seq_map
+            msg[SEQ_KEY] = counter
+    return history
 
 
 def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
@@ -228,9 +229,8 @@ async def test_manage_core_raises_history_budget_exceeded_when_single_msg_too_bi
 
     with pytest.raises(HistoryBudgetExceeded) as excinfo:
         await manager.manage_conversation_history(
-            history,
+            _stamp_seqs(history),
             conversation_id="conv_budget_exceeded",
-            seq_map=_seq_map(history),
             active_model="openai/gpt-5.4",
         )
 
@@ -266,9 +266,8 @@ async def test_manage_core_no_active_model_skips_token_ceiling(monkeypatch):
     ]
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_no_active_model",
-        seq_map=_seq_map(history),
     )
     assert pruned[0]["content"] == "system prompt"
     assert any(m.get("content") == huge for m in pruned)
@@ -320,9 +319,8 @@ async def test_manage_core_uses_fitted_when_same_length_but_different_list(monke
     monkeypatch.setattr(conv_memory, "fit_recent_tail_to_budget", _fake_fit)
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_same_length_swap",
-        seq_map=_seq_map(history),
         active_model="openai/gpt-5.4",
     )
 

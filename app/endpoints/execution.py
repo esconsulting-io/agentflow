@@ -1314,7 +1314,6 @@ class ChatRunPreparation(NamedTuple):
     agent_input: Any
     request_context: RuntimeContext
     conversation_history: Any
-    conversation_history_seq_map: Any
     preloaded_last_response: tuple[str, str] | None
     should_auto_title: bool
     schedule_memory: bool
@@ -1792,8 +1791,11 @@ async def _rebuild_chat_history_for_request(
     is_new_conversation: bool,
     origin_type: str,
     current_user: Auth0User,
-) -> tuple[Any, Any, tuple[str, str] | None, str | None]:
-    """Rebuild history and handle regenerate-replaced-at cascades."""
+) -> tuple[Any, tuple[str, str] | None, str | None]:
+    """Rebuild history and handle regenerate-replaced-at cascades.
+
+    Each returned message carries its source part seq under ``_seq``.
+    """
     checkpoint_invalidated = False
     conversation_metadata = getattr(conversation, "metadata", None)
     if not isinstance(conversation_metadata, dict):
@@ -1888,28 +1890,26 @@ async def _rebuild_chat_history_for_request(
             )
 
         try:
-            history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            history = await Agent._rebuild_llm_history_from_parts(
                 conversation_id,
                 parent_call_id=None,
-                include_seq_map=True,
                 min_seq=checkpoint_min_seq,
                 user_timezone=request.client_timezone,
             )
             if summary_text and history is not None:
+                # Synthesized summary carries no DB part seq.
                 summary_msg = {
                     "role": "user",
                     "content": conversation_summary_event(summary_text),
                 }
                 history.insert(0, summary_msg)
-                if seq_map is not None:
-                    seq_map.insert(0, None)
-            return history, seq_map, preloaded_last_response, conversation_origin_type
+            return history, preloaded_last_response, conversation_origin_type
         except ValueError as e:
             logger.warning(
                 f"Skipping canonical history for conversation {conversation_id!r} due to integrity validation: {e}"
             )
 
-    return [], None, preloaded_last_response, conversation_origin_type
+    return [], preloaded_last_response, conversation_origin_type
 
 
 async def _prepare_agent_chat_run(
@@ -2017,7 +2017,7 @@ async def _prepare_agent_chat_run(
 
     async def _search_kb_with_authorized_history():
         """Start KB search as soon as access-checked history is available."""
-        conversation_history, _, _, _ = await asyncio.shield(history_task)
+        conversation_history, _, _ = await asyncio.shield(history_task)
         return await _kb_search_with_timeout(_conversation_history_for_query_rewrite(conversation_history))
 
     kb_search_awaitable = (
@@ -2134,7 +2134,6 @@ async def _prepare_agent_chat_run(
 
     (
         conversation_history,
-        conversation_history_seq_map,
         preloaded_last_response,
         conversation_origin_type,
     ) = conv_history_result  # type: ignore[misc]
@@ -2282,7 +2281,6 @@ async def _prepare_agent_chat_run(
         agent_input=agent_input,
         request_context=request_context,
         conversation_history=conversation_history,
-        conversation_history_seq_map=conversation_history_seq_map,
         preloaded_last_response=preloaded_last_response,
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
@@ -3818,7 +3816,6 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         conversation_history=prepared_run.conversation_history,
-                        conversation_history_seq_map=prepared_run.conversation_history_seq_map,
                         capability_query=request.message,
                         request_context=prepared_run.request_context,
                         initial_seq=prepared_run.initial_seq,
@@ -3953,7 +3950,6 @@ async def _chat_with_agent_impl(
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
             conversation_history=prepared_run.conversation_history,
-            conversation_history_seq_map=prepared_run.conversation_history_seq_map,
             capability_query=request.message,
             request_context=prepared_run.request_context,
             initial_seq=prepared_run.initial_seq,
@@ -4631,7 +4627,6 @@ async def run_sub_agent_directly(
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=prepared_run.conversation_history,
-            conversation_history_seq_map=prepared_run.conversation_history_seq_map,
             history_preloaded=True,
             initial_seq=prepared_run.initial_seq,
             request_context=prepared_run.request_context,
@@ -4745,12 +4740,13 @@ async def compress_conversation_history(
 
             from framework.agents.agent import Agent
 
-            history_result = await Agent._rebuild_llm_history_from_parts(
+            message_dicts = await Agent._rebuild_llm_history_from_parts(
                 conversation_id,
                 parent_call_id=None,
-                include_seq_map=True,
             )
-            message_dicts, seq_map = history_result
+            for md in message_dicts:
+                if hasattr(md.get("role"), "value"):
+                    md["role"] = md["role"].value  # type: ignore[index]
 
             yield Event.delta(
                 call_id=call_id,
@@ -4778,7 +4774,6 @@ async def compress_conversation_history(
                     pruned = await memory_manager.manage_conversation_history(
                         message_dicts,
                         conversation_id=conversation_id,
-                        seq_map=seq_map,
                         persist_checkpoint=True,
                         # This is an explicit user action, so attempt compaction
                         # even below the automatic message-count threshold. Do not

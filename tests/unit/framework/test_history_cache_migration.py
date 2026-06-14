@@ -24,6 +24,7 @@ import pytest
 
 from config import settings as config_settings
 from framework.agents import history_rebuilder
+from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
 from framework.models.enums import MessageRole
 from framework.prompts.system_context import system_event_block
@@ -277,10 +278,12 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
         )
 
     assert first == second
-    assert first == [
+    assert strip_seq_keys(first) == [
         {"role": "user", "content": "delegated question"},
         {"role": "assistant", "content": "delegated answer"},
     ]
+    # Scoped history carries the source-row seq under ``_seq``.
+    assert [message_seq(m) for m in first] == [1, 2]
     assert get_history.await_count == 1
 
 
@@ -350,7 +353,7 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
             before_seq=42,
         )
 
-    assert result == [
+    assert strip_seq_keys(result) == [
         {"role": "user", "content": "delegated question"},
         {"role": "assistant", "content": "delegated answer"},
     ]
@@ -706,7 +709,7 @@ async def test_root_rebuild_large_tool_result_uses_typed_truncated_payload(monke
     assert decoded["preview"]["records"]["total_items"] == 100
 
 
-def _rebuild_sync(parts: list) -> tuple[list[dict[str, Any]], list[int | None]]:
+def _rebuild_sync(parts: list) -> list[dict[str, Any]]:
     return history_rebuilder._HistoryRebuilder("conv-1", None, parts).run()
 
 
@@ -760,7 +763,7 @@ def test_rebuild_pairs_tool_request_with_later_response():
         ),
     ]
 
-    history, _seq_map = _rebuild_sync(parts)
+    history = _rebuild_sync(parts)
 
     # The tool result should be the completed output_data, not a running placeholder
     tool_msgs = [m for m in history if m.get("role") in ("tool", MessageRole.TOOL)]
@@ -785,7 +788,6 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
                 {"role": "user", "content": "What is 2+2?"},
                 {"role": "assistant", "content": "Simple arithmetic.\n\nFour."},
             ],
-            "seq_map": [1, 2],
             "max_seq": 2,
         },
     )
@@ -924,10 +926,9 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
     snapshot = {
         "schema_version": history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION,
         "history": [
-            {"role": MessageRole.USER, "content": "hello"},
-            {"role": MessageRole.ASSISTANT, "content": "hi"},
+            {"role": MessageRole.USER, "content": "hello", SEQ_KEY: 1},
+            {"role": MessageRole.ASSISTANT, "content": "hi", SEQ_KEY: 2},
         ],
-        "seq_map": [1, 2],
         "replay_version": 2,
     }
 

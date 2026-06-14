@@ -13,6 +13,7 @@ import types
 import pytest
 
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
@@ -40,17 +41,17 @@ class _FakeLLMService:
         )
 
 
-def _seq_map(history: list[dict]) -> list[int | None]:
-    seq_map: list[int | None] = []
+def _stamp_seqs(history: list[dict]) -> list[dict]:
+    """Stamp synthetic ``_seq`` on dicts; real system prompts get no seq."""
     counter = 0
     for msg in history:
         role = msg.get("role")
         if role == "system" and not (isinstance(msg.get("content"), str) and "<system_events>" in msg["content"]):
-            seq_map.append(None)
+            msg.pop(SEQ_KEY, None)
         else:
             counter += 1
-            seq_map.append(counter)
-    return seq_map
+            msg[SEQ_KEY] = counter
+    return history
 
 
 def _is_summary_message(message: dict) -> bool:
@@ -114,9 +115,8 @@ async def test_first_system_anchored_refinement_stays_chronological(monkeypatch)
     ]
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_chronological_recent",
-        seq_map=_seq_map(history),
     )
 
     # First system anchored at index 0.
@@ -164,9 +164,8 @@ async def test_first_system_anchored_other_system_msgs_summarized_when_in_old_pr
     ]
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_chronological_summarized",
-        seq_map=_seq_map(history),
     )
 
     # Anchored system prompt + summary + recent tail.
@@ -200,9 +199,8 @@ async def test_first_system_message_role_preserved_at_index_zero(monkeypatch):
         history.append({"role": "assistant", "content": f"a{i}"})
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_first_system_anchored",
-        seq_map=_seq_map(history),
     )
 
     role = getattr(pruned[0].get("role"), "value", pruned[0].get("role"))
@@ -228,9 +226,8 @@ async def test_no_first_system_message_history_compacts_without_anchor(monkeypat
         history.append({"role": "assistant", "content": f"a{i}"})
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_no_system_prompt",
-        seq_map=_seq_map(history),
     )
 
     # No system anchor — leading slot is the summary.

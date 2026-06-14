@@ -12,6 +12,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
+from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
@@ -163,7 +164,10 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     assert outcomes == [TurnOutcome.CONTINUE]
     assert phases == ["parent_message_reply"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
-    assert context.conversation_history[-2:] == [
+    # The injected parent message carries its source row seq under ``_seq`` and
+    # the parent-agent continuation marker; the assistant reply is a fresh turn
+    # with neither seq nor marker. ``strip_seq_keys`` drops only ``_seq``.
+    assert strip_seq_keys(context.conversation_history[-2:]) == [
         {
             "role": "user",
             "content": "Can you give me a progress update?",
@@ -171,6 +175,8 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
         },
         {"role": "assistant", "content": "I have finished source review and am checking the account notes."},
     ]
+    assert message_seq(context.conversation_history[-2]) == 10
+    assert message_seq(context.conversation_history[-1]) is None
 
 
 @pytest.mark.asyncio
@@ -335,7 +341,7 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
     assert second_outcomes == [TurnOutcome.CONTINUE]
     assert phases == ["parent_message_reply"]
     assert run_state.turn_state.continue_after_parent_message_reply is False
-    assert context.conversation_history[-2:] == [
+    assert strip_seq_keys(context.conversation_history[-2:]) == [
         {
             "role": "user",
             "content": "Can you give me a progress update?",
@@ -343,6 +349,7 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
         },
         {"role": "assistant", "content": "I checked the lookup and found the blocker."},
     ]
+    assert message_seq(context.conversation_history[-2]) == 10
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,16 @@
 """Unit tests for pure helpers and invariants in framework/agents/tool_executor.py.
 
-These cover the low-level functions extracted from ``ToolExecutor.execute()``
-plus the ``remap_history_seq_map`` invariant check. The helpers are pure /
-dataclass-shaped, so they don't need the full tool dispatch scaffolding — a
-plain ``ExecutionContext`` is enough.
+These cover the low-level functions extracted from ``ToolExecutor.execute()``.
+The helpers are pure / dataclass-shaped, so they don't need the full tool
+dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
-import logging
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
+from framework.agents.message_seq import SEQ_KEY
 from framework.agents.tool_executor import (
     ToolExecutor,
     _build_non_blocking_result,
@@ -23,41 +22,12 @@ from framework.agents.tool_executor import (
     _record_background_task,
     _record_context_error,
     _ToolCallBatch,
-    remap_history_seq_map,
 )
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 
 pytestmark = [pytest.mark.unit]
-
-
-@pytest.fixture
-def capture_framework_logs():
-    """Capture WARNING-and-above records on the ``agent_framework`` logger.
-
-    The project's ``EnhancedLogger`` sets ``propagate=False`` on its internal
-    ``agent_framework`` logger to avoid double-emission through the root
-    handler. That also means pytest's built-in ``caplog`` (which hooks the
-    root logger) never sees those records. Attach a handler directly to the
-    right logger for the duration of the test.
-    """
-    records: list[logging.LogRecord] = []
-
-    class _ListHandler(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    handler = _ListHandler(level=logging.WARNING)
-    target = logging.getLogger("agent_framework")
-    prior_level = target.level
-    target.addHandler(handler)
-    target.setLevel(logging.WARNING)
-    try:
-        yield records
-    finally:
-        target.removeHandler(handler)
-        target.setLevel(prior_level)
 
 
 # ---------------------------------------------------------------------------
@@ -351,98 +321,6 @@ async def test_emit_non_blocking_start_merges_display_metadata_and_extras():
 
 
 # ---------------------------------------------------------------------------
-# remap_history_seq_map — identity-based remapping + invariant warning
-# ---------------------------------------------------------------------------
-
-
-def test_remap_returns_none_when_prior_seq_map_is_none():
-    prior = [{"role": "user", "content": "hi"}]
-    assert remap_history_seq_map(prior_history=prior, prior_seq_map=None, pruned_history=prior) is None
-
-
-def test_remap_returns_empty_when_pruned_history_is_empty():
-    # Empty prune is legitimate (everything filtered out); must not trip warning.
-    prior = [{"role": "user", "content": "hi"}]
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[1], pruned_history=[])
-    assert result == []
-
-
-def test_remap_preserves_seqs_for_retained_messages():
-    m_user = {"role": "user", "content": "hi"}
-    m_asst = {"role": "assistant", "content": "hello"}
-    m_tool = {"role": "tool", "content": "result"}
-    prior = [m_user, m_asst, m_tool]
-    prior_seqs = [1, 2, 3]
-
-    # Prune drops the middle message; user + tool messages keep their seq.
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=[m_user, m_tool])
-    assert result == [1, 3]
-
-
-def test_remap_assigns_none_to_newly_appended_messages():
-    m_user = {"role": "user", "content": "hi"}
-    m_new = {"role": "user", "content": "follow-up"}  # distinct identity — not in prior
-    prior = [m_user]
-
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[5], pruned_history=[m_user, m_new])
-    assert result == [5, None]
-
-
-def test_remap_handles_none_in_prior_seq_map():
-    # Newly appended messages in prior_seq_map may still be None; remap should
-    # preserve that None (not synthesize an integer).
-    m1 = {"role": "user", "content": "a"}
-    m2 = {"role": "assistant", "content": "b"}
-    prior = [m1, m2]
-    prior_seqs = [10, None]
-
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=[m1, m2])
-    assert result == [10, None]
-
-
-def test_remap_warns_when_identity_invariant_is_broken(capture_framework_logs):
-    # Simulate the bug: caller deep-cloned history between snapshot and prune,
-    # so pruned_history dicts have different ids than prior_history despite
-    # identical content. Every remapped entry becomes None — remap must flag
-    # this with a warning.
-    prior = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
-    prior_seqs = [1, 2]
-    pruned = [dict(m) for m in prior]  # different dict identities, same content
-
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=pruned)
-
-    assert result == [None, None]
-    assert any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs), (
-        "Expected a warning when all seqs are lost despite prior_seq_map having integer entries"
-    )
-
-
-def test_remap_does_not_warn_when_prior_had_no_int_seqs(capture_framework_logs):
-    # If the prior snapshot already had no integer seqs, losing them on remap
-    # is not a contract break — suppress the warning so it stays meaningful.
-    prior = [{"role": "user", "content": "a"}]
-    prior_seqs = [None]
-    pruned = [{"role": "user", "content": "b"}]  # new message, not in prior
-
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=prior_seqs, pruned_history=pruned)
-
-    assert result == [None]
-    assert not any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs)
-
-
-def test_remap_does_not_warn_when_at_least_one_seq_survived(capture_framework_logs):
-    # Partial match on identity still counts as a working invariant.
-    kept = {"role": "user", "content": "a"}
-    prior = [kept, {"role": "assistant", "content": "b"}]
-    pruned = [kept, {"role": "assistant", "content": "new"}]  # second message newly synthesized
-
-    result = remap_history_seq_map(prior_history=prior, prior_seq_map=[1, 2], pruned_history=pruned)
-
-    assert result == [1, None]
-    assert not any("Identity-based remap failed" in rec.getMessage() for rec in capture_framework_logs)
-
-
-# ---------------------------------------------------------------------------
 # _ToolCallBatch
 # ---------------------------------------------------------------------------
 
@@ -494,43 +372,40 @@ def test_tool_call_batch_default_fields_are_mutable_and_independent():
 # ---------------------------------------------------------------------------
 
 
-def test_append_history_message_without_seq_map():
+def test_append_history_message_without_seq_omits_key():
     ctx = _make_context()
     ctx.conversation_history = []
 
     ToolExecutor._append_history_message(ctx, {"role": "user", "content": "hi"})
 
+    # No seq passed → no ``_seq`` stamped on the message.
     assert ctx.conversation_history == [{"role": "user", "content": "hi"}]
-    # No seq_map on the context, so nothing to track.
-    assert ctx.conversation_history_seq_map is None
+    assert SEQ_KEY not in ctx.conversation_history[0]
 
 
-def test_append_history_message_tracks_seq_when_map_present():
+def test_append_history_message_stamps_seq_on_message():
     ctx = _make_context()
-    ctx.conversation_history = [{"role": "user", "content": "prev"}]
-    ctx.conversation_history_seq_map = [1]
+    ctx.conversation_history = [{"role": "user", "content": "prev", SEQ_KEY: 1}]
 
     ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "ok"}, seq=2)
 
     assert len(ctx.conversation_history) == 2
-    assert ctx.conversation_history_seq_map == [1, 2]
+    assert ctx.conversation_history[1][SEQ_KEY] == 2
 
 
-def test_append_history_message_defaults_seq_to_none():
+def test_append_history_message_defaults_seq_to_absent():
     # Newly-appended messages (e.g. the assistant's tool_calls turn) don't
-    # have a persisted seq yet — the map should get a ``None`` slot so its
-    # length stays in lock-step with conversation_history.
+    # have a persisted seq yet — the message carries no ``_seq`` key.
     ctx = _make_context()
-    ctx.conversation_history = [{"role": "user", "content": "prev"}]
-    ctx.conversation_history_seq_map = [1]
+    ctx.conversation_history = [{"role": "user", "content": "prev", SEQ_KEY: 1}]
 
     ToolExecutor._append_history_message(ctx, {"role": "assistant", "content": "new"})
 
-    assert ctx.conversation_history_seq_map == [1, None]
+    assert SEQ_KEY not in ctx.conversation_history[1]
 
 
 # ---------------------------------------------------------------------------
-# ToolExecutor.execute — early-return / seq_map mismatch paths
+# ToolExecutor.execute — early-return paths
 # ---------------------------------------------------------------------------
 
 
@@ -540,7 +415,7 @@ class _StubToolManager:
     Post-W2.1 ``ToolExecutor._run_single_tool`` calls ``get_tool(name)`` on
     the manager to retrieve a ``Tool`` or ``SubAgent`` and dispatch by role.
     The tests in this module only drive through the pre-dispatch invariants
-    (seq_map reset, assistant-turn recording), so returning ``None`` is
+    (assistant-turn recording), so returning ``None`` is
     sufficient — the downstream dispatch raises a handled ``ToolError``
     which the tests don't inspect.
     """
@@ -762,50 +637,8 @@ async def test_execute_returns_immediately_on_empty_tool_calls():
     events = [event async for event in executor.execute(tool_calls=[], context=ctx)]
 
     assert events == []
-    # Early return must not append an assistant turn or touch the seq_map.
+    # Early return must not append an assistant turn.
     assert ctx.conversation_history == []
-    assert ctx.conversation_history_seq_map is None
-
-
-@pytest.mark.asyncio
-async def test_execute_resets_seq_map_on_length_mismatch(capture_framework_logs):
-    """A bad seq_map length disables checkpoint reuse with a warning — it
-    must never silently corrupt the seq_map by appending to a stale list.
-    """
-    executor = _make_executor()
-    ctx = _make_context(conversation_id="conv_1")
-    ctx.conversation_history = [{"role": "user", "content": "hi"}]
-    # Intentionally mismatched: history has 1 entry, seq_map has 2.
-    ctx.conversation_history_seq_map = [1, 2]
-
-    # Force execute() down the assistant-append path without running any tool
-    # by passing a tool_call but stopping the loop quickly via a done event.
-    # We don't actually need the dispatch to succeed — we only care about the
-    # seq_map reset, which happens before any task spawn.
-    tool_call = {"id": "call_1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}
-
-    # Kick off execute but only consume until the assistant message is
-    # appended — the subsequent dispatch will hit the stub tool_manager and
-    # surface errors, which we don't care about here.
-    gen = executor.execute(tool_calls=[tool_call], context=ctx)
-    try:
-        # Consume at most one event (error from unknown tool is fine); we just
-        # need the pre-dispatch invariants to have run.
-        async for _ in gen:
-            break
-    finally:
-        await gen.aclose()
-
-    # The mismatch must trigger a warning...
-    assert any("conversation_history_seq_map length mismatch" in rec.getMessage() for rec in capture_framework_logs), (
-        "Expected length-mismatch warning"
-    )
-    # ...and reset the seq_map so downstream code doesn't append to a stale list.
-    # After reset, execute() re-enables tracking only if it remains None — the
-    # assistant message is appended with no seq_map side effect.
-    assert ctx.conversation_history_seq_map is None
-    # Assistant message is still recorded on the history itself.
-    assert any(m.get("tool_calls") == [tool_call] for m in ctx.conversation_history)
 
 
 @pytest.mark.asyncio

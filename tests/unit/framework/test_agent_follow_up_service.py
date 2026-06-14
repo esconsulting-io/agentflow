@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.agents.message_seq import SEQ_KEY
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import is_duplicate_conversation_part_error
@@ -57,7 +58,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=([{"role": "assistant", "content": "Pick one."}], [7])),
+            new=AsyncMock(return_value=[{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]),
         ) as history_mock,
         patch(
             "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
@@ -93,7 +94,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
 
     assert result.seed_part_id == "msg_seed"
     assert result.skipped is False
-    history_mock.assert_awaited_once_with("conv_123", parent_call_id=None, include_seq_map=True)
+    history_mock.assert_awaited_once_with("conv_123", parent_call_id=None)
     factory_mock.assert_awaited_once_with("agent_123")
     prime_artifact_types_mock.assert_awaited_once_with("tenant-a")
 
@@ -116,8 +117,8 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
     assert run_kwargs["conversation_id"] == "conv_123"
     assert run_kwargs["message_id"] == "msg_seed"
     assert run_kwargs["initial_seq"] == 11
-    assert run_kwargs["conversation_history"] == [{"role": "assistant", "content": "Pick one."}]
-    assert run_kwargs["conversation_history_seq_map"] == [7]
+    assert run_kwargs["conversation_history"] == [{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]
+    assert "conversation_history_seq_map" not in run_kwargs
     assert run_kwargs["history_preloaded"] is True
 
 
@@ -132,7 +133,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=([], [])),
+            new=AsyncMock(return_value=[]),
         ),
         patch(
             "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
@@ -160,7 +161,7 @@ async def test_trigger_agent_follow_up_marks_empty_history_as_preloaded():
     assert len(fake_agent.run_calls) == 1
     run_kwargs = fake_agent.run_calls[0]
     assert run_kwargs["conversation_history"] == []
-    assert run_kwargs["conversation_history_seq_map"] == []
+    assert "conversation_history_seq_map" not in run_kwargs
     assert run_kwargs["history_preloaded"] is True
 
 
@@ -175,7 +176,7 @@ async def test_trigger_agent_follow_up_skips_duplicate_seed_by_default():
         ),
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-            new=AsyncMock(return_value=([{"role": "user", "content": "Background job finished"}], [7])),
+            new=AsyncMock(return_value=[{"role": "user", "content": "Background job finished", SEQ_KEY: 7}]),
         ),
         patch(
             "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
@@ -216,10 +217,13 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
         patch(
             "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
             new=AsyncMock(
-                return_value=(
-                    [{"role": "user", "content": "<system_context>now</system_context>\n\nBackground job finished"}],
-                    [7],
-                )
+                return_value=[
+                    {
+                        "role": "user",
+                        "content": "<system_context>now</system_context>\n\nBackground job finished",
+                        SEQ_KEY: 7,
+                    }
+                ]
             ),
         ),
         patch(
@@ -254,6 +258,6 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
     assert len(fake_agent.run_calls) == 1
     assert fake_agent.run_calls[0]["initial_seq"] == 11
     assert fake_agent.run_calls[0]["conversation_history"] == []
-    assert fake_agent.run_calls[0]["conversation_history_seq_map"] == []
+    assert "conversation_history_seq_map" not in fake_agent.run_calls[0]
     assert fake_agent.run_calls[0]["history_preloaded"] is True
     assert fake_agent.run_calls[0]["selected_tools"] == []

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from framework.agents.message_seq import message_seq
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     EXECUTION_REQUEST_PART_TYPES,
@@ -102,13 +103,14 @@ def _render_tool_args_line(prefix: str, tool_name: str, raw_args: Any) -> str:
     return f"[{prefix} | Tool:{tool_name}] args~={excerpt!r} (truncated, full len {len(raw)})"
 
 
-def render_message_lines(message: dict[str, Any], seq: int | None) -> list[str]:
+def render_message_lines(message: dict[str, Any]) -> list[str]:
     """Render one LLM history message into one or more ``[seq:N | Role] ...`` lines.
 
-    ``seq`` is the underlying ``conversation_parts.seq`` of the part that
-    produced this message — sourced from the rebuilder's parallel ``seq_map``
-    so it tracks the real DB column, not the window index.
+    The underlying ``conversation_parts.seq`` is read from the message's
+    reserved ``_seq`` key (stamped by the history rebuilder) so it tracks the
+    real DB column, not the window index.
     """
+    seq = message_seq(message)
     role = normalize_role(message.get("role"))
     raw_content = stringify(message.get("content")).strip()
     if role == "assistant":
@@ -191,17 +193,18 @@ def render_part_line(part: Any) -> list[str]:
     return []
 
 
-def _anchor_index_for_seq(seq_map: list[int | None], target_seq: int) -> int:
-    """Return the history index whose seq matches ``target_seq``.
+def _anchor_index_for_seq(history: list[dict[str, Any]], target_seq: int) -> int:
+    """Return the history index whose ``_seq`` matches ``target_seq``.
 
     Falls back to the closest preceding seq when the FTS-ranked part has
     been filtered out of the rebuilt history (rare — would mean a part is
     visible to FTS but pruned by the history rebuilder). Final fallback is
     the last index so the window still anchors near the conversation end.
     """
-    best_index = len(seq_map) - 1
+    best_index = len(history) - 1
     best_seq = -1
-    for index, seq in enumerate(seq_map):
+    for index, message in enumerate(history):
+        seq = message_seq(message)
         if seq is None:
             continue
         if seq == target_seq:
@@ -251,19 +254,16 @@ def _expand_tool_boundaries(
 def _render_match_section(
     match: ConversationRecallMatch,
     history: list[dict[str, Any]],
-    seq_map: list[int | None],
 ) -> str:
     """Render a single recall match as a ``[Conversation] ... [seq:N | Role] ...`` block."""
     if not isinstance(history, list) or not history:
         return ""
 
-    seq_list = seq_map if isinstance(seq_map, list) else [None] * len(history)
-    anchor_index = _anchor_index_for_seq(seq_list, match.anchor_seq)
+    anchor_index = _anchor_index_for_seq(history, match.anchor_seq)
     start = max(0, anchor_index - MESSAGE_WINDOW)
     end = min(len(history) - 1, anchor_index + MESSAGE_WINDOW)
     start, end = _expand_tool_boundaries(history, start, end)
     window = history[start : end + 1]
-    window_seqs = seq_list[start : end + 1]
     if not window:
         return ""
 
@@ -278,9 +278,9 @@ def _render_match_section(
             f'id="{conversation.id}" created_at="{created_at}" updated_at="{updated_at}"'
         )
     ]
-    for message, seq in zip(window, window_seqs, strict=False):
+    for message in window:
         if isinstance(message, dict):
-            lines.extend(render_message_lines(message, seq))
+            lines.extend(render_message_lines(message))
 
     return "\n".join(line for line in lines if line)
 
@@ -309,10 +309,9 @@ async def render_conversation_recall(
     current_size = 0
     for match in matches:
         try:
-            history, seq_map = await Agent._rebuild_llm_history_from_parts(
+            history = await Agent._rebuild_llm_history_from_parts(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
-                include_seq_map=True,
             )
         except Exception as e:  # noqa: BLE001 — best-effort recall: per-turn callers must not raise on DB/LLM errors
             logger.warning(
@@ -321,7 +320,7 @@ async def render_conversation_recall(
             )
             continue
 
-        section = _render_match_section(match, history, seq_map)
+        section = _render_match_section(match, history)
         if not section:
             continue
 

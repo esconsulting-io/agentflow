@@ -8,6 +8,7 @@ from framework.agents.conversation_memory import (
     MemoryCheckpoint,
     MemoryConfig,
 )
+from framework.agents.message_seq import SEQ_KEY
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
@@ -55,25 +56,34 @@ class _FailingLLMService:
         raise RuntimeError("simulated llm failure")
 
 
-def _history(*pairs: tuple[str, str]) -> list[dict]:
-    """Build history with a single system message and role/content pairs."""
-    result: list[dict] = [{"role": "system", "content": "system prompt"}]
-    for role, content in pairs:
-        result.append({"role": role, "content": content})
-    return result
-
-
-def _seq_map_for(history: list[dict]) -> list[int | None]:
-    """Generate synthetic seq values: None for system, incrementing int for others."""
-    seq_map: list[int | None] = []
+def _stamp_seqs(history: list[dict]) -> list[dict]:
+    """Stamp synthetic ``_seq`` on dicts: none for system, incrementing for others."""
     counter = 0
     for msg in history:
         if msg.get("role") == "system":
-            seq_map.append(None)
+            msg.pop(SEQ_KEY, None)
         else:
             counter += 1
-            seq_map.append(counter)
-    return seq_map
+            msg[SEQ_KEY] = counter
+    return history
+
+
+def _history(*pairs: tuple[str, str]) -> list[dict]:
+    """Build history with a system message + role/content pairs, ``_seq`` stamped."""
+    result: list[dict] = [{"role": "system", "content": "system prompt"}]
+    for role, content in pairs:
+        result.append({"role": role, "content": content})
+    return _stamp_seqs(result)
+
+
+def _history_with_seqs(history: list[dict], seqs: list[int | None]) -> list[dict]:
+    """Stamp explicit per-message seqs (``None`` omits the key)."""
+    for msg, seq in zip(history, seqs, strict=True):
+        if isinstance(seq, int):
+            msg[SEQ_KEY] = seq
+        else:
+            msg.pop(SEQ_KEY, None)
+    return history
 
 
 def _assert_conversation_summary_event(message: dict) -> None:
@@ -142,7 +152,6 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v1 = await manager.manage_conversation_history(
         history_v1,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history_v1),
     )
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
@@ -155,7 +164,6 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v1_repeat = await manager.manage_conversation_history(
         history_v1,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history_v1),
     )
     assert len(llm.prompts) == 1
     assert pruned_v1_repeat[1]["content"] == pruned_v1[1]["content"]
@@ -174,7 +182,6 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     pruned_v2 = await manager.manage_conversation_history(
         history_v2,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history_v2),
     )
     # No synchronous LLM call — stale checkpoint is reused immediately,
     # and incremental update runs in the background.
@@ -224,14 +231,12 @@ async def test_force_refresh_summary_rebuilds_checkpoint(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
     )
     assert len(llm.prompts) == 1
 
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
         force_refresh_summary=True,
     )
     assert len(llm.prompts) == 2
@@ -276,7 +281,6 @@ async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     untouched = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
     )
     assert untouched == history
     assert llm.prompts == []
@@ -284,7 +288,6 @@ async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
         summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
@@ -294,7 +297,6 @@ async def test_explicit_summary_under_threshold_reuses_checkpoint(monkeypatch):
     reused = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
         summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
@@ -349,7 +351,6 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_manual_stale",
-        seq_map=_seq_map_for(history),
         summarize_even_if_under_limit=True,
         allow_background_checkpoint_refresh=False,
     )
@@ -364,14 +365,14 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
-    """Without seq_map, checkpoint is neither loaded nor persisted."""
+async def test_checkpoint_io_is_skipped_without_seqs(monkeypatch):
+    """Without any message ``_seq``, checkpoint is neither loaded nor persisted."""
 
     async def _unexpected_get(_conversation_id: str):
-        raise AssertionError("checkpoint load should not run without seq_map")
+        raise AssertionError("checkpoint load should not run without seqs")
 
     async def _unexpected_compare_and_set(_cid: str, _cp: dict, _ea: str | None):
-        raise AssertionError("checkpoint save should not run without seq_map")
+        raise AssertionError("checkpoint save should not run without seqs")
 
     monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_unexpected_get))
     monkeypatch.setattr(
@@ -387,13 +388,10 @@ async def test_checkpoint_io_is_skipped_without_seq_map(monkeypatch):
         llm_service=llm,
     )
 
-    history = _history(
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
-    )
+    # No ``_seq`` stamped — history carries no durable DB seqs.
+    history = [{"role": "system", "content": "system prompt"}]
+    for role, content in [("user", "u1"), ("assistant", "a1"), ("user", "u2"), ("assistant", "a2"), ("user", "u3")]:
+        history.append({"role": role, "content": content})
     pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_seq")
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned[1])
@@ -430,7 +428,6 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_summary_failure",
-        seq_map=_seq_map_for(history),
     )
 
     # On summarization failure the manager inserts a system notice explaining
@@ -510,19 +507,14 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
         llm_service=llm,
     )
     conv_id = "conv_missing_seq"
-    history = _history(
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
-    )
-    seq_map: list[int | None] = [None] * len(history)
+    history = [{"role": "system", "content": "system prompt"}]
+    for role, content in [("user", "u1"), ("assistant", "a1"), ("user", "u2"), ("assistant", "a2"), ("user", "u3")]:
+        history.append({"role": role, "content": content})
+    # No ``_seq`` stamped — every message lacks a durable DB seq.
 
     pruned_first = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=seq_map,
     )
     assert len(llm.prompts) == 1
     assert conv_id not in checkpoint_store
@@ -530,7 +522,6 @@ async def test_missing_seq_values_still_allow_checkpoint_reuse(monkeypatch):
     pruned_second = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=seq_map,
     )
     assert len(llm.prompts) == 2
     assert pruned_second[1]["content"] != pruned_first[1]["content"]
@@ -563,20 +554,21 @@ async def test_system_seq_advances_synthetic_seq_fallback(monkeypatch):
         llm_service=llm,
     )
     conv_id = "conv_system_seq_fallback"
-    history = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "u1"},
-        {"role": "system", "content": "persisted system note"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "u2"},
-        {"role": "assistant", "content": "a2"},
-    ]
-    seq_map: list[int | None] = [None, 1, 50, None, 51, 52]
+    history = _history_with_seqs(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "u1"},
+            {"role": "system", "content": "persisted system note"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+        ],
+        [None, 1, 50, None, 51, 52],
+    )
 
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=seq_map,
     )
 
     assert len(llm.prompts) == 1
@@ -610,20 +602,21 @@ async def test_system_seq_boundary_persists_when_real(monkeypatch):
         llm_service=llm,
     )
     conv_id = "conv_system_seq_real_boundary"
-    history = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "u1"},
-        {"role": "system", "content": "persisted system note"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "u2"},
-        {"role": "assistant", "content": "a2"},
-    ]
-    seq_map: list[int | None] = [None, 1, 50, None, 51, 52]
+    history = _history_with_seqs(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "u1"},
+            {"role": "system", "content": "persisted system note"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+        ],
+        [None, 1, 50, None, 51, 52],
+    )
 
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=seq_map,
     )
 
     assert len(llm.prompts) == 1
@@ -682,7 +675,6 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
     )
 
     assert len(llm.prompts) == 0
@@ -753,7 +745,6 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_retry",
-        seq_map=_seq_map_for(history),
     )
 
     for task in list(_background_tasks - tasks_before):
@@ -826,7 +817,6 @@ async def test_conversation_lock_entries_are_cleaned_after_manage(monkeypatch):
     await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=_seq_map_for(history),
     )
 
     # Locks are retained until the dict exceeds MAX_CONVERSATION_LOCKS.
@@ -889,11 +879,11 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
     for i in range(6):
         history.append({"role": "user", "content": f"u{i}"})
         history.append({"role": "assistant", "content": f"a{i}"})
+    _history_with_seqs(history, [None, *range(1, len(history))])
 
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_n9",
-        seq_map=[None] + list(range(1, len(history))),
         force_refresh_summary=True,
     )
 
@@ -964,11 +954,11 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
     for i in range(6):
         history.append({"role": "user", "content": f"u{i}"})
         history.append({"role": "assistant", "content": f"a{i}"})
+    _history_with_seqs(history, [None, *range(1, len(history))])
 
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_incremental_summary",
-        seq_map=[None] + list(range(1, len(history))),
         allow_background_checkpoint_refresh=False,
     )
 
@@ -1230,21 +1220,23 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
         llm_service=_FakeLLMService(),
     )
     conv_id = "conv_summary_headed"
-    # seq map: summary head is None (synthetic), real rows follow.
-    history = _summary_headed_history(
-        "prior summary text",
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
+    # Summary head is None (synthetic), real rows follow. Each message carries
+    # its source part seq stamped under ``_seq``.
+    history = _history_with_seqs(
+        _summary_headed_history(
+            "prior summary text",
+            ("user", "u1"),
+            ("assistant", "a1"),
+            ("user", "u2"),
+            ("assistant", "a2"),
+            ("user", "u3"),
+        ),
+        [None, None, 1, 2, 3, 4, 5],
     )
-    seq_map: list[int | None] = [None, None, 1, 2, 3, 4, 5]
 
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id=conv_id,
-        seq_map=seq_map,
     )
 
     # Exactly one conversation_summary message in the pruned output.
@@ -1306,21 +1298,22 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
     )
     # body messages: m1(seq1) m2(seq2) m3(None→synthetic 3) m4(seq3) m5(seq4) m6(seq5)
     # The synthetic seq for m3 is 3, which collides with m4's real seq 3.
-    history = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "m1"},
-        {"role": "assistant", "content": "m2"},
-        {"role": "user", "content": "m3-noseq"},
-        {"role": "assistant", "content": "m4"},
-        {"role": "user", "content": "m5"},
-        {"role": "assistant", "content": "m6"},
-    ]
-    seq_map: list[int | None] = [None, 1, 2, None, 3, 4, 5]
+    history = _history_with_seqs(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "m1"},
+            {"role": "assistant", "content": "m2"},
+            {"role": "user", "content": "m3-noseq"},
+            {"role": "assistant", "content": "m4"},
+            {"role": "user", "content": "m5"},
+            {"role": "assistant", "content": "m6"},
+        ],
+        [None, 1, 2, None, 3, 4, 5],
+    )
 
     await manager.manage_conversation_history(
         history,
         conversation_id="conv_synth_collision",
-        seq_map=seq_map,
         # Block background path so the incremental synchronous delta is taken.
         allow_background_checkpoint_refresh=False,
     )
@@ -1366,22 +1359,23 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
         llm_service=_FakeLLMService(),
     )
     # The boundary (last old message) has a synthetic seq.
-    history = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "m1"},
-        {"role": "assistant", "content": "m2"},
-        {"role": "user", "content": "m3-noseq"},
-        {"role": "assistant", "content": "m4"},
-        {"role": "user", "content": "m5"},
-    ]
     # m1=1, m2=2, m3=None(synthetic 3), m4=None(synthetic 4), m5=None(synthetic 5).
     # With keep_messages=2, old = m1..m3, boundary = m3 (synthetic).
-    seq_map: list[int | None] = [None, 1, 2, None, None, None]
+    history = _history_with_seqs(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "m1"},
+            {"role": "assistant", "content": "m2"},
+            {"role": "user", "content": "m3-noseq"},
+            {"role": "assistant", "content": "m4"},
+            {"role": "user", "content": "m5"},
+        ],
+        [None, 1, 2, None, None, None],
+    )
 
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_synth_boundary",
-        seq_map=seq_map,
         allow_background_checkpoint_refresh=False,
     )
 
@@ -1443,7 +1437,6 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
         ("assistant", "a2"),
         ("user", "u3"),
     )
-    seq_map = _seq_map_for(history)
 
     async def _wait_until(predicate, *, timeout=2.0):
         """Yield to the loop until *predicate* holds.
@@ -1461,14 +1454,14 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     # First pass schedules + fires the background refresh. The registry slot is
     # set synchronously when scheduling, so it is populated the moment the call
     # returns; wait for the task to actually reach the gated summarizer.
-    await manager.manage_conversation_history(history, conversation_id="conv_inflight", seq_map=seq_map)
+    await manager.manage_conversation_history(history, conversation_id="conv_inflight")
     await _wait_until(lambda: summarize_calls["count"] == 1)
     assert len(manager._inflight_summaries) == 1
     (pending_seq,) = manager._inflight_summaries.values()
     assert pending_seq == 3
 
     # Second pass with the same boundary must dedup — no new summarizer task.
-    await manager.manage_conversation_history(history, conversation_id="conv_inflight", seq_map=seq_map)
+    await manager.manage_conversation_history(history, conversation_id="conv_inflight")
     await asyncio.sleep(0)
     assert summarize_calls["count"] == 1
 

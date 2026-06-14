@@ -16,7 +16,7 @@ import json
 import sys
 import time
 from types import SimpleNamespace
-from typing import Any, ClassVar, Literal, cast, overload
+from typing import Any, ClassVar, cast
 
 import litellm.exceptions
 
@@ -45,8 +45,9 @@ from framework.agents.history_rebuilder import (
     rebuild as _rebuild_conversation_history,
 )
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY, evict_stale_tool_results
+from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.response_chain import ResponseChainManager, _resolve_provider
-from framework.agents.tool_executor import ToolExecutor, _record_context_error, remap_history_seq_map
+from framework.agents.tool_executor import ToolExecutor, _record_context_error
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
@@ -784,7 +785,9 @@ class Agent(PromptMixin, Executable):
         from framework.llm.service_tier import get_chat_service_tier
 
         create_response_kwargs = {
-            "messages": working_messages,
+            # ``_seq`` is internal bookkeeping for memory compaction; strip it
+            # so it never reaches the provider request.
+            "messages": strip_seq_keys(working_messages),
             "model": target_model,
             "temperature": llm_config["temperature"],
             "stream": True,
@@ -839,19 +842,7 @@ class Agent(PromptMixin, Executable):
             # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
             # let the second failure bubble out as a terminal error.
             try:
-                prior_history_for_recovery = context.conversation_history
-                prior_seq_map_for_recovery = context.conversation_history_seq_map
-                # ``conversation_history`` is the only history the seq map is
-                # aligned to. When it is empty we recover from ``messages``, but
-                # that list has no matching seq map — pairing the context seq
-                # map with it would make ``remap_history_seq_map``'s
-                # ``zip(strict=True)`` raise inside this handler and mask the
-                # real ContextWindowExceeded error. None the seq map in that case.
-                if prior_history_for_recovery:
-                    canonical_history_for_recovery = list(prior_history_for_recovery)
-                else:
-                    canonical_history_for_recovery = list(messages)
-                    prior_seq_map_for_recovery = None
+                canonical_history_for_recovery = list(context.conversation_history or messages)
                 recovered_history = await self.memory_manager.reactive_recovery(
                     canonical_history_for_recovery,
                     model=target_model,
@@ -860,19 +851,10 @@ class Agent(PromptMixin, Executable):
                     root_call_id=context.root_call_id,
                 )
                 working_messages = _finalize_llm_messages(recovered_history)
+                # Retained messages keep their ``_seq`` (same dict objects);
+                # the synthesized summary has none. Strip it at the LLM boundary.
                 context.conversation_history = recovered_history
-                if prior_seq_map_for_recovery is not None:
-                    context.conversation_history_seq_map = remap_history_seq_map(
-                        prior_history=canonical_history_for_recovery,
-                        prior_seq_map=prior_seq_map_for_recovery,
-                        pruned_history=recovered_history,
-                    )
-                else:
-                    # Fallback to ``messages`` was taken: the context seq map (if
-                    # any) does not align with the recovered history, so drop it
-                    # rather than carry a stale, mismatched mapping forward.
-                    context.conversation_history_seq_map = None
-                create_response_kwargs["messages"] = working_messages
+                create_response_kwargs["messages"] = strip_seq_keys(working_messages)
                 response_metadata.clear()
                 stream_generator = await asyncio.wait_for(
                     self.llm_service.create_response(**create_response_kwargs),
@@ -1574,7 +1556,6 @@ class Agent(PromptMixin, Executable):
         mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         capability_query: str | None = None,
-        conversation_history_seq_map: list[int | None] | None = None,
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
@@ -1589,8 +1570,9 @@ class Agent(PromptMixin, Executable):
         lives in ``_run_turn``; the loop in ``_run_turn_loop``.
 
         Endpoint-fast-path flags (skip the work the endpoint already did):
-          - ``conversation_history_seq_map`` / ``history_preloaded`` skip the
-            DB history rebuild when the endpoint loaded history upstream.
+          - ``history_preloaded`` skips the DB history rebuild when the
+            endpoint loaded history upstream (each message carries its
+            ``_seq`` directly).
           - ``preloaded_last_response`` / ``last_response_prechecked`` seed
             ResponseChainManager from the conversation row the endpoint
             already fetched, so it doesn't re-query.
@@ -1647,7 +1629,6 @@ class Agent(PromptMixin, Executable):
                 mcp_use_user_credential=mcp_use_user_credential,
                 request_context=request_context,
                 capability_query=normalized_capability_query,
-                conversation_history_seq_map=conversation_history_seq_map,
                 history_preloaded=history_preloaded,
                 preloaded_last_response=preloaded_last_response,
                 last_response_prechecked=last_response_prechecked,
@@ -1733,7 +1714,6 @@ class Agent(PromptMixin, Executable):
         mcp_use_user_credential: bool,
         request_context: RuntimeContext | None,
         capability_query: str | None,
-        conversation_history_seq_map: list[int | None] | None,
         history_preloaded: bool,
         preloaded_last_response: tuple[str, str] | None,
         last_response_prechecked: bool,
@@ -1754,10 +1734,7 @@ class Agent(PromptMixin, Executable):
             context.add_custom_metric("context_blocks_injected", injected)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
-        history_seq_map = conversation_history_seq_map
-        if not isinstance(history_seq_map, list):
-            existing_seq_map = context.conversation_history_seq_map
-            history_seq_map = existing_seq_map if isinstance(existing_seq_map, list) else None
+        # Each rebuilt message carries its source part seq under ``_seq``.
         if (
             not history_preloaded
             and not context.conversation_history
@@ -1765,25 +1742,16 @@ class Agent(PromptMixin, Executable):
             and not context.parent_call_id
         ):
             try:
-                result = await self._rebuild_llm_history_from_parts(
+                context.conversation_history = await self._rebuild_llm_history_from_parts(
                     context.conversation_id,
                     parent_call_id=None,
-                    include_seq_map=True,
                     user_timezone=request_context.user_timezone,
                 )
-                context.conversation_history, history_seq_map = result
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
                     f"Failed to rebuild LLM history from parts for conversation '{context.conversation_id}': {e}"
                 )
                 raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
-        context.conversation_history_seq_map = history_seq_map
-        if history_seq_map is not None and len(history_seq_map) != len(context.conversation_history):
-            raise ValueError(
-                "Invariant violation: conversation_history_seq_map length does not match "
-                f"conversation_history length (seq_map={len(history_seq_map)}, "
-                f"history={len(context.conversation_history)})"
-            )
 
         normalized_model = (
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
@@ -1830,14 +1798,9 @@ class Agent(PromptMixin, Executable):
 
         # Append before memory management (which may prune). Never gate on
         # last-message role: a trailing user-role replay (e.g. artifact
-        # system_event) would silently suppress the real user input.
+        # system_event) would silently suppress the real user input. The fresh
+        # user turn has no DB part seq yet, so it carries no ``_seq``.
         context.conversation_history.append({"role": MessageRole.USER, "content": input})
-        if history_seq_map is not None:
-            history_seq_map.append(None)
-
-        # Snapshot for remap_history_seq_map (identity-based matching after pruning).
-        pre_prune_history = list(context.conversation_history)
-        pre_prune_seq_map = list(history_seq_map) if history_seq_map is not None else None
 
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
@@ -1850,7 +1813,6 @@ class Agent(PromptMixin, Executable):
             return await self.memory_manager.manage_conversation_history(
                 context.conversation_history,
                 conversation_id=context.conversation_id,
-                seq_map=history_seq_map,
                 allow_background_cold_start=allow_background_cold_start_summary,
                 persist_checkpoint=not is_sub_agent_call or checkpoint_scope_key is not None,
                 checkpoint_scope_key=checkpoint_scope_key,
@@ -1882,13 +1844,8 @@ class Agent(PromptMixin, Executable):
                     task.cancel()
             await asyncio.gather(load_task, memory_task, return_exceptions=True)
             raise
-        history_seq_map = remap_history_seq_map(
-            prior_history=pre_prune_history,
-            prior_seq_map=pre_prune_seq_map,
-            pruned_history=context.conversation_history,
-        )
-        if history_seq_map is not None:
-            context.conversation_history_seq_map = history_seq_map
+        # Each retained message keeps its source part seq on the dict (``_seq``),
+        # so compaction-driven pruning carries seq coverage without a parallel map.
         evict_stale_tool_results(
             context.conversation_history,
             conversation_id=context.conversation_id,
@@ -2095,11 +2052,16 @@ class Agent(PromptMixin, Executable):
                     # sweep does not treat it as a fresh user turn (which would
                     # age this sub-agent's own in-flight tool results past the
                     # TTL). The LLM service strips the marker before the call.
-                    context.conversation_history.append(
-                        {"role": "user", "content": part.content, INJECTED_CONTINUATION_KEY: True}
-                    )
-                    if isinstance(context.conversation_history_seq_map, list):
-                        context.conversation_history_seq_map.append(part.seq)
+                    # The source part seq rides on the dict under ``_seq`` so
+                    # compaction/checkpoint coverage tracks it without a map.
+                    injected_message: dict[str, Any] = {
+                        "role": "user",
+                        "content": part.content,
+                        INJECTED_CONTINUATION_KEY: True,
+                    }
+                    if isinstance(part.seq, int):
+                        injected_message[SEQ_KEY] = part.seq
+                    context.conversation_history.append(injected_message)
                     seen_injection_ids.add(part.id)
                     extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
                     if extra_metadata.get("continue_after_reply", False):
@@ -2577,8 +2539,6 @@ class Agent(PromptMixin, Executable):
         if critique:
             refinement_message = REFINEMENT_PROMPT.format(critique=critique)
             context.conversation_history.append({"role": MessageRole.SYSTEM, "content": refinement_message})
-            if context.conversation_history_seq_map is not None:
-                context.conversation_history_seq_map.append(None)
         # Terminating yield carries the refine signal; no event of its own.
         yield None, "refine"
 
@@ -2654,8 +2614,6 @@ class Agent(PromptMixin, Executable):
         if last_assistant_content == turn_result.content:
             return
         context.conversation_history.append({"role": MessageRole.ASSISTANT, "content": turn_result.content})
-        if context.conversation_history_seq_map is not None:
-            context.conversation_history_seq_map.append(None)
 
     async def _run_forced_final_turn(
         self,
@@ -2682,42 +2640,20 @@ class Agent(PromptMixin, Executable):
             ),
         }
         forced_params = dataclasses.replace(run_state.params, tool_choice="none")
+        # Temporary steering turn; carries no DB part seq.
         context.conversation_history.append(forced_final_message)
-        if context.conversation_history_seq_map is not None:
-            context.conversation_history_seq_map.append(None)
 
         def _remove_forced_final_message() -> None:
             history = context.conversation_history
-            seq_map = context.conversation_history_seq_map
             forced_index = next((i for i, message in enumerate(history) if message is forced_final_message), None)
             if forced_index is None:
-                if seq_map is not None:
-                    context.conversation_history_seq_map = None
                 logger.warning(
                     "Skipped forced final steering cleanup because the temporary message was not found",
                     event="agent.forced_final.cleanup_skipped",
-                    data={
-                        "history_length": len(history),
-                        "seq_map_length": len(seq_map) if seq_map is not None else None,
-                    },
+                    data={"history_length": len(history)},
                 )
                 return
             history.pop(forced_index)
-            if seq_map is None:
-                return
-            if forced_index < len(seq_map) and seq_map[forced_index] is None:
-                seq_map.pop(forced_index)
-                return
-            context.conversation_history_seq_map = None
-            logger.warning(
-                "Removed forced final steering but disabled the changed conversation history seq map",
-                event="agent.forced_final.seq_map_disabled",
-                data={
-                    "history_index": forced_index,
-                    "history_length": len(history),
-                    "seq_map_length": len(seq_map),
-                },
-            )
 
         # Mirror the in-loop empty-response retry budget: one initial wrap-up
         # attempt + up to two retries on empty.
@@ -2914,45 +2850,24 @@ class Agent(PromptMixin, Executable):
 
     # --- Persistence helpers: history rebuild + segment recording ---
 
-    @overload
     @staticmethod
     async def _rebuild_llm_history_from_parts(
         conversation_id: str,
         parent_call_id: str | None = None,
-        include_seq_map: Literal[False] = False,
         min_seq: int | None = None,
         user_timezone: str | None = None,
-    ) -> list[dict[str, Any]]: ...
-
-    @overload
-    @staticmethod
-    async def _rebuild_llm_history_from_parts(
-        conversation_id: str,
-        parent_call_id: str | None,
-        include_seq_map: Literal[True],
-        min_seq: int | None = None,
-        user_timezone: str | None = None,
-    ) -> tuple[list[dict[str, Any]], list[int | None]]: ...
-
-    @staticmethod
-    async def _rebuild_llm_history_from_parts(
-        conversation_id: str,
-        parent_call_id: str | None = None,
-        include_seq_map: bool = False,
-        min_seq: int | None = None,
-        user_timezone: str | None = None,
-    ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[int | None]]:
+    ) -> list[dict[str, Any]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
-        breaks the reconstruction into independently testable stages.
+        breaks the reconstruction into independently testable stages. Each
+        returned message carries its source part seq under ``_seq``.
         ``user_timezone`` localizes the per-user-turn datetime reminder so
         historical dates render in the user's local time.
         """
         return await _rebuild_conversation_history(
             conversation_id,
             parent_call_id,
-            include_seq_map,
             min_seq=min_seq,
             user_timezone=user_timezone,
         )

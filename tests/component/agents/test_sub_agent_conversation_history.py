@@ -14,6 +14,7 @@ import pytest
 
 from framework.agents import history_rebuilder
 from framework.agents.agent import Agent
+from framework.agents.message_seq import message_seq
 from framework.database.base import ConversationPartData
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
@@ -295,13 +296,13 @@ async def test_rebuild_seq_map_is_monotonic_for_assistant_tool_turns():
         new_callable=AsyncMock,
         return_value=parts,
     ):
-        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+        history = await Agent._rebuild_llm_history_from_parts(
             "conv_test",
             parent_call_id=None,
-            include_seq_map=True,
         )
 
     assert len(history) == 4  # user + assistant tool_calls + 2 tool results
+    seq_map = [message_seq(m) for m in history]
     int_seqs = [seq for seq in seq_map if isinstance(seq, int)]
     assert int_seqs == sorted(int_seqs)
 
@@ -339,16 +340,15 @@ async def test_rebuild_preserves_zero_seq_for_assistant_tool_turn_hint():
         new_callable=AsyncMock,
         return_value=parts,
     ):
-        history, seq_map = await Agent._rebuild_llm_history_from_parts(
+        history = await Agent._rebuild_llm_history_from_parts(
             "conv_test",
             parent_call_id=None,
-            include_seq_map=True,
         )
 
     assert len(history) == 2
     assert history[0]["role"].value == "assistant"
-    assert seq_map[0] == 0
-    assert seq_map[1] == 6
+    assert message_seq(history[0]) == 0
+    assert message_seq(history[1]) == 6
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ from app.endpoints import execution as execution_endpoints
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.agents.agent import Agent
+from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
@@ -96,12 +97,9 @@ def test_registry(monkeypatch):
     async def _mock_rebuild_llm_history_from_parts(
         _conversation_id: str,
         _parent_call_id: str | None = None,
-        include_seq_map: bool = False,
         *_args,
         **_kwargs,
     ):
-        if include_seq_map:
-            return [], []
         return []
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):
@@ -198,7 +196,6 @@ class InputCapturingSubAgent(SubAgent):
     captured_request_context: RuntimeContext | None = None
     captured_kwargs: dict[str, object] = {}
     captured_context_history: list[dict[str, object]] = []
-    captured_context_seq_map: list[int | None] | None = None
 
     def __init__(self):
         super().__init__(name="MemoryMini", description="Capture enriched input")
@@ -211,7 +208,6 @@ class InputCapturingSubAgent(SubAgent):
         )
         InputCapturingSubAgent.captured_kwargs = kwargs
         InputCapturingSubAgent.captured_context_history = context.conversation_history
-        InputCapturingSubAgent.captured_context_seq_map = context.conversation_history_seq_map
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -486,14 +482,12 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     async def _mock_rebuild_llm_history_from_parts(
         conversation_id: str,
         parent_call_id: str | None = None,
-        include_seq_map: bool = False,
         *_args,
         **_kwargs,
     ):
         assert conversation_id == "c_direct_context"
         assert parent_call_id is None
-        assert include_seq_map is True
-        return [{"role": "user", "content": "previous turn"}], [7]
+        return [{"role": "user", "content": "previous turn", SEQ_KEY: 7}]
 
     attachment_payload = [
         {
@@ -555,7 +549,6 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     InputCapturingSubAgent.captured_request_context = None
     InputCapturingSubAgent.captured_kwargs = {}
     InputCapturingSubAgent.captured_context_history = []
-    InputCapturingSubAgent.captured_context_seq_map = None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         payload = {
@@ -584,9 +577,9 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
     assert "Knowledge base body" in InputCapturingSubAgent.captured_input
     assert "Attachment body" in InputCapturingSubAgent.captured_input
 
-    assert InputCapturingSubAgent.captured_context_history == [{"role": "user", "content": "previous turn"}]
-    assert InputCapturingSubAgent.captured_kwargs["conversation_history_seq_map"] == [7]
-    assert InputCapturingSubAgent.captured_context_seq_map is None
+    # Seq rides on the history dict under ``_seq``; there is no separate map.
+    assert InputCapturingSubAgent.captured_context_history == [{"role": "user", "content": "previous turn", SEQ_KEY: 7}]
+    assert "conversation_history_seq_map" not in InputCapturingSubAgent.captured_kwargs
     assert InputCapturingSubAgent.captured_kwargs["history_preloaded"] is True
 
     assert len(user_parts) == 1
@@ -2266,7 +2259,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-        AsyncMock(return_value=([], [])),
+        AsyncMock(return_value=[]),
     )
 
     transport = ASGITransport(app=app)
@@ -2393,7 +2386,6 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
     rebuild_mock.assert_awaited_once_with(
         "c_hist_integrity",
         parent_call_id=None,
-        include_seq_map=True,
         min_seq=None,
         user_timezone=None,
     )
@@ -2480,9 +2472,9 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
 
     master.run = types.MethodType(deterministic_run, master)
 
-    rebuild_mock = AsyncMock(
-        return_value=(canonical_history, [i + 1 for i in range(len(canonical_history))]),
-    )
+    for _i, _msg in enumerate(canonical_history):
+        _msg[SEQ_KEY] = _i + 1
+    rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         rebuild_mock,
@@ -2511,7 +2503,6 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
     rebuild_mock.assert_awaited_once_with(
         "c_hist_source",
         parent_call_id=None,
-        include_seq_map=True,
         min_seq=None,
         user_timezone=None,
     )
@@ -2602,9 +2593,9 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         },
         {"role": "assistant", "content": "The ACME owner is Jane Doe."},
     ]
-    rebuild_mock = AsyncMock(
-        return_value=(canonical_history, [i + 1 for i in range(len(canonical_history))]),
-    )
+    for _i, _msg in enumerate(canonical_history):
+        _msg[SEQ_KEY] = _i + 1
+    rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
         rebuild_mock,
@@ -2633,7 +2624,6 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
     rebuild_mock.assert_awaited_once_with(
         "c_client_hist_passthrough",
         parent_call_id=None,
-        include_seq_map=True,
         min_seq=None,
         user_timezone=None,
     )
@@ -2743,7 +2733,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     monkeypatch.setattr("framework.agents.tool_executor.get_status", _mock_get_status)
     monkeypatch.setattr(
         "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
-        AsyncMock(return_value=([], [])),
+        AsyncMock(return_value=[]),
     )
 
     async def deterministic_run(self, input: str, **kwargs):

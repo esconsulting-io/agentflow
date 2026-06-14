@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
@@ -27,9 +28,11 @@ async def remove_seed_part_from_history(
     conversation_id: str,
     seed_part_id: str,
     history: list[dict[str, Any]],
-    history_seq_map: list[int | None],
-) -> tuple[list[dict[str, Any]], list[int | None]]:
-    """Remove an already-persisted seed part from preloaded history by seq."""
+) -> list[dict[str, Any]]:
+    """Remove an already-persisted seed part from preloaded history by seq.
+
+    Matches against the per-message ``_seq`` stamped by the history rebuilder.
+    """
     seed_seq = None
     parts = await ConversationService.get_conversation_parts(conversation_id, parent_call_id=None)
     for part in parts:
@@ -37,13 +40,13 @@ async def remove_seed_part_from_history(
             seed_seq = part.seq if isinstance(part.seq, int) else None
             break
 
-    if seed_seq is None or len(history) != len(history_seq_map):
-        return history, history_seq_map
+    if seed_seq is None:
+        return history
 
-    filtered = [(message, seq) for message, seq in zip(history, history_seq_map, strict=False) if seq != seed_seq]
+    filtered = [message for message in history if message_seq(message) != seed_seq]
     if len(filtered) == len(history):
-        return history, history_seq_map
-    return [message for message, _seq in filtered], [seq for _message, seq in filtered]
+        return history
+    return filtered
 
 
 async def trigger_agent_follow_up(
@@ -71,10 +74,9 @@ async def trigger_agent_follow_up(
 
     from framework.agents.agent import Agent
 
-    history, history_seq_map = await Agent._rebuild_llm_history_from_parts(
+    history = await Agent._rebuild_llm_history_from_parts(
         conversation_id,
         parent_call_id=None,
-        include_seq_map=True,
     )
     initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
     metadata = {
@@ -107,11 +109,10 @@ async def trigger_agent_follow_up(
         )
         if not run_on_duplicate_seed:
             return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
-        history, history_seq_map = await remove_seed_part_from_history(
+        history = await remove_seed_part_from_history(
             conversation_id=conversation_id,
             seed_part_id=seed_part_id,
             history=history,
-            history_seq_map=history_seq_map,
         )
 
     from framework.agents.agent_factory import AgentFactory
@@ -122,7 +123,6 @@ async def trigger_agent_follow_up(
 
     agent = await AgentFactory.create_from_db(conversation.agent_id)
     run_options = dict(run_kwargs or {})
-    run_options["conversation_history_seq_map"] = history_seq_map
     run_options["history_preloaded"] = True
     event_stream = agent.run(
         input=prompt,

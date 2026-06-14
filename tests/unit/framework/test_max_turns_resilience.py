@@ -30,6 +30,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent, _segment_part_id
+from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
@@ -113,10 +114,9 @@ async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
         call_id="root_call_1",
         root_call_id="root_call_1",
         conversation_history=[
-            {"role": MessageRole.USER, "content": "Earlier request"},
-            {"role": MessageRole.ASSISTANT, "content": "Earlier answer"},
+            {"role": MessageRole.USER, "content": "Earlier request", SEQ_KEY: 1},
+            {"role": MessageRole.ASSISTANT, "content": "Earlier answer", SEQ_KEY: 2},
         ],
-        conversation_history_seq_map=[1, 2],
     )
 
     async def _unexpected_memory_management(*_args, **_kwargs):
@@ -141,8 +141,10 @@ async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
     events = [event async for event in agent._do("do the work", context, max_turns=0, enable_planning=True)]
 
     assert events == []
+    # Fresh user turn appended with no DB seq yet → no ``_seq`` key.
     assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "do the work"}
-    assert context.conversation_history_seq_map == [1, 2, None]
+    assert SEQ_KEY not in context.conversation_history[-1]
+    assert [message_seq(m) for m in context.conversation_history] == [1, 2, None]
 
 
 @pytest.mark.asyncio
@@ -408,48 +410,47 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
 
 
 @pytest.mark.asyncio
-async def test_forced_final_cleanup_removes_prompt_and_disables_changed_seq_map(monkeypatch):
+async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch):
     agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
         conversation_history=[
-            {"role": MessageRole.USER, "content": "Look up the renewal risk."},
-            {"role": MessageRole.ASSISTANT, "content": "Working on it."},
+            {"role": MessageRole.USER, "content": "Look up the renewal risk.", SEQ_KEY: 1},
+            {"role": MessageRole.ASSISTANT, "content": "Working on it.", SEQ_KEY: 2},
         ],
-        conversation_history_seq_map=[1, 2],
     )
     run_state = _run_state(max_turns=1)
 
-    async def _reuse_seq_slot_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+    async def _probe_then_raise(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
         assert params is not None and params.tool_choice == "none"
         forced_index = len(context.conversation_history) - 1
+        # Temporary steering turn carries no ``_seq``.
         assert context.conversation_history[forced_index]["role"] == MessageRole.SYSTEM
-        assert context.conversation_history_seq_map == [1, 2, None]
-        context.conversation_history_seq_map[forced_index] = 99
+        assert SEQ_KEY not in context.conversation_history[forced_index]
         raise RuntimeError("forced-final cleanup probe")
         yield None
 
-    monkeypatch.setattr(Agent, "_process_chat_turn", _reuse_seq_slot_then_raise)
+    monkeypatch.setattr(Agent, "_process_chat_turn", _probe_then_raise)
 
     with pytest.raises(RuntimeError, match="forced-final cleanup probe"):
         _events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
-    assert context.conversation_history_seq_map is None
+    # Retained turns keep their stamped seqs.
+    assert [message_seq(m) for m in context.conversation_history] == [1, 2]
 
 
 @pytest.mark.asyncio
-async def test_forced_final_cleanup_disables_seq_map_when_prompt_was_already_removed(monkeypatch):
+async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkeypatch):
     agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
         conversation_history=[
-            {"role": MessageRole.USER, "content": "Look up the renewal risk."},
-            {"role": MessageRole.ASSISTANT, "content": "Working on it."},
+            {"role": MessageRole.USER, "content": "Look up the renewal risk.", SEQ_KEY: 1},
+            {"role": MessageRole.ASSISTANT, "content": "Working on it.", SEQ_KEY: 2},
         ],
-        conversation_history_seq_map=[1, 2],
     )
     run_state = _run_state(max_turns=1)
 
@@ -466,7 +467,7 @@ async def test_forced_final_cleanup_disables_seq_map_when_prompt_was_already_rem
         _events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
-    assert context.conversation_history_seq_map is None
+    assert [message_seq(m) for m in context.conversation_history] == [1, 2]
 
 
 @pytest.mark.asyncio

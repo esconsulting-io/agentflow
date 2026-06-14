@@ -681,7 +681,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                       AND (
                         (
-                            :expected_updated_at IS NULL
+                            CAST(:expected_updated_at AS text) IS NULL
                             AND COALESCE(
                                 jsonb_typeof(
                                     COALESCE(extra_metadata::jsonb, '{}'::jsonb) -> 'llm_memory_checkpoint'
@@ -690,10 +690,10 @@ class PostgreSQLDatabase(
                             ) = 'null'
                         )
                         OR (
-                            :expected_updated_at IS NOT NULL
+                            CAST(:expected_updated_at AS text) IS NOT NULL
                             AND COALESCE(
                                 extra_metadata::jsonb -> 'llm_memory_checkpoint' ->> 'updated_at', ''
-                            ) = :expected_updated_at
+                            ) = CAST(:expected_updated_at AS text)
                         )
                       )
                     RETURNING id
@@ -746,7 +746,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                       AND (
                         (
-                            :expected_updated_at IS NULL
+                            CAST(:expected_updated_at AS text) IS NULL
                             AND COALESCE(
                                 jsonb_typeof(
                                     COALESCE(
@@ -758,14 +758,14 @@ class PostgreSQLDatabase(
                             ) = 'null'
                         )
                         OR (
-                            :expected_updated_at IS NOT NULL
+                            CAST(:expected_updated_at AS text) IS NOT NULL
                             AND COALESCE(
                                 extra_metadata::jsonb
                                     -> 'llm_scoped_memory_checkpoints'
                                     -> CAST(:scope_key AS text)
                                     ->> 'updated_at',
                                 ''
-                            ) = :expected_updated_at
+                            ) = CAST(:expected_updated_at AS text)
                         )
                       )
                     RETURNING id

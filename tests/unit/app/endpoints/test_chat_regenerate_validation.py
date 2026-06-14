@@ -158,12 +158,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _conversation_id: str,
         *,
         parent_call_id: str | None,
-        include_seq_map: bool,
         min_seq: int | None,
         user_timezone: str | None,
     ):
         captured["events"].append("rebuild_history")
-        return [], None
+        return []
 
     async def _stub_resolve_entities(_refs: list[Any]) -> list[Any]:
         return []

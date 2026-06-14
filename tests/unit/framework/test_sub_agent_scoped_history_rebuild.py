@@ -12,10 +12,8 @@ import json
 
 import pytest
 
-from framework.agents.history_rebuilder import (
-    build_sub_agent_scoped_history,
-    build_sub_agent_scoped_history_with_seq_map,
-)
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
 
 pytestmark = pytest.mark.unit
@@ -138,10 +136,12 @@ def test_rebuild_single_iteration_no_tools_produces_user_assistant_pair():
         _agent_text_part(2, "42", final=True),
     ]
     history = build_sub_agent_scoped_history(parts)
-    assert history == [
+    assert strip_seq_keys(history) == [
         {"role": "user", "content": "what's the answer?"},
         {"role": "assistant", "content": "42"},
     ]
+    # Each message still carries its source-row seq under ``_seq``.
+    assert [message_seq(m) for m in history] == [1, 2]
 
 
 def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
@@ -180,7 +180,7 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     assert "tool_calls" not in final
 
 
-def test_rebuild_with_seq_map_tracks_history_message_source_rows():
+def test_rebuild_stamps_source_row_seq_on_messages():
     parts = [
         _user_part(1, "search for X"),
         _agent_text_part(2, "Searching..."),
@@ -189,10 +189,12 @@ def test_rebuild_with_seq_map_tracks_history_message_source_rows():
         _agent_text_part(5, "Found 2 results.", final=True),
     ]
 
-    history, seq_map = build_sub_agent_scoped_history_with_seq_map(parts)
+    history = build_sub_agent_scoped_history(parts)
 
     assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
-    assert seq_map == [1, 2, 4, 5]
+    assert [message_seq(m) for m in history] == [1, 2, 4, 5]
+    # ``_seq`` is the only reserved bookkeeping key on the message dicts.
+    assert all(SEQ_KEY in m for m in history)
 
 
 def test_rebuild_multi_iteration_with_multiple_tool_calls_per_iteration():
@@ -656,8 +658,7 @@ def _rebuild_root(parts: list[ConversationPartData]) -> list[dict]:
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
     rb = _HistoryRebuilder(conversation_id=CONV, parent_call_id=None, all_parts=parts)
-    history, _seq_map = rb.run()
-    return history
+    return rb.run()
 
 
 def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():

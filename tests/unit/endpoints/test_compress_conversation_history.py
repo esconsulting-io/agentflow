@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints import conversation_compression_jobs as jobs_mod, execution as exec_mod
 from app.middleware.auth0_middleware import Auth0User
 from framework.agents.agent import Agent
+from framework.agents.message_seq import SEQ_KEY
 from framework.models.executable import EventType
 from framework.services.conversation_service import ConversationService
 
@@ -75,20 +76,15 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     async def _rebuild_history(
         conversation_id: str,
         parent_call_id: str | None = None,
-        include_seq_map: bool = False,
     ):
         assert conversation_id == "conv-manual"
         assert parent_call_id is None
-        assert include_seq_map is True
-        return (
-            [
-                {"role": "system", "content": "system"},
-                {"role": "user", "content": "u1"},
-                {"role": "assistant", "content": "a1"},
-                {"role": "user", "content": "u2"},
-            ],
-            [None, 1, 2, 3],
-        )
+        return [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "u1", SEQ_KEY: 1},
+            {"role": "assistant", "content": "a1", SEQ_KEY: 2},
+            {"role": "user", "content": "u2", SEQ_KEY: 3},
+        ]
 
     release_summary = asyncio.Event()
     captured_kwargs: dict = {}
@@ -324,11 +320,9 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     async def _rebuild_history(
         _conversation_id: str,
         parent_call_id: str | None = None,
-        include_seq_map: bool = False,
     ):
         assert parent_call_id is None
-        assert include_seq_map is True
-        return ([{"role": "user", "content": "hello"}], [1])
+        return [{"role": "user", "content": "hello", SEQ_KEY: 1}]
 
     async def _raise_manage(self, _history, **_kwargs):  # noqa: ANN001
         raise RuntimeError("summary failed")

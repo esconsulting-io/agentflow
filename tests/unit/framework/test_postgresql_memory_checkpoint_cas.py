@@ -64,7 +64,7 @@ async def test_root_checkpoint_cas_none_expects_missing_checkpoint() -> None:
         "COALESCE( jsonb_typeof( COALESCE(extra_metadata::jsonb, '{}'::jsonb) "
         "-> 'llm_memory_checkpoint' ), 'null' ) = 'null'"
     ) in normalized_sql
-    assert ":expected_updated_at IS NOT NULL" in normalized_sql
+    assert "CAST(:expected_updated_at AS text) IS NOT NULL" in normalized_sql
 
 
 @pytest.mark.asyncio
@@ -88,4 +88,4 @@ async def test_scoped_checkpoint_cas_none_expects_missing_scoped_checkpoint() ->
         "COALESCE( jsonb_typeof( COALESCE( extra_metadata::jsonb -> 'llm_scoped_memory_checkpoints', "
         "'{}'::jsonb ) -> CAST(:scope_key AS text) ), 'null' ) = 'null'"
     ) in normalized_sql
-    assert ":expected_updated_at IS NOT NULL" in normalized_sql
+    assert "CAST(:expected_updated_at AS text) IS NOT NULL" in normalized_sql

@@ -36,6 +36,7 @@ from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
     MemoryConfig,
 )
+from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -46,7 +47,7 @@ pytestmark = pytest.mark.unit
 
 class _CapturingMemoryManager:
     """Records every ``manage_conversation_history`` call; returns history
-    unchanged so the executor's seq_map remap is exercised on a real list."""
+    unchanged so the executor's history dicts (with ``_seq``) flow through."""
 
     def __init__(
         self,
@@ -64,7 +65,6 @@ class _CapturingMemoryManager:
         history: list[dict[str, Any]],
         *,
         conversation_id: str | None = None,
-        seq_map: list[int | None] | None = None,
         persist_checkpoint: bool = True,
         checkpoint_scope_key: str | None = None,
         force_refresh_summary: bool = False,
@@ -81,7 +81,7 @@ class _CapturingMemoryManager:
             {
                 "history_len": len(history),
                 "conversation_id": conversation_id,
-                "seq_map": list(seq_map) if isinstance(seq_map, list) else None,
+                "seqs": [message_seq(m) for m in history],
                 "persist_checkpoint": persist_checkpoint,
                 "checkpoint_scope_key": checkpoint_scope_key,
                 "force_refresh_summary": force_refresh_summary,
@@ -167,11 +167,10 @@ def _make_context(
         conversation_id="conv_compaction_trigger",
         message_id="m1",
         conversation_history=[
-            {"role": "system", "content": "system"},
-            {"role": "user", "content": "u1"},
-            {"role": "assistant", "content": "a1"},
+            {"role": "system", "content": "system", SEQ_KEY: 1},
+            {"role": "user", "content": "u1", SEQ_KEY: 2},
+            {"role": "assistant", "content": "a1", SEQ_KEY: 3},
         ],
-        conversation_history_seq_map=[1, 2, 3],
     )
     if usage_pct is not None:
         ctx.add_llm_metrics(
@@ -239,12 +238,11 @@ async def test_over_threshold_uses_background_compaction_in_single_pass():
     # Main agent (no parent) persists its checkpoint.
     assert call["persist_checkpoint"] is True
     assert call["parent_call_id"] is None
-    # seq_map invariant: handed to the manager in lock-step with history,
-    # and remapped to the same length afterwards.
-    assert isinstance(call["seq_map"], list)
-    assert len(call["seq_map"]) == call["history_len"]
-    assert isinstance(context.conversation_history_seq_map, list)
-    assert len(context.conversation_history_seq_map) == len(context.conversation_history)
+    # seq invariant: the rebuilt history messages carried their ``_seq`` into
+    # the manager in lock-step with history (one entry per message).
+    assert len(call["seqs"]) == call["history_len"]
+    # The original three messages kept their stamped seqs.
+    assert call["seqs"][:3] == [1, 2, 3]
 
 
 @pytest.mark.asyncio

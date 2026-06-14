@@ -21,10 +21,8 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.agents.history_rebuilder import (
-    build_sub_agent_scoped_history,
-    build_sub_agent_scoped_history_with_seq_map,
-)
+from framework.agents.history_rebuilder import build_sub_agent_scoped_history
+from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
@@ -66,6 +64,28 @@ def _make_part(
     )
 
 
+def _prior_history_with_sub_agent_segment(tool_name: str) -> list[dict[str, object]]:
+    """Seed a root history that already contains a prior sub-agent segment.
+
+    With a prior assistant tool-call to ``tool_name`` carrying a ``_seq``, the
+    known-empty fast path cannot prove emptiness, so the executor reads scoped
+    history from the DB (the cache helper under test). This mirrors a real
+    second sub-agent invocation; a first invocation legitimately fast-paths.
+    """
+    return [
+        {"role": "user", "content": "earlier turn", SEQ_KEY: 1},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "prior_call", "type": "function", "function": {"name": tool_name, "arguments": "{}"}}
+            ],
+            SEQ_KEY: 2,
+        },
+        {"role": "tool", "tool_call_id": "prior_call", "name": tool_name, "content": "prior result", SEQ_KEY: 3},
+    ]
+
+
 class TestScopedHistoryOrdering:
     """Verify build_sub_agent_scoped_history produces correct user→assistant order.
 
@@ -98,9 +118,12 @@ class TestScopedHistoryOrdering:
         ]
         history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
-        assert history[0] == {"role": "user", "content": "First question"}
-        assert history[1] == {"role": "assistant", "content": "First answer"}
-        assert history[2] == {"role": "user", "content": "Follow-up question"}
+        assert strip_seq_keys(history) == [
+            {"role": "user", "content": "First question"},
+            {"role": "assistant", "content": "First answer"},
+            {"role": "user", "content": "Follow-up question"},
+        ]
+        assert [m[SEQ_KEY] for m in history] == [101, 105, 201]
 
     def test_separate_iterations_produce_separate_assistant_messages(self):
         """Each agent_text row starts a new assistant message — not concatenation.
@@ -160,8 +183,8 @@ class TestScopedHistoryOrdering:
         history = build_sub_agent_scoped_history(parts)
         assert len(history) == 3
         assert history[0]["role"] == "user"
-        assert history[1] == {"role": "assistant", "content": "Will do."}
-        assert history[2] == {"role": "assistant", "content": "Done."}
+        assert strip_seq_keys(history)[1] == {"role": "assistant", "content": "Will do."}
+        assert strip_seq_keys(history)[2] == {"role": "assistant", "content": "Done."}
 
 
 class TestInitialSeqPropagation:
@@ -286,7 +309,7 @@ class TestInitialSeqPropagation:
             verbose=False,
             conversation_id="conv_tool_executor_blocking",
             message_id="m1",
-            conversation_history=[],
+            conversation_history=_prior_history_with_sub_agent_segment("CaptureSubBlocking"),
         )
         for _ in range(40):
             context.next_seq()
@@ -307,7 +330,7 @@ class TestInitialSeqPropagation:
                 },
             }
         ]
-        get_history = AsyncMock(return_value=([], []))
+        get_history = AsyncMock(return_value=[])
 
         async def _start_execution_part(**_kwargs):
             await asyncio.sleep(0.01)
@@ -602,7 +625,7 @@ class TestInitialSeqPropagation:
             verbose=False,
             conversation_id="conv_parallel_cutoff",
             message_id="m1",
-            conversation_history=[],
+            conversation_history=_prior_history_with_sub_agent_segment("ParallelCutoffSub"),
         )
         for _ in range(90):
             context.next_seq()
@@ -630,7 +653,7 @@ class TestInitialSeqPropagation:
         async def _get_history(**kwargs):
             seen_before_seq.append(kwargs["before_seq"])
             await asyncio.sleep(0)
-            return [], []
+            return []
 
         with (
             patch("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", _get_history),
@@ -942,6 +965,10 @@ class TestScopedHistoryCaching:
             }
         ]
 
+    @staticmethod
+    def _prior_history_with_sub_agent_segment(tool_name: str) -> list[dict[str, object]]:
+        return _prior_history_with_sub_agent_segment(tool_name)
+
     @pytest.mark.asyncio
     async def test_same_cutoff_delegations_call_shared_cache_helper(self):
         master = Agent(name="MemoMaster")
@@ -954,8 +981,8 @@ class TestScopedHistoryCaching:
             agent_name=master.name,
         )
 
-        def _scoped_history() -> tuple[list[dict[str, object]], list[int | None]]:
-            return build_sub_agent_scoped_history_with_seq_map(
+        def _scoped_history() -> list[dict[str, object]]:
+            return build_sub_agent_scoped_history(
                 [
                     _make_part("user", "First question", seq=10, parent_call_id="inv1"),
                     _make_part("agent_text", "First answer", seq=12, parent_call_id="inv1", call_id="inv1"),
@@ -971,7 +998,7 @@ class TestScopedHistoryCaching:
                 verbose=False,
                 conversation_id="conv_memo",
                 message_id="m1",
-                conversation_history=[],
+                conversation_history=self._prior_history_with_sub_agent_segment("MemoSub"),
             )
             for _ in range(seq_start):
                 ctx.next_seq()
@@ -1019,8 +1046,10 @@ class TestScopedHistoryCaching:
             {"role": "user", "content": "First question"},
             {"role": "assistant", "content": "First answer"},
         ]
-        assert first == expected_history
-        assert second == expected_history
+        # Scoped history carries per-message ``_seq``; compare on LLM-facing shape.
+        assert strip_seq_keys(first) == expected_history
+        assert strip_seq_keys(second) == expected_history
+        assert [m[SEQ_KEY] for m in first] == [10, 12]
         assert first is not second
 
     @pytest.mark.asyncio
@@ -1041,7 +1070,7 @@ class TestScopedHistoryCaching:
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
-        get_history = AsyncMock(return_value=build_sub_agent_scoped_history_with_seq_map(prior_parts))
+        get_history = AsyncMock(return_value=build_sub_agent_scoped_history(prior_parts))
 
         def _ctx(seq_start: int) -> ExecutionContext:
             ctx = ExecutionContext(
@@ -1050,7 +1079,7 @@ class TestScopedHistoryCaching:
                 verbose=False,
                 conversation_id="conv_memo2",
                 message_id="m1",
-                conversation_history=[],
+                conversation_history=self._prior_history_with_sub_agent_segment("MemoSub2"),
             )
             for _ in range(seq_start):
                 ctx.next_seq()
@@ -1105,7 +1134,7 @@ class TestScopedHistoryCaching:
             seen_before_seq.append(before_seq)
             if len(seen_before_seq) == 1:
                 await asyncio.sleep(0.05)
-            return build_sub_agent_scoped_history_with_seq_map(
+            return build_sub_agent_scoped_history(
                 [
                     _make_part("user", f"Q {before_seq}", seq=5, parent_call_id="inv1"),
                     _make_part("agent_text", f"A {before_seq}", seq=7, parent_call_id="inv1", call_id="inv1"),
@@ -1119,7 +1148,7 @@ class TestScopedHistoryCaching:
                 verbose=False,
                 conversation_id="conv_memo_race",
                 message_id="m1",
-                conversation_history=[],
+                conversation_history=self._prior_history_with_sub_agent_segment("MemoSubRace"),
             )
             for _ in range(seq_start):
                 ctx.next_seq()
@@ -1166,7 +1195,7 @@ class TestScopedHistoryCaching:
             memory_manager=master.memory_manager,
             agent_name=master.name,
         )
-        get_history = AsyncMock(return_value=([], []))
+        get_history = AsyncMock(return_value=[])
 
         def _ctx() -> ExecutionContext:
             ctx = ExecutionContext(
@@ -1175,7 +1204,7 @@ class TestScopedHistoryCaching:
                 verbose=False,
                 conversation_id="conv_memo_empty",
                 message_id="m1",
-                conversation_history=[],
+                conversation_history=self._prior_history_with_sub_agent_segment("MemoSubEmpty"),
             )
             for _ in range(42):
                 ctx.next_seq()

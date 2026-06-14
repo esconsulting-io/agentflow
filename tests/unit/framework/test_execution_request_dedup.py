@@ -3603,7 +3603,6 @@ def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_erro
             agent_input="hi",
             request_context=RuntimeContext(),
             conversation_history=[],
-            conversation_history_seq_map={},
             preloaded_last_response=None,
             should_auto_title=False,
             schedule_memory=False,

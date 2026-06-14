@@ -4,6 +4,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import MemoryConfig
+from framework.agents.message_seq import message_seq
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -42,7 +43,6 @@ class CapturingMemoryManager:
         history,
         *,
         conversation_id=None,
-        seq_map=None,
         persist_checkpoint=True,
         force_refresh_summary=False,
         allow_background_cold_start=False,
@@ -58,7 +58,7 @@ class CapturingMemoryManager:
             {
                 "history_len": len(history),
                 "conversation_id": conversation_id,
-                "seq_map": list(seq_map) if isinstance(seq_map, list) else None,
+                "seqs": [message_seq(m) for m in history],
                 "persist_checkpoint": persist_checkpoint,
                 "force_refresh_summary": force_refresh_summary,
                 "trigger_reason": trigger_reason,
@@ -119,7 +119,7 @@ async def test_verbose_false_hides_events_but_updates_history():
 
 
 @pytest.mark.asyncio
-async def test_tool_executor_passes_seq_map_to_memory_manager():
+async def test_tool_executor_passes_history_seqs_to_memory_manager():
     master = Agent(name="Master", description="Master for tests")
     sub = EchoSubAgent()
     master.register_sub_agent(sub)
@@ -144,7 +144,6 @@ async def test_tool_executor_passes_seq_map_to_memory_manager():
         conversation_id="c1",
         message_id="m1",
         conversation_history=[],
-        conversation_history_seq_map=[],
     )
 
     memory_manager = CapturingMemoryManager()
@@ -164,5 +163,6 @@ async def test_tool_executor_passes_seq_map_to_memory_manager():
     assert len(memory_manager.calls) == 1
     call = memory_manager.calls[0]
     assert call["conversation_id"] == "c1"
-    assert isinstance(call["seq_map"], list)
-    assert len(call["seq_map"]) == call["history_len"]
+    # Each history message carries its own ``_seq`` (one entry per message).
+    assert isinstance(call["seqs"], list)
+    assert len(call["seqs"]) == call["history_len"]

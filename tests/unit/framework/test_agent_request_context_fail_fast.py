@@ -36,7 +36,6 @@ async def test_prepare_run_propagates_request_context_failures(monkeypatch):
             mcp_use_user_credential=None,
             request_context=RuntimeContext(runtime_prompt_blocks={"x": "y"}),
             capability_query=None,
-            conversation_history_seq_map=None,
             history_preloaded=True,
             preloaded_last_response=None,
             last_response_prechecked=True,

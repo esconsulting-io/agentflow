@@ -13,6 +13,7 @@ import pytest
 
 from framework.agents._models import ChatTurnResult
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
@@ -59,16 +60,15 @@ def _history(*pairs: tuple[str, str]) -> list[dict]:
     return result
 
 
-def _seq_map_for(history: list[dict]) -> list[int | None]:
-    seq_map: list[int | None] = []
+def _stamp_seqs(history: list[dict]) -> list[dict]:
     counter = 0
     for msg in history:
         if msg.get("role") == "system":
-            seq_map.append(None)
+            msg.pop(SEQ_KEY, None)
         else:
             counter += 1
-            seq_map.append(counter)
-    return seq_map
+            msg[SEQ_KEY] = counter
+    return history
 
 
 def _assert_conversation_summary_event(message: dict) -> None:
@@ -158,9 +158,8 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
 
     history = _long_history()
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_cold_bg",
-        seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
     )
 
@@ -200,9 +199,8 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
 
     history = _long_history()
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_sync_default",
-        seq_map=_seq_map_for(history),
         # allow_background_cold_start defaults to False
     )
 
@@ -212,16 +210,15 @@ async def test_cold_start_background_opt_out_stays_synchronous(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cold_start_background_noop_without_seq_map(monkeypatch):
-    """Without seq_map, can_persist is False so the background path cannot run."""
+async def test_cold_start_background_noop_without_seqs(monkeypatch):
+    """Without any message ``_seq``, can_persist is False so the background path cannot run."""
     _install_checkpoint_store(monkeypatch)
     manager, llm = _build_manager()
 
-    history = _long_history()
+    history = _long_history()  # unstamped — no durable seqs
     pruned = await manager.manage_conversation_history(
         history,
         conversation_id="conv_no_seq",
-        seq_map=None,
         allow_background_cold_start=True,
     )
 
@@ -238,9 +235,8 @@ async def test_cold_start_background_noop_when_force_refresh(monkeypatch):
 
     history = _long_history()
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_force",
-        seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
         force_refresh_summary=True,
     )
@@ -264,9 +260,8 @@ async def test_background_summarize_uses_copied_contextvars_and_conversation_con
     set_agent_name("RecordsTable")
     try:
         await manager.manage_conversation_history(
-            history,
+            _stamp_seqs(history),
             conversation_id="conv_bg_attribution",
-            seq_map=_seq_map_for(history),
             allow_background_cold_start=True,
         )
     finally:
@@ -305,9 +300,8 @@ async def test_background_summarize_completion_is_logged(monkeypatch):
 
     history = _long_history()
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_bg_observable",
-        seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
         root_call_id="root_bg_observable",
         trigger_reason="context_usage_threshold",
@@ -571,9 +565,8 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
 
     # First call: returns immediately, schedules background task
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_second_turn",
-        seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
     )
 
@@ -587,9 +580,8 @@ async def test_second_call_after_background_hits_checkpoint_fast_path(monkeypatc
 
     # Second call with the same history: should hit the checkpoint fast path
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_second_turn",
-        seq_map=_seq_map_for(history),
         allow_background_cold_start=True,
     )
     # No new summarization prompt
@@ -619,12 +611,11 @@ async def test_background_cold_start_defaults_to_correctness_first(monkeypatch):
     context = ExecutionContext(
         call_id="test_background_default",
         conversation_history=[
-            {"role": "user", "content": "u1"},
-            {"role": "assistant", "content": "a1"},
-            {"role": "user", "content": "u2"},
-            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u1", SEQ_KEY: 1},
+            {"role": "assistant", "content": "a1", SEQ_KEY: 2},
+            {"role": "user", "content": "u2", SEQ_KEY: 3},
+            {"role": "assistant", "content": "a2", SEQ_KEY: 4},
         ],
-        conversation_history_seq_map=[1, 2, 3, 4],
     )
 
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
@@ -656,12 +647,11 @@ async def test_background_cold_start_is_only_enabled_when_explicitly_requested(m
     context = ExecutionContext(
         call_id="test_background_opt_in",
         conversation_history=[
-            {"role": "user", "content": "u1"},
-            {"role": "assistant", "content": "a1"},
-            {"role": "user", "content": "u2"},
-            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u1", SEQ_KEY: 1},
+            {"role": "assistant", "content": "a1", SEQ_KEY: 2},
+            {"role": "user", "content": "u2", SEQ_KEY: 3},
+            {"role": "assistant", "content": "a2", SEQ_KEY: 4},
         ],
-        conversation_history_seq_map=[1, 2, 3, 4],
     )
 
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)

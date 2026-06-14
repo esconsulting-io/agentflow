@@ -10,6 +10,7 @@ import types
 import pytest
 
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import ConversationPartData
 from framework.services.conversation_service import ConversationService
 from framework.services.timeline_service import TimelineBuilder
@@ -37,17 +38,17 @@ class _FakeLLMService:
         )
 
 
-def _seq_map(history: list[dict]) -> list[int | None]:
-    seq_map: list[int | None] = []
+def _stamp_seqs(history: list[dict]) -> list[dict]:
+    """Stamp synthetic ``_seq`` on dicts; real system prompts get no seq."""
     counter = 0
     for msg in history:
         role = msg.get("role")
         if role == "system" and not (isinstance(msg.get("content"), str) and "<system_events>" in msg["content"]):
-            seq_map.append(None)
+            msg.pop(SEQ_KEY, None)
         else:
             counter += 1
-            seq_map.append(counter)
-    return seq_map
+            msg[SEQ_KEY] = counter
+    return history
 
 
 def _is_summary_message(message: dict) -> bool:
@@ -156,9 +157,8 @@ async def test_sub_agent_history_with_one_user_turn_compacts(monkeypatch):
     assert sum(1 for m in history if m.get("role") == "user") == 1
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_sub_one_user",
-        seq_map=_seq_map(history),
     )
 
     # Compaction occurred — original 102 msgs collapsed to system + summary + tail
@@ -190,9 +190,8 @@ async def test_main_agent_history_with_many_user_turns_compacts(monkeypatch):
     assert len(history) > 50
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_main_many_users",
-        seq_map=_seq_map(history),
     )
 
     assert len(pruned) < 30
@@ -273,9 +272,8 @@ async def test_tool_boundary_protection_keeps_assistant_and_tool_paired(monkeypa
     ]
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_tool_boundary",
-        seq_map=_seq_map(history),
     )
 
     pruned_contents = [(m.get("role"), m.get("content"), m.get("tool_calls")) for m in pruned]
@@ -302,9 +300,8 @@ async def test_history_at_threshold_is_returned_as_is(monkeypatch):
     assert len(history) == 10  # 1 system + 9 body
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_at_threshold",
-        seq_map=_seq_map(history),
     )
 
     assert pruned == history
@@ -328,9 +325,8 @@ async def test_history_one_message_over_threshold_compacts_to_target(monkeypatch
     assert len(history) == 12
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_just_over",
-        seq_map=_seq_map(history),
     )
 
     assert len(llm.prompts) == 1
@@ -354,17 +350,15 @@ async def test_summarize_even_if_under_limit_forces_compaction(monkeypatch):
     assert len(history) < 50
 
     untouched = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_under_limit",
-        seq_map=_seq_map(history),
     )
     assert untouched == history
     assert llm.prompts == []
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_under_limit",
-        seq_map=_seq_map(history),
         summarize_even_if_under_limit=True,
     )
     assert len(llm.prompts) == 1
@@ -403,9 +397,8 @@ async def test_first_system_anchored_other_system_msgs_in_chronological_position
         history.append({"role": "assistant" if i % 2 == 0 else "user", "content": f"msg {i}"})
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_refinements",
-        seq_map=_seq_map(history),
     )
 
     # Primary system prompt anchored at index 0.
@@ -438,9 +431,8 @@ async def test_visibility_event_written_for_main_agent(monkeypatch):
     history = _main_agent_history(num_user_turns=5, total_messages=95)
 
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_visibility_main",
-        seq_map=_seq_map(history),
     )
 
     visible = _visibility_events(captured)
@@ -468,9 +460,8 @@ async def test_no_visibility_event_when_history_under_threshold(monkeypatch):
     history = _main_agent_history(num_user_turns=3, total_messages=9)
 
     pruned = await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_no_event",
-        seq_map=_seq_map(history),
     )
 
     assert pruned == history
@@ -501,9 +492,8 @@ async def test_visibility_event_nests_under_sub_agent_call_id(monkeypatch):
     root_call_id = "main_call_root"
 
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_sub_visibility",
-        seq_map=_seq_map(history),
         persist_checkpoint=False,
         parent_call_id=sub_call_id,
         root_call_id=root_call_id,
@@ -632,17 +622,15 @@ async def test_compaction_idempotent_on_already_summarized_history(monkeypatch):
     history = _main_agent_history(num_user_turns=5, total_messages=95)
 
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_idempotent",
-        seq_map=_seq_map(history),
     )
     first_visible = list(_visibility_events(captured))
     assert len(first_visible) == 1
 
     await manager.manage_conversation_history(
-        history,
+        _stamp_seqs(history),
         conversation_id="conv_idempotent",
-        seq_map=_seq_map(history),
     )
     # Second call: checkpoint is current → no new persist → no new visibility event.
     second_visible = _visibility_events(captured)
