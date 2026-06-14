@@ -22,7 +22,7 @@ from framework.utils.validation import require_int_range
 DEFAULT_ROW_LIMIT = 1000
 MAX_ROW_LIMIT = 10000
 
-# Statement-type tuples — both validators use them for whitelist + nested-DML walks.
+# Statement-type tuples shared by the warehouse validators' whitelist + nested-DML walks.
 SELECT_LIKE_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
     exp.Select,
     # Set operations are read-only and analytically useful; they support the
@@ -40,8 +40,15 @@ ALLOWED_STATEMENT_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[re
 # Walked recursively after the top-level whitelist so DML hidden inside a CTE
 # (e.g. ``WITH x AS (DELETE FROM t RETURNING id) SELECT * FROM x``) is rejected.
 # ``Command`` is sqlglot's fallback for syntax it doesn't fully parse (CALL,
-# GRANT, future verbs); catching it nested as well as at top-level guards
-# against future grammar additions.
+# GRANT, PUT, GET, EXECUTE IMMEDIATE); catching it nested as well as at
+# top-level guards against future grammar additions. ``Into`` is the write
+# surface that hides inside a read: ``SELECT ... INTO <table>`` parses as an
+# otherwise read-only ``Select`` carrying a child ``into`` arg, which sqlglot
+# would render back as ``CREATE TABLE ... AS SELECT``; the nested walk catches
+# it before it can slip past as a read. (``COPY INTO`` parses as a top-level
+# ``Copy`` node — never an ``ALLOWED_STATEMENT_TYPES`` member — so it is
+# rejected by the statement whitelist, and a nested COPY is a sqlglot
+# ``ParseError``; it needs no entry here.)
 FORBIDDEN_NESTED_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[reportPrivateImportUsage]
     exp.Insert,
     exp.Update,
@@ -52,6 +59,7 @@ FORBIDDEN_NESTED_TYPES: tuple[type[exp.Expression], ...] = (  # type: ignore[rep
     exp.Alter,
     exp.TruncateTable,
     exp.Command,
+    exp.Into,
 )
 
 
