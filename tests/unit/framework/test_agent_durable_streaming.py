@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.agents._models import ChatTurnPayload, ChatTurnResult
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _segment_part_id
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -526,6 +526,105 @@ async def test_process_chat_turn_does_not_create_empty_partial_for_error_before_
     assert context.assistant_message_state_part_id is None
 
 
+@pytest.mark.parametrize(
+    ("raise_exc", "expected_stream_state", "expected_error_info"),
+    [
+        (
+            OperationCancelled("call_1"),
+            "cancelled_partial",
+            {"error_message": "Operation cancelled by user request", "error_type": "OperationCancelled"},
+        ),
+        (
+            TimeoutError("provider stalled"),
+            "failed_partial",
+            {"error_message": "provider stalled", "error_type": "TimeoutError"},
+        ),
+    ],
+    ids=["operation_cancelled", "exception"],
+)
+@pytest.mark.asyncio
+async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
+    monkeypatch, raise_exc, expected_stream_state, expected_error_info
+):
+    """Item 2: the single consolidated terminal ``finally`` must checkpoint
+    each exit path with the same stream_state + error_info the prior
+    three-handler structure produced. ``OperationCancelled`` →
+    ``cancelled_partial`` with the cancel wording; a non-cancel ``Exception``
+    → ``failed_partial`` with the error's fields.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2), None
+        raise raise_exc
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    with pytest.raises(type(raise_exc)):
+        async for _event, _result in agent._process_chat_turn(context):
+            pass
+
+    begin.assert_awaited_once()
+    terminal_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") != "streaming"]
+    assert len(terminal_calls) == 1, "exactly one terminal checkpoint per interrupted stream"
+    assert terminal_calls[0].kwargs["stream_state"] == expected_stream_state
+    assert terminal_calls[0].kwargs["content"] == "partial"
+    assert terminal_calls[0].kwargs["error_info"] == expected_error_info
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(monkeypatch):
+    """Item 2: when the consumer ``aclose()``s the chat-turn generator
+    mid-stream (``GeneratorExit`` thrown at the yield point, the same signal
+    aclose() raises), the consolidated ``finally`` must checkpoint a
+    ``cancelled_partial`` with the StreamClosed wording — matching the prior
+    ``finally``-only handler for non-``OperationCancelled`` interrupts.
+    """
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2), None
+        # A second delta the consumer never pulls — it aclose()s first.
+        yield Event.delta(call_id="call_1", content="more", root_call_id="call_1", seq=3), None
+
+    begin = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    gen = agent._process_chat_turn(context)
+    # Pull the first visible delta (creates the durable streaming row), then
+    # close the generator before completion → GeneratorExit at the yield.
+    async for _event, _result in gen:
+        break
+    await gen.aclose()
+
+    terminal_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") != "streaming"]
+    assert len(terminal_calls) == 1
+    assert terminal_calls[0].kwargs["stream_state"] == "cancelled_partial"
+    assert terminal_calls[0].kwargs["error_info"] == {
+        "error_message": "Stream closed before completion",
+        "error_type": "StreamClosed",
+    }
+
+
 @pytest.mark.asyncio
 async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
     agent = Agent(name="DurableAgent")
@@ -579,12 +678,15 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
 
     monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _enqueue)
 
+    outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
+
     await agent._complete_or_record_turn_text(
         context=context,
         parent_call_id=None,
         turn_result=turn_result,
         phase="pre-tool",
         use_outbox=True,
+        outbox_part_id=outbox_part_id,
     )
     await agent._complete_or_record_turn_text(
         context=context,
@@ -592,6 +694,7 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
         turn_result=turn_result,
         phase="pre-tool",
         use_outbox=True,
+        outbox_part_id=outbox_part_id,
     )
 
     part_ids = [payload["part_id"] for payload in enqueued]
@@ -601,7 +704,37 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
 
 
 @pytest.mark.asyncio
-async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(monkeypatch):
+async def test_complete_or_record_turn_text_outbox_requires_part_id():
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    turn_result = ChatTurnResult(
+        content="visible text",
+        tool_calls=[],
+        reasoning="",
+        content_start_seq=7,
+        reasoning_start_seq=None,
+    )
+
+    with pytest.raises(ValueError, match="outbox_part_id is required"):
+        await agent._complete_or_record_turn_text(
+            context=context,
+            parent_call_id=None,
+            turn_result=turn_result,
+            phase="pre-tool",
+            use_outbox=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_durable_row_missing(monkeypatch):
+    """Durable UPDATE miss must NOT write a fresh ``seg_<uuid>`` row.
+
+    The miss is the forced-final fallback racing a not-yet-applied pre-tool
+    outbox write: ``durable_text_part_id`` is that pending write's part id.
+    Writing a fresh segment here would duplicate the answer once the lagging
+    inline-apply lands. Instead the fallback must re-enqueue under the SAME
+    part id so the unique-constraint collision absorbs whichever lands second.
+    """
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
@@ -614,8 +747,10 @@ async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(
     )
     checkpoint = AsyncMock(return_value=None)
     record_text = AsyncMock()
+    enqueue = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", enqueue)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -631,9 +766,12 @@ async def test_complete_or_record_turn_text_falls_back_when_durable_row_missing(
         extra_metadata=None,
         completed_at=None,
     )
-    record_text.assert_awaited_once()
-    assert record_text.await_args.kwargs["content"] == "visible text"
-    assert record_text.await_args.kwargs["seq"] == 7
+    record_text.assert_not_awaited()  # no fresh seg_<uuid> duplicate
+    enqueue.assert_awaited_once()
+    _handler, payload = enqueue.await_args.args
+    assert payload["part_id"] == "seg_missing"
+    assert payload["content"] == "visible text"
+    assert payload["seq"] == 7
 
 
 @pytest.mark.asyncio

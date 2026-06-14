@@ -29,7 +29,8 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _segment_part_id
+from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
@@ -578,11 +579,12 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
         property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
     )
 
+    pretool_seq = context.next_seq()
     turn_result = ChatTurnResult(
         content="Working on it — pulled the account list, checking ownership next.",
         tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
         reasoning="",
-        content_start_seq=context.next_seq(),
+        content_start_seq=pretool_seq,
         reasoning_start_seq=None,
     )
 
@@ -600,7 +602,10 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
         run_state.turn_state.last_assistant_content
         == "Working on it — pulled the account list, checking ownership next."
     )
-    assert run_state.turn_state.last_assistant_part_id == turn_result.durable_text_part_id
+    # No durable streaming row on this turn_result, so the fallback idempotency
+    # key is the deterministic outbox part id the pre-tool text would persist
+    # under — never None.
+    assert run_state.turn_state.last_assistant_part_id == _segment_part_id(context, "outbox_text", pretool_seq)
     # The pre-tool preamble is flushed to the live stream, so the forced-final
     # fallback must treat it as already streamed.
     assert run_state.turn_state.last_assistant_content_streamed is True
@@ -732,5 +737,133 @@ async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
     assert len(assistant_turns) == 1, (
         f"the fallback answer appears {len(assistant_turns)} times in conversation_history; "
         f"a duplicated trailing assistant turn makes the model replay a doubled answer. "
+        f"History: {context.conversation_history!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_forced_final_fallback_does_not_double_persist_for_sub_agent(monkeypatch):
+    """Item 1: a sub-agent has durable streaming disabled
+    (``parent_call_id`` is set), so its pre-tool text never gets a
+    ``durable_text_part_id`` — it is persisted via the OUTBOX under a
+    deterministic ``outbox_text`` part id instead. When a max_turns run's
+    forced wrap-up stays empty and falls back to that pre-tool answer, the
+    fallback must checkpoint THAT SAME outbox part id (idempotent update),
+    not write a fresh ``agent_text`` row.
+
+    Runs the real ``_dispatch_tool_calls`` /
+    ``_persist_final_assistant_turn`` / ``_complete_or_record_turn_text``
+    path; only the lowest persistence primitives are substituted.
+    """
+    answer = "Pulled the account list; three deals are at risk."
+
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
+    context = ExecutionContext(
+        call_id="child_call_1",
+        parent_call_id="parent_call_1",
+        root_call_id="root_call_1",
+        conversation_id="conv_sub_dup_persist",
+        conversation_history=[],
+    )
+    run_state = _run_state(max_turns=1)
+
+    async def _empty_executor(*_args, **_kwargs):
+        context.conversation_history.append(
+            {
+                "role": MessageRole.ASSISTANT,
+                "content": answer,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+            }
+        )
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
+
+    pretool_seq = context.next_seq()
+    expected_outbox_part_id = _segment_part_id(context, "outbox_text", pretool_seq)
+
+    async def _pretool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
+        if params is not None and params.tool_choice == "none":
+            yield (
+                None,
+                ChatTurnResult(
+                    content="",
+                    tool_calls=[],
+                    reasoning="",
+                    content_start_seq=context.next_seq(),
+                    reasoning_start_seq=None,
+                ),
+            )
+            return
+        # Sub-agent: no durable streaming row, so ``durable_text_part_id`` is None.
+        yield (
+            None,
+            ChatTurnResult(
+                content=answer,
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                reasoning="",
+                content_start_seq=pretool_seq,
+                reasoning_start_seq=None,
+                durable_text_part_id=None,
+            ),
+        )
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _pretool_then_empty)
+
+    checkpoint_calls: list[str] = []
+    record_calls: list[str] = []
+    enqueue_part_ids: list[str] = []
+
+    async def _fake_checkpoint(*, part_id, content, **_kwargs):  # noqa: ANN001
+        checkpoint_calls.append(part_id)
+        # The pre-tool outbox row exists by the time the fallback checkpoints
+        # it, so the update succeeds and the fallback never duplicates.
+        return SimpleNamespace(id=part_id, content=content)
+
+    async def _fake_record(*, content, part_id=None, **_kwargs):  # noqa: ANN001
+        record_calls.append(content)
+        return SimpleNamespace(id=part_id or "generated")
+
+    async def _fake_enqueue(handler, payload, **_kwargs):  # noqa: ANN001, ARG001
+        enqueue_part_ids.append(payload.get("part_id"))
+
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _fake_checkpoint)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", _fake_record)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", _fake_enqueue)
+
+    events = [event async for event in sub_agent._run_turn_loop(context=context, run_state=run_state)]
+
+    error_events = [e for e in events if e.type == EventType.ERROR]
+    assert error_events == [], "max-turns with prior streamed work must not emit a bare error"
+    assert run_state.turn_state.completed is True
+
+    # The pre-tool text was persisted via the outbox under the deterministic
+    # part id, and the fallback captured exactly that id.
+    assert enqueue_part_ids == [expected_outbox_part_id], (
+        f"pre-tool persist used an unexpected outbox part id: {enqueue_part_ids!r}"
+    )
+    assert run_state.turn_state.last_assistant_part_id == expected_outbox_part_id
+
+    # The fallback checkpoints the SAME outbox row idempotently — no fresh
+    # ``agent_text`` row.
+    assert record_calls == [], (
+        f"fallback wrote a duplicate agent_text row via record_agent_text_segment: {record_calls!r}"
+    )
+    assert checkpoint_calls == [expected_outbox_part_id], (
+        f"expected the fallback persist to checkpoint the pre-tool outbox part "
+        f"{expected_outbox_part_id!r}; got {checkpoint_calls!r}"
+    )
+
+    assistant_turns = [
+        m for m in context.conversation_history if m.get("role") == MessageRole.ASSISTANT and m.get("content") == answer
+    ]
+    assert len(assistant_turns) == 1, (
+        f"the fallback answer appears {len(assistant_turns)} times in conversation_history. "
         f"History: {context.conversation_history!r}"
     )

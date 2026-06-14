@@ -22,6 +22,24 @@ ERROR_CLASSIFICATION_KEYS = (
     "request_id",
 )
 
+# Error types whose root cause is "the request no longer fits the model's
+# context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
+# trim giving up; ``ContextWindowExceededError`` is the provider rejecting an
+# oversized request — including the second rejection after the reactive
+# recovery retry, which otherwise reaches the user as a raw provider string.
+# Both deserve the same actionable guidance.
+_CONTEXT_WINDOW_ERROR_TYPES = {
+    "HistoryBudgetExceeded",
+    "ContextWindowExceededError",
+}
+
+# Mirrors the inline ``HistoryBudgetExceeded`` recovery wording in
+# ``Agent.chat`` so every context-window failure surfaces the same fix.
+_CONTEXT_WINDOW_USER_MESSAGE = (
+    "The conversation is too large for the model's context window. "
+    "Try a smaller query, add a row limit, or use a model with a larger context window."
+)
+
 _PROVIDER_RATE_LIMIT_TYPES = {
     "RateLimitError",
     "provider_rate_limit",
@@ -226,6 +244,8 @@ def classify_agent_chat_error(
         "error_category": category,
         "retryable": _default_retryable(category) if retryable is None else bool(retryable),
     }
+    if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
+        result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:
@@ -270,4 +290,16 @@ def enrich_error_info(
         model=error_info.get("model") if isinstance(error_info.get("model"), str) else None,
         prefer_status_code=prefer_status_code,
     )
-    return {**dict(error_info), **classification_from_error_info(error_info), **classification}
+    # ``user_message`` is the classifier's actionable phrasing, not a
+    # persisted classification field — fold it into ``error_message`` so the
+    # surfaced message is the friendly one and the key never leaks downstream.
+    # ``error_type`` deliberately stays the raw provider/exception class: it is
+    # the stable machine-readable diagnostic key (joined on, filtered by, and
+    # re-classified from downstream), while ``error_category``/``error_source``
+    # carry the user-facing classification. Rewriting it to match the friendly
+    # message would lose that diagnostic and break re-classification.
+    user_message = classification.pop("user_message", None)
+    merged = {**dict(error_info), **classification_from_error_info(error_info), **classification}
+    if isinstance(user_message, str) and user_message:
+        merged["error_message"] = user_message
+    return merged

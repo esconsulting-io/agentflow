@@ -873,12 +873,24 @@ class Executable(ABC):
                 exc=e,
                 request_id=context.root_call_id or call_id,
             )
+            # The classifier owns the user-facing wording for the error
+            # categories it can phrase actionably (e.g. context-window
+            # overflow). Prefer it over the raw provider string so a
+            # post-recovery ContextWindowExceededError reaches the user with
+            # the same guidance the inline HistoryBudgetExceeded path emits.
+            classifier_user_message = error_classification.pop("user_message", None)
+            if isinstance(classifier_user_message, str) and classifier_user_message:
+                safe_error_message = classifier_user_message
             base_error_info = (
                 error_info
                 if isinstance(error_info, dict)
                 else {"error_type": safe_error_type, "error_message": safe_error_message}
             )
-            classified_error_info = {**base_error_info, **error_classification}
+            # ``safe_error_message`` is the message surfaced at the event's top
+            # level; keep ``error_info.error_message`` equal to it so a friendly
+            # classifier phrasing (e.g. context-window guidance) does not leave a
+            # raw provider string buried in the FrameworkError-derived info dict.
+            classified_error_info = {**base_error_info, "error_message": safe_error_message, **error_classification}
 
             # Persist error as agent text part for root-level agent executions only.
             # This ensures errors are visible on page refresh.

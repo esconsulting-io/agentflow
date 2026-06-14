@@ -1,4 +1,3 @@
-# pyright: reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 """
 Agent base class with tool management, sub-agent support, and LLM integration.
 
@@ -14,9 +13,10 @@ from datetime import datetime
 from functools import cached_property
 import hashlib
 import json
+import sys
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, overload
+from typing import Any, ClassVar, Literal, cast, overload
 
 import litellm.exceptions
 
@@ -61,7 +61,6 @@ from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
     InvalidPreviousResponseIdError,
     LiteLLMService,
-    ResponseMetadata,
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
@@ -106,9 +105,6 @@ from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
 from framework.vision.content_parts import extract_text_from_content
-
-if TYPE_CHECKING:
-    pass
 
 logger = get_logger()
 
@@ -673,7 +669,9 @@ class Agent(PromptMixin, Executable):
             function_name = function.get("name") if isinstance(function, dict) else None
             if not isinstance(function_name, str) or not function_name:
                 raise ValueError("tool_choice function choice requires a non-empty function.name")
-            function_choice = dict(function)
+            # ``function_name`` is non-None only when ``function`` is a dict, so
+            # the guard above proves ``function`` is a dict here.
+            function_choice = dict(function)  # pyright: ignore[reportCallIssue, reportArgumentType]
             provider_tool_names_by_runtime_name: dict[str, str] = {}
             for definition in tools or []:
                 candidate_function = definition.get("function") if isinstance(definition, dict) else None
@@ -779,7 +777,7 @@ class Agent(PromptMixin, Executable):
             provider=_resolve_provider(target_model),
             scope_key=self._scoped_agent_state_key(context),
         )
-        response_metadata: ResponseMetadata = chain.prepare_metadata()  # type: ignore[assignment]
+        response_metadata: dict[str, Any] = chain.prepare_metadata()
 
         # Interactive chat uses the configured chat service tier;
         # background/capability calls use get_background_service_tier() instead.
@@ -1498,34 +1496,43 @@ class Agent(PromptMixin, Executable):
             # even though the in-memory `content_buffer` is correct.
             if durable_text_part_id and not durable_finalized:
                 await _checkpoint_durable_text(force=True)
-        except OperationCancelled:
-            if not durable_finalized:
-                await _checkpoint_durable_text(
-                    "cancelled_partial",
-                    {"error_message": "Operation cancelled by user request", "error_type": "OperationCancelled"},
-                    force=True,
-                    raise_on_failure=False,
-                )
-            raise
-        except Exception as exc:
-            if not durable_finalized:
-                error_type = getattr(exc, "error_type", type(exc).__name__)
-                error_message = getattr(exc, "error_message", str(exc))
-                await _checkpoint_durable_text(
-                    "failed_partial",
-                    {"error_message": str(error_message), "error_type": str(error_type)},
-                    force=True,
-                    raise_on_failure=False,
-                )
-            raise
         finally:
-            if durable_text_part_id and not durable_finalized and not normal_chat_done:
-                await _checkpoint_durable_text(
-                    "cancelled_partial",
-                    {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
-                    force=True,
-                    raise_on_failure=False,
-                )
+            # Single terminal checkpoint for every exit path. Inspect the live
+            # exception (awaiting here during ``aclose()`` is legal — only
+            # ``yield`` is forbidden in a generator's finally). The normal-exit
+            # flush at the end of ``try`` already handled clean completion, so
+            # ``exc is None`` is a no-op. A non-cancel ``Exception`` becomes a
+            # ``failed_partial`` with the error's fields; ``OperationCancelled``
+            # and the ``aclose()`` signals (``CancelledError`` / ``GeneratorExit``)
+            # become a ``cancelled_partial``.
+            exc = sys.exc_info()[1]
+            if exc is not None and not durable_finalized:
+                if isinstance(exc, OperationCancelled):
+                    await _checkpoint_durable_text(
+                        "cancelled_partial",
+                        {
+                            "error_message": "Operation cancelled by user request",
+                            "error_type": "OperationCancelled",
+                        },
+                        force=True,
+                        raise_on_failure=False,
+                    )
+                elif isinstance(exc, Exception):
+                    error_type = getattr(exc, "error_type", type(exc).__name__)
+                    error_message = getattr(exc, "error_message", str(exc))
+                    await _checkpoint_durable_text(
+                        "failed_partial",
+                        {"error_message": str(error_message), "error_type": str(error_type)},
+                        force=True,
+                        raise_on_failure=False,
+                    )
+                elif durable_text_part_id and not normal_chat_done:
+                    await _checkpoint_durable_text(
+                        "cancelled_partial",
+                        {"error_message": "Stream closed before completion", "error_type": "StreamClosed"},
+                        force=True,
+                        raise_on_failure=False,
+                    )
 
         yield (
             None,
@@ -2068,6 +2075,10 @@ class Agent(PromptMixin, Executable):
             should_check_pending_injections = False
 
         if should_check_pending_injections:
+            # ``should_check_pending_injections`` is only True when
+            # ``conversation_id`` is set (see its definition above); narrow it
+            # for the service calls below.
+            assert context.conversation_id is not None
             try:
                 injected_parts = await ConversationService.get_pending_injections(
                     conversation_id=context.conversation_id,
@@ -2242,6 +2253,7 @@ class Agent(PromptMixin, Executable):
                 will_reflect=will_reflect,
                 phase_text="parent_message_reply" if is_parent_message_reply else "final",
                 phase_reasoning="parent_message_reply_reasoning" if is_parent_message_reply else "final_reasoning",
+                is_final=not is_parent_message_reply,
             )
             if is_parent_message_reply:
                 ts.continue_after_parent_message_reply = False
@@ -2385,9 +2397,13 @@ class Agent(PromptMixin, Executable):
             # the answer we surface instead of discarding everything. Capture
             # the durable part id it is persisted under too: the forced-final
             # fallback reuses it as the idempotency key so it checkpoints the
-            # existing streamed row rather than writing a duplicate one.
+            # existing row rather than writing a duplicate one. A root agent's
+            # streamed text lands in its ``durable_text_part_id`` streaming
+            # row; a sub-agent has no durable streaming row, so its pre-tool
+            # text is persisted under the deterministic outbox part id below.
+            outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
             run_state.turn_state.last_assistant_content = turn_result.content
-            run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id
+            run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id or outbox_part_id
             run_state.turn_state.last_assistant_content_streamed = True
             if context.conversation_id:
                 persistence_tasks.append(
@@ -2397,6 +2413,7 @@ class Agent(PromptMixin, Executable):
                         turn_result=turn_result,
                         phase="pre-tool",
                         use_outbox=True,
+                        outbox_part_id=outbox_part_id,
                     )
                 )
         # Pre-tool segment writes are idempotent (``part_id`` keyed) and have
@@ -2574,6 +2591,7 @@ class Agent(PromptMixin, Executable):
         will_reflect: bool,
         phase_text: str,
         phase_reasoning: str,
+        is_final: bool,
     ) -> None:
         """Persist the final reasoning + text segments and update conversation history."""
         text_parent = context.call_id if context.parent_call_id else None
@@ -2600,7 +2618,7 @@ class Agent(PromptMixin, Executable):
                 ),
             )
             extra_metadata: dict[str, Any] | None = dict(reflection_metadata) if reflection_metadata else None
-            if phase_text == "final":
+            if is_final:
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
@@ -2763,6 +2781,7 @@ class Agent(PromptMixin, Executable):
                 will_reflect=False,
                 phase_text="final_no_tools",
                 phase_reasoning="final_no_tools_reasoning",
+                is_final=True,
             )
             run_state.turn_state.completed = True
             return
@@ -2801,6 +2820,7 @@ class Agent(PromptMixin, Executable):
                 will_reflect=False,
                 phase_text="final_no_tools",
                 phase_reasoning="final_no_tools_reasoning",
+                is_final=True,
             )
             run_state.turn_state.completed = True
             return
@@ -3016,6 +3036,7 @@ class Agent(PromptMixin, Executable):
         turn_result: ChatTurnResult,
         phase: str,
         use_outbox: bool = False,
+        outbox_part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         """Complete a durable streamed row, or persist the turn text normally."""
@@ -3031,6 +3052,32 @@ class Agent(PromptMixin, Executable):
                 extra_metadata = {}
             extra_metadata["thinking_blocks"] = turn_result.thinking_blocks
 
+        async def _enqueue_text_segment(part_id: str) -> None:
+            """Persist the segment via the idempotent outbox keyed on ``part_id``.
+
+            The handler is idempotent on ``part_id`` (unique-constraint
+            collision means "already applied"), so retries and a racing
+            inline-apply of the same part land on one row, never a duplicate.
+            """
+            try:
+                await enqueue_outbox(
+                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                    {
+                        "conversation_id": context.conversation_id,
+                        "call_id": context.call_id,
+                        "parent_call_id": parent_call_id,
+                        "root_call_id": context.root_call_id,
+                        "content": turn_result.content,
+                        "seq": turn_result.content_start_seq,
+                        "started_at": iso_or_none(turn_result.content_started_at),
+                        "completed_at": iso_or_none(turn_result.content_completed_at),
+                        "part_id": part_id,
+                        "extra_metadata": extra_metadata,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                _record_context_error(context, f"Agent.enqueue {phase} text", exc)
+
         durable_text_part_id = turn_result.durable_text_part_id
         if durable_text_part_id:
             try:
@@ -3045,14 +3092,20 @@ class Agent(PromptMixin, Executable):
                 if updated is not None:
                     context.assistant_message_state = "completed"
                     return
-                # Row was created earlier but is gone from the DB before completion
-                # (deleted by a parallel call, or never persisted). The buffer is
-                # all we have, so fall through to write a fresh segment.
+                # No row to update yet. This is the forced-final fallback for a
+                # sub-agent: ``durable_text_part_id`` is the deterministic outbox
+                # part id of the pre-tool write, whose inline-apply has not landed
+                # yet, so the UPDATE found nothing. Writing a fresh ``seg_<uuid>``
+                # row here would duplicate the answer once that inline-apply lands.
+                # Enqueue under the SAME part id instead: the later inline-apply
+                # collides on the PK and is absorbed, leaving exactly one row.
                 _record_context_error(
                     context,
                     f"Agent.complete durable text ({phase})",
                     RuntimeError(f"Durable assistant message row not found: {durable_text_part_id}"),
                 )
+                await _enqueue_text_segment(durable_text_part_id)
+                return
             except Exception as exc:  # noqa: BLE001 — durable row exists; mark it failed_partial instead of duplicating it
                 _record_context_error(context, f"Agent.complete durable text ({phase})", exc)
                 context.assistant_message_state_part_id = durable_text_part_id
@@ -3081,24 +3134,9 @@ class Agent(PromptMixin, Executable):
                 return
 
         if use_outbox:
-            try:
-                await enqueue_outbox(
-                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                    {
-                        "conversation_id": context.conversation_id,
-                        "call_id": context.call_id,
-                        "parent_call_id": parent_call_id,
-                        "root_call_id": context.root_call_id,
-                        "content": turn_result.content,
-                        "seq": turn_result.content_start_seq,
-                        "started_at": iso_or_none(turn_result.content_started_at),
-                        "completed_at": iso_or_none(turn_result.content_completed_at),
-                        "part_id": _segment_part_id(context, "outbox_text", turn_result.content_start_seq),
-                        "extra_metadata": extra_metadata,
-                    },
-                )
-            except Exception as exc:  # noqa: BLE001
-                _record_context_error(context, f"Agent.enqueue {phase} text", exc)
+            if outbox_part_id is None:
+                raise ValueError("outbox_part_id is required when use_outbox is True")
+            await _enqueue_text_segment(outbox_part_id)
             return
 
         await self._record_agent_text_segment_safe(
@@ -3219,10 +3257,10 @@ class Agent(PromptMixin, Executable):
         _plan_handle = start_llmobs_span(
             "task",
             name="agent.plan",
-            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            ml_app=resolve_ml_app(self.name),
             session_id=conversation_id or root_call_id or call_id,
             input_data=query,
-            tags={"capability": "planning", "agent.name": getattr(self, "name", "unknown")},
+            tags={"capability": "planning", "agent.name": self.name},
         )
         try:
             async for event in self._run_capability(
@@ -3265,10 +3303,10 @@ class Agent(PromptMixin, Executable):
         _retrieve_handle = start_llmobs_span(
             "retrieval",
             name="agent.retrieve",
-            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            ml_app=resolve_ml_app(self.name),
             session_id=conversation_id or root_call_id or call_id,
             input_data=query,
-            tags={"capability": "retrieval", "agent.name": getattr(self, "name", "unknown")},
+            tags={"capability": "retrieval", "agent.name": self.name},
         )
         try:
             async for event in self._run_capability(
@@ -3321,7 +3359,7 @@ class Agent(PromptMixin, Executable):
         _reflect_handle = start_llmobs_span(
             "task",
             name="agent.reflect",
-            ml_app=resolve_ml_app(getattr(self, "name", "agent")),
+            ml_app=resolve_ml_app(self.name),
             session_id=conversation_id or root_call_id or call_id,
             input_data=f"query={extract_text_from_content(original_query)}",
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},

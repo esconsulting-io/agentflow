@@ -146,3 +146,47 @@ def test_structured_error_types_are_not_repaired() -> None:
 
     assert result["error_category"] == "internal_error"
     assert result["error_source"] == "agentflow"
+
+
+_EXPECTED_CONTEXT_WINDOW_MESSAGE = (
+    "The conversation is too large for the model's context window. "
+    "Try a smaller query, add a row limit, or use a model with a larger context window."
+)
+
+
+def test_context_window_errors_carry_an_actionable_user_message() -> None:
+    """Item 6: both the agent's own ``HistoryBudgetExceeded`` and a
+    post-recovery provider ``ContextWindowExceededError`` get the same
+    actionable guidance, removing the asymmetry where only the former had a
+    friendly message.
+    """
+    history_budget = classify_agent_chat_error(error_type="HistoryBudgetExceeded")
+    context_window = classify_agent_chat_error(
+        exc=_exception_named("ContextWindowExceededError", "this model's maximum context length is 8192 tokens")
+    )
+
+    assert history_budget["user_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
+    assert context_window["user_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
+
+
+def test_non_context_window_errors_have_no_user_message() -> None:
+    assert "user_message" not in classify_agent_chat_error(exc=_exception_named("RateLimitError", "quota"))
+    assert "user_message" not in classify_agent_chat_error(error_type="TenantBudgetExceeded")
+
+
+def test_enrich_error_info_folds_user_message_into_error_message_without_leaking_key() -> None:
+    """Item 6: ``enrich_error_info`` surfaces the actionable wording as the
+    ``error_message`` (one source of truth) and never leaks a separate
+    ``user_message`` field downstream.
+    """
+    result = enrich_error_info(
+        {
+            "error_type": "ContextWindowExceededError",
+            "error_message": "litellm.ContextWindowExceededError: max context length exceeded",
+        },
+        request_id="req_ctx",
+    )
+
+    assert result["error_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
+    assert "user_message" not in result
+    assert result["error_type"] == "ContextWindowExceededError"
