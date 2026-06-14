@@ -26,7 +26,28 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "churn_likelihood": {"risk_band": "low", "churn_score": 12},
     "calendar": {"meetings": []},
     "records_table": {"object_type": "accounts", "records": []},
-    "warehouse_query_result": {"records": [{"account": "Acme", "amount": 42}], "fields": ["account", "amount"]},
+    "warehouse_query_result": {
+        "records": [{"account": "Acme", "amount": 42}],
+        "fields": ["account", "amount"],
+        "columns": [
+            {
+                "name": "account",
+                "type": "TEXT",
+                "type_family": "string",
+                "nullable": True,
+                "precision": None,
+                "scale": None,
+            },
+            {
+                "name": "amount",
+                "type": "FIXED",
+                "type_family": "numeric",
+                "nullable": True,
+                "precision": 18,
+                "scale": 0,
+            },
+        ],
+    },
     "python_execution_result": {"status": "success", "stdout": "hello\n", "code_executed": "print('hello')"},
     "model_council": {"question": "Should we?", "cast": [], "turns": []},
     "model_election": {

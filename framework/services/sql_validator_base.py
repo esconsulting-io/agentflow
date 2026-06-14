@@ -268,6 +268,30 @@ def _set_limit_value(limit_node: exp.Expression, value: int) -> None:  # type: i
         limit_node.set("expression", literal)
 
 
+def with_row_limit(sql: str, limit: int, *, dialect: str) -> str:
+    """Return ``sql`` with its outer LIMIT replaced by ``limit``.
+
+    Used by execute paths that probe with ``effective_limit + 1`` to detect exact
+    truncation without over-reporting on an exactly-N-row result. The SQL must
+    already carry a LIMIT (validators inject one for SELECT-like statements);
+    callers only invoke this on the validator-repaired SQL.
+
+    Raises ``ValueError`` if the parsed SQL has no outer LIMIT node to rewrite:
+    the contract is to enforce a cap by replacing an existing LIMIT, so a missing
+    LIMIT is a precondition violation. Returning the SQL unchanged would execute
+    it uncapped and silently break the cap guarantee callers rely on.
+    """
+    stmt = sqlglot.parse_one(sql, dialect=dialect)
+    limit_node = stmt.args.get("limit")
+    if limit_node is None:
+        raise ValueError(
+            "with_row_limit requires SQL that already carries an outer LIMIT to rewrite; "
+            "none was found in the parsed statement"
+        )
+    _set_limit_value(limit_node, limit)
+    return stmt.sql(dialect=dialect)
+
+
 def warn_on_select_star(
     stmt: exp.Expression,  # type: ignore[reportPrivateImportUsage]
     issues: list[ValidationIssue],

@@ -11,7 +11,7 @@ Row-count-aware behaviour:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,11 +21,22 @@ from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, register_c
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
 
+# Must stay in lockstep with the SPA's WarehouseQueryResultTag renderer
+# (`WAREHOUSE_TYPE_FAMILY_VALUES`). The backend classifies the warehouse type
+# into one of these families so the frontend keeps the exact family instead of
+# re-inferring it from row values.
+ColumnTypeFamily = Literal["numeric", "string", "temporal", "boolean", "variant", "binary"]
 
-class ColumnMetadata(BaseModel):
+
+class WarehouseColumn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    name: str = Field(description="Column name in display order (lowercased).")
     type: str | None = Field(default=None, description="Warehouse-native type name, when available.")
+    type_family: ColumnTypeFamily | None = Field(
+        default=None,
+        description="Canonical type family the SPA renders with; None when the warehouse type is unmapped.",
+    )
     nullable: bool | None = Field(default=None, description="Whether the warehouse reports the column as nullable.")
     precision: int | None = Field(default=None, description="Numeric precision, when available.")
     scale: int | None = Field(default=None, description="Numeric scale, when available.")
@@ -36,9 +47,9 @@ class WarehouseQueryResultContent(BaseModel):
 
     records: list[dict[str, Any]] = Field(default_factory=list, description="Returned result rows.")
     fields: list[str] = Field(default_factory=list, description="Column names in display order.")
-    column_metadata: dict[str, ColumnMetadata] = Field(
-        default_factory=dict,
-        description="Warehouse column metadata keyed by field name.",
+    columns: list[WarehouseColumn] = Field(
+        default_factory=list,
+        description="Warehouse columns in display order, each with its derived type family.",
     )
     total: int | None = Field(default=None, description="Number of rows returned by the tool.")
     truncated: bool = Field(default=False, description="Whether the executed query hit its effective limit.")
@@ -71,8 +82,8 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
     """
     records = result.get("records") or []
-    fields = result.get("fields") or (list(records[0].keys()) if records else [])
-    column_metadata = result.get("column_metadata") or {}
+    columns = result.get("columns") or []
+    fields = result.get("fields") or [col["name"] for col in columns] or (list(records[0].keys()) if records else [])
     total = result.get("total")
     if total is None:
         total = len(records)
@@ -92,7 +103,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "subtitle": subtitle,
         "total": total,
         "fields": fields,
-        "column_metadata": column_metadata,
+        "columns": columns,
         "preview": preview,
         "sql_executed": result.get("sql_executed"),
         "truncated": truncated,
