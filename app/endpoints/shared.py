@@ -55,6 +55,42 @@ CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
     }
 )
 
+# One machine-readable conflict vocabulary shared across the agent endpoints.
+# Every distinguishable 409 carries its code in the ``X-AgentFlow-Error-Code``
+# header AND — when the detail is a JSON object — in an ``error_code`` field, so
+# both header-reading and JSON/SSE clients branch on the same token instead of
+# brittle prose matching.
+AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
+ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
+ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
+ERROR_CODE_ALREADY_PROCESSED = "already_processed"
+ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
+
+
+def conflict_error(
+    *,
+    error_code: str,
+    message: str,
+    extra: dict[str, Any] | None = None,
+) -> HTTPException:
+    """Build a 409 carrying ``error_code`` in both the header and JSON detail.
+
+    The JSON ``detail`` is an object so SSE/JSON clients read ``error_code``
+    (and any ``extra`` fields, e.g. an active run reference) directly, while
+    header-only clients read ``X-AgentFlow-Error-Code`` — one token, two
+    surfaces.
+    """
+    detail: dict[str, Any] = {"error_code": error_code, "message": message}
+    if extra:
+        detail.update(extra)
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=detail,
+        headers={AGENTFLOW_ERROR_CODE_HEADER: error_code},
+    )
+
+
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
@@ -544,15 +580,21 @@ def require_conversation_agent_scope(conversation: Any, expected_agent_id: str) 
     """Require an existing conversation to belong to the expected agent."""
     conversation_agent_id = getattr(conversation, "agent_id", None)
     if not isinstance(conversation_agent_id, str) or not conversation_agent_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Conversation {conversation.id} is not associated with an agent",
+        raise conflict_error(
+            error_code=ERROR_CODE_CONVERSATION_AGENT_MISMATCH,
+            message=f"Conversation {conversation.id} is not associated with an agent",
+            extra={"conversation_id": conversation.id, "expected_agent_id": expected_agent_id},
         )
     if conversation_agent_id == expected_agent_id:
         return
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail=f"Conversation {conversation.id} belongs to agent {conversation_agent_id}",
+    raise conflict_error(
+        error_code=ERROR_CODE_CONVERSATION_AGENT_MISMATCH,
+        message=f"Conversation {conversation.id} belongs to agent {conversation_agent_id}",
+        extra={
+            "conversation_id": conversation.id,
+            "expected_agent_id": expected_agent_id,
+            "actual_agent_id": conversation_agent_id,
+        },
     )
 
 

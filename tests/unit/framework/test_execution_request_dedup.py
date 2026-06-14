@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, call
@@ -277,8 +278,14 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "auto_skip_pending_question_requests", auto_skip_mock)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    # Conversation-turn serialization guard: default to "no in-flight run" so
+    # continuation requests proceed. Individual tests override to exercise the
+    # ``turn_in_flight`` rejection.
+    active_run_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", active_run_mock)
     _patch_common_chat_dependencies.last_agent = fake_agent
     _patch_common_chat_dependencies.last_auto_skip = auto_skip_mock
+    _patch_common_chat_dependencies.last_active_run = active_run_mock
 
     return try_lock_mock, release_lock_mock
 
@@ -403,7 +410,9 @@ async def test_persist_user_message_duplicate_part_returns_already_processed_409
         )
 
     assert exc_info.value.status_code == 409
-    assert "Message has already been processed" in exc_info.value.detail
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_ALREADY_PROCESSED
+    assert "Message has already been processed" in exc_info.value.detail["message"]
+    assert exc_info.value.headers[exec_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_ALREADY_PROCESSED
 
 
 @pytest.mark.asyncio
@@ -542,7 +551,9 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
         )
 
     assert exc_info.value.status_code == 409
-    assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert exc_info.value.headers[exec_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert "/api/v1/conversations/{conversation_id}/stream" in exc_info.value.detail["message"]
     release_lock_mock.assert_not_awaited()
 
 
@@ -1454,9 +1465,9 @@ async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
         exec_mod,
         "_reserve_seq_and_persist_user_message",
         AsyncMock(
-            side_effect=HTTPException(
-                status_code=409,
-                detail=(
+            side_effect=exec_mod.conflict_error(
+                error_code=exec_mod.ERROR_CODE_ALREADY_PROCESSED,
+                message=(
                     "Message has already been processed. Reconnect to "
                     "/api/v1/conversations/conv-lock/stream or fetch conversation history."
                 ),
@@ -1509,9 +1520,9 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     }
     existing_response_mock = AsyncMock(side_effect=[None, existing_response])
     persist_user_message_mock = AsyncMock(
-        side_effect=HTTPException(
-            status_code=409,
-            detail=(
+        side_effect=exec_mod.conflict_error(
+            error_code=exec_mod.ERROR_CODE_ALREADY_PROCESSED,
+            message=(
                 "Message has already been processed. Reconnect to "
                 "/api/v1/conversations/conv-lock/stream or fetch conversation history."
             ),
@@ -1562,7 +1573,10 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
         call("conv-lock", "msg-lock"),
         call("conv-lock", "msg-lock"),
     ]
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    # Existing conversation → the turn-serialization guard also acquires and
+    # releases its conversation-scoped lease, so the per-turn request lock
+    # release is one of two awaited releases.
+    release_lock_mock.assert_any_await("syncly", "conv-lock", "msg-lock", owner_token=None)
     persist_user_message_mock.assert_awaited_once()
     gather_attachments_mock.assert_awaited_once()
     start_run_mock.assert_not_awaited()
@@ -1600,9 +1614,9 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
             conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
         ),
     )
-    duplicate_error = HTTPException(
-        status_code=409,
-        detail=(
+    duplicate_error = exec_mod.conflict_error(
+        error_code=exec_mod.ERROR_CODE_ALREADY_PROCESSED,
+        message=(
             "Message has already been processed. Reconnect to "
             "/api/v1/conversations/conv_test/stream or fetch conversation history."
         ),
@@ -1666,7 +1680,20 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     )
 
     assert response == {"stream": True}
-    try_lock_mock.assert_not_awaited()
+    # First message (conversation_id=None) now locks on the per-user new-thread
+    # namespace keyed on the client message_id, so a retried first submit can't
+    # double-bill — while a different user reusing the same message_id won't collide.
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+    # The first-message lock keys on the per-user new-thread namespace. Resolution
+    # reports was_created=False (the losing side of an origin-dedup race), so the
+    # turn-serialization guard also acquires its conversation-scoped lock — two
+    # acquires total.
+    try_lock_mock.assert_any_await(
+        tenant_id="syncly",
+        conversation_id=new_thread_key,
+        message_id="msg-lock",
+        ttl_sec=exec_mod.DEFAULT_SSE_CONNECTION_TIMEOUT,
+    )
     assert existing_response_mock.await_args_list == [call("conv_test", "msg-lock")]
     assert captured["kwargs"]["cancel_on_disconnect"] is False
     events = await _collect_until_event(captured["event_generator"], "stream_recovery")
@@ -1674,7 +1701,15 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         call("conv_test", "msg-lock"),
         call("conv_test", "msg-lock"),
     ]
-    release_lock_mock.assert_not_awaited()
+    # The first-message lock (per-user new-thread namespace) is released once the
+    # duplicate-recovery stream takes over, freeing the retry slot. The turn guard
+    # releases its own conversation-scoped lease too, so this is one of two.
+    release_lock_mock.assert_any_await(
+        "syncly",
+        new_thread_key,
+        "msg-lock",
+        owner_token=None,
+    )
     persist_user_message_mock.assert_awaited_once()
     start_run_mock.assert_not_awaited()
     assert events[-1:] == [
@@ -3115,6 +3150,414 @@ async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(mo
     )
 
 
+def _continuation_conversation_result(exec_mod, *, conversation_id: str = "conv-lock"):
+    """Resolve to an existing (not newly created) conversation for serialization tests."""
+    return exec_mod.ConversationResolveResult(
+        was_created=False,
+        conversation=SimpleNamespace(id=conversation_id, origin_type="user_chat", metadata={}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_second_turn_with_different_message_id_gets_turn_in_flight(monkeypatch):
+    """A concurrent second send (different message_id) to a conversation that already
+    has an in-flight run is rejected with ``turn_in_flight`` carrying the active run
+    reference — while the first send is untouched."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=_continuation_conversation_result(exec_mod),
+    )
+    active_run = SimpleNamespace(id="run-active", root_call_id="root-active", status="running")
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=active_run))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, message_id="msg-second"),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.detail["run_id"] == "run-active"
+    assert exc_info.value.detail["root_call_id"] == "root-active"
+    assert exc_info.value.headers[exec_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+
+
+@pytest.mark.asyncio
+async def test_chat_continuation_with_no_in_flight_run_proceeds(monkeypatch):
+    """The serialization guard must not block a continuation when no run is in flight:
+    this is the first send that the ``turn_in_flight`` test's second send races."""
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=_continuation_conversation_result(exec_mod),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+
+
+@pytest.mark.asyncio
+async def test_chat_concurrent_conversation_turn_lock_rejects_second_submit(monkeypatch):
+    """Two simultaneous submits with different message_ids must not both pass the
+    check-then-create window: the loser of the conversation-turn lock gets a 409
+    before its run row is created, closing the interleaving-seq race."""
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=_continuation_conversation_result(exec_mod),
+    )
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+    # No in-flight run row yet (the race window), so the lock is the only guard.
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
+
+    # First call to the conversation-turn lock acquires; second loses.
+    lock_results = iter([True, False])
+
+    async def _turn_lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
+        if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE:
+            return next(lock_results)
+        return True
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _turn_lock)
+
+    # Winner proceeds and completes normally.
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, message_id="msg-winner", stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-winner")
+
+    # Loser is rejected with the shared duplicate code before any run row exists.
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, message_id="msg-loser", stream=False),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+
+
+@pytest.mark.asyncio
+async def test_chat_first_message_without_conversation_id_locks_on_message_id(monkeypatch):
+    """A retried first message (no conversation_id) must still be deduped on its
+    tenant-scoped message_id so it cannot create a second conversation + double-bill."""
+    from app.endpoints import execution as exec_mod
+
+    resolve_calls = 0
+
+    async def _resolve(**kwargs):  # noqa: ARG001
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id="conv-new", origin_type="user_chat", metadata={}),
+        )
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve)
+
+    captured_keys: list[tuple[str | None, str]] = []
+
+    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
+        captured_keys.append((conversation_id, message_id))
+        # First acquire succeeds; the immediate retry on the same key is a duplicate.
+        return captured_keys.count((conversation_id, message_id)) == 1
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+
+    # First message: no continuation token (conversation_id omitted).
+    request = _build_request(exec_mod, stream=False, conversation_id=None)
+
+    response = await exec_mod.chat_with_agent(request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+    _assert_non_stream_response(response, conversation_id="conv-new", message_id="msg-lock")
+
+    # The first message locked on the per-user new-thread namespace, not the
+    # conversation id — the user segment keeps two users in one tenant who reuse
+    # the same client message_id from colliding.
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+    assert (new_thread_key, "msg-lock") in captured_keys
+
+    # A retry with the same message_id and no conversation_id is rejected before it
+    # can resolve (create) a second conversation.
+    resolve_calls_before_retry = resolve_calls
+    retry = _build_request(exec_mod, stream=False, conversation_id=None)
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(retry, id="AnyAgent", current_user=TEST_USER, credentials=None)
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+    assert resolve_calls == resolve_calls_before_retry  # No second conversation created.
+
+
+@pytest.mark.asyncio
+async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch):
+    """An agent-default KB search timeout (no explicit ``knowledge_bases``) must
+    inject a ``<context_loading_warnings>`` block for the model AND record a
+    ``context_warnings`` payload in the persisted user message for the client —
+    otherwise the model answers confidently with no retrieval."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+
+    # Agent has a default KB, but the search hangs past the timeout.
+    monkeypatch.setattr(
+        exec_mod,
+        "resolve_requested_agent_knowledge_base_scope",
+        AsyncMock(return_value=["kb-agent-default"]),
+    )
+
+    async def _hanging_kb_search(**kwargs):  # noqa: ANN003, ARG001
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _hanging_kb_search)
+    monkeypatch.setattr(exec_mod, "_GATHER_TIMEOUT_KB_SEARCH", 0.01)
+
+    captured: dict[str, Any] = {}
+
+    async def _capture_reserve(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(exec_mod, "_reserve_seq_and_persist_user_message", _capture_reserve)
+
+    response = await exec_mod.chat_with_agent(
+        # No ``knowledge_bases`` on the request — the KBs are the agent's defaults.
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+
+    enrichment = captured["enrichment_data"]
+    assert enrichment is not None
+    codes = {warning["code"] for warning in enrichment["context_warnings"]}
+    assert "search_timeout" in codes
+    assert any(w["source"] == "knowledge_bases" for w in enrichment["context_warnings"])
+
+    turn_input = captured["turn_input"]
+    rendered = json.dumps(turn_input)
+    assert "<context_loading_warnings>" in rendered
+    assert "knowledge_bases (search_timeout)" in rendered
+
+
+SECOND_TENANT_USER = Auth0User(
+    auth0_user_id="other-user",
+    email="other.tester@example.com",
+    tenant_name="syncly",
+    name="Other Tester",
+)
+
+
+@pytest.mark.asyncio
+async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_both_proceed(monkeypatch):
+    """Two DIFFERENT users in the SAME tenant who start a new thread with the
+    SAME client-supplied ``message_id`` must BOTH be admitted.
+
+    The new-thread dedup lock keys on ``__agentflow_new_thread__:{user_id}`` (not
+    just the message_id), so user B is not rejected as a duplicate of user A's
+    still-in-flight first message. This drives the REAL request lock (no mock)
+    against the running Redis/local fallback to prove the keys don't collide.
+    """
+    from app.endpoints import execution as exec_mod
+    from framework.utils import request_dedup
+
+    # Patch everything EXCEPT the request lock so the real lock arbitrates.
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", request_dedup.try_acquire_request_lock)
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", request_dedup.release_request_lock)
+
+    resolved_ids: list[str] = []
+
+    async def _resolve(**kwargs):  # noqa: ARG001
+        conv_id = f"conv-new-{len(resolved_ids)}"
+        resolved_ids.append(conv_id)
+        return exec_mod.ConversationResolveResult(
+            was_created=True,
+            conversation=SimpleNamespace(id=conv_id, origin_type="user_chat", metadata={}),
+        )
+
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve)
+
+    # Same client message_id, no conversation id → both are "first messages".
+    user_a_request = _build_request(exec_mod, stream=False, conversation_id=None, message_id="shared-msg")
+    user_b_request = _build_request(exec_mod, stream=False, conversation_id=None, message_id="shared-msg")
+
+    response_a = await exec_mod.chat_with_agent(user_a_request, id="AnyAgent", current_user=TEST_USER, credentials=None)
+    response_b = await exec_mod.chat_with_agent(
+        user_b_request, id="AnyAgent", current_user=SECOND_TENANT_USER, credentials=None
+    )
+
+    # Both users were admitted and each got their own conversation — no
+    # cross-user 409 dropped user B's message.
+    assert response_a["success"] is True
+    assert response_b["success"] is True
+    assert len(resolved_ids) == 2
+
+    # The two new-thread lock keys differ only by user segment.
+    key_a = exec_mod._chat_request_lock_conversation_id(None, user_id=TEST_USER.auth0_user_id)
+    key_b = exec_mod._chat_request_lock_conversation_id(None, user_id=SECOND_TENANT_USER.auth0_user_id)
+    assert key_a != key_b
+    assert key_a == f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_in_flight(monkeypatch):
+    """The direct sub-agent endpoint serializes turns on an existing conversation
+    the same way chat does: a concurrent second send with a DIFFERENT message_id
+    to a conversation that already has an in-flight run is rejected with
+    ``turn_in_flight`` (porting ``_guard_conversation_turn_serialization``)."""
+    from app.endpoints import execution as exec_mod
+
+    class _FakeSubAgent:
+        name = "TestSubAgent"
+        _db_agent_id = "sub-agent-db-id"
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, SimpleNamespace(name="ParentAgent")
+
+    async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
+        return _FakeSubAgent()
+
+    async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
+        # Existing conversation (was_created=False) so the guard engages.
+        return exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv-existing"),
+        )
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
+    # An in-flight run already exists on the conversation → second turn rejected.
+    active_run = SimpleNamespace(id="run-active", root_call_id="root-active", status="running")
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=active_run))
+
+    request = exec_mod.SubAgentCallRequest(
+        message="second concurrent turn",
+        conversation_id="conv-existing",
+        message_id="msg-second",
+        stream=False,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.run_sub_agent_directly(
+            request,
+            id="ParentAgent",
+            subagent_id="TestSubAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["error_code"] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+    assert exc_info.value.detail["run_id"] == "run-active"
+    assert exc_info.value.detail["root_call_id"] == "root-active"
+    assert exc_info.value.headers[exec_mod.AGENTFLOW_ERROR_CODE_HEADER] == exec_mod.ERROR_CODE_TURN_IN_FLIGHT
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_submit(monkeypatch):
+    """Two simultaneous direct sub-agent submits with different message_ids to the
+    same existing conversation must not both pass the check-then-create window:
+    the loser of the conversation-turn lock gets a 409 before its run row exists,
+    closing the interleaving-seq race (same guard the chat endpoint uses)."""
+    from app.endpoints import execution as exec_mod
+
+    class _FakeSubAgent:
+        name = "TestSubAgent"
+        _db_agent_id = "sub-agent-db-id"
+
+    async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
+        return {}, SimpleNamespace(name="ParentAgent")
+
+    async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
+        return _FakeSubAgent()
+
+    async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
+        return exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(id="conv-existing"),
+        )
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
+    monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    # No in-flight run row yet (the race window) → the lock is the only guard.
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
+    monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
+
+    # Per-turn request lock always grants (different message_ids); the
+    # conversation-turn lock grants once then denies the second submit.
+    turn_lock_results = iter([True, False])
+
+    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
+        if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE:
+            return next(turn_lock_results)
+        return True
+
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
+    # Stop the winner right after the guard so the test only exercises serialization.
+    stop = RuntimeError("stop after guard")
+    monkeypatch.setattr(exec_mod, "_apply_user_setting_defaults", Mock(side_effect=stop))
+
+    base_kwargs = {
+        "id": "ParentAgent",
+        "subagent_id": "TestSubAgent",
+        "current_user": TEST_USER,
+        "credentials": None,
+    }
+
+    # Winner passes the guard, then hits the deliberate stop (500).
+    with pytest.raises(HTTPException) as winner_exc:
+        await exec_mod.run_sub_agent_directly(
+            exec_mod.SubAgentCallRequest(
+                message="first", conversation_id="conv-existing", message_id="msg-winner", stream=False
+            ),
+            **base_kwargs,
+        )
+    assert winner_exc.value.status_code == 500
+
+    # Loser is rejected by the conversation-turn lock before any run row exists.
+    with pytest.raises(HTTPException) as loser_exc:
+        await exec_mod.run_sub_agent_directly(
+            exec_mod.SubAgentCallRequest(
+                message="second", conversation_id="conv-existing", message_id="msg-loser", stream=False
+            ),
+            **base_kwargs,
+        )
+    assert loser_exc.value.status_code == 409
+    assert loser_exc.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
+
+
 def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_error=None):
     """Patch run_sub_agent_directly's dependencies up to and through execution.
 
@@ -3173,6 +3616,9 @@ def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_erro
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    # The conversation resolves to an existing thread (was_created=False), so the
+    # turn-serialization guard runs — report no in-flight run so it proceeds.
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", _fake_resolve_kb_scope)
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_prepare_agent_chat_run", _fake_prepare)
@@ -3192,9 +3638,9 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     assistant turn instead of surfacing a raw 409 (item 3)."""
     from app.endpoints import execution as exec_mod
 
-    duplicate_error = HTTPException(
-        status_code=409,
-        detail="Message has already been processed. Reconnect to the conversation stream.",
+    duplicate_error = exec_mod.conflict_error(
+        error_code=exec_mod.ERROR_CODE_ALREADY_PROCESSED,
+        message="Message has already been processed. Reconnect to the conversation stream.",
     )
     release_lock_mock, _ = _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, prepare_error=duplicate_error)
     replay_payload = {
@@ -3219,7 +3665,9 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     )
 
     assert response == replay_payload
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-subagent", "msg-dup", owner_token=None)
+    # Existing conversation → the turn-serialization guard also releases its
+    # conversation-scoped lease, so the per-turn request lock release is one of two.
+    release_lock_mock.assert_any_await("syncly", "conv-subagent", "msg-dup", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -3260,8 +3708,12 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
     with pytest.raises(asyncio.CancelledError):
         await request_task
 
+    # The conversation-turn lock is released eagerly once the run row exists, but
+    # the per-turn dedup lock (msg-sa) must stay held until the shielded run
+    # finishes so a fast-follow retry can't double-process the disconnected turn.
+    main_lock_release = call("syncly", "conv-subagent", "msg-sa", owner_token=None)
     finish_run_mock.assert_not_awaited()
-    release_lock_mock.assert_not_awaited()
+    assert main_lock_release not in release_lock_mock.await_args_list
 
     release_collect.set()
     orphaned = [task for description, task in adopted if description.startswith("client-disconnected")]
@@ -3269,4 +3721,4 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
     await asyncio.wait_for(orphaned[0], timeout=2)
 
     finish_run_mock.assert_awaited_once_with(run_id="run-subagent", status="completed", error_info=None)
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-subagent", "msg-sa", owner_token=None)
+    assert release_lock_mock.await_args_list.count(main_lock_release) == 1

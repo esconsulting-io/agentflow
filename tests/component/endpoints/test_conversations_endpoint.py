@@ -1115,7 +1115,9 @@ def test_create_conversation_rejects_deduped_wrong_agent_scope():
         )
 
     assert response.status_code == 409
-    assert "belongs to agent agent_other" in response.json()["detail"]
+    assert response.json()["detail"]["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent agent_other" in response.json()["detail"]["message"]
+    assert response.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 def test_create_conversation_rejects_deduped_unscoped_conversation():
@@ -1140,7 +1142,9 @@ def test_create_conversation_rejects_deduped_unscoped_conversation():
         )
 
     assert response.status_code == 409
-    assert "is not associated with an agent" in response.json()["detail"]
+    assert response.json()["detail"]["error_code"] == "conversation_agent_mismatch"
+    assert "is not associated with an agent" in response.json()["detail"]["message"]
+    assert response.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 def test_list_conversation_messages_returns_flat_user_assistant_page():

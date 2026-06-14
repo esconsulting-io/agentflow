@@ -71,7 +71,11 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert "belongs to agent OtherAgent" in exc.value.detail
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent OtherAgent" in exc.value.detail["message"]
+    assert exc.value.detail["actual_agent_id"] == "OtherAgent"
+    assert exc.value.detail["expected_agent_id"] == "MainAgent"
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.asyncio
@@ -93,7 +97,9 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
         )
 
     assert exc.value.status_code == 409
-    assert "belongs to agent  MainAgent " in exc.value.detail
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent  MainAgent " in exc.value.detail["message"]
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.asyncio
@@ -115,7 +121,9 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert "is not associated with an agent" in exc.value.detail
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert "is not associated with an agent" in exc.value.detail["message"]
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.asyncio
@@ -137,7 +145,9 @@ async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch
         )
 
     assert exc.value.status_code == 409
-    assert "is not associated with an agent" in exc.value.detail
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert "is not associated with an agent" in exc.value.detail["message"]
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.asyncio
@@ -210,7 +220,9 @@ async def test_origin_dedup_rejects_wrong_agent_scope(monkeypatch):
         )
 
     assert exc.value.status_code == 409
-    assert "belongs to agent OtherAgent" in exc.value.detail
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+    assert "belongs to agent OtherAgent" in exc.value.detail["message"]
+    assert exc.value.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
 
 
 @pytest.mark.asyncio

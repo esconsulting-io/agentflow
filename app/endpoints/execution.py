@@ -44,17 +44,23 @@ from app.endpoints.request_context import (
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
 from app.endpoints.shared import (
+    AGENTFLOW_ERROR_CODE_HEADER,
     CALL_ID_MAX_LENGTH,
     CALL_ID_PATTERN,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
+    ERROR_CODE_ALREADY_PROCESSED,
+    ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
+    ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     SubAgentCallRequest,
     ToolCallRequest,
     _inject_memory_reminders,
     _resolve_agent_db_id,
     collect_events_to_json,
+    conflict_error,
     conversation_access_policy_to_grants,
     get_agent_by_id,
     get_agent_registry,
@@ -97,6 +103,7 @@ from framework.context.tool_context import (
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
+    CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     AttachmentLinkingError,
@@ -241,7 +248,42 @@ MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
 _CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
 _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS = 3
-_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE = "conversation_seq_reservation_exhausted"
+
+# Reserved lock-key segments for the dedup vocabulary. Real conversation and
+# message ids are validated non-empty strings without these ``__agentflow_*__``
+# shapes, so these sentinels cannot collide with a caller-supplied id.
+# - ``_NEW_THREAD_LOCK_NAMESPACE`` slots into the conversation-id position so a
+#   first-message retry (no conversation_id yet) is still deduped on its
+#   message_id, instead of bypassing the lock and creating a second
+#   conversation + double-billing. It is further qualified with the requesting
+#   user's id (see ``_chat_request_lock_conversation_id``) so two different
+#   users in one tenant who reuse the same client message_id don't collide.
+# - ``_CONVERSATION_TURN_LOCK_MESSAGE`` slots into the message-id position to
+#   key a conversation-scoped (message-id-independent) lock that serializes
+#   turn submission on a single conversation.
+_NEW_THREAD_LOCK_NAMESPACE = "__agentflow_new_thread__"
+_CONVERSATION_TURN_LOCK_MESSAGE = "__agentflow_conversation_turn__"
+
+
+def _chat_request_lock_conversation_id(requested_conversation_id: str | None, *, user_id: str) -> str:
+    """Conversation segment for the per-turn dedup lock.
+
+    Continuations key on their real conversation id — already globally
+    unique, so no extra user segment is needed (and continuation access is
+    authorized separately).
+
+    First messages have no conversation id yet, so they key on the
+    new-thread namespace. The namespace is qualified with the requesting
+    user's id so two DIFFERENT users in the same tenant who happen to
+    submit the same client-supplied ``message_id`` get independent locks.
+    Without the user segment the lock key would be
+    ``{tenant}:__agentflow_new_thread__:{message_id}`` and user B's first
+    message would collide with user A's in-flight one and be rejected as a
+    duplicate — a cross-user denial, not a real retry.
+    """
+    if requested_conversation_id is not None:
+        return requested_conversation_id
+    return f"{_NEW_THREAD_LOCK_NAMESPACE}:{user_id}"
 
 
 class _UserMessageSeqCollision(Exception):
@@ -258,11 +300,37 @@ def _is_user_message_seq_collision(exc: IntegrityError) -> bool:
 
 async def _with_timeout(coro, timeout_sec: float, default, label: str):
     """Run a coroutine with a timeout, returning *default* on expiry."""
+    return (await _with_timeout_tracked(coro, timeout_sec, default, label)).value
+
+
+class _GatherOutcome(NamedTuple):
+    """A pre-LLM gather result plus whether it degraded to its fallback.
+
+    ``degraded`` distinguishes "timed out / failed, fell back to the default"
+    from "succeeded and happened to return an empty default" — the two are
+    indistinguishable from the returned value alone (both ``{}`` / ``[]``),
+    yet only the former should raise a context-loading warning to the model.
+    """
+
+    value: Any
+    degraded: bool
+
+
+async def _with_timeout_tracked(coro, timeout_sec: float, default, label: str) -> _GatherOutcome:
+    """Like :func:`_with_timeout`, but also reports timeout degradation.
+
+    Returns ``degraded=True`` when the coroutine timed out, so the caller can
+    surface the otherwise-silent enrichment loss as a context-loading warning
+    instead of letting the model answer with a gutted system prompt. Exactly
+    like :func:`_with_timeout`, non-timeout exceptions propagate: an outright
+    failure of a pre-LLM gather task fails the turn loudly rather than
+    silently degrading it.
+    """
     try:
-        return await asyncio.wait_for(coro, timeout=timeout_sec)
+        return _GatherOutcome(await asyncio.wait_for(coro, timeout=timeout_sec), False)
     except asyncio.TimeoutError:
         logger.warning(f"Pre-LLM gather task '{label}' timed out after {timeout_sec:.1f}s — proceeding without it")
-        return default
+        return _GatherOutcome(default, True)
 
 
 async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
@@ -522,12 +590,13 @@ async def _persist_user_message(
             f"Duplicate user message part conversation_id={conversation_id} message_id={message_id} "
             f"constraint={db_constraint} sqlstate={db_sqlstate}; treating request as already processed"
         )
-        raise HTTPException(
-            status_code=409,
-            detail=(
+        raise conflict_error(
+            error_code=ERROR_CODE_ALREADY_PROCESSED,
+            message=(
                 "Message has already been processed. Reconnect to "
                 f"/api/v1/conversations/{conversation_id}/stream or fetch conversation history."
             ),
+            extra={"conversation_id": conversation_id, "message_id": message_id},
         ) from e
     except AttachmentLinkingError as e:
         logger.error(
@@ -589,24 +658,24 @@ async def _reserve_seq_and_persist_user_message(
                         "conversation.user_message_seq_collision.exhausted",
                         tags=[
                             f"attempts:{attempt}",
-                            f"error_code:{_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}",
+                            f"error_code:{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
                         ],
                     )
                     logger.error(
                         f"Exhausted user message seq collision retries conversation_id={conversation_id} "
                         f"message_id={message_id} attempts={attempt} last_seq={seq_to_persist} "
-                        f"error_code={_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}",
+                        f"error_code={ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}",
                         exc_info=True,
                     )
                     raise HTTPException(
                         status_code=503,
                         detail=(
-                            f"{_USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE}: "
+                            f"{ERROR_CODE_SEQ_RESERVATION_EXHAUSTED}: "
                             "Could not reserve a conversation message sequence after multiple attempts. "
                             "Retry the request."
                         ),
                         headers={
-                            "X-AgentFlow-Error-Code": _USER_MESSAGE_SEQ_COLLISION_EXHAUSTED_ERROR_CODE,
+                            AGENTFLOW_ERROR_CODE_HEADER: ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
                         },
                     ) from exc
 
@@ -767,12 +836,14 @@ def _build_retrieval_search_params(
     )
 
 
-ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases"]
+ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "system_prompt"]
 ContextLoadingWarningCode = Literal[
     "resolution_failed",
     "resolution_timeout",
     "search_failed",
     "search_timeout",
+    "prompt_blocks_degraded",
+    "prompt_config_degraded",
 ]
 
 
@@ -834,7 +905,6 @@ async def _search_knowledge_bases_best_effort(
     *,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
-    warn_on_failure: bool,
 ) -> KnowledgeSearchOutcome:
     if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
@@ -859,19 +929,22 @@ async def _search_knowledge_bases_best_effort(
         # below from swallowing the 409 as a non-fatal warning.
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
+        # Warn whenever a search fails, regardless of how the KBs were
+        # selected. The agent's own configured KBs degrade just as silently
+        # as an explicit request.knowledge_bases selection — without the
+        # warning the model answers confidently with no retrieval.
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
-        if warn_on_failure:
-            return KnowledgeSearchOutcome(
-                None,
-                [
-                    ContextLoadingWarning(
-                        source="knowledge_bases",
-                        code="search_failed",
-                        message="Selected knowledge bases could not be searched for this turn.",
-                        requested_count=len(allowed_kb_ids),
-                    )
-                ],
-            )
+        return KnowledgeSearchOutcome(
+            None,
+            [
+                ContextLoadingWarning(
+                    source="knowledge_bases",
+                    code="search_failed",
+                    message="Selected knowledge bases could not be searched for this turn.",
+                    requested_count=len(allowed_kb_ids),
+                )
+            ],
+        )
     return KnowledgeSearchOutcome(None, [])
 
 
@@ -1401,6 +1474,92 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
     }
 
 
+async def _active_conversation_run(conversation_id: str) -> Any | None:
+    """Return the newest in-flight run on the conversation, or ``None``.
+
+    ``list_runs`` returns newest-first, so the first in-flight row is the run
+    a concurrent second submit must attach to or wait out.
+    """
+    runs = await ConversationService.list_runs(
+        conversation_id,
+        statuses=tuple(CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES),
+        limit=1,
+    )
+    return runs[0] if runs else None
+
+
+async def _guard_conversation_turn_serialization(
+    *,
+    lifecycle: "_ExecutionLifecycle",
+    current_user: Auth0User,
+    conversation_id: str,
+    lock_ttl_sec: int,
+) -> None:
+    """Reject a second concurrent turn on a conversation that already has one.
+
+    The per-turn request lock keys on ``(conversation, message_id)``, so two
+    sends with DIFFERENT message_ids to the same conversation would both pass
+    it, both rebuild history without the other's turn, reserve interleaving
+    seq blocks, and stream two assistant answers into one thread.
+
+    Race reasoning. Two simultaneous submits could both query
+    ``_active_conversation_run`` before either has created its run row and both
+    see ``None``. To close that window we hold a conversation-scoped Redis lock
+    (keyed on the conversation, independent of message_id) across the
+    check-then-create span: only one submit acquires it, the other gets 409
+    ``duplicate_in_flight`` here. The winner keeps the lock until its run row
+    exists (released in the stream/non-stream paths right after run creation),
+    after which the in-flight-run query — not the lock — gates further submits.
+    The TTL is a backstop only; the explicit release covers the normal path so
+    a fast-follow legitimate turn never waits it out.
+
+    This guard is skipped for regenerate, which intentionally supersedes any
+    in-flight run (it cancels them before cascading), and for brand-new
+    conversations, which cannot yet have a concurrent turn.
+    """
+    acquired = await try_acquire_request_lock(
+        tenant_id=current_user.tenant_name,
+        conversation_id=conversation_id,
+        message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
+        ttl_sec=lock_ttl_sec,
+    )
+    if not acquired:
+        raise conflict_error(
+            error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
+            message=(
+                "Another turn is being submitted on this conversation. Retry once it is accepted, "
+                "or attach to the conversation stream."
+            ),
+            extra={"conversation_id": conversation_id},
+        )
+    lifecycle.conversation_turn_lock_lease = RequestLockLease(
+        tenant_id=current_user.tenant_name,
+        conversation_id=conversation_id,
+        message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
+        owner_token=get_request_lock_owner_token(
+            tenant_id=current_user.tenant_name,
+            conversation_id=conversation_id,
+            message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
+        ),
+    )
+
+    active_run = await _active_conversation_run(conversation_id)
+    if active_run is not None:
+        await lifecycle.release_conversation_turn_lock()
+        raise conflict_error(
+            error_code=ERROR_CODE_TURN_IN_FLIGHT,
+            message=(
+                "A turn is already in flight on this conversation. Attach to its recovery stream "
+                "or cancel it before sending another message."
+            ),
+            extra={
+                "conversation_id": conversation_id,
+                "run_id": active_run.id,
+                "root_call_id": active_run.root_call_id,
+            },
+        )
+
+
 def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, Any]:
     """Build a terminal SSE event for a retry of an already accepted chat turn."""
     conversation_id = existing_response["conversation_id"]
@@ -1432,8 +1591,8 @@ def _is_duplicate_user_message_error(exc: HTTPException) -> bool:
     """Identify the duplicate-part error emitted when a retry loses the DB insert race."""
     return (
         exc.status_code == 409
-        and isinstance(exc.detail, str)
-        and exc.detail.startswith("Message has already been processed.")
+        and isinstance(exc.detail, dict)
+        and exc.detail.get("error_code") == ERROR_CODE_ALREADY_PROCESSED
     )
 
 
@@ -1665,6 +1824,22 @@ async def _prepare_agent_chat_run(
         )
     )
 
+    def _kb_search_timeout_outcome() -> KnowledgeSearchOutcome:
+        # A KB-search timeout degrades retrieval just like a failure. Warn
+        # whenever there were KBs to search, regardless of how they were
+        # selected, so the model never confidently answers without retrieval.
+        return KnowledgeSearchOutcome(
+            None,
+            [
+                _context_loading_timeout_warning(
+                    "knowledge_bases",
+                    requested_count=len(allowed_kb_ids),
+                )
+            ]
+            if allowed_kb_ids
+            else [],
+        )
+
     def _kb_search_with_timeout(conversation_history_for_rewrite: list[dict[str, Any]] | None):
         return _with_timeout(
             _search_knowledge_bases_best_effort(
@@ -1672,20 +1847,9 @@ async def _prepare_agent_chat_run(
                 allowed_kb_ids,
                 conversation_history_for_rewrite=conversation_history_for_rewrite,
                 failure_label=kb_failure_label,
-                warn_on_failure=request.knowledge_bases is not None,
             ),
             _GATHER_TIMEOUT_KB_SEARCH,
-            KnowledgeSearchOutcome(
-                None,
-                [
-                    _context_loading_timeout_warning(
-                        "knowledge_bases",
-                        requested_count=len(allowed_kb_ids) if allowed_kb_ids else None,
-                    )
-                ]
-                if request.knowledge_bases is not None
-                else [],
-            ),
+            _kb_search_timeout_outcome(),
             timeout_label("kb_search"),
         )
 
@@ -1762,7 +1926,7 @@ async def _prepare_agent_chat_run(
         user_profile_task,
     ]
     all_db_prompt_blocks_task = asyncio.create_task(
-        _with_timeout(
+        _with_timeout_tracked(
             load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
@@ -1770,7 +1934,7 @@ async def _prepare_agent_chat_run(
         )
     )
     prompt_configs_task = asyncio.create_task(
-        _with_timeout(
+        _with_timeout_tracked(
             _load_prompt_configs(current_user.auth0_user_id),
             _GATHER_TIMEOUT_PROMPT_CONFIGS,
             {},
@@ -1781,13 +1945,15 @@ async def _prepare_agent_chat_run(
     async def _build_prompt_block_sources_after_dependencies() -> tuple[
         tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]
     ]:
-        prompt_configs, all_db_prompt_blocks = await asyncio.gather(prompt_configs_task, all_db_prompt_blocks_task)
+        prompt_configs_outcome, all_db_prompt_blocks_outcome = await asyncio.gather(
+            prompt_configs_task, all_db_prompt_blocks_task
+        )
         return await _build_prompt_block_sources_for_agent_and_children(
             agent,
-            prompt_configs=prompt_configs,
+            prompt_configs=prompt_configs_outcome.value,
             preload_only=False,
             label=timeout_label("prompt_blocks"),
-            db_prompt_blocks=all_db_prompt_blocks,
+            db_prompt_blocks=all_db_prompt_blocks_outcome.value,
         )
 
     prompt_blocks_task = asyncio.create_task(_build_prompt_block_sources_after_dependencies())
@@ -1799,8 +1965,8 @@ async def _prepare_agent_chat_run(
         archival_recall_results,
         conversation_recall_matches,
         user_profile,
-        prompt_configs,
-        all_db_prompt_blocks,
+        prompt_configs_outcome,
+        all_db_prompt_blocks_outcome,
         prompt_block_sources,
     ) = await _gather_or_cancel(
         [
@@ -1810,6 +1976,8 @@ async def _prepare_agent_chat_run(
             prompt_blocks_task,
         ]
     )
+    prompt_configs = prompt_configs_outcome.value
+    all_db_prompt_blocks = all_db_prompt_blocks_outcome.value
     prompt_config = _prompt_config_for_agent(prompt_configs, agent)
 
     (
@@ -1824,7 +1992,28 @@ async def _prepare_agent_chat_run(
     context_blocks_snapshot, db_prompt_blocks = root_prompt_block_sources
     all_entities = context_resolution.entities
     kb_results = kb_search.results
+    # The root agent's registered-block snapshot is ``None`` only when the
+    # build timed out or raised (a successful build always returns a dict,
+    # possibly empty). Treat that — and a degraded prompt-config / db-block
+    # load that feeds it — as silent system-prompt degradation worth warning
+    # the model about, so it doesn't answer as if its full instructions loaded.
     context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
+    if context_blocks_snapshot is None or all_db_prompt_blocks_outcome.degraded:
+        context_loading_warnings.append(
+            ContextLoadingWarning(
+                source="system_prompt",
+                code="prompt_blocks_degraded",
+                message="Part of the agent's configured system prompt could not be loaded for this turn.",
+            )
+        )
+    if prompt_configs_outcome.degraded:
+        context_loading_warnings.append(
+            ContextLoadingWarning(
+                source="system_prompt",
+                code="prompt_config_degraded",
+                message="The agent's prompt configuration could not be loaded for this turn.",
+            )
+        )
     context_snapshot_map = build_context_snapshot_map(
         agent,
         request_agent_id,
@@ -2041,6 +2230,13 @@ class _ExecutionLifecycle:
     tenant_name: str
     handed_off: bool = False
     lock_lease: RequestLockLease | None = None
+    # Conversation-turn serialization lock (item: per-conversation turn
+    # serialization). Keyed on the conversation, NOT the message_id, so two
+    # concurrent submits with different message_ids to the same conversation
+    # cannot both pass the in-flight-run check. Held only until the run row
+    # exists — once it does, the in-flight-run query gates later submits — so
+    # it is released eagerly after run creation, not at request end.
+    conversation_turn_lock_lease: RequestLockLease | None = None
     run_id: str | None = None
     run_finalized: bool = False
     sse_lease: SseSlotLease | None = None
@@ -2057,7 +2253,27 @@ class _ExecutionLifecycle:
             if self.sse_lease.released:
                 self.sse_lease = None
 
+    async def release_conversation_turn_lock(self) -> None:
+        """Drop the conversation-turn lock once the run row exists (or on failure).
+
+        Idempotent and unconditional: the conversation-turn lock guards only
+        the check-then-create window. It must be freed regardless of
+        ``handed_off`` (the streaming path hands off the per-turn lock to the
+        detached task but still needs the conversation lock gone as soon as the
+        run row lands) and even on error before run creation, otherwise the next
+        legitimate turn waits out the TTL.
+        """
+        if self.conversation_turn_lock_lease is None:
+            return
+        lease = self.conversation_turn_lock_lease
+        self.conversation_turn_lock_lease = None
+        try:
+            await lease.release()
+        except Exception as exc:  # noqa: BLE001 — cleanup must never mask the turn outcome
+            logger.warning(f"Failed to release conversation-turn lock for {lease.conversation_id}: {exc}")
+
     async def release_lock_if_unhanded(self) -> None:
+        await self.release_conversation_turn_lock()
         # After handoff the detached consumer / shielded task owns the lease
         # and releases it once execution finishes — releasing here would free
         # the dedup slot out from under the still-running turn.
@@ -2083,6 +2299,7 @@ async def _acquire_request_lock_and_slot(
     lock_message_id: str | None,
     lock_ttl_sec: int,
     duplicate_detail: str,
+    duplicate_error_code: str | None = None,
 ) -> _ExecutionLifecycle:
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     if lock_conversation_id is not None and lock_message_id is not None:
@@ -2093,6 +2310,8 @@ async def _acquire_request_lock_and_slot(
             ttl_sec=lock_ttl_sec,
         )
         if not acquired:
+            if duplicate_error_code is not None:
+                raise conflict_error(error_code=duplicate_error_code, message=duplicate_detail)
             raise HTTPException(status_code=409, detail=duplicate_detail)
         lifecycle.lock_lease = RequestLockLease(
             tenant_id=current_user.tenant_name,
@@ -3217,23 +3436,28 @@ async def _chat_with_agent_impl(
             detail="Machine token is missing required scope for agent chat execution.",
         )
         # Dedup lock first — reject duplicates before any expensive DB work.
-        # New-thread requests (no continuation token) skip the lock: there is
-        # nothing to key off, and origin-based dedup catches the same-origin
-        # retry case once the conversation row is resolved below.
+        # ``message_id`` is always client-supplied, so even a first message (no
+        # continuation token) is deduped: continuations key on their real
+        # conversation id, first messages key on the new-thread namespace per
+        # tenant. Without this a retried first message would skip the lock and
+        # create a second conversation + double-bill.
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else NON_STREAM_REQUEST_LOCK_TTL_SEC
         lifecycle = await _acquire_request_lock_and_slot(
             current_user=current_user,
             stream=request.stream,
-            lock_conversation_id=requested_conversation_id,
+            lock_conversation_id=_chat_request_lock_conversation_id(
+                requested_conversation_id, user_id=current_user.auth0_user_id
+            ),
             lock_message_id=message_id,
             lock_ttl_sec=request_lock_ttl_sec,
             duplicate_detail=(
                 "Duplicate request: a previous chat submission with this "
-                "conversation_id and message_id is still processing. Wait "
-                "for it to complete or fetch the conversation state via "
+                "message_id is still processing. Wait for it to complete or "
+                "fetch the conversation state via "
                 "GET /api/v1/conversations/{conversation_id}/stream."
             ),
+            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
 
         user_settings, agent = await _init_authenticated_request(
@@ -3348,6 +3572,17 @@ async def _chat_with_agent_impl(
                 lifecycle.hand_off()
                 return response
 
+        # Serialize turns on an existing conversation. Regenerate is exempt — it
+        # deliberately supersedes any in-flight run — and brand-new
+        # conversations cannot have a concurrent turn yet.
+        if not request.regenerate_after_user_part_id and not is_new_conversation:
+            await _guard_conversation_turn_serialization(
+                lifecycle=lifecycle,
+                current_user=current_user,
+                conversation_id=conversation_id,
+                lock_ttl_sec=request_lock_ttl_sec,
+            )
+
         if not request.knowledge_bases and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
@@ -3409,6 +3644,10 @@ async def _chat_with_agent_impl(
                         conversation_run_id,
                         surface="Agent chat",
                     )
+                    # Run row now exists — the in-flight-run query gates further
+                    # submits, so drop the conversation-turn lock for the next
+                    # legitimate turn instead of holding it for the run.
+                    await lifecycle.release_conversation_turn_lock()
                     # The accepted event was published before the run row
                     # existed, so relay the run id now that it does — clients
                     # need it to target /cancel/run/{run_id}.
@@ -3453,6 +3692,9 @@ async def _chat_with_agent_impl(
                 except BaseException as exc:
                     if consume_started:
                         raise
+                    # Preflight failed before (or while) the run row was created;
+                    # free the conversation-turn lock so the retry isn't blocked.
+                    await lifecycle.release_conversation_turn_lock()
                     await _cancel_and_drain_tasks(chat_setup_tasks)
                     if isinstance(exc, HTTPException) and _is_duplicate_user_message_error(exc):
                         recovered = await _recover_duplicate_detached_stream(
@@ -3514,6 +3756,7 @@ async def _chat_with_agent_impl(
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is None:
                 raise
+            await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
             response = await _existing_chat_turn_response(
                 existing_response=existing_response,
@@ -3544,6 +3787,10 @@ async def _chat_with_agent_impl(
             origin_type=origin_type,
             client_call_id=request.call_id,
         )
+        # Run row exists (or run tracking is down and this turn proceeds
+        # anyway); either way the check-then-create window is closed, so free
+        # the conversation-turn lock for the next legitimate turn.
+        await lifecycle.release_conversation_turn_lock()
         event_generator = agent.run(
             input=prepared_run.agent_input,
             stream=False,
@@ -3864,6 +4111,7 @@ async def run_tool_directly(
             lock_message_id=lock_id,
             lock_ttl_sec=DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30,
             duplicate_detail="Duplicate direct tool request: idempotency_key is already processing.",
+            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
 
         # Wrap *everything* between the lock acquisition and the existing
@@ -4062,12 +4310,16 @@ async def run_sub_agent_directly(
                 "conversation_id and message_id is still processing. Wait for it to complete "
                 "or fetch the conversation state via GET /api/v1/conversations/{conversation_id}/stream."
             ),
+            duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
 
         # New-thread requests skip the request lock because there is no stable
         # client conversation id to key on before the server-generated row
-        # exists. Origin-based dedup catches same-origin retries during
-        # resolution below, matching the chat endpoint.
+        # exists (the chat endpoint additionally dedups first submits via the
+        # per-user new-thread lock namespace; that first-submit dedup is not
+        # ported here — turn serialization for EXISTING conversations below is).
+        # Origin-based dedup still catches same-origin retries during
+        # resolution below.
         #
         # The conversation is persisted under the sub-agent's id so the
         # sub-agent's per-agent-scoped recall
@@ -4107,6 +4359,21 @@ async def run_sub_agent_directly(
         conversation = resolve_result.conversation
         conversation_id = conversation.id
         tag_span("conversation_id", conversation_id)
+
+        # Serialize turns on an existing conversation. This endpoint persists
+        # into the same conversation tables as chat, so without the guard two
+        # concurrent submits with DIFFERENT message_ids to one conversation
+        # both pass the per-turn request lock and stream two interleaved
+        # assistant answers into the same thread. Regenerate is already
+        # rejected for this endpoint above, and brand-new conversations cannot
+        # yet have a concurrent turn.
+        if not is_new_conversation:
+            await _guard_conversation_turn_serialization(
+                lifecycle=lifecycle,
+                current_user=current_user,
+                conversation_id=conversation_id,
+                lock_ttl_sec=request_lock_ttl_sec,
+            )
 
         _apply_user_setting_defaults(request, user_settings, include_model=False)
 
@@ -4198,6 +4465,10 @@ async def run_sub_agent_directly(
                 origin_type=origin_type,
                 client_call_id=request.call_id,
             )
+        # Run row now exists — the in-flight-run query gates further submits,
+        # so drop the conversation-turn lock for the next legitimate turn
+        # instead of holding it for the run (mirrors the chat endpoint).
+        await lifecycle.release_conversation_turn_lock()
         event_generator = sub_agent.execute_as_tool(
             message=prepared_run.agent_input,
             stream=request.stream,

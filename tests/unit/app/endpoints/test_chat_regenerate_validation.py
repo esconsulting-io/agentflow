@@ -222,6 +222,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
         return 1
 
+    async def _stub_active_conversation_run(_conversation_id: str) -> Any | None:
+        return None
+
     def _capturing_agent_run(self, **run_kwargs: Any):
         captured["agent_run_calls"].append(run_kwargs)
 
@@ -236,6 +239,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "_init_authenticated_request", _stub_init_authenticated_request)
     monkeypatch.setattr(execution_module, "prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
     monkeypatch.setattr(execution_module, "_resolve_or_create_conversation", _stub_resolve_or_create_conversation)
+    # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
+    monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
     monkeypatch.setattr(execution_module, "resolve_entities", _stub_resolve_entities)
     monkeypatch.setattr(execution_module, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
     monkeypatch.setattr(execution_module, "build_registered_prompt_blocks", _stub_build_prompt_blocks)

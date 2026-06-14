@@ -91,7 +91,7 @@ def test_registry(monkeypatch):
         return {}
 
     async def _mock_build_registered_prompt_blocks(*_args, **_kwargs):
-        return None, []
+        return {}, []
 
     async def _mock_rebuild_llm_history_from_parts(
         _conversation_id: str,
@@ -115,6 +115,9 @@ def test_registry(monkeypatch):
         return None
 
     async def _mock_get_conversation_parts(_conversation_id: str, **_kwargs):
+        return []
+
+    async def _mock_list_runs(_conversation_id: str, **_kwargs):
         return []
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -145,6 +148,7 @@ def test_registry(monkeypatch):
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_part", _mock_get_conversation_part)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation_parts", _mock_get_conversation_parts)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "list_runs", _mock_list_runs)
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "reserve_conversation_part_seq_block",
@@ -1024,7 +1028,9 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
         )
 
     assert resp.status_code == 409
-    assert resp.json()["detail"] == "Conversation c_wrong_owner belongs to agent db-other-agent"
+    assert resp.json()["detail"]["error_code"] == "conversation_agent_mismatch"
+    assert resp.json()["detail"]["message"] == "Conversation c_wrong_owner belongs to agent db-other-agent"
+    assert resp.headers["X-AgentFlow-Error-Code"] == "conversation_agent_mismatch"
     reserve_conversation_part_seq_block.assert_not_awaited()
     add_user_message_part.assert_not_awaited()
 
@@ -1183,7 +1189,13 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
             "error_message": "Direct sub-agent request was cancelled.",
         },
     )
-    release_lock.assert_awaited_once_with("test-tenant", "c_sub_cancel", "m_sub_cancel", owner_token=None)
+    # Existing conversation → the turn-serialization guard acquires the
+    # conversation-turn lock (released after run creation) in addition to the
+    # per-turn lock (released in cleanup).
+    release_lock.assert_any_await("test-tenant", "c_sub_cancel", "m_sub_cancel", owner_token=None)
+    release_lock.assert_any_await(
+        "test-tenant", "c_sub_cancel", execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE, owner_token=None
+    )
     persist_error.assert_not_awaited()
 
 
@@ -1320,10 +1332,18 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     start_run.assert_awaited_once()
     start_detached.assert_not_awaited()
     release_sse_slot.assert_called_once_with()
-    release_request_lock.assert_awaited_once_with(
+    # Existing conversation → the turn-serialization guard runs and acquires the
+    # conversation-turn lock, so cleanup releases BOTH it and the per-turn lock.
+    release_request_lock.assert_any_await(
         "test-tenant",
         "c_sub_run_required",
         "m_sub_run_required",
+        owner_token=None,
+    )
+    release_request_lock.assert_any_await(
+        "test-tenant",
+        "c_sub_run_required",
+        execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
         owner_token=None,
     )
     persist_error.assert_awaited_once()

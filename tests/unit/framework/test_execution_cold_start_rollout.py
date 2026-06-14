@@ -240,6 +240,9 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    # Existing conversation (was_created=False) → the turn-serialization guard
+    # runs; report no in-flight run so the turn proceeds.
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(_fake_rebuild_history))
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
@@ -422,6 +425,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     )
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
     monkeypatch.setattr(exec_mod, "create_sse_response", _identity_sse_response)
+    # Continuation path runs the turn-serialization guard; no run is in flight.
+    monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
 
     request = exec_mod.BaseAgentRequest(
         message="Need earlier context",
@@ -458,7 +463,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         {"type": "delta", "content": "chunk-1"},
         {"type": "delta", "content": "chunk-2"},
     ]
+    # The conversation-turn serialization lock is released once the run row
+    # exists (right after ``start_conversation_run`` in the detached task); the
+    # per-turn dedup lock is released only when the stream finishes.
     assert release_calls == [
+        ("syncly", "conv_test", exec_mod._CONVERSATION_TURN_LOCK_MESSAGE),
         ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
     ]
 
