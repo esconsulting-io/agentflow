@@ -150,3 +150,29 @@ async def test_inline_outbox_logs_handler_failure_with_row_context(monkeypatch: 
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_enqueue_and_apply_awaits_the_application(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``enqueue_outbox_and_apply`` must enqueue durably (no inline
+    fire-and-forget) and then AWAIT the apply, so the row is present for the
+    caller's next read (the streaming begin relies on this ordering)."""
+    order: list[str] = []
+
+    async def _fake_enqueue(handler_name: str, payload: dict[str, Any], *, apply_inline: bool = True) -> str:
+        # The durable INSERT must not also kick off a fire-and-forget apply —
+        # the helper awaits the apply explicitly.
+        assert apply_inline is False
+        order.append("enqueue")
+        return "row_1"
+
+    async def _fake_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
+        order.append("apply")
+
+    monkeypatch.setattr(outbox_service, "enqueue_outbox", _fake_enqueue)
+    monkeypatch.setattr(outbox_service, "_apply_with_claim", _fake_apply)
+
+    result = await outbox_service.enqueue_outbox_and_apply("lease_test", {"ok": True})
+
+    assert result == "row_1"
+    assert order == ["enqueue", "apply"]

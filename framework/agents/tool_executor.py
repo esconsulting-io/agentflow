@@ -2026,7 +2026,13 @@ class ToolExecutor:
                         if cached_summary is not None:
                             cached_meta = {"cached_tool_result": cached_summary}
                         # Outbox the write so it survives a process kill between
-                        # tool completion and DB commit.
+                        # tool completion and DB commit. ``terminal_part_seq`` only
+                        # orders the live SSE event above; it is deliberately NOT
+                        # sent in the payload. ``complete_execution_part_atomic``
+                        # reserves the response seq from ``next_conversation_part_seq``
+                        # at apply time, so a seq that was reserved before
+                        # intervening commits can never collide with the unique
+                        # ``idx_cp_conversation_seq`` and park the outbox row forever.
                         await enqueue_outbox(
                             HANDLER_COMPLETE_EXECUTION_PART,
                             {
@@ -2034,7 +2040,6 @@ class ToolExecutor:
                                 "output_data": output_data,
                                 "error_info": exec_error,
                                 "status": exec_status,
-                                "seq": terminal_part_seq,
                                 "extra_metadata": cached_meta,
                             },
                         )

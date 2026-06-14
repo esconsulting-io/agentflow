@@ -798,7 +798,6 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
                 "output_data": {"error_message": "malformed output", "error_type": "ToolError"},
                 "error_info": {"error_type": "ToolError", "error_message": "malformed output"},
                 "status": "failed",
-                "seq": 7,
             },
         )
     ]

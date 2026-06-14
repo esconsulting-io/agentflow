@@ -25,9 +25,21 @@ from framework.services.outbox_handlers import (
     _absorb_integrity_error,
     _complete_execution_part,
     _legacy_usage_event_key,
+    _record_agent_text_segment,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+class _AsyncReturn:
+    """Callable returning a fixed value from an awaitable — stand-in for the
+    ``_conversation_exists`` DB probe so FK classification stays unit-pure."""
+
+    def __init__(self, value: bool) -> None:
+        self._value = value
+
+    async def __call__(self, *args, **kwargs) -> bool:
+        return self._value
 
 
 class _DialectWrapper(Exception):
@@ -62,23 +74,44 @@ def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
     assert HANDLER_RECORD_AGENT_REASONING_SEGMENT == "record_reasoning_segment"
 
 
-def test_absorbs_unique_violation_through_dialect_wrapper() -> None:
+@pytest.mark.asyncio
+async def test_absorbs_unique_violation_through_dialect_wrapper() -> None:
     exc = _wrap_asyncpg(UniqueViolationError("duplicate key"), constraint_name="conversation_parts_pkey")
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is True
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is True
 
 
-def test_propagates_non_primary_key_unique_violation_for_retry() -> None:
+@pytest.mark.asyncio
+async def test_propagates_non_primary_key_unique_violation_for_retry() -> None:
     exc = _wrap_asyncpg(UniqueViolationError("duplicate seq"), constraint_name="idx_cp_conversation_seq")
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is False
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_x"}) is False
 
 
-def test_absorbs_foreign_key_violation_through_dialect_wrapper() -> None:
+@pytest.mark.asyncio
+async def test_absorbs_foreign_key_violation_only_when_conversation_absent(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers._conversation_exists",
+        _AsyncReturn(False),
+    )
     exc = _wrap_asyncpg(ForeignKeyViolationError("conversation_id fk"))
     payload = {"conversation_id": "conv_gone", "part_id": "seg_y"}
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", payload) is True
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", payload) is True
 
 
-def test_absorbs_when_sqlstate_lives_on_raw_driver_error_without_dialect_wrapper() -> None:
+@pytest.mark.asyncio
+async def test_retries_foreign_key_violation_when_conversation_still_exists(monkeypatch) -> None:
+    """An FK error while the conversation row is present must NOT discard the
+    write — a different FK or a transient gap would otherwise lose a real row."""
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers._conversation_exists",
+        _AsyncReturn(True),
+    )
+    exc = _wrap_asyncpg(ForeignKeyViolationError("some other fk"))
+    payload = {"conversation_id": "conv_present", "part_id": "seg_y"}
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", payload) is False
+
+
+@pytest.mark.asyncio
+async def test_absorbs_when_sqlstate_lives_on_raw_driver_error_without_dialect_wrapper() -> None:
     """Defence against a future driver swap that drops the dialect layer."""
 
     class _UniqueViolation:
@@ -87,7 +120,7 @@ def test_absorbs_when_sqlstate_lives_on_raw_driver_error_without_dialect_wrapper
 
     raw = _UniqueViolation()
     exc = IntegrityError(statement="INSERT ...", params=None, orig=raw)
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_z"}) is True
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {"part_id": "seg_z"}) is True
 
 
 @pytest.mark.asyncio
@@ -115,27 +148,63 @@ async def test_complete_execution_part_handler_lets_database_reserve_seq(monkeyp
     assert "seq" not in captured
 
 
-def test_propagates_other_integrity_errors_for_retry() -> None:
+@pytest.mark.asyncio
+async def test_text_segment_handler_forwards_streaming_status_for_durable_begin(monkeypatch) -> None:
+    """The durable streaming begin enqueues through the text-segment handler,
+    so the handler must forward ``status`` and the streaming metadata it
+    carries — otherwise the recovered row would not read as a partial stream."""
+    captured: dict[str, object] = {}
+
+    async def _record(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers.ExecutionService.record_agent_text_segment",
+        _record,
+    )
+
+    await _record_agent_text_segment(
+        {
+            "conversation_id": "conv_1",
+            "call_id": "call_1",
+            "content": "partial answer",
+            "seq": 7,
+            "part_id": "seg_stream_text_7",
+            "status": "streaming",
+            "extra_metadata": {"content_type": "text", "stream_state": "streaming", "partial": True},
+        }
+    )
+
+    assert captured["status"] == "streaming"
+    assert captured["part_id"] == "seg_stream_text_7"
+    assert captured["extra_metadata"]["stream_state"] == "streaming"
+    assert captured["extra_metadata"]["partial"] is True
+
+
+@pytest.mark.asyncio
+async def test_propagates_other_integrity_errors_for_retry() -> None:
     exc = _wrap_asyncpg(CheckViolationError("check constraint"))
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
 
 
-def test_propagates_when_orig_is_none() -> None:
+@pytest.mark.asyncio
+async def test_propagates_when_orig_is_none() -> None:
     """A SQLAlchemy IntegrityError with no underlying driver exception
     (e.g. ORM-layer constraint check) is propagated so the worker retries.
     """
     exc = IntegrityError(statement="INSERT ...", params=None, orig=None)  # type: ignore[arg-type]
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
 
 
-def test_propagates_when_pgcode_is_unknown() -> None:
+@pytest.mark.asyncio
+async def test_propagates_when_pgcode_is_unknown() -> None:
     """A valid DB exception with a SQLSTATE we don't classify propagates."""
 
     class _UnknownDbError(Exception):
         pgcode = "42P01"  # undefined_table — unrelated to idempotency/FK
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
-    assert _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+    assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
 
 
 def test_legacy_usage_event_key_is_stable_for_same_payload() -> None:

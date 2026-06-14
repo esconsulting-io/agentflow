@@ -1348,9 +1348,15 @@ class ConversationService:
         cached LLM ``last_response_id`` from the conversation row in the
         same transaction so a failed regenerate never leaves a stale
         response_id pointing at a now-replaced response.
+
+        Artifacts the replaced parts streamed are driven to a terminal
+        status (mirroring the reflection-reject cleanup) so a regenerated
+        turn never leaves live ``complete``/actionable artifact rows
+        detached from any active text part. Returns the count of parts
+        replaced.
         """
         db = await get_database()
-        return await db.mark_conversation_parts_replaced(
+        replaced_part_ids = await db.mark_conversation_parts_replaced(
             conversation_id,
             from_seq,
             clear_metadata_keys=(
@@ -1359,6 +1365,28 @@ class ConversationService:
                 ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
             ),
         )
+        if replaced_part_ids:
+            await ConversationService._supersede_replaced_part_artifacts(conversation_id, set(replaced_part_ids))
+        return len(replaced_part_ids)
+
+    @staticmethod
+    async def _supersede_replaced_part_artifacts(conversation_id: str, replaced_part_ids: set[str]) -> None:
+        """Drive artifacts created by ``replaced_part_ids`` to a terminal status.
+
+        A regenerate soft-replaces text parts but the artifact rows those
+        parts streamed (``created_by_part_id`` points at the now-replaced
+        part) stay live unless we supersede them, leaving the review gate
+        surfacing drafts from a turn the user discarded.
+        """
+        # Imported lazily: ``artifact_service`` -> ``context_writer`` ->
+        # ``conversation_service`` is a module-level import cycle.
+        from framework.services.artifact_service import ArtifactService
+        from framework.streaming.artifact_middleware import supersede_streamed_artifacts
+
+        artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+        orphaned_ids = [a.id for a in artifacts if a.created_by_part_id in replaced_part_ids]
+        if orphaned_ids:
+            await supersede_streamed_artifacts(orphaned_ids)
 
     @staticmethod
     async def invalidate_memory_checkpoint(conversation_id: str) -> None:

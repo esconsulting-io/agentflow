@@ -107,7 +107,6 @@ async def _complete_direct_tool_execution_part(
     result: Any,
     error_info: dict[str, Any] | None,
     status: str,
-    seq: int | None,
 ) -> None:
     output_data = _execution_output_data(result)
     if status == "cancelled":
@@ -117,6 +116,10 @@ async def _complete_direct_tool_execution_part(
             output_data["cancelled"] = True
 
     try:
+        # No ``seq`` in the payload: ``complete_execution_part_atomic``
+        # reserves the response seq at apply time, so a live event seq that
+        # is stale by the time the outbox applies can never collide with the
+        # unique conversation-seq index and park the row.
         await enqueue_outbox(
             HANDLER_COMPLETE_EXECUTION_PART,
             {
@@ -124,7 +127,6 @@ async def _complete_direct_tool_execution_part(
                 "output_data": output_data,
                 "error_info": error_info if status == "failed" else None,
                 "status": status,
-                "seq": seq,
             },
         )
     except Exception as exc:  # noqa: BLE001
@@ -149,7 +151,6 @@ async def _direct_tool_persisting_stream(
         result: Any,
         error_info: dict[str, Any] | None,
         status: str,
-        seq: int | None,
     ) -> None:
         nonlocal completion_attempted, completion_recorded
         if completion_recorded or not execution_part_started:
@@ -161,7 +162,6 @@ async def _direct_tool_persisting_stream(
             result=result,
             error_info=error_info,
             status=status,
-            seq=seq,
         )
         completion_recorded = True
 
@@ -175,7 +175,6 @@ async def _direct_tool_persisting_stream(
                         result=final_result,
                         error_info=error_info,
                         status="failed" if error_info else "completed",
-                        seq=event.seq,
                     )
                 elif event.type == EventType.ERROR:
                     error_info = agent_chat_runtime.error_info_from_event(event)
@@ -183,7 +182,6 @@ async def _direct_tool_persisting_stream(
                         result=event.content,
                         error_info=error_info,
                         status="cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed",
-                        seq=event.seq,
                     )
             yield event
     except asyncio.CancelledError:
@@ -202,7 +200,6 @@ async def _direct_tool_persisting_stream(
                         "error_message": "Direct tool execution was cancelled.",
                     },
                     status="cancelled",
-                    seq=None,
                 )
             except Exception as record_exc:  # noqa: BLE001
                 logger.warning(f"record_completion failed during cancellation: {record_exc}")
@@ -219,14 +216,13 @@ async def _direct_tool_persisting_stream(
                         "error_message": redact_text(str(exc)),
                     },
                     status="failed",
-                    seq=None,
                 )
             except Exception as record_exc:  # noqa: BLE001
                 logger.warning(f"record_completion failed during error handling: {record_exc}")
         raise
     else:
         if not completion_recorded and not completion_attempted:
-            await record_completion(result=None, error_info=None, status="completed", seq=None)
+            await record_completion(result=None, error_info=None, status="completed")
 
 
 @router.post("/{id}/tools/{tool_id}/run", name="run_tool")

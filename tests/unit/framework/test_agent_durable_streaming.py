@@ -9,6 +9,7 @@ from framework.agents.agent import Agent, _segment_part_id
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
 from tests.utils.mock_services import MockLLMService
@@ -61,10 +62,10 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
         yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4), None
         yield None, _terminal_payload(final_response="hello")
 
-    begin = AsyncMock()
+    enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     events = []
@@ -78,11 +79,18 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     assert [event.content for event in events] == ["hel", "lo"]
     assert result is not None
     assert result.content == "hello"
-    begin.assert_awaited_once()
-    durable_part_id = begin.await_args.kwargs["part_id"]
+    # The non-terminal streaming begin is routed through the outbox so a hard
+    # kill still recovers the durable row.
+    enqueue.assert_awaited_once()
+    handler_name, begin_payload = enqueue.await_args.args
+    assert handler_name == HANDLER_RECORD_AGENT_TEXT_SEGMENT
+    durable_part_id = begin_payload["part_id"]
     assert durable_part_id.startswith("seg_")
     assert result.durable_text_part_id == durable_part_id
-    assert begin.await_args.kwargs["content"] == "hel"
+    assert begin_payload["content"] == "hel"
+    assert begin_payload["status"] == "streaming"
+    assert begin_payload["extra_metadata"]["stream_state"] == "streaming"
+    assert begin_payload["extra_metadata"]["partial"] is True
     # Mid-stream coalescing skipped the per-delta checkpoints (5 chars "hello"
     # is well under DURABLE_TEXT_CHECKPOINT_MIN_CHARS), but on clean
     # completion `_process_chat_turn` now issues a single force-checkpoint so
@@ -131,6 +139,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     events = []
@@ -180,6 +189,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events = []
@@ -255,6 +265,7 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     consumer_events: list[Event] = []
@@ -394,17 +405,18 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
         yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2), None
         raise TimeoutError("provider stalled")
 
-    begin = AsyncMock()
+    enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(TimeoutError):
         async for _event, _result in agent._process_chat_turn(context):
             pass
 
-    begin.assert_awaited_once()
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[0] == HANDLER_RECORD_AGENT_TEXT_SEGMENT
     assert checkpoint.await_args.kwargs["stream_state"] == "failed_partial"
     assert checkpoint.await_args.kwargs["content"] == "partial"
     assert checkpoint.await_args.kwargs["error_info"] == {
@@ -432,6 +444,7 @@ async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(mo
     checkpoint = AsyncMock(side_effect=[terminal_error, None])
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="durable checkpoint failed"):
@@ -480,6 +493,7 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="RateLimitError: rate limit hit"):
@@ -564,17 +578,18 @@ async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
         yield Event.delta(call_id="call_1", content="partial", root_call_id="call_1", seq=2), None
         raise raise_exc
 
-    begin = AsyncMock()
+    enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(type(raise_exc)):
         async for _event, _result in agent._process_chat_turn(context):
             pass
 
-    begin.assert_awaited_once()
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[0] == HANDLER_RECORD_AGENT_TEXT_SEGMENT
     terminal_calls = [call for call in checkpoint.await_args_list if call.kwargs.get("stream_state") != "streaming"]
     assert len(terminal_calls) == 1, "exactly one terminal checkpoint per interrupted stream"
     assert terminal_calls[0].kwargs["stream_state"] == expected_stream_state
@@ -607,6 +622,7 @@ async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(mon
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     gen = agent._process_chat_turn(context)
@@ -640,10 +656,10 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
         yield Event.delta(call_id="call_1", content="text", root_call_id="call_1", seq=active_context.next_seq()), None
         yield None, _terminal_payload(final_response="text")
 
-    begin = AsyncMock()
+    enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     results = []
@@ -652,7 +668,7 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
             if maybe_result is not None:
                 results.append(maybe_result)
 
-    part_ids = [call.kwargs["part_id"] for call in begin.await_args_list]
+    part_ids = [call.args[1]["part_id"] for call in enqueue.await_args_list]
     assert len(part_ids) == 2
     assert part_ids[0] != part_ids[1]
     assert part_ids[0].startswith("seg_stream_text_0_")
@@ -772,6 +788,12 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     assert payload["part_id"] == "seg_missing"
     assert payload["content"] == "visible text"
     assert payload["seq"] == 7
+    # Carries the terminal completed state so winning a PK race against a
+    # still-in-flight streaming begin leaves a coherent row, not one stuck
+    # in ``streaming``.
+    assert payload["status"] == "completed"
+    assert payload["extra_metadata"]["stream_state"] == "completed"
+    assert payload["extra_metadata"]["partial"] is False
 
 
 @pytest.mark.asyncio
@@ -938,6 +960,7 @@ async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
@@ -974,6 +997,7 @@ async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeyp
 
     monkeypatch.setattr(agent, "chat", fake_chat)
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
@@ -1232,6 +1256,7 @@ async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_inte
     begin = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     emitted_text_parts = []

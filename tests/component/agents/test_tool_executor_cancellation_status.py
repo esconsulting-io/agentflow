@@ -202,7 +202,9 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background
     payload = _outbox_payload(enqueue_mock)
     assert payload["part_id"] == "tool_call_1"
     assert payload["status"] == "cancelled"
-    assert payload["seq"] is not None
+    # No seq in the payload: the terminal response seq is reserved at apply
+    # time so a stale local seq can never collide with the conversation-seq index.
+    assert "seq" not in payload
 
 
 @pytest.mark.asyncio

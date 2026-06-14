@@ -91,7 +91,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
-from framework.services.outbox_service import enqueue_outbox
+from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
     ARTIFACT_MARKER_TAG_PATTERN,
@@ -1286,6 +1286,35 @@ class Agent(PromptMixin, Executable):
             durable_write_task = None
             await task
 
+        async def _begin_assistant_message_state_durable(part_id: str) -> None:
+            # Mirror ``ExecutionService.begin_assistant_message_state`` but route
+            # the INSERT through the outbox so a hard kill before the apply still
+            # recovers the row. ``enqueue_outbox_and_apply`` commits the durable
+            # outbox row, then AWAITS the apply so the assistant row is present
+            # before the subsequent (possibly terminal) checkpoint UPDATEs it —
+            # without that ordering a coalesced terminal checkpoint would find no
+            # row and lose the full buffered content + failure metadata. The
+            # streaming metadata/status match ``begin_assistant_message_state``.
+            await enqueue_outbox_and_apply(
+                HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                {
+                    "conversation_id": context.conversation_id,
+                    "call_id": context.call_id,
+                    "parent_call_id": None,
+                    "root_call_id": context.root_call_id,
+                    "content": content_buffer,
+                    "seq": content_segment_start_seq,
+                    "part_id": part_id,
+                    "status": "streaming",
+                    "extra_metadata": {
+                        "content_type": "text",
+                        "stream_state": "streaming",
+                        "partial": True,
+                    },
+                    "started_at": iso_or_none(content_started_at),
+                },
+            )
+
         async def _checkpoint_durable_text(
             stream_state: str = "streaming",
             error_info: dict[str, Any] | None = None,
@@ -1308,24 +1337,29 @@ class Agent(PromptMixin, Executable):
                     durable_text_part_id = new_part_id
                     context.assistant_message_state_part_id = durable_text_part_id
                     context.assistant_message_state = "streaming"
-                    begin_coro = ExecutionService.begin_assistant_message_state(
-                        conversation_id=context.conversation_id,
-                        call_id=context.call_id,
-                        parent_call_id=None,
-                        root_call_id=context.root_call_id,
-                        seq=content_segment_start_seq,
-                        part_id=new_part_id,
-                        content=content_buffer,
-                        started_at=content_started_at,
-                    )
                     if terminal_checkpoint:
+                        begin_coro = ExecutionService.begin_assistant_message_state(
+                            conversation_id=context.conversation_id,
+                            call_id=context.call_id,
+                            parent_call_id=None,
+                            root_call_id=context.root_call_id,
+                            seq=content_segment_start_seq,
+                            part_id=new_part_id,
+                            content=content_buffer,
+                            started_at=content_started_at,
+                        )
                         await _run_durable_write(begin_coro, "streaming")
                     else:
-                        durable_write_task = fire_and_forget(
-                            _run_durable_write(begin_coro, "streaming"),
-                            description="assistant message streaming begin",
-                            on_error=lambda _exc: None,
-                        )
+                        # Route the first begin INSERT through the outbox so the
+                        # durable row survives a hard kill: ``enqueue_outbox``
+                        # commits the intent synchronously, then applies inline.
+                        # ``part_id`` is the idempotency key, so a later
+                        # completion checkpoint that re-enqueues under the same id
+                        # (when the inline-apply has not landed yet) collides on
+                        # the PK and is absorbed — exactly one row. Trailing
+                        # deltas between checkpoints are not outboxed and are
+                        # acceptable to lose on a crash.
+                        await _begin_assistant_message_state_durable(new_part_id)
                     created = True
                     last_durable_checkpoint_at = checkpoint_at
                     last_durable_checkpoint_len = len(content_buffer)
@@ -3007,29 +3041,43 @@ class Agent(PromptMixin, Executable):
                 extra_metadata = {}
             extra_metadata["reasoning_items"] = turn_result.reasoning_items
 
-        async def _enqueue_text_segment(part_id: str) -> None:
+        async def _enqueue_text_segment(part_id: str, *, terminal_stream_state: bool = False) -> None:
             """Persist the segment via the idempotent outbox keyed on ``part_id``.
 
             The handler is idempotent on ``part_id`` (unique-constraint
             collision means "already applied"), so retries and a racing
             inline-apply of the same part land on one row, never a duplicate.
+
+            ``terminal_stream_state`` carries the ``completed`` status + stream
+            metadata. The streaming-begin fallback below sets it so that when
+            this enqueue wins a PK race against a still-in-flight streaming
+            begin (same ``part_id``), the inserted row is already coherent
+            rather than stuck in ``streaming``. The plain forced-final outbox
+            path leaves it False — that ``part_id`` never had a streaming begin,
+            so it stays symmetric with the non-outbox direct write.
             """
+            payload: dict[str, Any] = {
+                "conversation_id": context.conversation_id,
+                "call_id": context.call_id,
+                "parent_call_id": parent_call_id,
+                "root_call_id": context.root_call_id,
+                "content": turn_result.content,
+                "seq": turn_result.content_start_seq,
+                "started_at": iso_or_none(turn_result.content_started_at),
+                "completed_at": iso_or_none(turn_result.content_completed_at),
+                "part_id": part_id,
+                "extra_metadata": extra_metadata,
+            }
+            if terminal_stream_state:
+                payload["status"] = "completed"
+                payload["extra_metadata"] = {
+                    "content_type": "text",
+                    "stream_state": "completed",
+                    "partial": False,
+                    **(extra_metadata or {}),
+                }
             try:
-                await enqueue_outbox(
-                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                    {
-                        "conversation_id": context.conversation_id,
-                        "call_id": context.call_id,
-                        "parent_call_id": parent_call_id,
-                        "root_call_id": context.root_call_id,
-                        "content": turn_result.content,
-                        "seq": turn_result.content_start_seq,
-                        "started_at": iso_or_none(turn_result.content_started_at),
-                        "completed_at": iso_or_none(turn_result.content_completed_at),
-                        "part_id": part_id,
-                        "extra_metadata": extra_metadata,
-                    },
-                )
+                await enqueue_outbox(HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
             except Exception as exc:  # noqa: BLE001
                 _record_context_error(context, f"Agent.enqueue {phase} text", exc)
 
@@ -3059,7 +3107,7 @@ class Agent(PromptMixin, Executable):
                     f"Agent.complete durable text ({phase})",
                     RuntimeError(f"Durable assistant message row not found: {durable_text_part_id}"),
                 )
-                await _enqueue_text_segment(durable_text_part_id)
+                await _enqueue_text_segment(durable_text_part_id, terminal_stream_state=True)
                 return
             except Exception as exc:  # noqa: BLE001 — durable row exists; mark it failed_partial instead of duplicating it
                 _record_context_error(context, f"Agent.complete durable text ({phase})", exc)

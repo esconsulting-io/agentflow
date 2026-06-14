@@ -30,12 +30,14 @@ provider hot path to the tenant database transaction. The handler generates a
 stable key only for legacy rows queued before that idempotency field existed,
 allowing rolling deploys to drain old outbox work.
 
-**Terminal-violation contract.** A ``ForeignKeyViolationError`` means the
-``conversations`` row the payload references is gone (test teardown dropped
-it, or a crashed stream left orphaned outbox rows). Retrying will never
-succeed, so we WARN-log once with context and return so the outbox DELETE
-runs. Any other ``IntegrityError`` propagates for retry — the worker's
-exponential backoff handles transient faults.
+**Terminal-violation contract.** A ``ForeignKeyViolationError`` is only
+terminal when the ``conversations`` row the payload references is actually
+gone (test teardown dropped it, or a crashed stream left orphaned outbox
+rows). We confirm absence with a cheap existence probe before dropping the
+write; if the conversation still exists the FK error is treated as
+retryable so a real write is never silently discarded. Any other
+``IntegrityError`` propagates for retry — the worker's exponential backoff
+handles transient faults.
 """
 
 from __future__ import annotations
@@ -57,7 +59,24 @@ from framework.services.outbox_service import register_outbox_handler
 logger = get_logger()
 
 
-def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str, Any]) -> bool:
+async def _conversation_exists(conversation_id: Any) -> bool:
+    """Cheap existence probe for the payload's conversation row.
+
+    Runs in a fresh session because the IntegrityError that triggered this
+    check has already aborted the in-flight transaction.
+    """
+    if not conversation_id:
+        return False
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text("SELECT 1 FROM conversations WHERE id = :conversation_id"),
+            {"conversation_id": conversation_id},
+        )
+        return result.scalar_one_or_none() is not None
+
+
+async def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str, Any]) -> bool:
     """Classify an IntegrityError and decide whether to swallow it.
 
     Returns True if the caller should treat the error as terminal-success
@@ -73,14 +92,20 @@ def _absorb_integrity_error(exc: IntegrityError, handler: str, payload: dict[str
             return True
         return False
     if code == PG_FOREIGN_KEY_VIOLATION:
-        # Referenced conversation row is gone. Retrying can't resurrect it;
-        # drop the write so the outbox stops churning. Safe because
-        # conversation_parts.conversation_id is ON DELETE CASCADE and tenant
-        # DBs are single-writer — no replica lag can manufacture a
-        # false-positive FK error.
+        # An FK violation is only terminal when the referenced conversation is
+        # actually gone (test teardown, crashed-stream orphan). A different FK
+        # — or a transient visibility gap — must NOT discard the write, so
+        # confirm absence before dropping; otherwise retry.
+        conversation_id = payload.get("conversation_id")
+        if await _conversation_exists(conversation_id):
+            logger.warning(
+                f"{handler} FK violation but conversation {conversation_id!r} exists; "
+                f"retrying (part_id={payload.get('part_id')!r})",
+            )
+            return False
         logger.warning(
             f"{handler} dropped: referenced conversation "
-            f"{payload.get('conversation_id')!r} no longer exists "
+            f"{conversation_id!r} no longer exists "
             f"(part_id={payload.get('part_id')!r})",
         )
         return True
@@ -213,12 +238,13 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
             seq=payload["seq"],
             extra_metadata=_outbox_json_object(payload.get("extra_metadata"), "extra_metadata"),
             part_id=payload.get("part_id"),
+            status=payload.get("status"),
             started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
             completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
         )
     except IntegrityError as exc:
-        if not _absorb_integrity_error(exc, "record_agent_text_segment", payload):
+        if not await _absorb_integrity_error(exc, "record_agent_text_segment", payload):
             raise
 
 
@@ -250,7 +276,7 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
             session=session,
         )
     except IntegrityError as exc:
-        if not _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):
+        if not await _absorb_integrity_error(exc, "record_agent_reasoning_segment", payload):
             raise
 
 

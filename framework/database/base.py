@@ -1207,12 +1207,13 @@ class DatabaseInterface(ABC):
         from_seq: int,
         *,
         clear_metadata_keys: Sequence[str] = (),
-    ) -> int:
+    ) -> list[str]:
         """Mark all unreplaced parts at or above ``from_seq`` as replaced.
 
-        Returns the number of rows updated. Used by regenerate to
+        Returns the ids of the parts updated. Used by regenerate to
         cascade-supersede a user message and everything that followed it
-        in a single statement before persisting the new turn.
+        in a single statement before persisting the new turn, and to drive
+        any artifacts those parts streamed to a terminal status.
 
         ``clear_metadata_keys`` lists JSONB keys to strip from
         ``conversations.metadata`` atomically with the cascade so cached

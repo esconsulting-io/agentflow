@@ -948,8 +948,14 @@ class _ConversationPartsMixin:
         from_seq: int,
         *,
         clear_metadata_keys: Sequence[str] = (),
-    ) -> int:
+    ) -> list[str]:
         """Mark active parts at or above ``from_seq`` as replaced.
+
+        Returns the ids of the parts this call flipped to ``replaced_at``
+        (an empty list when nothing matched). The caller drives any
+        streamed artifacts those parts created to a terminal status so a
+        regenerated turn never leaves live artifact rows detached from an
+        active text part.
 
         Takes a row-level ``SELECT ... FOR UPDATE`` on the conversations
         row before the cascade UPDATE so concurrent regenerates serialize
@@ -985,6 +991,7 @@ class _ConversationPartsMixin:
                          WHERE conversation_id = :conversation_id
                            AND seq >= :from_seq
                            AND replaced_at IS NULL
+                        RETURNING id
                         """
                     ),
                     {
@@ -993,7 +1000,8 @@ class _ConversationPartsMixin:
                         "from_seq": int(from_seq),
                     },
                 )
-                rows_affected = int(result.rowcount or 0)
+                replaced_part_ids = [str(row.id) for row in result]
+                rows_affected = len(replaced_part_ids)
                 if rows_affected:
                     params: dict[str, Any] = {
                         "now": now,
@@ -1017,7 +1025,7 @@ class _ConversationPartsMixin:
                         set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
                     await session.execute(text(update_sql), params)
-                return rows_affected
+                return replaced_part_ids
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"

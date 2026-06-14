@@ -168,6 +168,21 @@ async def enqueue_outbox(
     return outbox_id_str
 
 
+async def enqueue_outbox_and_apply(handler_name: str, payload: dict[str, Any]) -> str:
+    """Enqueue a durable outbox row and apply it before returning.
+
+    Same crash-durability as ``enqueue_outbox`` (the INSERT commits
+    synchronously), but the apply is awaited rather than fire-and-forget so
+    the target row is present when the caller's next write reads it. Used by
+    the streaming begin: the assistant row must exist in-process before the
+    terminal checkpoint UPDATEs it, while staying recoverable after a hard
+    kill between enqueue and apply.
+    """
+    outbox_id = await enqueue_outbox(handler_name, payload, apply_inline=False)
+    await _apply_with_claim(outbox_id, handler_name, payload)
+    return outbox_id
+
+
 async def _apply_with_claim(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
     """Claim an outbox row, run its handler, delete on success.
 
@@ -459,6 +474,7 @@ __all__ = [
     "OutboxHandler",
     "drain_outbox",
     "enqueue_outbox",
+    "enqueue_outbox_and_apply",
     "get_outbox_queue_depth",
     "get_registered_handlers",
     "register_outbox_handler",
