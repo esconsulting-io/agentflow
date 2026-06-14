@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from app.endpoints.shared import get_agent_registry
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import MAIN_AGENT_NAME, settings
@@ -364,8 +365,20 @@ async def _auto_provision_mcp_after_credential_change(
             agent_name=MAIN_AGENT_NAME,
         )
         if provisioned:
-            # Force the next agent build to pick up the freshly imported + assigned tools.
+            # Refresh BOTH caches so the change actually reaches MainAgent. Invalidating only
+            # the tool registry is not enough: an already-built agent instance keeps the tool
+            # set it was constructed with, so the cached MainAgent (what the runtime and the
+            # /agent/{id}/tools endpoint serve) would stay stale until rebuilt. Mirrors the
+            # tool-mutation path in management.py, which clears both.
             tool_registry.invalidate_tenant_state()
+            try:
+                await get_agent_registry().invalidate_cache()
+            except Exception as exc:  # noqa: BLE001 - cache refresh is best-effort, never fatal
+                logger.warning(
+                    f"Auto-provision could not invalidate the agent cache: {redact_text(str(exc))}",
+                    event="mcp.auto_provision_agent_cache_invalidation_failed",
+                    data={"server_id": server.id},
+                )
             logger.info(
                 f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
                 event="mcp.auto_provision",

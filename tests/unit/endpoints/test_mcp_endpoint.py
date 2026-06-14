@@ -1253,6 +1253,7 @@ async def test_auto_provision_discovers_and_provisions_for_active_credential(
     discovery = _discovery()
     seen: dict[str, Any] = {}
     invalidated: list[str] = []
+    agent_cache_invalidated: list[str] = []
 
     async def _get_server(_server_id: str) -> McpServerRecord:
         return server
@@ -1272,10 +1273,15 @@ async def test_auto_provision_discovers_and_provisions_for_active_credential(
         )
         return ["mcp__return_policy"]
 
+    class _FakeAgentRegistry:
+        async def invalidate_cache(self, agent_id: Any = None, global_invalidation: bool = False) -> None:
+            agent_cache_invalidated.append("x")
+
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
     monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
     monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
+    monkeypatch.setattr(mcp_endpoint_module, "get_agent_registry", lambda: _FakeAgentRegistry())
 
     await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
         server_id=server.id, credential=credential, tenant_id="agentflow", actor_user_id="auth0|admin"
@@ -1288,8 +1294,10 @@ async def test_auto_provision_discovers_and_provisions_for_active_credential(
     assert seen["created_by_user_id"] == "auth0|admin"
     assert seen["credential_scope_policy"] == "tenant_required"
     assert seen["agent_name"] == "MainAgent"
-    # A non-empty provision result forces a registry reload so MainAgent sees the new tools.
+    # A non-empty provision result must refresh BOTH caches so MainAgent actually sees the new
+    # tools: the tool registry tenant state AND the cached agent instance.
     assert invalidated == ["x"]
+    assert agent_cache_invalidated == ["x"]
 
 
 async def test_auto_provision_skips_inactive_credential(monkeypatch: pytest.MonkeyPatch) -> None:
