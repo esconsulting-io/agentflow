@@ -187,6 +187,22 @@ def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
     return value
 
 
+def _outbox_bool(value: Any, field_name: str) -> bool | None:
+    if value is None:
+        return None
+    if type(value) is not bool:
+        raise ValueError(f"Outbox {field_name} must be a bool")
+    return value
+
+
+def _outbox_non_negative_int(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Outbox {field_name} must be a non-negative int")
+    return value
+
+
 def _legacy_usage_event_key(payload: dict[str, Any]) -> str:
     """Build a stable idempotency key for pre-0079 queued usage rows."""
     key_material = {
@@ -242,6 +258,10 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
             started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
             completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
+            reflection_forced_final=_outbox_bool(payload.get("reflection_forced_final"), "reflection_forced_final"),
+            reflection_rejected_count=_outbox_non_negative_int(
+                payload.get("reflection_rejected_count"), "reflection_rejected_count"
+            ),
         )
     except IntegrityError as exc:
         if not await _absorb_integrity_error(exc, "record_agent_text_segment", payload):

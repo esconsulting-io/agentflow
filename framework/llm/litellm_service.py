@@ -3577,6 +3577,7 @@ class LiteLLMService:
         service_tier: str | None = None,
         expected_tool_names: set[str] | None = None,
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
+        model_use_case: str = "chat",
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -3961,6 +3962,7 @@ class LiteLLMService:
                     "operation": llmobs_operation,
                     "stream": True,
                     "reasoning_effort": reasoning_effort,
+                    "model_use_case": model_use_case,
                 },
             )
 
@@ -4094,7 +4096,7 @@ class LiteLLMService:
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
-        model_use_case: str = "chat",  # noqa: ARG002 - accepted for call-site compatibility
+        model_use_case: str = "chat",
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -4498,6 +4500,7 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
+                                model_use_case=model_use_case,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
@@ -4539,6 +4542,7 @@ class LiteLLMService:
                         "operation": "chat_completion",
                         "stream": True,
                         "reasoning_effort": litellm_params.get("reasoning_effort"),
+                        "model_use_case": model_use_case,
                     },
                 )
                 logger.error(
@@ -4688,6 +4692,7 @@ class LiteLLMService:
                             "operation": "chat_completion",
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
+                            "model_use_case": model_use_case,
                         },
                     )
 
@@ -4812,6 +4817,7 @@ class LiteLLMService:
                             "operation": "chat_completion",
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
+                            "model_use_case": model_use_case,
                         },
                     )
                     logger.error(
@@ -5975,6 +5981,7 @@ class LiteLLMService:
                             "operation": "responses_api",
                             "stream": False,
                             "reasoning_effort": sent_reasoning_effort,
+                            "model_use_case": model_use_case,
                         },
                     )
 
@@ -6074,6 +6081,7 @@ class LiteLLMService:
                                 "stream": False,
                                 "reasoning_effort": sent_reasoning_effort,
                                 "invalid_previous_response_id": True,
+                                "model_use_case": model_use_case,
                             },
                         )
                         raise InvalidPreviousResponseIdError(
@@ -6096,6 +6104,7 @@ class LiteLLMService:
                             "operation": "responses_api",
                             "stream": False,
                             "reasoning_effort": sent_reasoning_effort,
+                            "model_use_case": model_use_case,
                         },
                     )
                     redacted_error = _redact_provider_diagnostic(e)
@@ -6193,6 +6202,7 @@ class LiteLLMService:
                             tenant_id=tenant_id,
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
+                            model_use_case=model_use_case,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
@@ -6237,6 +6247,7 @@ class LiteLLMService:
                         "stream": True,
                         "reasoning_effort": sent_reasoning_effort,
                         "invalid_previous_response_id": True,
+                        "model_use_case": model_use_case,
                     },
                 )
                 logger.warning(
@@ -6262,6 +6273,7 @@ class LiteLLMService:
                     "operation": "responses_api",
                     "stream": True,
                     "reasoning_effort": sent_reasoning_effort,
+                    "model_use_case": model_use_case,
                 },
             )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")

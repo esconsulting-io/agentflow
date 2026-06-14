@@ -129,23 +129,40 @@ class _DurableRowStore:
         content: str,
         stream_state: str = "streaming",
         error_info: dict[str, Any] | None = None,  # noqa: ARG002 — not asserted
-        extra_metadata: dict[str, Any] | None = None,  # noqa: ARG002
+        extra_metadata: dict[str, Any] | None = None,
         completed_at: Any = None,  # noqa: ARG002
+        reflection_forced_final: bool | None = None,
+        reflection_rejected_count: int | None = None,
     ) -> ConversationPartData | None:
         row = self.rows.get(part_id)
         if row is None:
             return None
-        updated = row.model_copy(update={"content": content, "status": stream_state})
+        update: dict[str, Any] = {"content": content, "status": stream_state}
+        if extra_metadata is not None:
+            update["extra_metadata"] = {**row.extra_metadata, **extra_metadata}
+        if reflection_forced_final is not None:
+            update["reflection_forced_final"] = reflection_forced_final
+        if reflection_rejected_count is not None:
+            update["reflection_rejected_count"] = reflection_rejected_count
+        updated = row.model_copy(update=update)
         self.rows[part_id] = updated
         return updated
 
-    async def supersede(self, part_id: str) -> ConversationPartData | None:
+    async def supersede(
+        self,
+        part_id: str,
+        *,
+        reflection_rejection: dict[str, Any] | None = None,
+    ) -> ConversationPartData | None:
         # Mirrors ExecutionService.supersede_assistant_message_state ->
-        # update_conversation_part(part_id, {"replaced_at": ...}).
+        # update_conversation_part(part_id, {"replaced_at": ..., metadata: ...}).
         row = self.rows.get(part_id)
         if row is None:
             return None
-        updated = row.model_copy(update={"replaced_at": utc_now_naive()})
+        update: dict[str, Any] = {"replaced_at": utc_now_naive()}
+        if reflection_rejection is not None:
+            update["extra_metadata"] = {**row.extra_metadata, **reflection_rejection}
+        updated = row.model_copy(update=update)
         self.rows[part_id] = updated
         return updated
 
@@ -344,6 +361,114 @@ async def test_rejected_draft_row_superseded_timeline_shows_only_accepted(store)
     )
     assert "Draft one" not in root_text
     assert _FINAL in root_text
+
+
+@pytest.mark.asyncio
+async def test_rejected_draft_row_is_self_describing_with_critique(store):
+    """The superseded rejected draft must carry the critique that flagged it.
+
+    Recovery via ``include_replaced=True`` reads this exact row; stamping
+    ``reflection_rejected``/``reflection_reason``/``reflection_attempt`` on it
+    means "which message was flagged inadequate, and why" is answerable from
+    the row alone — no join to the separate refinement-event part.
+    """
+    critique = "Wrong recipient and figure — redo"
+    agent = _ReflectionDraftAgent(
+        reflect_outcomes=[(False, critique), (True, "")],
+        enable_reflection=True,
+        llm_service=MockLLMService(responses=[_DRAFT_1, _FINAL]),
+    )
+
+    await _run(agent)
+
+    replaced = store.replaced_rows()
+    assert len(replaced) == 1
+    rejected = replaced[0]
+    assert "Draft one" in (rejected.content or "")
+    assert rejected.extra_metadata.get("reflection_rejected") is True
+    assert rejected.extra_metadata.get("reflection_reason") == critique
+    assert rejected.extra_metadata.get("reflection_attempt") == 1
+
+
+@pytest.mark.asyncio
+async def test_refinement_event_persist_failure_surfaces_on_final_metadata(store):
+    """A dropped per-attempt refinement-event row must be visible, not silent.
+
+    ``_record_refinement_event_safe`` persists the refinement-event part via
+    ``record_agent_text_segment`` (empty content). When that write fails the
+    agent must flag ``run_state`` so the accepted final answer's durable row
+    carries ``reflection_event_persist_failed`` in ``extra_metadata`` — the
+    final-part ``reflection_history`` stays authoritative while the persistence
+    gap is surfaced instead of swallowed.
+    """
+
+    async def _fail_on_refinement_event(*_a: Any, content: str = "", **_k: Any) -> None:
+        # Only the refinement-event write uses empty content; fail exactly it.
+        if content == "":
+            raise RuntimeError("refinement-event row write failed")
+        return None
+
+    agent = _ReflectionDraftAgent(
+        reflect_outcomes=[(False, "redo"), (True, "")],
+        enable_reflection=True,
+        llm_service=MockLLMService(responses=[_DRAFT_1, _FINAL]),
+    )
+
+    events: list[Event] = []
+    p1, p2, p3, p4 = _persistence_patches()
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new=AsyncMock(side_effect=_fail_on_refinement_event),
+        ),
+        p2,
+        p3,
+        p4,
+    ):
+        async for event in agent.run(
+            input="summarise Q3 revenue",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_id="conv_durable_reflect",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    active = store.active_rows()
+    assert len(active) == 1, f"only the accepted answer survives, got {active}"
+    assert active[0].extra_metadata.get("reflection_event_persist_failed") is True
+
+
+@pytest.mark.asyncio
+async def test_forced_final_inadequate_answer_is_queryable_on_columns(store):
+    """Force-shipped-inadequate answer: the accepted/forced-final row carries
+    the queryable ``reflection_forced_final``/``reflection_rejected_count``
+    columns so the flagged-but-shipped set is a cheap column lookup, not a JSON
+    scan.
+
+    Every attempt rejects, exhausting ``max_reflection_attempts``; the last
+    draft ships anyway (forced final). The durable row must record
+    ``reflection_forced_final=True`` and ``reflection_rejected_count`` equal to
+    the number of rejecting attempts.
+    """
+    agent = _ReflectionDraftAgent(
+        reflect_outcomes=[(False, "redo 1"), (False, "redo 2")],
+        enable_reflection=True,
+        llm_service=MockLLMService(responses=[_DRAFT_1, _DRAFT_2]),
+    )
+    # Cap attempts at 2 so the second rejection forces the final answer out.
+    agent.config.max_reflection_attempts = 2
+
+    await _run(agent)
+
+    active = store.active_rows()
+    assert len(active) == 1, f"only the forced-final answer survives active, got {active}"
+    shipped = active[0]
+    assert shipped.reflection_forced_final is True, "force-shipped-inadequate answer must be column-flagged"
+    assert shipped.reflection_rejected_count == 2, (
+        f"every rejecting attempt must be counted, got {shipped.reflection_rejected_count}"
+    )
 
 
 @pytest.mark.asyncio

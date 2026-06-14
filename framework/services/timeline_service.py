@@ -35,6 +35,8 @@ _REFLECTION_METADATA_KEYS = (
     "reflection_history",
     "reflection_forced_final",
     "reflection_verdict_missing",
+    "reflection_rejected_count",
+    "reflection_event_persist_failed",
 )
 
 

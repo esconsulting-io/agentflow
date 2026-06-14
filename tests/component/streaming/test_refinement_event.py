@@ -611,8 +611,10 @@ async def test_refinement_event_payload_shape():
         row.update({"content": content, "stream_state": stream_state, "extra_metadata": extra_metadata})
         return SimpleNamespace(id=part_id)
 
-    async def _supersede(part_id: str) -> SimpleNamespace:
+    async def _supersede(part_id: str, *, reflection_rejection: dict[str, Any] | None = None) -> SimpleNamespace:
         durable_rows[part_id]["replaced"] = True
+        if reflection_rejection is not None:
+            durable_rows[part_id]["reflection_rejection"] = reflection_rejection
         return SimpleNamespace(id=part_id)
 
     events: list[Event] = []

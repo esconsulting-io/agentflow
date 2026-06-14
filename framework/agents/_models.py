@@ -184,3 +184,9 @@ class _RunState:
     execution_start: float
     mcp_use_user_credential: bool = False
     skip_initial_pending_injection_check: bool = False
+    # Set when a per-attempt refinement-event part failed to persist. The
+    # final-part ``reflection_history`` is the authoritative audit trail, so a
+    # dropped refinement-event row is non-fatal — but it must be visible, not
+    # silent, so the summary metadata surfaces it as
+    # ``reflection_event_persist_failed``.
+    reflection_event_persist_failed: bool = False

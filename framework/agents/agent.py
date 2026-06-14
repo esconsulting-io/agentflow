@@ -160,6 +160,7 @@ def _reflection_summary_metadata(
     reflection_history: list[dict[str, Any]],
     *,
     forced_final: bool,
+    event_persist_failed: bool = False,
 ) -> dict[str, Any]:
     """Build assistant-part metadata for reflection replay/debugging."""
     if not reflection_history:
@@ -180,6 +181,7 @@ def _reflection_summary_metadata(
         "reflection_attempts": len(sanitized_history),
         "reflection_max_attempts": latest.get("max_attempts"),
         "reflection_forced_final": forced_final,
+        "reflection_rejected_count": _reflection_rejected_count(sanitized_history),
         "reflection_history": sanitized_history,
     }
     if latest.get("verdict_missing"):
@@ -187,6 +189,33 @@ def _reflection_summary_metadata(
         # failure or judge timeout/error). Surface this so ``reflection_adequate``
         # is not read as a real adequacy judgement.
         metadata["reflection_verdict_missing"] = True
+    if isinstance(critique, str) and critique:
+        metadata["reflection_reason"] = critique
+    if event_persist_failed:
+        metadata["reflection_event_persist_failed"] = True
+    return metadata
+
+
+def _reflection_rejected_count(reflection_history: list[dict[str, Any]]) -> int:
+    """Count reflection attempts that flagged the draft inadequate."""
+    return sum(1 for entry in reflection_history if not entry.get("adequate", True))
+
+
+def _reflection_rejection_metadata(reflection_history: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build the rejection stamp for a superseded (flagged-inadequate) draft row.
+
+    The latest history entry is the rejection that triggered this refine turn.
+    Stamping it onto the rejected row makes that row self-describing: a reader
+    who recovers it via ``include_replaced=True`` sees both the rejected text
+    and the critique that flagged it, without joining to the refinement-event
+    part.
+    """
+    latest = reflection_history[-1] if reflection_history else {}
+    metadata: dict[str, Any] = {
+        "reflection_rejected": True,
+        "reflection_attempt": latest.get("attempt"),
+    }
+    critique = latest.get("critique")
     if isinstance(critique, str) and critique:
         metadata["reflection_reason"] = critique
     return metadata
@@ -2255,7 +2284,10 @@ class Agent(PromptMixin, Executable):
                         _record_context_error(context, "Agent.supersede rejected draft artifacts", exc)
                 if turn_result.durable_text_part_id:
                     try:
-                        await ExecutionService.supersede_assistant_message_state(turn_result.durable_text_part_id)
+                        await ExecutionService.supersede_assistant_message_state(
+                            turn_result.durable_text_part_id,
+                            reflection_rejection=_reflection_rejection_metadata(run_state.reflection_history),
+                        )
                     except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
                         _record_context_error(context, "Agent.supersede rejected draft row", exc)
                 # The refine turn re-enters ``_run_turn`` and increments
@@ -2619,6 +2651,7 @@ class Agent(PromptMixin, Executable):
         )
         await self._record_refinement_event_safe(
             context=context,
+            run_state=run_state,
             parent_call_id=context.call_id if context.parent_call_id else None,
             reflection_entry=reflection_entry,
             seq=refinement_seq,
@@ -2665,6 +2698,7 @@ class Agent(PromptMixin, Executable):
                     and not run_state.reflection_history[-1].get("adequate", True)
                     and not will_reflect
                 ),
+                event_persist_failed=run_state.reflection_event_persist_failed,
             )
             extra_metadata: dict[str, Any] | None = dict(reflection_metadata) if reflection_metadata else None
             if is_final:
@@ -2678,6 +2712,12 @@ class Agent(PromptMixin, Executable):
                     turn_result=turn_result,
                     phase=phase_text,
                     extra_metadata=extra_metadata,
+                    reflection_forced_final=(
+                        bool(reflection_metadata["reflection_forced_final"]) if reflection_metadata else None
+                    ),
+                    reflection_rejected_count=(
+                        int(reflection_metadata["reflection_rejected_count"]) if reflection_metadata else None
+                    ),
                 )
             )
         await asyncio.gather(*persistence_tasks)
@@ -2972,6 +3012,8 @@ class Agent(PromptMixin, Executable):
         extra_metadata: dict[str, Any] | None = None,
         started_at: datetime | None = None,
         completed_at: datetime | None = None,
+        reflection_forced_final: bool | None = None,
+        reflection_rejected_count: int | None = None,
     ) -> None:
         """Persist assistant text segment and continue on persistence failure."""
         if not context.conversation_id:
@@ -2994,6 +3036,8 @@ class Agent(PromptMixin, Executable):
                 extra_metadata=extra_metadata,
                 started_at=started_at,
                 completed_at=completed_at,
+                reflection_forced_final=reflection_forced_final,
+                reflection_rejected_count=reflection_rejected_count,
             )
         except Exception as e:
             logger.error(
@@ -3007,11 +3051,22 @@ class Agent(PromptMixin, Executable):
         self,
         *,
         context: ExecutionContext,
+        run_state: _RunState,
         parent_call_id: str | None,
         reflection_entry: dict[str, Any],
         seq: int,
     ) -> None:
-        """Persist a reflection rejection marker for timeline replay/debugging."""
+        """Persist a reflection rejection marker for timeline replay/debugging.
+
+        The final-part ``reflection_history`` is the authoritative per-attempt
+        audit trail; this per-attempt row is a convenience for timeline replay.
+        A persist failure must not abort the refine turn, but it must also not
+        silently drop the critique: surface it as a recorded context error and
+        flag ``run_state`` so the final summary metadata reports
+        ``reflection_event_persist_failed``.
+        """
+        if not context.conversation_id:
+            return
         extra_metadata: dict[str, Any] = {
             "content_type": "json",
             "event_type": EventType.REFINEMENT.value,
@@ -3023,14 +3078,19 @@ class Agent(PromptMixin, Executable):
         critique = reflection_entry.get("critique")
         if isinstance(critique, str) and critique:
             extra_metadata["reflection_reason"] = critique
-        await self._record_agent_text_segment_safe(
-            context=context,
-            parent_call_id=parent_call_id,
-            content="",
-            seq=seq,
-            phase="refinement_event",
-            extra_metadata=extra_metadata,
-        )
+        try:
+            await ExecutionService.record_agent_text_segment(
+                conversation_id=context.conversation_id,
+                call_id=context.call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=context.root_call_id,
+                content="",
+                seq=seq,
+                extra_metadata=extra_metadata,
+            )
+        except Exception as exc:  # noqa: BLE001 — refinement-event persistence must not abort the refine turn
+            run_state.reflection_event_persist_failed = True
+            _record_context_error(context, "Agent.record refinement event", exc)
 
     async def _complete_or_record_turn_text(
         self,
@@ -3042,6 +3102,8 @@ class Agent(PromptMixin, Executable):
         use_outbox: bool = False,
         outbox_part_id: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        reflection_forced_final: bool | None = None,
+        reflection_rejected_count: int | None = None,
     ) -> None:
         """Complete a durable streamed row, or persist the turn text normally."""
         if not turn_result.content or not context.conversation_id:
@@ -3092,6 +3154,8 @@ class Agent(PromptMixin, Executable):
                 "completed_at": iso_or_none(turn_result.content_completed_at),
                 "part_id": part_id,
                 "extra_metadata": extra_metadata,
+                "reflection_forced_final": reflection_forced_final,
+                "reflection_rejected_count": reflection_rejected_count,
             }
             if terminal_stream_state:
                 payload["status"] = "completed"
@@ -3115,6 +3179,8 @@ class Agent(PromptMixin, Executable):
                     stream_state="completed",
                     extra_metadata=extra_metadata,
                     completed_at=turn_result.content_completed_at,
+                    reflection_forced_final=reflection_forced_final,
+                    reflection_rejected_count=reflection_rejected_count,
                 )
                 context.assistant_message_state_part_id = durable_text_part_id
                 if updated is not None:
@@ -3176,6 +3242,8 @@ class Agent(PromptMixin, Executable):
             extra_metadata=extra_metadata,
             started_at=turn_result.content_started_at,
             completed_at=turn_result.content_completed_at,
+            reflection_forced_final=reflection_forced_final,
+            reflection_rejected_count=reflection_rejected_count,
         )
 
     async def _record_agent_reasoning_segment_safe(

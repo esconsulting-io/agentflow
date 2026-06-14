@@ -516,6 +516,12 @@ class ConversationPartData(BaseModel):
     feedback: ConversationPartFeedback | None = None
     feedback_updated_at: datetime | None = None
 
+    # Reflection (self-critique) outcomes on the final assistant text row.
+    # ``None`` on rows reflection never ran for; set on the accepted/forced
+    # final turn so the flagged-inadequate set is queryable without a JSON scan.
+    reflection_forced_final: bool | None = None
+    reflection_rejected_count: StrictIntValue | None = None
+
 
 EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}
 EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE = {

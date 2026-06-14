@@ -655,6 +655,12 @@ class ConversationPart(Base):
     feedback = Column(String(32))  # Assistant message feedback: thumbs_up / thumbs_down
     feedback_updated_at = Column(DateTime)
 
+    # Reflection (self-critique) outcomes promoted out of ``extra_metadata`` so
+    # the flagged-inadequate set is queryable. Both are NULL on rows reflection
+    # never ran for; the partial index covers the force-shipped-inadequate set.
+    reflection_forced_final = Column(Boolean, nullable=True)
+    reflection_rejected_count = Column(Integer, nullable=True)
+
     # Relationships
     conversation = orm_relationship("Conversation", back_populates="conversation_parts")
 
@@ -724,6 +730,12 @@ class ConversationPart(Base):
             postgresql_where=sa.text("replaced_at IS NULL AND parent_call_id IS NOT NULL"),
         ),
         Index("idx_conversation_parts_fts", "content_tsvector", postgresql_using="gin"),
+        Index(
+            "idx_cp_reflection_forced_final",
+            "conversation_id",
+            "seq",
+            postgresql_where=sa.text("reflection_forced_final IS TRUE"),
+        ),
     )
 
 

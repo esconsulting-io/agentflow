@@ -781,6 +781,8 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
         stream_state="completed",
         extra_metadata=None,
         completed_at=None,
+        reflection_forced_final=None,
+        reflection_rejected_count=None,
     )
     record_text.assert_not_awaited()  # no fresh seg_<uuid> duplicate
     enqueue.assert_awaited_once()
@@ -794,6 +796,8 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     assert payload["status"] == "completed"
     assert payload["extra_metadata"]["stream_state"] == "completed"
     assert payload["extra_metadata"]["partial"] is False
+    assert payload["reflection_forced_final"] is None
+    assert payload["reflection_rejected_count"] is None
 
 
 @pytest.mark.asyncio
