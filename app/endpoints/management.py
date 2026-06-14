@@ -687,11 +687,7 @@ async def _apply_agent_config_updates(
     agent_id: str,
     config_update: AgentConfigUpdate,
 ) -> AgentConfigResponse:
-    """
-    Apply config updates to an agent and return the updated response.
-
-    Shared logic for PATCH and PUT agent config endpoints.
-    """
+    """Apply config updates to an agent and return the updated response."""
     db = await get_database()
 
     updates = config_update.model_dump(exclude_none=True)
