@@ -55,6 +55,103 @@ class _NestedLiveAgent(Executable):
         yield Event.delta(call_id=context.call_id, root_call_id=context.root_call_id, content="done")
 
 
+class _CancelDrainAgent(Executable):
+    """Stub agent whose ``_do`` mimics the tool-executor cancellation drain:
+    after the token is set it still emits a terminal nested ERROR and END for
+    the in-flight tool calls before the run's ``OperationCancelled`` raise.
+    """
+
+    def __init__(self, name, token, closed_flag):
+        super().__init__(name=name)
+        self._token = token
+        self._closed_flag = closed_flag
+
+    @property
+    def role(self):
+        return ExecutionType.AGENT
+
+    async def _do(self, _input, context, **_kwargs):  # type: ignore[override]
+        try:
+            # First a normal nested progress delta, then cancellation fires.
+            yield Event.delta(
+                call_id="tool_call_1",
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                content={"type": "tool_progress", "phase": "working", "status": "Working"},
+                metadata=EventMetadata(content_type=TOOL_PROGRESS_CONTENT_TYPE, additional_data={"live_output": True}),
+            )
+            self._token.set()
+            # Post-cancel terminal events for the in-flight tools — these must
+            # still reach the consumer so the client spinner stops.
+            yield Event.error(
+                call_id="tool_call_1",
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                error_message="Operation cancelled by user request",
+                error_type="OperationCancelled",
+            )
+            yield Event.end(
+                call_id="tool_call_2",
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                result={"ok": True},
+            )
+            # A trailing non-terminal delta that must be suppressed post-cancel.
+            yield Event.delta(
+                call_id="tool_call_1",
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                content={"type": "tool_progress", "phase": "late", "status": "late"},
+                metadata=EventMetadata(content_type=TOOL_PROGRESS_CONTENT_TYPE, additional_data={"live_output": True}),
+            )
+        finally:
+            # Runs when the generator is closed deterministically by ``aclosing``
+            # on the cancellation exit path (no GC dependency).
+            self._closed_flag["closed"] = True
+
+
+@pytest.mark.asyncio
+async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
+    closed_flag = {"closed": False}
+    token = asyncio.Event()
+    exe = _CancelDrainAgent("cancel-drain-agent", token, closed_flag)
+
+    with (
+        patch(
+            "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+            new=AsyncMock(),
+        ),
+        patch("framework.services.execution_service.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch(
+            "framework.services.conversation_service.ConversationService.clear_last_response_id",
+            new=AsyncMock(),
+        ),
+    ):
+        events = []
+        async for event in exe.run(
+            "hello",
+            call_id="root_call",
+            conversation_id="conv_drain_1",
+            parent_call_id=None,
+            cancellation_token=token,
+            stream=True,
+        ):
+            events.append(event)
+
+    # The in-flight tools' terminal events reached the consumer.
+    assert any(e.type == EventType.ERROR and e.call_id == "tool_call_1" for e in events)
+    assert any(e.type == EventType.END and e.call_id == "tool_call_2" for e in events)
+    # The trailing post-cancel progress delta was suppressed.
+    assert not any(
+        e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("phase") == "late" for e in events
+    )
+    # The run still terminates with the root cancellation error event.
+    assert any(e.type == EventType.ERROR and e.call_id == "root_call" for e in events)
+    # ``_do`` was closed deterministically (its ``finally`` ran before ``run``
+    # returned) — proving ``aclosing`` closed the generator, not GC.
+    assert closed_flag["closed"] is True
+
+
 @pytest.mark.asyncio
 async def test_root_agent_cancellation_persists_cancelled_segment():
     exe = _CancellableAgent(name="cancel-test-agent")

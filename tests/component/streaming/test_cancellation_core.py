@@ -26,6 +26,28 @@ from framework.cancellation import (
 pytestmark = [pytest.mark.core, pytest.mark.slow]
 
 
+async def _flush_distributed_cancel_keys():
+    """Delete the Redis cancel/active keys this suite registers.
+
+    ``deregister_call`` removes a single call's keys, but tests that cancel
+    without deregistering (e.g. test_concurrent_access) leave them behind, and
+    ``cancel_all_calls`` scans the distributed registry — so the keys must be
+    swept directly between tests.
+    """
+    try:
+        redis = await cancellation_module._get_redis()
+    except Exception:  # noqa: BLE001 — no Redis configured: nothing to flush.
+        return
+    if redis is None:
+        return
+    for prefix in (
+        cancellation_module._DISTRIBUTED_CANCEL_KEY_PREFIX,
+        cancellation_module._DISTRIBUTED_ACTIVE_KEY_PREFIX,
+    ):
+        async for key in redis.scan_iter(f"{prefix}*"):
+            await redis.delete(key)
+
+
 class _FakeRedis:
     def __init__(self):
         self.values: dict[str, str] = {}
@@ -52,11 +74,17 @@ class _FakeRedis:
 class TestCancellationCore:
     """Unit tests for core cancellation functionality."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    async def _isolate_registry(self):
+        # ``cancel_all_calls``/``get_active_calls`` also scan the distributed
+        # (Redis) registry, so clearing only the local ``ACTIVE_CALLS`` dict
+        # leaks cancel keys from one test into the next (e.g. concurrent-call-*
+        # surviving into test_cancel_all_calls). Flush both before and after.
+        await _flush_distributed_cancel_keys()
         ACTIVE_CALLS.clear()
-
-    def teardown_method(self):
+        yield
         ACTIVE_CALLS.clear()
+        await _flush_distributed_cancel_keys()
 
     @pytest.mark.asyncio
     async def test_register_and_deregister_call(self):
@@ -138,7 +166,11 @@ class TestCancellationCore:
             assert tokens[call_id].is_set()
             assert await is_call_cancelled(call_id) is True
 
-        ACTIVE_CALLS.clear()
+        # Deregister (not a local-only ``ACTIVE_CALLS.clear()``) so the
+        # distributed active-call keys are removed too — otherwise
+        # ``cancel_all_calls`` re-discovers them via its Redis scan.
+        for call_id in call_ids:
+            await deregister_call(call_id)
         assert await cancel_all_calls() == []
 
     @pytest.mark.asyncio

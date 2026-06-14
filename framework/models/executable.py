@@ -686,71 +686,93 @@ class Executable(ABC):
             full_result = []
             full_reasoning_result = []
 
-            async for event in self._do(input, context, **kwargs):
-                if context.cancellation_token and context.cancellation_token.is_set():
-                    raise OperationCancelled(context.call_id)
+            # ``aclosing`` closes ``_do`` deterministically on every exit path
+            # (including the ``OperationCancelled`` raise below): its ``finally``
+            # blocks — tool-result persistence, history writes — run immediately
+            # instead of waiting for GC to throw ``GeneratorExit`` into the
+            # suspended yield, which would kill post-yield persistence
+            # nondeterministically.
+            async with contextlib.aclosing(self._do(input, context, **kwargs)) as _do_stream:
+                async for event in _do_stream:
+                    is_nested_call = event.call_id != call_id
+                    is_this_call = not is_nested_call
 
-                is_nested_call = event.call_id != call_id
-                is_this_call = not is_nested_call
-                if is_this_call:
-                    event = self._event_with_contract_metadata(event)
+                    if context.cancellation_token and context.cancellation_token.is_set():
+                        # The tool executor drains the cancelled batch and emits
+                        # a terminal ERROR/END per in-flight tool so history/DB
+                        # stay consistent. Forward those nested terminal events
+                        # before raising — otherwise the client is stranded on a
+                        # running spinner until a refresh rehydrates. Everything
+                        # else (deltas, progress, this-call events) is dropped so
+                        # cancellation responsiveness is preserved.
+                        if is_nested_call and event.type in (EventType.ERROR, EventType.END):
+                            yield event
+                            continue
+                        raise OperationCancelled(context.call_id)
 
-                is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
-                content_type = getattr(event.metadata, "content_type", None)
-                event_additional_data = getattr(event.metadata, "additional_data", None) or {}
-                is_live_stream_delta = is_live_stream_content_type(content_type)
-                is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
+                    if is_this_call:
+                        event = self._event_with_contract_metadata(event)
 
-                # Determine if this event should be yielded to the client
-                should_yield = False
+                    is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
+                    content_type = getattr(event.metadata, "content_type", None)
+                    event_additional_data = getattr(event.metadata, "additional_data", None) or {}
+                    is_live_stream_delta = is_live_stream_content_type(content_type)
+                    is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
 
-                if is_user_interaction_event:
-                    # Approval/question events always emit
-                    should_yield = True
-                elif is_nested_call and is_live_output_event:
-                    # Nested live progress/result output is public even when
-                    # ordinary nested lifecycle chatter stays verbose-only.
-                    should_yield = True
-                elif is_nested_call:
-                    # Nested events (tools, sub-agents) only emit when verbose=True
-                    should_yield = verbose
-                elif event.type == EventType.DELTA:
-                    # This execution's DELTA events: yield immediately if streaming,
-                    # otherwise they're aggregated and included in END event
-                    should_yield = stream
-                else:
-                    # This execution's START/END/ERROR events always emit
-                    should_yield = True
+                    # Determine if this event should be yielded to the client
+                    should_yield = False
 
-                if should_yield:
-                    yield event
-                if is_this_call and event.type == EventType.ERROR:
-                    success = False
-                    final_result = None
-                    self.error_count += 1
-                    content = event.content
-                    if isinstance(content, dict):
-                        terminal_error_type = str(content.get("error_type") or "ExecutionError")
-                        terminal_error_message = str(content.get("error_message") or content.get("message") or content)
+                    if is_user_interaction_event:
+                        # Approval/question events always emit
+                        should_yield = True
+                    elif is_nested_call and is_live_output_event:
+                        # Nested live progress/result output is public even when
+                        # ordinary nested lifecycle chatter stays verbose-only.
+                        should_yield = True
+                    elif is_nested_call:
+                        # Nested events (tools, sub-agents) only emit when verbose=True
+                        should_yield = verbose
+                    elif event.type == EventType.DELTA:
+                        # This execution's DELTA events: yield immediately if streaming,
+                        # otherwise they're aggregated and included in END event
+                        should_yield = stream
                     else:
-                        terminal_error_type = "ExecutionError"
-                        terminal_error_message = str(content) if content is not None else "Execution failed"
-                    return
+                        # This execution's START/END/ERROR events always emit
+                        should_yield = True
 
-                # Always aggregate this execution's result deltas for the final
-                # result. Reasoning is a separate output channel: keep it available
-                # for root/direct callers, but never concatenate it into the answer
-                # string or expose it through a sub-agent's tool response.
-                is_tool_called_sub_agent = self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
-                is_reasoning_delta = content_type == "reasoning"
-                if is_this_call and event.type == EventType.DELTA and event.content is not None:
-                    if is_reasoning_delta:
-                        if not is_tool_called_sub_agent:
-                            full_reasoning_result.append(event.content)
-                    elif is_live_stream_delta:
-                        continue
-                    else:
-                        full_result.append(event.content)
+                    if should_yield:
+                        yield event
+                    if is_this_call and event.type == EventType.ERROR:
+                        success = False
+                        final_result = None
+                        self.error_count += 1
+                        content = event.content
+                        if isinstance(content, dict):
+                            terminal_error_type = str(content.get("error_type") or "ExecutionError")
+                            terminal_error_message = str(
+                                content.get("error_message") or content.get("message") or content
+                            )
+                        else:
+                            terminal_error_type = "ExecutionError"
+                            terminal_error_message = str(content) if content is not None else "Execution failed"
+                        return
+
+                    # Always aggregate this execution's result deltas for the final
+                    # result. Reasoning is a separate output channel: keep it available
+                    # for root/direct callers, but never concatenate it into the answer
+                    # string or expose it through a sub-agent's tool response.
+                    is_tool_called_sub_agent = (
+                        self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
+                    )
+                    is_reasoning_delta = content_type == "reasoning"
+                    if is_this_call and event.type == EventType.DELTA and event.content is not None:
+                        if is_reasoning_delta:
+                            if not is_tool_called_sub_agent:
+                                full_reasoning_result.append(event.content)
+                        elif is_live_stream_delta:
+                            continue
+                        else:
+                            full_result.append(event.content)
 
             if full_result:
                 final_result = self._aggregate_deltas(full_result)

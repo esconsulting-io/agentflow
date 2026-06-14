@@ -632,10 +632,14 @@ class ToolExecutor:
             async def _mark_tool_task_complete() -> None:
                 batch.completed_count += 1
                 if batch.completed_count == batch.expected_tools:
-                    with contextlib.suppress(Exception):
-                        await batch.event_queue.put(None)
+                    # Best-effort, non-blocking: under the shielded finalize a
+                    # blocking put on a full queue would stall teardown. The drain
+                    # loop also breaks on its own cancel/timeout, so a dropped
+                    # sentinel cannot wedge completion.
+                    with contextlib.suppress(asyncio.QueueFull):
+                        batch.event_queue.put_nowait(None)
 
-            def _record_missing_tool_result(call: dict[str, Any]) -> None:
+            async def _record_missing_tool_result(call: dict[str, Any]) -> None:
                 tool_call_id = call.get("id")
                 if not isinstance(tool_call_id, str) or not tool_call_id.strip():
                     return
@@ -650,18 +654,28 @@ class ToolExecutor:
                     "result": fallback_result,
                     "success": False,
                 }
-                with contextlib.suppress(asyncio.QueueFull):
-                    batch.event_queue.put_nowait(
-                        Event.error(
-                            call_id=tool_call_id,
-                            error_message=fallback_result["error_message"],
-                            error_type=fallback_result["error_type"],
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=context.metadata,
-                            seq=context.next_seq(),
-                        )
+                _enqueue_terminal_event_nowait(
+                    Event.error(
+                        call_id=tool_call_id,
+                        error_message=fallback_result["error_message"],
+                        error_type=fallback_result["error_type"],
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=context.next_seq(),
                     )
+                )
+
+            def _enqueue_terminal_event_nowait(event: Event) -> None:
+                # The finally below runs under ``asyncio.shield`` so it survives a
+                # force-cancel of the tool task, but a shielded ``await queue.put``
+                # on a full (maxsize=200) queue would block past the abort drain's
+                # bounded gather and wedge teardown. The terminal ``tool_results``
+                # entry (set by the caller) already keeps history/DB consistent;
+                # this event only unsticks the client spinner, so drop it on the
+                # rare full-queue race rather than risk a hang.
+                with contextlib.suppress(asyncio.QueueFull):
+                    batch.event_queue.put_nowait(event)
 
             async def _run_throttled(call: dict[str, Any]) -> None:
                 try:
@@ -670,8 +684,16 @@ class ToolExecutor:
                 except Exception as exc:  # noqa: BLE001 — wrapper failures must not wedge the event drain
                     _record_context_error(context, "ToolExecutor._run_throttled", exc)
                 finally:
-                    _record_missing_tool_result(call)
-                    await _mark_tool_task_complete()
+                    # Shield so a force-cancel (timeout/cancel abort calls
+                    # ``task.cancel()``) cannot re-raise out of the first await and
+                    # skip the terminal-result + completion bookkeeping — that would
+                    # leave the assistant tool_calls message without a matching
+                    # tool-result and wedge the next LLM turn.
+                    await asyncio.shield(_finalize_tool_task(call))
+
+            async def _finalize_tool_task(call: dict[str, Any]) -> None:
+                await _record_missing_tool_result(call)
+                await _mark_tool_task_complete()
 
             for tool_call in tool_calls:
                 spawned_tasks.append(asyncio.create_task(_run_throttled(tool_call)))
@@ -728,12 +750,31 @@ class ToolExecutor:
                 for task in spawned_tasks:
                     if not task.done():
                         task.cancel()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(*spawned_tasks, return_exceptions=True),
-                        timeout=5.0,
-                    )
-                except asyncio.TimeoutError:
+                # Drain the queue *concurrently* with the cancellation gather. A
+                # task blocked on a full ``maxsize=200`` queue ``put`` would lose
+                # its terminal ERROR if we cancelled-and-gathered without a
+                # consumer: ``task.cancel()`` interrupts the pending put before the
+                # event lands. Keep consuming so those puts complete (and forward
+                # their events) while the tasks unwind, all under the bounded 5s
+                # budget so a genuinely hung task can't wedge teardown.
+                unwind = asyncio.ensure_future(asyncio.gather(*spawned_tasks, return_exceptions=True))
+                unwind_deadline = asyncio.get_running_loop().time() + 5.0
+                while True:
+                    remaining = unwind_deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        drained = await asyncio.wait_for(batch.event_queue.get(), timeout=min(0.05, remaining))
+                    except asyncio.TimeoutError:
+                        if unwind.done():
+                            break
+                        continue
+                    if drained is not None:
+                        yield drained
+                if not unwind.done():
+                    unwind.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await unwind
                     logger.error(
                         "ToolExecutor tasks did not unwind within 5s after abort; "
                         "some tool-result messages may be missing"
@@ -1216,6 +1257,47 @@ class ToolExecutor:
             _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
         return scoped_history, scoped_history_seq_map, setup_task
 
+    def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
+        """Fire-and-forget persistence of a foreground interaction event.
+
+        The live stream may receive a re-scoped copy when verbose=False, but the
+        timeline row keeps the event's original scoping so replay can rebuild it.
+        """
+        if event.seq is None:
+            logger.warning(
+                f"Skipping interaction persistence: seq is None after reassignment (call_id={event.call_id})",
+                data={"call_id": event.call_id, "event_type": event.type.value},
+            )
+            return
+        conversation_id = context.conversation_id
+        assert conversation_id is not None  # caller persists only with a present conversation_id
+        root_call_id = context.root_call_id
+        seq = event.seq
+
+        async def _persist_interaction() -> None:
+            try:
+                payload = event.content if isinstance(event.content, dict) else {"value": event.content}
+                await ExecutionService.record_interaction_event(
+                    conversation_id=conversation_id,
+                    call_id=event.call_id,
+                    root_call_id=root_call_id,
+                    event_type=event.type.value,
+                    payload=payload,
+                    seq=seq,
+                    parent_call_id=event.call_id,
+                    part_id=f"fg_interaction_{event.call_id}_{seq}",
+                )
+            except (ValueError, TypeError, RuntimeError):
+                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+
+        fire_and_forget(
+            _persist_interaction(),
+            description="persist interaction event",
+            on_error=lambda exc: _record_context_error(
+                context, "ExecutionService.record_interaction_event (background)", exc
+            ),
+        )
+
     async def _build_sub_agent_runner(
         self,
         batch: _ToolCallBatch,
@@ -1426,6 +1508,18 @@ class ToolExecutor:
         execution_part_started = False
         _start_part_coro = None
         sub_agent_setup_task: asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None = None
+        terminal_error_emitted = False
+
+        async def _emit_terminal_error_once(event: Event) -> None:
+            # A single call_id must yield at most one terminal ERROR. Both the
+            # ``except Exception`` handler and the outbox-failure path (reached via
+            # the ``finally`` after that same handler) can fire for one tool, which
+            # would otherwise strand the client with two competing terminals.
+            nonlocal terminal_error_emitted
+            if terminal_error_emitted:
+                return
+            terminal_error_emitted = True
+            await batch.event_queue.put(event)
 
         async def _await_sub_agent_setup(*, raise_on_error: bool = False) -> None:
             nonlocal execution_part_started, _start_part_coro, sub_agent_setup_task
@@ -1766,43 +1860,10 @@ class ToolExecutor:
                     # already records the interaction; persisting again here
                     # would create duplicate timeline rows.
                     if is_user_interaction_event and context.conversation_id and not is_sub_agent:
-                        _ie = persistence_event
-                        _ic = context.conversation_id
-                        _ir = context.root_call_id
-                        if _ie.seq is None:
-                            logger.warning(
-                                f"Skipping interaction persistence: seq is None after reassignment "
-                                f"(call_id={_ie.call_id})",
-                                data={"call_id": _ie.call_id, "event_type": _ie.type.value},
-                            )
-                        else:
-                            _iseq = _ie.seq
-
-                            async def _persist_interaction(ie=_ie, ic=_ic, ir=_ir, iseq=_iseq) -> None:
-                                try:
-                                    payload = ie.content if isinstance(ie.content, dict) else {"value": ie.content}
-                                    await ExecutionService.record_interaction_event(
-                                        conversation_id=ic,
-                                        call_id=ie.call_id,
-                                        root_call_id=ir,
-                                        event_type=ie.type.value,
-                                        payload=payload,
-                                        seq=iseq,
-                                        parent_call_id=ie.call_id,
-                                        part_id=f"fg_interaction_{ie.call_id}_{iseq}",
-                                    )
-                                except (ValueError, TypeError, RuntimeError):
-                                    logger.warning("Failed to persist foreground interaction event", exc_info=True)
-
-                            fire_and_forget(
-                                _persist_interaction(),
-                                description="persist interaction event",
-                                on_error=lambda exc, _ctx=context: _record_context_error(
-                                    _ctx, "ExecutionService.record_interaction_event (background)", exc
-                                ),
-                            )
+                        self._persist_foreground_interaction(persistence_event, context)
                     is_live_stream_event = _is_live_stream_event(event_with_seq)
-                    if context.verbose or is_user_interaction_event or is_live_stream_event:
+                    forwarded_to_client = context.verbose or is_user_interaction_event or is_live_stream_event
+                    if forwarded_to_client:
                         await batch.event_queue.put(event_with_seq)
 
                     # Only the runner's OWN terminal event (call_id matches this
@@ -1822,6 +1883,16 @@ class ToolExecutor:
                         final_result = event_with_seq.content
                         terminal_part_seq = event_with_seq.seq
                         terminal_event_seen = True
+                        # A sub-agent-as-tool emits its own terminal ERROR (e.g.
+                        # OperationCancelled) on cancel. When verbose forwards that
+                        # ERROR to the client under this batch's tool_call_id, the
+                        # client already holds the terminal — so the parent's
+                        # ``except`` handlers below must NOT re-emit a second one.
+                        # Mark the dedup state only for the forwarded child terminal
+                        # of THIS call; the non-verbose path forwards nothing and
+                        # still emits via _emit_terminal_error_once.
+                        if forwarded_to_client and tool_call_id and event_with_seq.call_id == tool_call_id:
+                            terminal_error_emitted = True
 
                 # A runner that exhausts without ever emitting its own terminal
                 # END/ERROR left ``final_result`` None — recording SUCCESS with an
@@ -1885,30 +1956,28 @@ class ToolExecutor:
                 }
                 if not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
                     progress_name = (display_metadata or {}).get("display_name") or tool_name or "Tool"
-                    with contextlib.suppress(asyncio.QueueFull):
-                        batch.event_queue.put_nowait(
-                            _synthetic_progress_event(
-                                context=context,
-                                tool_call_id=tool_call_id,
-                                tool_name=tool_name or "<unknown>",
-                                phase="failed",
-                                status=f"{progress_name} failed.",
-                                display_metadata=display_metadata,
-                            )
+                    await batch.event_queue.put(
+                        _synthetic_progress_event(
+                            context=context,
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name or "<unknown>",
+                            phase="failed",
+                            status=f"{progress_name} failed.",
+                            display_metadata=display_metadata,
                         )
+                    )
 
-            with contextlib.suppress(Exception):
-                terminal_part_seq = context.next_seq()
-                error_event = Event.error(
-                    call_id=safe_call_id,
-                    error_message=error_result["error_message"],
-                    error_type=error_result["error_type"],
-                    parent_call_id=context.call_id,
-                    root_call_id=context.root_call_id,
-                    metadata=context.metadata,
-                    seq=terminal_part_seq,
-                )
-                await batch.event_queue.put(error_event)
+            terminal_part_seq = context.next_seq()
+            error_event = Event.error(
+                call_id=safe_call_id,
+                error_message=error_result["error_message"],
+                error_type=error_result["error_type"],
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=terminal_part_seq,
+            )
+            await _emit_terminal_error_once(error_event)
 
         except asyncio.CancelledError:
             if context.cancellation_token and context.cancellation_token.is_set():
@@ -1921,18 +1990,17 @@ class ToolExecutor:
                         "success": False,
                     }
                 terminal_part_seq = context.next_seq()
-                with contextlib.suppress(asyncio.QueueFull):
-                    batch.event_queue.put_nowait(
-                        Event.error(
-                            call_id=safe_call_id,
-                            error_message=terminal_error_result["error_message"],
-                            error_type=terminal_error_result["error_type"],
-                            parent_call_id=context.call_id,
-                            root_call_id=context.root_call_id,
-                            metadata=context.metadata,
-                            seq=terminal_part_seq,
-                        )
+                await _emit_terminal_error_once(
+                    Event.error(
+                        call_id=safe_call_id,
+                        error_message=terminal_error_result["error_message"],
+                        error_type=terminal_error_result["error_type"],
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        metadata=context.metadata,
+                        seq=terminal_part_seq,
                     )
+                )
                 return
             raise
 
@@ -2064,15 +2132,14 @@ class ToolExecutor:
                             "result": persistence_error,
                             "success": False,
                         }
-                        with contextlib.suppress(asyncio.QueueFull):
-                            batch.event_queue.put_nowait(
-                                Event.error(
-                                    call_id=tool_call_id,
-                                    error_message=persistence_error["error_message"],
-                                    error_type=persistence_error["error_type"],
-                                    parent_call_id=context.call_id,
-                                    root_call_id=context.root_call_id,
-                                    metadata=context.metadata,
-                                    seq=context.next_seq(),
-                                )
+                        await _emit_terminal_error_once(
+                            Event.error(
+                                call_id=tool_call_id,
+                                error_message=persistence_error["error_message"],
+                                error_type=persistence_error["error_type"],
+                                parent_call_id=context.call_id,
+                                root_call_id=context.root_call_id,
+                                metadata=context.metadata,
+                                seq=context.next_seq(),
                             )
+                        )

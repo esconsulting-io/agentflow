@@ -8,6 +8,7 @@ import pytest
 
 from framework.agents._models import (
     ChatTurnPayload,
+    ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
     TurnOutcome,
@@ -288,3 +289,175 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
     assert len(tool_messages) == 1
     assert tool_messages[0]["tool_call_id"] == "tool_call_hang"
     assert json.loads(tool_messages[0]["content"])["error_type"] == "OperationCancelled"
+
+
+class _RaisingExecutor:
+    """Executor stub whose ``execute`` emits a tool ERROR event (the tool
+    raised) so ``_dispatch_tool_calls`` exits its stream normally — exercising
+    the deferred pre-tool persistence gather under a failing tool turn.
+    """
+
+    async def execute(self, *, tool_calls, context, **_kwargs):
+        yield Event.error(
+            call_id=tool_calls[0]["id"],
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            error_message="tool boom",
+            error_type="RuntimeError",
+        )
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
+    """Item 4: the pre-tool reasoning/text writes are deferred to overlap with
+    tool execution but must still be awaited (and recorded) on every exit path
+    — including a tool turn that ends in a tool ERROR.
+    """
+    agent = Agent(name="DeferPersistAgent", enable_planning=False, enable_reflection=False)
+    context = ExecutionContext(
+        call_id="agent_root_defer",
+        root_call_id="agent_root_defer",
+        conversation_id="conv_defer",
+    )
+    run_state = _RunState(
+        request_context=RuntimeContext(),
+        response_chain=None,  # type: ignore[arg-type]
+        executor=_RaisingExecutor(),  # type: ignore[arg-type]
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
+        max_turns=4,
+        max_reflection_attempts=0,
+        effective_capabilities={"planning": False, "reflection": False},
+        normalized_user_input="run a tool",
+        original_user_content="run a tool",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+    turn_result = ChatTurnResult(
+        content="Calling the tool now.",
+        tool_calls=[
+            {
+                "id": "tool_call_x",
+                "type": "function",
+                "function": {"name": "search_web", "arguments": "{}"},
+            }
+        ],
+        reasoning="",
+        content_start_seq=0,
+        reasoning_start_seq=None,
+        durable_text_part_id=None,
+    )
+
+    persisted = asyncio.Event()
+
+    async def _record_turn_text(**_kwargs):
+        # Simulate a DB round-trip so a non-awaited task would be detectable.
+        await asyncio.sleep(0)
+        persisted.set()
+
+    monkeypatch.setattr(agent, "_complete_or_record_turn_text", _record_turn_text)
+
+    events = [
+        event
+        async for event in agent._dispatch_tool_calls(
+            context=context,
+            run_state=run_state,
+            turn_result=turn_result,
+            buffered_events=[],
+        )
+    ]
+
+    # The tool ERROR reached the consumer and the deferred pre-tool text write
+    # was awaited to completion before _dispatch_tool_calls returned.
+    assert any(event.type == EventType.ERROR and event.call_id == "tool_call_x" for event in events)
+    assert persisted.is_set()
+
+
+class _CancelledSubAgentTerminalExecutor:
+    """Executor stub that, once the run is already cancelled, emits a sub-agent
+    terminal ``Event.end`` carrying the batch ``tool_call_id`` (a verbose
+    sub-agent run under ``execute_as_tool(call_id=tool_call_id)`` ends this way),
+    plus some nested chatter the cancel filter must suppress.
+    """
+
+    async def execute(self, *, tool_calls, context, **_kwargs):
+        sub_agent_call_id = tool_calls[0]["id"]
+        yield Event.delta(
+            call_id="nested_chatter",
+            content="should be dropped",
+            parent_call_id=sub_agent_call_id,
+            root_call_id=context.root_call_id,
+        )
+        yield Event.end(
+            call_id=sub_agent_call_id,
+            result="sub-agent done",
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
+    """A verbose sub-agent's terminal END carries the batch tool_call_id; on
+    cancel the dispatch filter must forward it (so the client spinner clears)
+    while still dropping unrelated nested chatter.
+    """
+    agent = Agent(name="CancelForwardAgent", enable_planning=False, enable_reflection=False)
+    token = asyncio.Event()
+    token.set()
+    context = ExecutionContext(
+        call_id="agent_root_forward_end",
+        root_call_id="agent_root_forward_end",
+        cancellation_token=token,
+    )
+    run_state = _RunState(
+        request_context=RuntimeContext(),
+        response_chain=None,  # type: ignore[arg-type]
+        executor=_CancelledSubAgentTerminalExecutor(),  # type: ignore[arg-type]
+        params=LLMCallOverrides(),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
+        max_turns=4,
+        max_reflection_attempts=0,
+        effective_capabilities={"planning": False, "reflection": False},
+        normalized_user_input="delegate then cancel",
+        original_user_content="delegate then cancel",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+    turn_result = ChatTurnResult(
+        content="",
+        tool_calls=[
+            {
+                "id": "sub_agent_call_1",
+                "type": "function",
+                "function": {"name": "research_sub_agent", "arguments": "{}"},
+            }
+        ],
+        reasoning="",
+        content_start_seq=0,
+        reasoning_start_seq=None,
+        durable_text_part_id=None,
+    )
+
+    events = []
+    with pytest.raises(OperationCancelled):
+        async for event in agent._dispatch_tool_calls(
+            context=context,
+            run_state=run_state,
+            turn_result=turn_result,
+            buffered_events=[],
+        ):
+            events.append(event)
+
+    assert any(event.type == EventType.END and event.call_id == "sub_agent_call_1" for event in events), (
+        "sub-agent terminal END for the batch tool_call_id must be forwarded on cancel"
+    )
+    assert not any(event.call_id == "nested_chatter" for event in events), "nested chatter must be suppressed on cancel"

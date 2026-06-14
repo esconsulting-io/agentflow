@@ -2401,25 +2401,53 @@ class Agent(PromptMixin, Executable):
                         use_outbox=True,
                     )
                 )
-        if persistence_tasks:
-            await asyncio.gather(*persistence_tasks)
+        # Pre-tool segment writes are idempotent (``part_id`` keyed) and have
+        # no ordering dependency on the tool-request rows, so they need not gate
+        # the tool start. Fire the gather as a task and overlap it with tool
+        # execution instead of paying its DB round-trip before the executor even
+        # begins. The wrapped coroutines record their own failures via
+        # ``_record_context_error``; the gather is awaited on every exit path
+        # below so the task is never abandoned.
+        persistence_gather = asyncio.gather(*persistence_tasks) if persistence_tasks else None
 
-        async for tool_event in run_state.executor.execute(
-            tool_calls=turn_result.tool_calls,
-            context=context,
-            content=turn_result.content,
-            reasoning_content=turn_result.reasoning,
-            thinking_blocks=turn_result.thinking_blocks,
-            reasoning_items=turn_result.reasoning_items,
-            params=run_state.params,
-            mcp_use_user_credential=run_state.mcp_use_user_credential,
-            request_context=run_state.request_context,
-        ):
+        try:
+            batch_tool_call_ids = {call["id"] for call in turn_result.tool_calls if call.get("id")}
+            async for tool_event in run_state.executor.execute(
+                tool_calls=turn_result.tool_calls,
+                context=context,
+                content=turn_result.content,
+                reasoning_content=turn_result.reasoning,
+                thinking_blocks=turn_result.thinking_blocks,
+                reasoning_items=turn_result.reasoning_items,
+                params=run_state.params,
+                mcp_use_user_credential=run_state.mcp_use_user_credential,
+                request_context=run_state.request_context,
+            ):
+                if context.cancellation_token and context.cancellation_token.is_set():
+                    # The executor drains the in-flight batch on cancel so every
+                    # tool gets a terminal result in history/DB. Keep forwarding
+                    # those terminal events for the batch's own tool calls —
+                    # dropping them strands the client on a running spinner until a
+                    # refresh rehydrates. A batch tool_call_id can carry either
+                    # terminal type: plain tools emit Event.error(call_id=tool_call_id)
+                    # on cancel, and a sub-agent invoked via ``execute_as_tool`` runs
+                    # under ``call_id=tool_call_id`` (sub_agent.py), so its successful
+                    # ``Event.end(call_id=tool_call_id)`` also lands on the queue in
+                    # verbose mode. Forward both ERROR and END for batch tool_call_ids;
+                    # suppress everything else (deltas, progress, nested chatter) the
+                    # user no longer needs once the run is cancelled.
+                    is_batch_terminal = (
+                        tool_event.type in (EventType.ERROR, EventType.END)
+                        and tool_event.call_id in batch_tool_call_ids
+                    )
+                    if not is_batch_terminal:
+                        continue
+                yield tool_event
             if context.cancellation_token and context.cancellation_token.is_set():
-                continue
-            yield tool_event
-        if context.cancellation_token and context.cancellation_token.is_set():
-            raise OperationCancelled(context.call_id)
+                raise OperationCancelled(context.call_id)
+        finally:
+            if persistence_gather is not None:
+                await persistence_gather
 
         # History management — including proactive threshold-driven compaction —
         # is performed exactly once per tool turn inside the executor's single

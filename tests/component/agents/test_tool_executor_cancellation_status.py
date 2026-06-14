@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, set_full_context
 from framework.models.enums import ExecutionType, MessageRole
@@ -871,6 +872,91 @@ async def test_cancelled_batch_adds_tool_results_for_calls_waiting_on_concurrenc
     assert all(json.loads(message["content"])["error_type"] == "OperationCancelled" for message in tool_messages)
 
 
+class _FloodingHangTool(_FakeTool):
+    """Emits enough verbose nested events to saturate the bounded event queue,
+    then hangs — so a force-cancel arrives while the tool's terminal put is
+    blocked on a full queue.
+    """
+
+    def __init__(self, flood_count: int):
+        self._flood_count = flood_count
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def run(self, **kwargs):
+        call_id = kwargs["call_id"]
+        for i in range(self._flood_count):
+            yield Event.delta(call_id=call_id, content=f"chunk-{i}")
+        self.started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        yield Event.end(call_id=call_id, result={"ok": True})
+
+
+class _FloodingHangToolManager(_FakeToolManager):
+    def __init__(self, tool: _FloodingHangTool):
+        self.tool = tool
+
+    def get_tool(self, name):
+        if name == "search_web":
+            return self.tool
+        return None
+
+
+@pytest.mark.asyncio
+async def test_force_cancel_records_result_even_when_terminal_put_is_blocked():
+    """Findings #3 and #4: when a tool task is force-cancelled while its terminal
+    event is blocked on a saturated (maxsize=200) queue, the shielded finalize
+    must still record a tool-result so the assistant tool_calls message has a
+    matching tool-result row, and the abort drain must run concurrently so the
+    blocked put is not stranded.
+    """
+    tool = _FloodingHangTool(flood_count=400)
+    executor = ToolExecutor(
+        tool_manager=_FloodingHangToolManager(tool),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    token = asyncio.Event()
+    context = ExecutionContext(
+        call_id="agent_root_flood_cancel",
+        root_call_id="agent_root_flood_cancel",
+        conversation_id="conv_flood_cancel",
+        message_id="msg_flood_cancel",
+        cancellation_token=token,
+        verbose=True,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_flood_cancel",
+            "type": "function",
+            "function": {"name": "search_web", "arguments": '{"query":"test","blocking":true}'},
+        }
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    with (
+        patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")),
+    ):
+        collect_task = asyncio.create_task(_collect_events())
+        await asyncio.wait_for(tool.started.wait(), timeout=2.0)
+
+        token.set()
+        await asyncio.wait_for(collect_task, timeout=5.0)
+
+    # Every advertised tool_call has a matching tool-result row — the force-cancel
+    # did not strand the batch without a result.
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert [message["tool_call_id"] for message in tool_messages] == ["tool_call_flood_cancel"]
+
+
 @pytest.mark.asyncio
 async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(monkeypatch):
     class _BrokenSemaphore:
@@ -912,3 +998,121 @@ async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(mon
     tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1
     assert json.loads(tool_messages[0]["content"])["error_type"] == "ToolIncomplete"
+
+
+class _SelfCancellingSubAgent(SubAgent):
+    """Real sub-agent that reproduces the verbose double-terminal race.
+
+    On cancel, a sub-agent's own ``Executable.run`` emits a terminal
+    ``Event.error(call_id=tool_call_id, OperationCancelled)`` and returns. Here
+    we drive that ordering deterministically by overriding ``execute_as_tool``:
+
+    1. yield a delta and signal ``started`` so the test holds the parent loop
+       mid-execution with the token still clear,
+    2. yield the self-emitted terminal ``Event.error`` and signal
+       ``error_emitted`` — the verbose parent loop forwards this to the client,
+    3. block on ``release`` so a subsequent ``__anext__`` exists for the parent
+       to issue once the test flips the token.
+
+    The test sets the cancellation token only after observing ``error_emitted``,
+    so the child terminal is guaranteed delivered first; the parent's next
+    ``__anext__`` then sees the token set inside ``await_with_cancellation`` and
+    lands in the ``except`` handlers — which must NOT re-emit a second terminal.
+    """
+
+    def __init__(self):
+        super().__init__(name="self_cancelling_sub", description="self-emits a terminal error on cancel")
+        self.started = asyncio.Event()
+        self.error_emitted = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def execute_as_tool(self, *_args, **kwargs):  # type: ignore[override]
+        call_id = kwargs["call_id"]
+        parent_call_id = kwargs.get("parent_call_id")
+        root_call_id = kwargs.get("root_call_id") or call_id
+        yield Event.delta(call_id=call_id, content="working", parent_call_id=parent_call_id, root_call_id=root_call_id)
+        self.started.set()
+        yield Event.error(
+            call_id=call_id,
+            error_message="Operation cancelled by user request",
+            error_type="OperationCancelled",
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+        )
+        self.error_emitted.set()
+        # A subsequent event the parent will request via __anext__; by then the
+        # test has set the token, so await_with_cancellation cancels this and
+        # raises OperationCancelled into the executor's except handler.
+        await self.release.wait()
+        yield Event.delta(
+            call_id=call_id, content="unreached", parent_call_id=parent_call_id, root_call_id=root_call_id
+        )
+
+
+class _SubAgentToolManager(_FakeToolManager):
+    def __init__(self, sub_agent: SubAgent):
+        self._sub_agent = sub_agent
+
+    def get_tool(self, name):
+        if name == self._sub_agent.name:
+            return self._sub_agent
+        return None
+
+
+@pytest.mark.asyncio
+async def test_verbose_sub_agent_cancel_emits_exactly_one_terminal_error():
+    """Regression: a verbose sub-agent-as-tool cancelled mid-execution must
+    surface EXACTLY ONE terminal ERROR for its tool_call_id.
+
+    The sub-agent's own ``Executable.run`` emits a terminal
+    ``Event.error(call_id=tool_call_id, OperationCancelled)`` which verbose mode
+    forwards to the client. Because the cancellation token then stays set, the
+    parent's next ``__anext__`` raises ``OperationCancelled`` inside
+    ``await_with_cancellation`` and lands in the executor's ``except`` handlers.
+    Without dedup of the forwarded child terminal, the parent re-emits a SECOND
+    ERROR under the same call_id — both pass agent.py's ``is_batch_terminal``
+    filter and reach the client.
+    """
+    sub = _SelfCancellingSubAgent()
+    executor = ToolExecutor(
+        tool_manager=_SubAgentToolManager(sub),
+        memory_manager=_FakeMemoryManager(),
+        agent_name="MainAgent",
+        agent_id="agent_db_1",
+    )
+    token = asyncio.Event()
+    context = ExecutionContext(
+        call_id="agent_root_verbose_sub_cancel",
+        root_call_id="agent_root_verbose_sub_cancel",
+        cancellation_token=token,
+        verbose=True,
+    )
+    tool_calls = [
+        {
+            "id": "tool_call_verbose_sub_cancel",
+            "type": "function",
+            "function": {"name": "self_cancelling_sub", "arguments": '{"message":"go"}'},
+        }
+    ]
+
+    async def _collect_events():
+        return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+
+    collect_task = asyncio.create_task(_collect_events())
+    # The child has emitted its own terminal ERROR and the parent loop has
+    # forwarded it; only now does the cancel land, so the parent's NEXT
+    # __anext__ is what trips the cancellation path.
+    await asyncio.wait_for(sub.error_emitted.wait(), timeout=2.0)
+
+    token.set()
+    sub.release.set()
+    events = await asyncio.wait_for(collect_task, timeout=2.0)
+
+    terminal_errors = [
+        event for event in events if event.type == EventType.ERROR and event.call_id == "tool_call_verbose_sub_cancel"
+    ]
+    assert len(terminal_errors) == 1, (
+        f"Expected exactly one terminal ERROR for the tool_call_id, got {len(terminal_errors)}: "
+        f"{[e.content for e in terminal_errors]}"
+    )
+    assert terminal_errors[0].content["error_type"] == "OperationCancelled"
