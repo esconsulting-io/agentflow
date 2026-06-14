@@ -7,6 +7,7 @@ this module fills in the surrounding surface so the response-id lifecycle
 is covered end-to-end.
 """
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -150,6 +151,68 @@ async def test_record_clears_stale_response_id_for_non_chainable_provider():
 
 
 @pytest.mark.asyncio
+async def test_record_clears_at_most_once_per_run_for_non_chainable_provider():
+    """A non-chaining provider clears the persisted id once, then skips the
+    redundant per-turn clearing UPDATE on subsequent turns of the same run."""
+    ctx = _make_root_context()
+    ctx.add_custom_metric("last_response_id", "resp_stale")
+    ctx.add_custom_metric("last_response_provider", "openai")
+    manager = ResponseChainManager(context=ctx, provider=None)
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        new=AsyncMock(),
+    ) as mock_clear:
+        await manager.record({"response_id": "resp_abc"})
+        await manager.record({"response_id": "resp_def"})
+        await manager.record({})
+
+    mock_clear.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
+async def test_record_skips_clear_when_load_proved_no_persisted_id():
+    """When the prechecked endpoint seam proved the row holds no id, the
+    non-chaining record() issues zero clearing UPDATEs."""
+    ctx = _make_root_context()
+    manager = ResponseChainManager(context=ctx, provider=None)
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        new=AsyncMock(),
+    ) as mock_clear:
+        # prechecked + root + no seeded id => persisted row is known-absent.
+        await manager.load(history_has_interrupted_turn=False, prechecked=True)
+        await manager.record({"response_id": "resp_abc"})
+        await manager.record({})
+
+    mock_clear.assert_not_called()
+    assert "last_response_id" not in ctx.custom_metrics
+
+
+@pytest.mark.asyncio
+async def test_record_clears_once_after_provider_switch_to_non_chaining():
+    """Switching chaining->non-chaining mid-conversation: the row still holds
+    a persisted id (seeded by the endpoint), so the non-chaining run clears it
+    exactly once and skips thereafter."""
+    ctx = _make_root_context()
+    # Endpoint preloaded a persisted id from the prior chaining turn.
+    ctx.add_custom_metric("last_response_id", "resp_from_prior_openai_turn")
+    ctx.add_custom_metric("last_response_provider", "openai")
+    manager = ResponseChainManager(context=ctx, provider=None)
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        new=AsyncMock(),
+    ) as mock_clear:
+        await manager.load(history_has_interrupted_turn=False, prechecked=True)
+        await manager.record({"response_id": "resp_abc"})
+        await manager.record({})
+
+    mock_clear.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
 async def test_record_persists_new_response_id_for_root_agent():
     ctx = _make_root_context()
     manager = ResponseChainManager(context=ctx, provider="openai")
@@ -272,6 +335,49 @@ async def test_handle_stale_id_error_clears_metrics_and_persists_for_root():
     mock_clear.assert_awaited_once_with("conv_1")
     assert "last_response_id" not in ctx.custom_metrics
     assert "last_response_provider" not in ctx.custom_metrics
+
+
+@pytest.mark.asyncio
+async def test_stale_id_clear_wins_over_inflight_record_persist():
+    """A ``record()`` persist is scheduled fire-and-forget; ``handle_stale_id_error``
+    clears directly. The clear must serialize behind the in-flight persist so a
+    pending ``set(X)`` can't land AFTER the clear and re-seed a stale id — the
+    last DB write must be the clear.
+    """
+    ctx = _make_root_context()
+    manager = ResponseChainManager(context=ctx, provider="openai")
+
+    db_ops: list[str] = []
+
+    async def _slow_set(conversation_id, response_id, provider):  # noqa: ARG001
+        # Genuinely in-flight when the stale-id clear is issued.
+        await asyncio.sleep(0.05)
+        db_ops.append("set")
+
+    async def _clear(conversation_id):  # noqa: ARG001
+        db_ops.append("clear")
+
+    err = SimpleNamespace(previous_response_id="resp_abc", model="openai/gpt-5.1-mini")
+
+    with (
+        patch(
+            "framework.services.conversation_service.ConversationService.set_last_response_id",
+            new=_slow_set,
+        ),
+        patch(
+            "framework.services.conversation_service.ConversationService.clear_last_response_id",
+            new=_clear,
+        ),
+    ):
+        # record() schedules the persist (fire-and-forget) and returns while the
+        # set is still sleeping.
+        await manager.record({"response_id": "resp_abc"})
+        # Stale-id recovery clears — must drain the pending set first.
+        await manager.handle_stale_id_error(err)
+        # Let any stray un-drained task finish so we observe true final order.
+        await asyncio.sleep(0.1)
+
+    assert db_ops == ["set", "clear"], f"clear must be the last write, got: {db_ops}"
 
 
 @pytest.mark.asyncio

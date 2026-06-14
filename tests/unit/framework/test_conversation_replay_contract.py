@@ -106,12 +106,10 @@ async def test_postgresql_reader_omits_limit_clause_when_unbounded():
 @pytest.mark.asyncio
 async def test_postgresql_reader_min_seq_uses_strict_greater_than():
     """Regression for the Bugbot finding on #216: ``min_seq`` must filter
-    with strict ``>``, not ``>=``. Callers pass ``min_seq=cached_max_seq``
-    expecting parts *newer* than the boundary; using ``>=`` silently
-    returns the boundary part too, which:
-    - Makes the history rebuilder's incremental cache check never see an
-      empty result and always fall through to a full rebuild.
-    - Duplicates the last summarized part in the memory-checkpoint window.
+    with strict ``>``, not ``>=``. Callers pass ``min_seq`` expecting parts
+    *newer* than the boundary; using ``>=`` silently returns the boundary
+    part too, which duplicates the last summarized part in the
+    memory-checkpoint window.
 
     We assert on the generated SQL expression so the contract is enforced
     at the lowest level.

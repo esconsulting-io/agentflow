@@ -58,6 +58,11 @@ class ResponseChainManager:
         self._provider = provider
         self._scope_key = scope_key
         self._persist_task: asyncio.Task[Any] | None = None
+        # True once we know the persisted row holds no response_id (either
+        # load() proved its absence without a query, or we already cleared
+        # it). Lets record() skip a redundant clearing UPDATE per turn for
+        # non-chaining providers, whose row almost never has an id to clear.
+        self._persisted_id_known_absent = False
 
     @cached_property
     def _is_root(self) -> bool:
@@ -181,6 +186,22 @@ class ResponseChainManager:
 
         self._persist_task = fire_and_forget(_persist(), description="response-chain metadata persistence")
 
+    async def _drain_persist_task(self) -> None:
+        """Await any in-flight ``record()`` persist before a direct clear.
+
+        ``record()`` persists the response id via an unawaited ``fire_and_forget``
+        task; ``load()``'s interrupted-turn recovery and ``handle_stale_id_error``
+        clear the persisted id directly. Without serialization a prior turn's
+        in-flight ``set(X)`` could land AFTER the clear and re-persist a stale id.
+        Draining the pending task first guarantees the clear is the last write.
+        """
+        task = self._persist_task
+        if task is None:
+            return
+        with contextlib.suppress(Exception):
+            await task
+        self._persist_task = None
+
     # -- Load ------------------------------------------------------------------
 
     async def load(self, history_has_interrupted_turn: bool, *, prechecked: bool = False) -> None:
@@ -202,12 +223,22 @@ class ResponseChainManager:
                 layer has already loaded the conversation row for checkpoint
                 windowing and can pass the cached value through.
         """
-        if not self._provider or not self._can_persist:
+        if not self._can_persist:
             return
 
         ctx = self._context
         id_key, provider_key = self._response_metric_keys
         existing_id = ctx.custom_metrics.get(id_key)
+
+        if not self._provider:
+            # Non-chaining provider (e.g. Anthropic): nothing to chain. When the
+            # endpoint already inspected the row (prechecked) for a root scope,
+            # the absence of a seeded id proves the persisted row holds none, so
+            # record() can skip its per-turn clearing UPDATE entirely.
+            if prechecked and self._is_root and not (isinstance(existing_id, str) and existing_id):
+                self._persisted_id_known_absent = True
+            return
+
         existing_provider = ctx.custom_metrics.get(provider_key)
         has_match = isinstance(existing_id, str) and bool(existing_id) and existing_provider == self._provider
         if has_match and existing_id != existing_id.strip():
@@ -234,6 +265,7 @@ class ResponseChainManager:
             self._record_chain_fallback("interrupted_turn")
             self._clear_response_metrics()
             try:
+                await self._drain_persist_task()
                 await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as e:
                 logger.warning(
@@ -268,9 +300,10 @@ class ResponseChainManager:
         """Persist (or clear) the response_id returned by the LLM."""
         if not self._provider:
             self._clear_response_metrics()
-            if self._can_persist:
+            if self._can_persist and not self._persisted_id_known_absent:
                 try:
                     await self._clear_persisted_id()
+                    self._persisted_id_known_absent = True
                 except (ConnectionError, RuntimeError, OSError) as e:
                     logger.warning(
                         "Failed to clear last_response_id for non-chainable provider",
@@ -310,6 +343,7 @@ class ResponseChainManager:
         self._clear_response_metrics()
         if self._can_persist:
             try:
+                await self._drain_persist_task()
                 await self._clear_persisted_id()
             except (ConnectionError, RuntimeError, OSError) as clear_error:
                 logger.warning(

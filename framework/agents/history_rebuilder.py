@@ -14,14 +14,11 @@ from datetime import datetime
 import json
 from typing import Any, Literal, overload
 
-from pydantic import ValidationError
-
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     SYSTEM_EVENT_PART_TYPES,
-    ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
@@ -47,14 +44,15 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
-# across replicas. Each entry holds a ``{parts, history, seq_map, max_seq}``
-# dict keyed by ``{tenant}:{conversation_id}``:
-#   - ``parts``: raw ``ConversationPartData`` rows serialized via
-#     ``model_dump(mode="json")``. Lets the "has new deltas" cache-hit
-#     path merge cached parts + delta and rebuild, instead of re-querying
-#     the entire conversation from DB.
-#   - ``history`` / ``seq_map``: pre-built LLM-ready messages. Serves the
-#     "no new deltas" cache-hit path without even running the rebuilder.
+# across replicas. Each entry holds a
+# ``{history, seq_map, replay_version, schema_version}`` dict keyed by
+# ``{tenant}:{conversation_id}:tz:{tz}``. ``history`` / ``seq_map`` are the
+# pre-built LLM-ready messages; ``replay_version`` keys snapshot freshness.
+# Every conversation_part write bumps the conversation's ``replay_version``,
+# so a read whose live version matches the cached version is guaranteed to
+# reflect the same active rows and serves ``history`` without re-querying or
+# re-running the rebuilder. Any version change (new part, regenerate
+# soft-delete) misses the snapshot and full-rebuilds.
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
@@ -66,7 +64,7 @@ logger = get_logger()
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 2
+_HISTORY_CACHE_SCHEMA_VERSION = 3
 _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 1
 
 _history_cache = SharedCache(
@@ -125,15 +123,6 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str 
     return f"{reminder}\n\n{body}" if body else reminder
 
 
-def _compute_max_seq(parts: list[Any]) -> int | None:
-    max_val = None
-    for p in parts:
-        s = p.seq
-        if isinstance(s, int) and (max_val is None or s > max_val):
-            max_val = s
-    return max_val
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -162,93 +151,35 @@ async def rebuild(
     """
     use_cache = parent_call_id is None and min_seq is None
     initial_replay_version = await _get_conversation_replay_version(conversation_id) if use_cache else None
+    # The cache is only consulted (read AND written) when we hold a concrete
+    # replay_version to key freshness against — mirroring the sub-agent path.
+    # A None version (DB error swallowed in ``_get_conversation_replay_version``
+    # or a missing column) means we cannot tell whether a cached snapshot still
+    # reflects the active rows, so force the full active-rows re-query and never
+    # write an unversioned entry that would poison the cache.
+    cache_versioned = use_cache and initial_replay_version is not None
 
-    if use_cache:
+    if cache_versioned:
         cache_key = _cache_key(conversation_id, user_timezone)
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
             snapshot = None
-        if isinstance(snapshot, dict):
-            cached_replay_version = snapshot.get("replay_version")
-            cached_max_seq = snapshot.get("max_seq")
+        if isinstance(snapshot, dict) and snapshot.get("replay_version") == initial_replay_version:
             cached_history = snapshot.get("history")
             cached_seq_map = snapshot.get("seq_map")
-            if isinstance(initial_replay_version, int) and cached_replay_version != initial_replay_version:
-                snapshot = None
-            elif (
-                isinstance(initial_replay_version, int)
-                and cached_replay_version == initial_replay_version
-                and isinstance(cached_history, list)
-                and isinstance(cached_seq_map, list)
-            ):
+            if isinstance(cached_history, list) and isinstance(cached_seq_map, list):
+                # Every conversation_part write bumps ``replay_version``, so a
+                # matching version guarantees the cached history still reflects
+                # the active rows. Return fresh list/seq_map containers so
+                # caller mutations (append, insert) don't leak into the cached
+                # snapshot.
                 fresh_history = list(cached_history)
                 if include_seq_map:
                     return fresh_history, list(cached_seq_map)
                 return fresh_history
-        if isinstance(snapshot, dict):
-            cached_max_seq = snapshot.get("max_seq")
-            cached_history = snapshot.get("history")
-            cached_seq_map = snapshot.get("seq_map")
-            if (
-                isinstance(cached_max_seq, int)
-                and isinstance(cached_history, list)
-                and isinstance(cached_seq_map, list)
-            ):
-                new_parts = await ConversationService.get_conversation_parts(
-                    conversation_id,
-                    limit=None,
-                    min_seq=cached_max_seq,
-                )
-                if not new_parts:
-                    # Fast path: cache is still fresh. Return fresh list/
-                    # seq_map containers so caller mutations (append,
-                    # insert) don't leak into the cached snapshot.
-                    fresh_history = list(cached_history)
-                    if include_seq_map:
-                        return fresh_history, list(cached_seq_map)
-                    return fresh_history
 
-                # New parts arrived since we cached. If we also cached the
-                # raw parts, merge cached_parts + new_parts and rebuild —
-                # avoids a full re-query of the conversation. If the raw
-                # parts aren't cached (old cache format or serialization
-                # error on write), fall through to the full re-query path.
-                cached_parts = _deserialize_cached_parts(snapshot.get("parts"))
-                if cached_parts is not None:
-                    merged_parts = cached_parts + list(new_parts)
-                    rebuilder = _HistoryRebuilder(
-                        conversation_id, parent_call_id, merged_parts, user_timezone=user_timezone
-                    )
-                    history, seq_map = await asyncio.to_thread(rebuilder.run)
-                    if use_cache and history:
-                        cached_serialized_parts = snapshot.get("parts")
-                        _publish_local_cache_snapshot(
-                            cache_key,
-                            merged_parts,
-                            history,
-                            seq_map,
-                            replay_version=initial_replay_version,
-                        )
-                        fire_and_forget(
-                            _write_cache_snapshot(
-                                cache_key,
-                                merged_parts,
-                                history,
-                                seq_map,
-                                replay_version=initial_replay_version,
-                                serialized_prefix=cached_serialized_parts
-                                if isinstance(cached_serialized_parts, list)
-                                else None,
-                                serialized_prefix_count=len(cached_parts),
-                            ),
-                            description="history cache snapshot write",
-                        )
-                    if include_seq_map:
-                        return history, seq_map
-                    return history
-
-    # Full rebuild (cache miss, expired, malformed, or no cached raw parts)
+    # Full rebuild (cache miss, expired, malformed, or version changed)
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
@@ -260,31 +191,24 @@ async def rebuild(
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
     history, seq_map = await asyncio.to_thread(rebuilder.run)
 
-    if use_cache and history:
-        final_replay_version = await _get_conversation_replay_version(conversation_id)
-        if (
-            initial_replay_version is None
-            or final_replay_version is None
-            or initial_replay_version == final_replay_version
-        ):
-            cache_key = _cache_key(conversation_id, user_timezone)
-            _publish_local_cache_snapshot(
-                cache_key,
-                all_parts,
-                history,
-                seq_map,
-                replay_version=final_replay_version,
-            )
-            fire_and_forget(
-                _write_cache_snapshot(
-                    cache_key,
-                    all_parts,
-                    history,
-                    seq_map,
-                    replay_version=final_replay_version,
-                ),
-                description="history cache snapshot write",
-            )
+    if cache_versioned and history:
+        # Reuse the replay_version read at the top of the rebuild instead of a
+        # second point read. A concurrent part append during the rebuild bumps
+        # the version, so the next reader's own initial read won't match this
+        # cached version and falls back to a full rebuild — the read-time
+        # comparison above already protects against serving a stale snapshot.
+        cache_key = _cache_key(conversation_id, user_timezone)
+        snapshot = {
+            "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
+            "history": list(history),
+            "seq_map": list(seq_map),
+            "replay_version": initial_replay_version,
+        }
+        _history_cache.set_local(cache_key, snapshot)
+        fire_and_forget(
+            _history_cache.set(cache_key, snapshot),
+            description="history cache snapshot write",
+        )
 
     if include_seq_map:
         return history, seq_map
@@ -369,128 +293,25 @@ async def get_sub_agent_scoped_history_cached(
         seq_map = None
 
     if initial_replay_version is not None:
-        final_replay_version = await _get_conversation_replay_version(conversation_id)
-        if isinstance(final_replay_version, int) and final_replay_version == initial_replay_version:
-            cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, final_replay_version, before_seq)
-            payload: dict[str, Any] = {
-                "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
-                "replay_version": final_replay_version,
-                "history": list(history),
-            }
-            if seq_map is not None:
-                payload["seq_map"] = list(seq_map)
-            await _sub_agent_history_cache.set(cache_key, payload)
+        # Reuse the replay_version read at the top instead of a second point
+        # read. The cache key embeds the replay_version, so a concurrent part
+        # append during the rebuild bumps the version and the next reader's own
+        # initial read keys a different entry — it misses this snapshot and
+        # falls back to a full rebuild rather than serving a stale one.
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
+        payload: dict[str, Any] = {
+            "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
+            "replay_version": initial_replay_version,
+            "history": list(history),
+        }
+        if seq_map is not None:
+            payload["seq_map"] = list(seq_map)
+        await _sub_agent_history_cache.set(cache_key, payload)
 
     if include_seq_map:
         assert seq_map is not None
         return history, seq_map
     return history
-
-
-def _deserialize_cached_parts(raw: Any) -> list[ConversationPartData] | None:
-    """Reconstruct ``ConversationPartData`` objects from a cached list.
-
-    Returns None if the payload is missing or malformed — callers should
-    fall back to a full re-query. Each part is validated independently
-    because a single corrupt row shouldn't strip the whole cache entry.
-    """
-    if not isinstance(raw, list):
-        return None
-    if all(isinstance(entry, ConversationPartData) for entry in raw):
-        return list(raw)
-    parts: list[ConversationPartData] = []
-    for entry in raw:
-        if not isinstance(entry, dict):
-            return None
-        try:
-            parts.append(ConversationPartData.model_validate(entry))
-        except ValidationError as e:
-            logger.warning(f"history cache: discarding corrupt part entry: {e}")
-            return None
-    return parts
-
-
-def _base_cache_snapshot(
-    all_parts: list[Any],
-    history: list[dict[str, Any]],
-    seq_map: list[int | None],
-    *,
-    replay_version: int | None = None,
-) -> dict[str, Any] | None:
-    max_seq_val = _compute_max_seq(all_parts)
-    if max_seq_val is None:
-        return None
-    snapshot: dict[str, Any] = {
-        "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
-        "history": list(history),
-        "seq_map": list(seq_map),
-        "max_seq": max_seq_val,
-    }
-    if replay_version is not None:
-        snapshot["replay_version"] = replay_version
-    return snapshot
-
-
-def _publish_local_cache_snapshot(
-    cache_key: str,
-    all_parts: list[Any],
-    history: list[dict[str, Any]],
-    seq_map: list[int | None],
-    *,
-    replay_version: int | None = None,
-) -> None:
-    snapshot = _base_cache_snapshot(all_parts, history, seq_map, replay_version=replay_version)
-    if snapshot is None:
-        return
-    if all(isinstance(part, ConversationPartData) for part in all_parts):
-        snapshot["parts"] = list(all_parts)
-    _history_cache.set_local(cache_key, snapshot)
-
-
-def _json_ready_cached_part_prefix(
-    serialized_prefix: list[Any] | None,
-    *,
-    expected_count: int,
-) -> list[dict[str, Any]] | None:
-    if serialized_prefix is None or len(serialized_prefix) != expected_count:
-        return None
-    if not all(isinstance(entry, dict) for entry in serialized_prefix):
-        return None
-    return list(serialized_prefix)
-
-
-async def _write_cache_snapshot(
-    cache_key: str,
-    all_parts: list[Any],
-    history: list[dict[str, Any]],
-    seq_map: list[int | None],
-    *,
-    replay_version: int | None = None,
-    serialized_prefix: list[Any] | None = None,
-    serialized_prefix_count: int = 0,
-) -> None:
-    """Persist raw parts + rebuilt history under the conversation cache key.
-
-    Raw parts are only cached when every part is a ``ConversationPartData``
-    (so ``model_dump`` can round-trip through JSON). If the input is a
-    mix of other types (e.g. SimpleNamespace stubs in tests) we cache just
-    the rebuilt ``history`` / ``seq_map`` / ``max_seq`` — the next read with
-    new deltas then falls back to the full-requery path instead of the
-    merge path, which is the pre-optimization behavior.
-    """
-    snapshot = _base_cache_snapshot(all_parts, history, seq_map, replay_version=replay_version)
-    if snapshot is None:
-        return
-    if all(isinstance(p, ConversationPartData) for p in all_parts):
-        prefix = _json_ready_cached_part_prefix(serialized_prefix, expected_count=serialized_prefix_count)
-        if prefix is not None:
-            delta_parts = all_parts[serialized_prefix_count:]
-            snapshot["parts"] = prefix + await asyncio.to_thread(
-                lambda: [p.model_dump(mode="json") for p in delta_parts]
-            )
-        else:
-            snapshot["parts"] = await asyncio.to_thread(lambda: [p.model_dump(mode="json") for p in all_parts])
-    await _history_cache.set(cache_key, snapshot)
 
 
 # ---------------------------------------------------------------------------
