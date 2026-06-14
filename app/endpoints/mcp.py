@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
-from config.settings import settings
+from config.settings import MAIN_AGENT_NAME, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import McpClientError
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
@@ -323,6 +323,89 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         ) from exc
 
 
+async def _auto_provision_mcp_after_credential_change(
+    *,
+    server_id: str,
+    credential: McpCredentialRecord,
+    tenant_id: str | None,
+    actor_user_id: str,
+) -> None:
+    """Discover the catalog and provision its tools to MainAgent the moment a credential
+    becomes usable, so a connected MCP server's tools are immediately callable without a
+    manual import/enable/assign pass.
+
+    Post-commit best-effort: the credential write already committed, so every failure here
+    is swallowed and logged rather than turned into a 5xx. ``CancelledError`` (a
+    ``BaseException``) still propagates so request cancellation is honored. A 401 flips an
+    oauth credential to ``needs_reauth`` to mirror the manual discovery path. Only brand-new
+    catalog tools are provisioned, so admin enable/assign overrides on already-imported
+    tools survive a reconnect.
+    """
+    if credential.status != "active":
+        return
+    try:
+        server = await McpService.get_server(server_id)
+        if server is None:
+            return
+        headers = headers_for_credential(
+            credential,
+            credential_scope=credential.credential_scope,
+            supports_async=False,
+            tenant_id=tenant_id,
+            tenant_context_header=server.tenant_context_header,
+        )
+        discovery = await McpService.discover_server(server.id, headers=headers)
+        credential_scope_policy = "tenant_required" if credential.credential_scope == "tenant" else "user_required"
+        provisioned = await McpService.provision_catalog_tools_to_agent(
+            server=server,
+            discovery=discovery,
+            created_by_user_id=actor_user_id,
+            credential_scope_policy=credential_scope_policy,
+            agent_name=MAIN_AGENT_NAME,
+        )
+        if provisioned:
+            # Force the next agent build to pick up the freshly imported + assigned tools.
+            tool_registry.invalidate_tenant_state()
+            logger.info(
+                f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
+                event="mcp.auto_provision",
+                data={"server_id": server.id, "tool_count": len(provisioned)},
+            )
+    except Exception as exc:  # noqa: BLE001 - post-commit best-effort must swallow every failure
+        # A credential write already succeeded, so provisioning failure must never turn it
+        # into a 5xx. CancelledError (BaseException) still propagates so cancellation is honored.
+        if isinstance(exc, McpClientError) and credential.auth_type == "oauth" and exc.status_code == 401:
+            await _flag_credential_needs_reauth_best_effort(server_id=server_id, credential=credential)
+        logger.warning(
+            f"Best-effort MCP auto-provision after credential change failed: {redact_text(str(exc))}",
+            event="mcp.auto_provision_failed",
+            data={
+                "server_id": server_id,
+                "credential_id": credential.id,
+                "credential_scope": credential.credential_scope,
+            },
+        )
+
+
+async def _flag_credential_needs_reauth_best_effort(
+    *,
+    server_id: str,
+    credential: McpCredentialRecord,
+) -> None:
+    try:
+        await McpService.set_credential_needs_reauth(server_id=server_id, credential_id=credential.id)
+    except Exception as exc:  # noqa: BLE001 - reauth flagging is itself best-effort
+        logger.warning(
+            f"Failed to flag MCP credential needs_reauth during best-effort provisioning: {redact_text(str(exc))}",
+            event="mcp.auto_provision_reauth_flag_failed",
+            data={
+                "server_id": server_id,
+                "credential_id": credential.id,
+                "credential_scope": credential.credential_scope,
+            },
+        )
+
+
 def _catalog_tool_count(server: McpServerRecord) -> int:
     catalog = server.last_catalog
     if not isinstance(catalog, dict):
@@ -560,6 +643,12 @@ async def upsert_mcp_credential(
         )
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _auto_provision_mcp_after_credential_change(
+        server_id=server_id,
+        credential=credential,
+        tenant_id=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+    )
     return _credential_response(credential)
 
 
@@ -706,6 +795,12 @@ async def exchange_mcp_oauth(
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _invalidate_tool_registry_after_committed_mcp_mutation("mcp oauth exchange")
+    await _auto_provision_mcp_after_credential_change(
+        server_id=server.id,
+        credential=result.credential,
+        tenant_id=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+    )
     return _credential_response(result.credential)
 
 
@@ -771,6 +866,12 @@ async def rotate_mcp_credential(
         raise
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _auto_provision_mcp_after_credential_change(
+        server_id=server_id,
+        credential=updated,
+        tenant_id=current_user.tenant_name,
+        actor_user_id=current_user.auth0_user_id,
+    )
     return _credential_response(updated)
 
 

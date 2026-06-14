@@ -873,9 +873,22 @@ async def test_oauth_exchange_persists_credential(monkeypatch: pytest.MonkeyPatc
         captured.update(kwargs)
         return SimpleNamespace(credential=_oauth_credential(server.id, scope="tenant"))
 
+    provisioned: dict[str, Any] = {}
+
+    async def _auto_provision(*, server_id: str, credential: Any, tenant_id: str | None, actor_user_id: str) -> None:
+        provisioned.update(
+            {
+                "server_id": server_id,
+                "credential": credential,
+                "tenant_id": tenant_id,
+                "actor_user_id": actor_user_id,
+            }
+        )
+
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(mcp_endpoint_module, "peek_oauth_state", _peek)
     monkeypatch.setattr(mcp_endpoint_module, "complete_authorization", _complete)
+    monkeypatch.setattr(mcp_endpoint_module, "_auto_provision_mcp_after_credential_change", _auto_provision)
     monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: None)
 
     async with _client(_principal()) as client:
@@ -891,6 +904,11 @@ async def test_oauth_exchange_persists_credential(monkeypatch: pytest.MonkeyPatc
     assert captured["credential_scope"] == "tenant"
     # Authorization code is never echoed to the client.
     assert "auth-code" not in response.text
+    # A successful exchange kicks off best-effort auto-provisioning (discover + import +
+    # enable + assign) so the admin does not have to wire tools up by hand.
+    assert provisioned["server_id"] == server.id
+    assert provisioned["credential"].credential_scope == "tenant"
+    assert provisioned["actor_user_id"] == "auth0|admin"
 
 
 async def test_oauth_exchange_rejects_unknown_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1225,3 +1243,291 @@ async def test_list_credentials_renders_needs_reauth_field(monkeypatch: pytest.M
     body = response.json()
     by_status = {item["status"]: item["needs_reauth"] for item in body}
     assert by_status == {"active": False, "needs_reauth": True}
+
+
+async def test_auto_provision_discovers_and_provisions_for_active_credential(
+    monkeypatch: pytest.MonkeyPatch, _oauth_encryption_key: None
+) -> None:
+    server = _oauth_server()
+    credential = _runtime_oauth_credential(server.id, status="active", expiring=False)
+    discovery = _discovery()
+    seen: dict[str, Any] = {}
+    invalidated: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _discover_server(server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        seen.update({"server_id": server_id, "headers": headers})
+        return discovery
+
+    async def _provision(*, server, discovery, created_by_user_id, credential_scope_policy, agent_name):  # noqa: ANN001
+        seen.update(
+            {
+                "provision_discovery": discovery,
+                "created_by_user_id": created_by_user_id,
+                "credential_scope_policy": credential_scope_policy,
+                "agent_name": agent_name,
+            }
+        )
+        return ["mcp__return_policy"]
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
+
+    await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
+        server_id=server.id, credential=credential, tenant_id="agentflow", actor_user_id="auth0|admin"
+    )
+
+    # Discovery connects with the credential's resolved auth header, then hands the catalog
+    # off to provisioning targeted at MainAgent with the tenant-scoped policy.
+    assert seen["headers"]["Authorization"] == "Bearer access-token-value"
+    assert seen["provision_discovery"] is discovery
+    assert seen["created_by_user_id"] == "auth0|admin"
+    assert seen["credential_scope_policy"] == "tenant_required"
+    assert seen["agent_name"] == "MainAgent"
+    # A non-empty provision result forces a registry reload so MainAgent sees the new tools.
+    assert invalidated == ["x"]
+
+
+async def test_auto_provision_skips_inactive_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _oauth_server()
+    credential = _runtime_oauth_credential(server.id, status="needs_reauth", expiring=False)
+
+    async def _get_server(_server_id: str) -> McpServerRecord:  # pragma: no cover - must not run
+        raise AssertionError("inactive credential must not reach server lookup or discovery")
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+
+    # Returns without touching get_server/discover/provision for a non-active credential.
+    await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
+        server_id=server.id, credential=credential, tenant_id="agentflow", actor_user_id="auth0|admin"
+    )
+
+
+async def test_auto_provision_swallows_discovery_failure(
+    monkeypatch: pytest.MonkeyPatch, _oauth_encryption_key: None
+) -> None:
+    server = _oauth_server()
+    credential = _runtime_oauth_credential(server.id, status="active", expiring=False)
+    flipped: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        raise McpClientError("remote unreachable", status_code=503)
+
+    async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+        flipped.append(credential_id)
+        return True
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+
+    # A committed credential write must never be turned into an error by best-effort
+    # provisioning; a non-401 failure also leaves the credential untouched.
+    await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
+        server_id=server.id, credential=credential, tenant_id="agentflow", actor_user_id="auth0|admin"
+    )
+    assert flipped == []
+
+
+async def test_auto_provision_401_flips_needs_reauth(
+    monkeypatch: pytest.MonkeyPatch, _oauth_encryption_key: None
+) -> None:
+    server = _oauth_server()
+    credential = _runtime_oauth_credential(server.id, status="active", expiring=False)
+    flipped: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        raise McpClientError("MCP server rejected the configured credentials", status_code=401)
+
+    async def _set_needs_reauth(*, server_id, credential_id, session=None):  # noqa: ANN001
+        flipped.append(credential_id)
+        return True
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "set_credential_needs_reauth", staticmethod(_set_needs_reauth))
+
+    await mcp_endpoint_module._auto_provision_mcp_after_credential_change(
+        server_id=server.id, credential=credential, tenant_id="agentflow", actor_user_id="auth0|admin"
+    )
+
+    # A 401 during auto-provision flags the oauth grant for reauth, same as /discover.
+    assert flipped == [credential.id]
+
+
+class _FakeAgentCatalogDb:
+    def __init__(self, agent_id: str | None, assigned: list[tuple[str, str]]) -> None:
+        self._agent_id = agent_id
+        self._assigned = assigned
+
+    async def get_agent_by_name(self, name: str) -> Any:
+        return None if self._agent_id is None else SimpleNamespace(id=self._agent_id, name=name)
+
+    async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: Any = None) -> bool:
+        self._assigned.append((agent_id, tool_name))
+        return True
+
+
+async def test_provision_catalog_tools_imports_enables_and_assigns_new_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+    discovery = _discovery()  # one tool: remote_tool_name="return_policy"
+    enabled: list[str] = []
+    assigned: list[tuple[str, str]] = []
+
+    async def _get_database() -> _FakeAgentCatalogDb:
+        return _FakeAgentCatalogDb("agent-main", assigned)
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _import_tool(*, remote_tool_name, **_kwargs: Any) -> Any:
+        return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
+
+    async def _set_tool_active(tool_id: str, enabled_flag: bool) -> Any:
+        enabled.append(tool_id)
+        return SimpleNamespace(id=tool_id)
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
+
+    provisioned = await McpService.provision_catalog_tools_to_agent(
+        server=server,
+        discovery=discovery,
+        created_by_user_id="auth0|admin",
+        credential_scope_policy="tenant_required",
+        agent_name="MainAgent",
+    )
+
+    assert provisioned == ["mcp__return_policy"]
+    assert enabled == ["tool-return_policy"]  # globally enabled
+    assert assigned == [("agent-main", "mcp__return_policy")]  # assigned to MainAgent
+
+
+async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _oauth_server()
+    discovery = _discovery()  # one tool: remote_tool_name="return_policy"
+    assigned: list[tuple[str, str]] = []
+
+    async def _get_database() -> _FakeAgentCatalogDb:
+        return _FakeAgentCatalogDb("agent-main", assigned)
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
+        return [SimpleNamespace(configuration={"mcp": {"remote_tool_name": "return_policy", "server_id": server.id}})]
+
+    async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("an already-imported tool must not be re-imported")
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+
+    provisioned = await McpService.provision_catalog_tools_to_agent(
+        server=server,
+        discovery=discovery,
+        created_by_user_id="auth0|admin",
+        credential_scope_policy="tenant_required",
+        agent_name="MainAgent",
+    )
+
+    # Already-imported tools are left untouched so admin enable/assign overrides survive reconnect.
+    assert provisioned == []
+    assert assigned == []
+
+
+async def test_provision_catalog_tools_returns_empty_when_agent_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _oauth_server()
+    discovery = _discovery()
+
+    async def _get_database() -> _FakeAgentCatalogDb:
+        return _FakeAgentCatalogDb(None, [])
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:  # pragma: no cover - must not run
+        raise AssertionError("must short-circuit before listing tools when the agent is absent")
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+
+    provisioned = await McpService.provision_catalog_tools_to_agent(
+        server=server,
+        discovery=discovery,
+        created_by_user_id="auth0|admin",
+        credential_scope_policy="tenant_required",
+        agent_name="MissingAgent",
+    )
+
+    assert provisioned == []
+
+
+async def test_provision_catalog_tools_continues_when_one_tool_fails_to_assign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _oauth_server()
+    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    discovery = McpDiscoveryResult(
+        server_name="srv",
+        server_version="1.0.0",
+        protocol_version="2025-11-25",
+        tools=[
+            DiscoveredMcpTool("alpha", "Alpha", "a", schema, None, "a" * 64),
+            DiscoveredMcpTool("beta", "Beta", "b", schema, None, "b" * 64),
+        ],
+        catalog_digest="c" * 64,
+    )
+    enabled: list[str] = []
+    assigned: list[tuple[str, str]] = []
+
+    class _FailingAssignDb:
+        async def get_agent_by_name(self, name: str) -> Any:
+            return SimpleNamespace(id="agent-main", name=name)
+
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: Any = None) -> bool:
+            if tool_name == "mcp__alpha":
+                raise RuntimeError("agent_tools constraint violation")
+            assigned.append((agent_id, tool_name))
+            return True
+
+    async def _get_database() -> _FailingAssignDb:
+        return _FailingAssignDb()
+
+    async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _import_tool(*, remote_tool_name, **_kwargs: Any) -> Any:
+        return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
+
+    async def _set_tool_active(tool_id: str, enabled_flag: bool) -> Any:
+        enabled.append(tool_id)
+        return SimpleNamespace(id=tool_id)
+
+    monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
+    monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
+    monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
+
+    provisioned = await McpService.provision_catalog_tools_to_agent(
+        server=server,
+        discovery=discovery,
+        created_by_user_id="auth0|admin",
+        credential_scope_policy="tenant_required",
+        agent_name="MainAgent",
+    )
+
+    # 'alpha' is imported + enabled but its assign fails; the batch must not abort, 'alpha'
+    # must not be reported as provisioned, and 'beta' must still land.
+    assert provisioned == ["mcp__beta"]
+    assert enabled == ["tool-alpha", "tool-beta"]
+    assert assigned == [("agent-main", "mcp__beta")]

@@ -8,9 +8,11 @@ from typing import Any, cast
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialRecord,
@@ -38,13 +40,16 @@ from framework.mcp.models import (
     validate_oauth_scopes_string,
     validate_uuid_string,
 )
-from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED
+from framework.security.redaction import redact_text
+from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED, ToolService
 from framework.utils.datetime_utils import utc_now_naive
 
 
 class McpServiceError(ValueError):
     """Raised for MCP management contract violations."""
 
+
+logger = get_logger()
 
 _UNSET = object()
 
@@ -517,8 +522,6 @@ class McpService:
         )
 
         async def fetch(read_session: AsyncSession):
-            from framework.services.tool_service import ToolService
-
             params: dict[str, Any] = {"server_id": server_uuid}
             if not include_deleted:
                 params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
@@ -1158,8 +1161,6 @@ class McpService:
             raise McpServiceError(f"MCP tool '{remote_tool_name}' was not found in the server catalog")
         discovered = _discovered_tool_from_catalog(tool_entry)
 
-        from framework.services.tool_service import ToolService
-
         try:
             return await ToolService.create_mcp_tool(
                 user_id=created_by_user_id,
@@ -1179,3 +1180,66 @@ class McpService:
             )
         except (TypeError, ValueError) as exc:
             raise McpServiceError(str(exc)) from exc
+
+    @classmethod
+    async def provision_catalog_tools_to_agent(
+        cls,
+        *,
+        server: McpServerRecord,
+        discovery: McpDiscoveryResult,
+        created_by_user_id: str,
+        credential_scope_policy: CredentialScopePolicy,
+        agent_name: str,
+    ) -> list[str]:
+        """Import, globally enable, and assign freshly-discovered MCP tools to ``agent_name``.
+
+        Only catalog tools that are not already imported for this server are touched, so
+        an admin who later disables or unassigns a tool is not overridden when a credential
+        is reconnected or rotated. Import, the global enable flag, and the agent assignment
+        are each individually idempotent. Returns the agentflow tool names that were freshly
+        provisioned (empty when the catalog had no new tools or the target agent is absent).
+        """
+        database = await get_database()
+        agent = await database.get_agent_by_name(agent_name)
+        if agent is None or not agent.id:
+            logger.warning(f"Skipping MCP auto-provision: agent '{agent_name}' was not found")
+            return []
+
+        existing = await cls.list_imported_tools(server.id)
+        existing_remote_names = {
+            entry.configuration["mcp"]["remote_tool_name"]
+            for entry in existing
+            if isinstance(entry.configuration, dict) and isinstance(entry.configuration.get("mcp"), dict)
+        }
+
+        provisioned: list[str] = []
+        for discovered in discovery.tools:
+            if discovered.remote_tool_name in existing_remote_names:
+                continue
+            try:
+                tool_data = await cls.import_tool(
+                    server_id=server.id,
+                    remote_tool_name=discovered.remote_tool_name,
+                    created_by_user_id=created_by_user_id,
+                    credential_scope_policy=credential_scope_policy,
+                    catalog_status="active",
+                )
+            except IntegrityError:
+                # Raced with a concurrent import; the row now exists, leave it untouched.
+                continue
+            # Enable + assign per tool so one tool's failure neither aborts the batch nor
+            # leaves a half-provisioned tool counted as provisioned. A tool that imports but
+            # fails to enable/assign is logged for manual follow-up; the rest still land.
+            try:
+                await ToolService.set_tool_active(tool_data.id, True)
+                await database.assign_tool_to_agent(agent.id, tool_data.name)
+            except Exception as exc:  # noqa: BLE001 - one tool must not abort provisioning the rest
+                logger.warning(
+                    f"MCP auto-provision imported '{tool_data.name}' but could not enable/assign it: "
+                    f"{redact_text(str(exc))}",
+                    event="mcp.auto_provision_tool_failed",
+                    data={"server_id": server.id, "tool_name": tool_data.name, "agent_name": agent_name},
+                )
+                continue
+            provisioned.append(tool_data.name)
+        return provisioned
