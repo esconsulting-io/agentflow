@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 import pytest
@@ -37,6 +38,30 @@ def test_send_email_request_rejects_padded_structured_fields() -> None:
             subject="",
             body="",
             forwardedMessageId=" message-id ",
+        )
+
+    with pytest.raises(ValidationError, match="replyToEmailId cannot include leading or trailing whitespace"):
+        emails.SendEmailRequest(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            replyToEmailId=" email-1 ",
+        )
+
+    with pytest.raises(ValidationError, match="Replies require both inReplyTo and threadId"):
+        emails.SendEmailRequest(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            threadId="thread-1",
+        )
+
+    with pytest.raises(ValidationError, match="Replies require both inReplyTo and threadId"):
+        emails.SendEmailRequest(
+            to="user@example.com",
+            subject="Re: Hi",
+            body="Body",
+            inReplyTo="<message-id>",
         )
 
 
@@ -85,6 +110,138 @@ async def test_email_mutation_variables_preserve_valid_reply_identifiers(monkeyp
     assert variables["input"]["body"] == " Body "
     assert variables["input"]["inReplyTo"] == "<message-id>"
     assert variables["input"]["references"] == "<root> <message-id>"
+    assert variables["input"]["threadId"] == "thread-1"
+
+
+@pytest.mark.asyncio
+async def test_email_mutation_variables_resolve_reply_to_email_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _resolve_attachments(_attachments, _current_user):
+        return []
+
+    class FakeClient:
+        async def execute(self, operation_name, _query, *, variables, **kwargs):
+            assert operation_name == "SearchReplyEmailMetadata"
+            assert variables == {"input": {"filters": {"ids": {"values": ["email-1"]}}, "limit": 1}}
+            assert kwargs["bearer_token_override"] is None
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "messageId": "provider-message-id",
+                            "threadId": "thread-1",
+                            "source": "google",
+                            "headers": [
+                                {"name": "Message-ID", "value": "<rfc-message@example.com>"},
+                                {"name": "References", "value": "<root@example.com>"},
+                            ],
+                        }
+                    ]
+                }
+            }
+
+    async def _get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(emails, "_resolve_attachments_for_graphql", _resolve_attachments)
+    monkeypatch.setattr(emails, "get_graphql_client", _get_graphql_client)
+
+    request = emails.SendEmailRequest(
+        to="user@example.com",
+        subject="Re: Hi",
+        body="Body",
+        replyToEmailId="email-1",
+        threadId="thread-1",
+    )
+
+    variables = await emails._build_email_mutation_variables(request, _user())
+
+    assert variables["input"]["inReplyTo"] == "<rfc-message@example.com>"
+    assert variables["input"]["references"] == "<root@example.com> <rfc-message@example.com>"
+    assert variables["input"]["threadId"] == "thread-1"
+
+
+@pytest.mark.asyncio
+async def test_email_mutation_variables_reject_mismatched_reply_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _resolve_attachments(_attachments, _current_user):
+        return []
+
+    class FakeClient:
+        async def execute(self, *_args, **_kwargs):
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "messageId": "provider-message-id",
+                            "threadId": "actual-thread",
+                            "source": "microsoft",
+                            "headers": [],
+                        }
+                    ]
+                }
+            }
+
+    async def _get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(emails, "_resolve_attachments_for_graphql", _resolve_attachments)
+    monkeypatch.setattr(emails, "get_graphql_client", _get_graphql_client)
+
+    request = emails.SendEmailRequest(
+        to="user@example.com",
+        subject="Re: Hi",
+        body="Body",
+        replyToEmailId="email-1",
+        threadId="wrong-thread",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await emails._build_email_mutation_variables(request, _user())
+
+    assert exc_info.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_email_mutation_variables_use_microsoft_provider_id_before_rfc_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _resolve_attachments(_attachments, _current_user):
+        return []
+
+    class FakeClient:
+        async def execute(self, *_args, **_kwargs):
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "messageId": "provider-message-id",
+                            "threadId": "thread-1",
+                            "source": "microsoft",
+                            "headers": [{"name": "Message-ID", "value": "<rfc-message@example.com>"}],
+                        }
+                    ]
+                }
+            }
+
+    async def _get_graphql_client():
+        return FakeClient()
+
+    monkeypatch.setattr(emails, "_resolve_attachments_for_graphql", _resolve_attachments)
+    monkeypatch.setattr(emails, "get_graphql_client", _get_graphql_client)
+
+    request = emails.SendEmailRequest(
+        to="user@example.com",
+        subject="Re: Hi",
+        body="Body",
+        replyToEmailId="email-1",
+    )
+
+    variables = await emails._build_email_mutation_variables(request, _user())
+
+    assert variables["input"]["inReplyTo"] == "provider-message-id"
+    assert "references" not in variables["input"]
     assert variables["input"]["threadId"] == "thread-1"
 
 

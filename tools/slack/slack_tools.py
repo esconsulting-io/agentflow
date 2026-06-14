@@ -560,16 +560,32 @@ async def _send_slack_message_via_graphql(
             tool_name=tool_name,
         )
 
+    sent_ts = result.get("ts")
+    conversation_id = result.get("channel")
+    response_thread_ts = result.get("thread_ts") or variables["input"].get("thread_ts") or sent_ts
+    scheduled_at_response = result.get("scheduledAt")
+    scheduled_message_id = result.get("scheduled_message_id")
     return {
         "success": True,
-        "ts": result.get("ts"),
-        "conversation_id": result.get("channel"),
+        "ts": sent_ts,
+        "conversation_id": conversation_id,
         "user": result.get("user"),
         "text": text,
         "scheduled": bool(result.get("scheduled")),
-        "scheduled_message_id": result.get("scheduled_message_id"),
-        "scheduled_at": result.get("scheduledAt"),
-        "thread_ts": variables["input"].get("thread_ts"),
+        "scheduled_message_id": scheduled_message_id,
+        "scheduled_at": scheduled_at_response,
+        "thread_ts": response_thread_ts,
+        "action_handle": {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": conversation_id,
+            "ts": sent_ts,
+            "thread_ts": response_thread_ts,
+            "scheduled": bool(result.get("scheduled")),
+            "scheduled_message_id": scheduled_message_id,
+            "scheduled_at": scheduled_at_response,
+        },
     }
 
 

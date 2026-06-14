@@ -147,6 +147,17 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     assert result["scheduled"] is True
     assert result["scheduled_message_id"] == "Q123"
     assert result["scheduled_at"] == "2026-03-07T19:22:14Z"
+    assert result["action_handle"] == {
+        "kind": "slack_message",
+        "origin": "agent",
+        "provider": "slack",
+        "conversation_id": "C123",
+        "ts": None,
+        "thread_ts": "1737678000.123456",
+        "scheduled": True,
+        "scheduled_message_id": "Q123",
+        "scheduled_at": "2026-03-07T19:22:14Z",
+    }
 
 
 async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,6 +180,8 @@ async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: py
 
     assert captured["variables"]["input"]["text"] == "  Hello\n"
     assert result["text"] == "  Hello\n"
+    assert result["action_handle"]["ts"] == "1737678000.123456"
+    assert result["action_handle"]["thread_ts"] == "1737678000.123456"
 
 
 @pytest.mark.asyncio

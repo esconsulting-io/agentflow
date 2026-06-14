@@ -1412,6 +1412,123 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
     }
 
 
+def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | None) -> str | None:
+    if not isinstance(origin_metadata, dict):
+        return None
+    node_key = origin_metadata.get("node_key")
+    if not isinstance(node_key, str) or not node_key or node_key != node_key.strip():
+        return None
+    return node_key
+
+
+def _is_exact_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
+def _has_optional_exact_str(handle: dict[str, Any], key: str) -> bool:
+    return key not in handle or _is_exact_non_empty_str(handle.get(key))
+
+
+def _compact_action_handle(handle: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in handle.items() if value is not None}
+
+
+def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+    action_handle = payload.get("action_handle")
+    if not isinstance(action_handle, dict):
+        return None
+
+    origin = action_handle.get("origin", "agent")
+    if origin is None:
+        origin = "agent"
+    if not _is_exact_non_empty_str(origin):
+        return None
+
+    handle = _compact_action_handle({**action_handle, "origin": origin})
+    kind = handle.get("kind")
+    if not _is_exact_non_empty_str(handle.get("provider")):
+        return None
+    if kind == "email_message":
+        if not _is_exact_non_empty_str(handle.get("message_id")) or not _is_exact_non_empty_str(
+            handle.get("thread_id")
+        ):
+            return None
+        return handle
+    if kind == "slack_message":
+        if not (
+            _has_optional_exact_str(handle, "ts")
+            and _has_optional_exact_str(handle, "thread_ts")
+            and _has_optional_exact_str(handle, "scheduled_message_id")
+        ):
+            return None
+        has_message_ts = "ts" in handle
+        has_scheduled_id = "scheduled_message_id" in handle
+        if not _is_exact_non_empty_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
+            return None
+        if has_message_ts and not isinstance(handle.get("thread_ts"), str):
+            handle["thread_ts"] = handle["ts"]
+        return handle
+
+    return None
+
+
+def _workflow_action_handles_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    handles: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for event in events:
+        payload = event.get("content")
+        if event.get("type") == "end" and isinstance(payload, dict):
+            payload = payload.get("result")
+        if not isinstance(payload, dict):
+            continue
+        handle = _workflow_action_handle_from_payload(payload)
+        if not handle:
+            continue
+        signature = (
+            handle.get("kind"),
+            handle.get("provider"),
+            handle.get("message_id"),
+            handle.get("thread_id"),
+            handle.get("conversation_id"),
+            handle.get("ts"),
+            handle.get("scheduled_message_id"),
+        )
+        if signature in seen:
+            continue
+        seen.add(signature)
+        handles.append(handle)
+    return handles
+
+
+def _workflow_updated_context_from_events(
+    *,
+    events: list[dict[str, Any]],
+    origin_metadata: dict[str, Any] | None,
+    assistant_payload: dict[str, Any],
+) -> dict[str, Any]:
+    node_key = _workflow_node_key_from_origin_metadata(origin_metadata)
+    if not node_key:
+        return {}
+
+    action_handles = _workflow_action_handles_from_events(events)
+    assistant_message = assistant_payload.get("assistant_message")
+    step_output: dict[str, Any] = {}
+
+    if action_handles:
+        step_output.update(action_handles[0])
+        step_output["action"] = action_handles[0]
+        step_output["actions"] = action_handles
+    if isinstance(assistant_message, str) and assistant_message:
+        if action_handles:
+            step_output["assistant_message"] = assistant_message
+        else:
+            step_output["output"] = assistant_message
+
+    if not step_output:
+        return {}
+    return {"steps": {node_key: step_output}}
+
+
 async def _chat_response_payload(
     *,
     events: list[dict[str, Any]],
@@ -1420,16 +1537,26 @@ async def _chat_response_payload(
     root_call_id: str | None,
     run_status: str,
     error_info: dict[str, Any] | None,
+    origin_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
+    response = {
         "success": True,
         "events": events,
         "conversation_id": conversation_id,
         "message_id": message_id,
         "run_status": run_status,
         "error": error_info or None,
-        **(await _agent_text_response_payload(conversation_id, root_call_id)),
+        **assistant_payload,
     }
+    updated_context = _workflow_updated_context_from_events(
+        events=events,
+        origin_metadata=origin_metadata,
+        assistant_payload=assistant_payload,
+    )
+    if updated_context:
+        response["updatedContext"] = updated_context
+    return response
 
 
 def _no_run_row_replay_status(existing_part: ConversationPartData) -> tuple[str, bool]:
@@ -3855,6 +3982,7 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
                 run_status=final_status,
                 error_info=error_info,
+                origin_metadata=origin_metadata,
             )
 
         return await _execute_prepared_run(

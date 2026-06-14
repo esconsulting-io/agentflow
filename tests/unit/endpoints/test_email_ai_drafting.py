@@ -218,6 +218,135 @@ def test_draft_reply_prompt_does_not_match_provider_message_id():
     assert "Reply to the explicit reply_target email" not in prompt
 
 
+def test_build_reply_threading_metadata_uses_rfc_header_not_provider_message_id():
+    request = email_ai_drafting.DraftReplyRequest(
+        thread_id="thread-1",
+        reply_to_email_id="email-1",
+    )
+    request.validate_contract()
+
+    metadata = email_ai_drafting._build_reply_threading_metadata(
+        request,
+        [
+            {
+                "emailId": "email-1",
+                "messageId": "provider-message-id",
+                "threadId": "thread-1",
+                "source": "google",
+                "headers": [
+                    {"name": "Message-ID", "value": "<rfc-message@example.com>"},
+                    {"name": "References", "value": "<root@example.com>"},
+                ],
+            }
+        ],
+        "thread-1",
+    )
+
+    assert metadata == {
+        "thread_id": "thread-1",
+        "reply_to_email_id": "email-1",
+        "in_reply_to": "<rfc-message@example.com>",
+        "references": "<root@example.com> <rfc-message@example.com>",
+    }
+
+
+def test_build_reply_threading_metadata_uses_microsoft_provider_message_id_before_rfc_header():
+    request = email_ai_drafting.DraftReplyRequest(thread_id="thread-1", reply_to_email_id="email-1")
+    request.validate_contract()
+
+    metadata = email_ai_drafting._build_reply_threading_metadata(
+        request,
+        [
+            {
+                "emailId": "email-1",
+                "messageId": "provider-message-id",
+                "threadId": "thread-1",
+                "source": "microsoft",
+                "headers": [
+                    {"name": "Message-ID", "value": "<rfc-message@example.com>"},
+                    {"name": "References", "value": "<root@example.com>"},
+                ],
+            }
+        ],
+        "thread-1",
+    )
+
+    assert metadata == {
+        "thread_id": "thread-1",
+        "reply_to_email_id": "email-1",
+        "in_reply_to": "provider-message-id",
+        "references": None,
+    }
+
+
+def test_build_reply_threading_metadata_rejects_missing_explicit_reply_target():
+    request = email_ai_drafting.DraftReplyRequest(thread_id="thread-1", reply_to_email_id="email-1")
+    request.validate_contract()
+
+    with pytest.raises(HTTPException) as exc_info:
+        email_ai_drafting._build_reply_threading_metadata(
+            request,
+            [
+                {
+                    "emailId": "latest-email",
+                    "messageId": "provider-message-id",
+                    "threadId": "thread-1",
+                    "source": "microsoft",
+                    "headers": [],
+                }
+            ],
+            "thread-1",
+        )
+
+    assert exc_info.value.status_code == 404
+    assert "Reply target email was not found" in exc_info.value.detail
+
+
+def test_build_reply_threading_metadata_rejects_google_without_rfc_message_id():
+    request = email_ai_drafting.DraftReplyRequest(thread_id="thread-1", reply_to_email_id="email-1")
+    request.validate_contract()
+
+    with pytest.raises(HTTPException) as exc_info:
+        email_ai_drafting._build_reply_threading_metadata(
+            request,
+            [
+                {
+                    "emailId": "email-1",
+                    "messageId": "provider-message-id",
+                    "source": "google",
+                    "threadId": "thread-1",
+                    "headers": [],
+                }
+            ],
+            "thread-1",
+        )
+
+    assert exc_info.value.status_code == 502
+    assert "cannot preserve thread continuity" in exc_info.value.detail
+
+
+def test_build_reply_threading_metadata_rejects_unknown_source_without_rfc_message_id():
+    request = email_ai_drafting.DraftReplyRequest(thread_id="thread-1", reply_to_email_id="email-1")
+    request.validate_contract()
+
+    with pytest.raises(HTTPException) as exc_info:
+        email_ai_drafting._build_reply_threading_metadata(
+            request,
+            [
+                {
+                    "emailId": "email-1",
+                    "messageId": "provider-message-id",
+                    "threadId": "thread-1",
+                    "headers": [],
+                }
+            ],
+            "thread-1",
+        )
+
+    assert exc_info.value.status_code == 502
+    assert "missing an RFC Message-ID header" in exc_info.value.detail
+
+
 def test_strip_html_applies_explicit_length_cap():
     text = email_ai_drafting._strip_html("<p>" + ("x" * 20) + "</p>", max_length=5)
 
@@ -337,6 +466,7 @@ async def test_fetch_thread_emails_fetches_explicit_reply_target_outside_thread_
                 assert filters["ids"]["values"] == ["target-email"]
                 return {"searchSynclyEmails": {"data": [target_email]}}
             assert filters["threadId"]["values"] == ["thread-1"]
+            assert variables["input"]["sorting"] == {"field": "messageTimestamp", "order": "asc"}
             return {"searchSynclyEmails": {"data": page_emails}}
 
     async def fake_get_graphql_client():

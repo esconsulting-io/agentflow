@@ -279,7 +279,6 @@ def _build_reply_threading_metadata(
         in_reply_to, references = reply_threading_from_email(target)
     except ValueError as exc:
         raise HTTPException(status_code=502, detail=f"{exc}; cannot preserve thread continuity.") from exc
-
     return {
         "thread_id": resolved_thread_id or target.get("threadId"),
         "reply_to_email_id": target.get("emailId"),

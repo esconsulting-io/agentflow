@@ -148,6 +148,12 @@ mutation SendEmail($input: SendEmailInput!) {
   sendEmail(input: $input) {
     success
     message_id
+    provider_message_id
+    thread_id
+    threadId
+    provider
+    integration_uuid
+    action_handle
     message
   }
 }
@@ -222,6 +228,12 @@ def _validate_optional_id(value: Any, *, field_name: str, tool_name: str) -> str
         tool_name=tool_name,
         max_length=MAX_EMAIL_ID_CHARS,
     )
+
+
+def _exact_response_string(value: Any) -> str | None:
+    if isinstance(value, str) and value and value == value.strip():
+        return value
+    return None
 
 
 def _validate_email_address(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -604,7 +616,8 @@ async def _parsed_attachment_text(
     label="Get Email",
     description=(
         "Get a specific email by email_id. Returns "
-        "{email: {email_id, subject, from, to, cc, body, direction, timestamp, attachments, ...}}."
+        "{email: {email_id, provider_message_id, rfc_message_id, references, source, thread_id, subject, "
+        "from, to, cc, body, direction, timestamp, attachments, ...}}."
     ),
     tags=["emails", "read", "graphql"],
     group="Emails",
@@ -1203,10 +1216,41 @@ async def send_email(
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")
 
-    return {
+    result: dict[str, Any] = {
         "success": True,
         "message_id": send_result.get("message_id"),
     }
+    optional_fields = (
+        "provider_message_id",
+        "thread_id",
+        "threadId",
+        "provider",
+        "integration_uuid",
+    )
+    for field in optional_fields:
+        if send_result.get(field) is not None:
+            result[field] = send_result.get(field)
+
+    action_handle = send_result.get("action_handle")
+    if isinstance(action_handle, dict):
+        result["action_handle"] = {
+            **action_handle,
+            "origin": "agent",
+        }
+    else:
+        handle_message_id = _exact_response_string(result.get("message_id"))
+        handle_thread_id = _exact_response_string(result.get("thread_id") or result.get("threadId"))
+        handle_provider = _exact_response_string(result.get("provider"))
+        if handle_message_id and handle_thread_id and handle_provider:
+            result["action_handle"] = {
+                "kind": "email_message",
+                "origin": "agent",
+                "provider": handle_provider,
+                "message_id": handle_message_id,
+                "provider_message_id": _exact_response_string(result.get("provider_message_id")) or handle_message_id,
+                "thread_id": handle_thread_id,
+            }
+    return result
 
 
 # ---------------------------------------------------------------------------

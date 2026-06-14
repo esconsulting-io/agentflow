@@ -125,6 +125,7 @@ mutation SendSlackMessage($input: SendSlackMessageInput!) {
     ts
     channel
     user
+    thread_ts
     scheduled
     scheduled_message_id
     scheduledAt
