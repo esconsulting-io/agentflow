@@ -650,29 +650,24 @@ class ConversationMemoryManager:
                         trigger_reason=trigger_reason,
                         on_scheduled=on_background_summarization_scheduled,
                     )
-                # Warn the LLM about messages not yet covered by the summary.
-                # ``gap_start`` is a REAL (database) checkpoint seq, so only
-                # compare it against the first recent message's seq when that
-                # seq is also real — a synthetic ordering key (``last_seq + 1``
-                # …) is not value-comparable to a checkpoint seq and would make
-                # the gap notice show/suppress wrongly.
-                gap_start = existing_checkpoint.covered_until_seq
-                earliest_recent_seq = (
-                    body_seqs[target_covered_count]
-                    if target_covered_count < len(body_seqs) and body_seq_is_real[target_covered_count]
-                    else None
-                )
-                if earliest_recent_seq is not None and gap_start < earliest_recent_seq:
-                    gap_notice = {
-                        "role": "system",
-                        "content": (
-                            "[Note: Some earlier messages in this conversation are being summarized "
-                            "and may not be fully reflected in the summary above. If the user references "
-                            "something not in your context, let them know you may need to review earlier messages.]"
-                        ),
-                    }
-                    return front + [summary_msg, gap_notice] + recent_msgs
-                return front + [summary_msg] + recent_msgs
+                # The checkpoint is stale: it does not cover every old message,
+                # so the messages between ``gap_start`` and the recent tail are
+                # dropped from context until the background refresh lands. Always
+                # warn the LLM about that hole — ``checkpoint_is_stale`` is the
+                # correct signal and is True here. ``gap_start`` is a REAL
+                # (database) checkpoint seq; it is only value-comparable to the
+                # first recent message's seq when that seq is also real (a
+                # synthetic ordering key like ``last_seq + 1`` is not), so the
+                # comparison may only refine the notice wording — never suppress it.
+                gap_notice = {
+                    "role": "system",
+                    "content": (
+                        "[Note: Some earlier messages in this conversation are being summarized "
+                        "and may not be fully reflected in the summary above. If the user references "
+                        "something not in your context, let them know you may need to review earlier messages.]"
+                    ),
+                }
+                return front + [summary_msg, gap_notice] + recent_msgs
             if not checkpoint_is_stale:
                 # Checkpoint is current — use it directly
                 summary_msg = {
@@ -969,45 +964,41 @@ class ConversationMemoryManager:
     ) -> str:
         # When a prior compaction injected a summary message at the head of the
         # conversation, ``old_msgs[0]`` is that summary. Re-summarizing it would
-        # waste tokens and drift quality — extract its content as
-        # ``prior_summary`` and feed only the *new* messages to the LLM.
-        prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
-        real_old_msgs = self._strip_history_compaction_markers(real_old_msgs)
+        # waste tokens and drift quality — the rebuild branches below extract its
+        # content as ``prior_summary`` and feed only the *new* messages to the
+        # LLM. The incremental branch does not consume these (it carries the
+        # checkpoint's ``base_summary`` and re-extracts from the delta), so the
+        # extraction is computed lazily on the rebuild side only.
+        async def _rebuild_summary(reason: str, level: str = "info", **extra: Any) -> str:
+            prior_summary, real_old_msgs = self._extract_prior_summary(old_msgs)
+            real_old_msgs = self._strip_history_compaction_markers(real_old_msgs)
+            log = logger.warning if level == "warning" else logger.info
+            log(reason, data={"message_count": len(real_old_msgs), **extra})
+            return await self._summarize_messages(
+                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+            )
 
         if force_refresh_summary or not existing_checkpoint:
-            logger.info(f"Building fresh conversation summary over {len(real_old_msgs)} messages")
-            return await self._summarize_messages(
-                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
-            )
+            return await _rebuild_summary("Building fresh conversation summary")
 
         if not self._is_checkpoint_compatible(existing_checkpoint):
-            logger.info(
-                "Checkpoint incompatible (config/prompt mismatch); rebuilding summary",
-                data={"message_count": len(real_old_msgs)},
-            )
-            return await self._summarize_messages(
-                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
-            )
+            return await _rebuild_summary("Checkpoint incompatible (config/prompt mismatch); rebuilding summary")
 
         if existing_checkpoint.covered_until_seq < 0:
-            logger.warning(
+            return await _rebuild_summary(
                 "Checkpoint covered_until_seq out of range; rebuilding summary",
-                data={"covered_until_seq": existing_checkpoint.covered_until_seq},
-            )
-            return await self._summarize_messages(
-                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+                level="warning",
+                covered_until_seq=existing_checkpoint.covered_until_seq,
             )
 
         covered_count = self._count_messages_covered_by_seq(
             conversation_seqs, conversation_seq_is_real, existing_checkpoint.covered_until_seq
         )
         if covered_count > target_covered_count:
-            logger.info(
+            return await _rebuild_summary(
                 "Checkpoint coverage exceeds target; rebuilding summary",
-                data={"covered_count": covered_count, "target_covered_count": target_covered_count},
-            )
-            return await self._summarize_messages(
-                real_old_msgs, prior_summary=prior_summary, usage_context=usage_context
+                covered_count=covered_count,
+                target_covered_count=target_covered_count,
             )
 
         base_summary = existing_checkpoint.summary_text

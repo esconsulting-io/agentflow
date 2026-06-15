@@ -2201,6 +2201,12 @@ class Agent(PromptMixin, Executable):
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
+        # The turn produced output (tool calls or content), so any earlier empty
+        # blips were transient. Reset the counter; otherwise the lifetime cap
+        # accumulates across a healthy long run and kills it on the ~3rd blip.
+        if turn_result.tool_calls or turn_result.content:
+            ts.empty_response_retries = 0
+
         if turn_result.tool_calls:
             async for event in self._dispatch_tool_calls(
                 context=context,

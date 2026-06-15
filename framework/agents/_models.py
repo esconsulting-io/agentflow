@@ -70,7 +70,9 @@ class TurnState:
     reflection_attempts: int = 0
     # Transient empty-LLM-response retries. Tracked separately from ``turn``
     # so a model that returns nothing (no content, no tool calls) does not
-    # burn the user's ``max_turns`` budget for zero progress.
+    # burn the user's ``max_turns`` budget for zero progress. Reset to 0 on
+    # any turn that produces output (content or tool calls), so the cap bounds
+    # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
     continue_after_parent_message_reply: bool = False
     parent_reply_extensions: int = 0

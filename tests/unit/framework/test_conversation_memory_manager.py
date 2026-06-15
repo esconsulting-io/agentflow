@@ -1470,3 +1470,78 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     gate.set()
     await drain_background_tasks()
     assert manager._inflight_summaries == {}
+
+
+@pytest.mark.asyncio
+async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(monkeypatch):
+    """A stale checkpoint whose uncovered body messages sit behind a recent tail
+    with a SYNTHETIC ordering seq still drops those messages from context. The
+    gap notice must be emitted (signal is ``checkpoint_is_stale``) so the model
+    knows there is a hole — the synthetic-seq comparison may only refine wording,
+    never suppress the notice."""
+    checkpoint_store: dict[str, dict] = {
+        "conv_gap_synthetic": {
+            "summary_text": "stale-summary",
+            # Covers only the first 2 body messages; target coverage is 4, so
+            # messages 3 and 4 are dropped from context until the refresh lands.
+            "covered_until_seq": 2,
+            "max_conversation_messages": 4,
+            "keep_messages": 2,
+            "summary_model": "openai/gpt-5.4-mini",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    }
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+
+    # Neutralize the background refresh so the test asserts only the returned
+    # message shape without leaking a task.
+    def _no_background_refresh(self, **kwargs):  # noqa: ANN001, ANN003, ARG001
+        return None
+
+    monkeypatch.setattr(
+        ConversationMemoryManager,
+        "_schedule_background_summarization",
+        _no_background_refresh,
+    )
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=llm,
+    )
+
+    # 6 body messages: first 4 real seqs (1..4), the recent tail (the last two)
+    # carries synthetic ordering keys (no ``_seq``). With keep_messages=2 the
+    # recent boundary is the first synthetic-seq message, so the OLD code set
+    # ``earliest_recent_seq=None`` and suppressed the notice.
+    history = _history_with_seqs(
+        [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u3-synthetic"},
+            {"role": "assistant", "content": "a3-synthetic"},
+        ],
+        [None, 1, 2, 3, 4, None, None],
+    )
+
+    pruned = await manager.manage_conversation_history(history, conversation_id="conv_gap_synthetic")
+
+    # No synchronous summarize — stale checkpoint reused immediately.
+    assert len(llm.prompts) == 0
+    contents = [m["content"] for m in pruned]
+    gap_notices = [c for c in contents if "are being summarized" in c and "may not be fully reflected" in c]
+    assert len(gap_notices) == 1, "stale-branch gap notice must be emitted even with a synthetic boundary seq"
+    # The stale summary is still surfaced ahead of the recent tail.
+    _assert_conversation_summary_event(pruned[1])

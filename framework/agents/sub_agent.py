@@ -499,13 +499,24 @@ class SubAgent(Agent):
                 if queued is inner_done:
                     if inner_error is not None:
                         raise inner_error
+                    # Quiesce the progress pipeline BEFORE draining so no live
+                    # producer can enqueue a late tick into ``output_queue``
+                    # after it has been drained (which would be silently lost on
+                    # teardown). Stop the emitter timer first (no new payloads
+                    # land in ``emitter.queue``), then cancel the forwarder. With
+                    # both stopped, ``output_queue`` holds exactly what the
+                    # forwarder already moved and ``emitter.queue`` holds the
+                    # residual it had not yet pulled — drain both, output first
+                    # to preserve FIFO across the two queues.
+                    await emitter.stop()
+                    if not progress_task.done():
+                        progress_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await progress_task
                     while not output_queue.empty():
                         pending = output_queue.get_nowait()
                         if pending is not inner_done:
                             yield cast(Event, pending)
-                    # Drain any queued progress published just before the
-                    # inner iterator finished so late ticks still reach the
-                    # consumer instead of being dropped on teardown.
                     while not emitter.queue.empty():
                         payload = emitter.queue.get_nowait()
                         yield progress_delta_event(payload, context)

@@ -862,7 +862,7 @@ class _HistoryRebuilder:
                 include_retrieval_hint=True,
             )
 
-        if source.output_data:
+        if source.output_data is not None:
             return tool_result_to_json_string(
                 llm_facing_result(source.output_data, source.tool_name),
                 tool_name=source.tool_name,
@@ -876,8 +876,8 @@ class _HistoryRebuilder:
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
             )
-        if tp.status in {"running", "queued"} and response_part is None:
-            return json.dumps({"status": tp.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
+        if source.status in {"running", "queued"} and response_part is None:
+            return json.dumps({"status": source.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
         if source.status == "cancelled":
             return json.dumps({"status": "cancelled", "tool_call_id": tp.call_id})
         if source.status == "failed":

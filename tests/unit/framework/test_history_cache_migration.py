@@ -573,7 +573,11 @@ async def test_root_rebuild_replays_tool_turn_without_agent_text_anchor(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_root_rebuild_empty_cached_tool_result_uses_no_output(monkeypatch):
+async def test_root_rebuild_empty_completed_result_serializes_value_not_no_output(monkeypatch):
+    # An empty ``cached_tool_result`` falls through to ``output_data``, and an
+    # empty-but-completed ``output_data={}`` is a valid result, not an absence.
+    # It must serialize to ``{}`` (matching the sub-agent scope), never the
+    # literal ``"No output"`` placeholder — the gate is ``is not None``.
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     parts = [
@@ -611,7 +615,8 @@ async def test_root_rebuild_empty_cached_tool_result_uses_no_output(monkeypatch)
 
     assert [message.get("role") for message in history] == [MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL]
     assert history[1]["tool_calls"][0]["id"] == "tool_1"
-    assert history[2]["content"] == "No output"
+    assert history[2]["content"] != "No output"
+    assert json.loads(history[2]["content"]) == {}
 
 
 @pytest.mark.asyncio

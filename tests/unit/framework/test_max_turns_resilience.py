@@ -553,9 +553,71 @@ async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch
     # The empty attempt was rolled back: only the productive turn counted, so
     # the run completed in turn 1 with a full turn still to spare.
     assert run_state.turn_state.turn == 1
-    assert run_state.turn_state.empty_response_retries == 1
+    # The retry produced content, so the transient-empty counter resets to 0;
+    # the cap bounds consecutive blips, not the run's lifetime total.
+    assert run_state.turn_state.empty_response_retries == 0
     assert captured_persist == [("final", "First substantive answer.")]
     assert run_state.turn_state.completed is True
+
+
+@pytest.mark.asyncio
+async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, captured_persist):
+    """A long, healthy run that hits scattered empty blips between productive
+    turns must not die: the counter resets on output, so the cap bounds
+    *consecutive* empties rather than accumulating run-wide."""
+    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=10)
+    context = _context()
+    run_state = _run_state(max_turns=10)
+
+    def _tool_turn() -> ChatTurnResult:
+        return ChatTurnResult(
+            content="",
+            tool_calls=[{"id": "c", "type": "function", "function": {"name": "noop", "arguments": "{}"}}],
+            reasoning="",
+            content_start_seq=1,
+            reasoning_start_seq=None,
+        )
+
+    def _empty_turn() -> ChatTurnResult:
+        return ChatTurnResult(content="", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None)
+
+    def _final_turn() -> ChatTurnResult:
+        return ChatTurnResult(
+            content="Done.", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
+        )
+
+    # Two empties, a productive tool turn (resets), two more empties, another
+    # productive turn (resets), then the final answer. Five lifetime empties —
+    # well past the run-wide cap of 2 — but never more than 2 in a row.
+    scripted: list[ChatTurnResult] = [
+        _empty_turn(),
+        _empty_turn(),
+        _tool_turn(),
+        _empty_turn(),
+        _empty_turn(),
+        _tool_turn(),
+        _final_turn(),
+    ]
+
+    async def _scripted(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, scripted.pop(0)
+
+    async def _noop_dispatch(self, *, context, run_state, turn_result, buffered_events):  # noqa: ANN001, ARG001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _scripted)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    # The run reached the final answer instead of erroring on a lifetime cap.
+    assert captured_persist == [("final", "Done.")]
+    assert run_state.turn_state.completed is True
+    assert run_state.turn_state.empty_response_retries == 0
+    # All scripted turns were consumed.
+    assert scripted == []
+    assert any(e.type == EventType.REFINEMENT and e.content.get("status") == "retrying_empty_response" for e in events)
 
 
 @pytest.mark.asyncio
