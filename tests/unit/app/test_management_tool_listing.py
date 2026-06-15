@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
@@ -132,6 +133,25 @@ def _assignment_row(
         metadata=metadata or {},
         agent_is_system_agent=agent_is_system_agent,
     )
+
+
+def test_management_router_exposes_global_catalog_approval_route() -> None:
+    matching_routes = [
+        route
+        for route in management.router.routes
+        if getattr(route, "path", None) == "/agent/tools/catalog/{tool_identifier}/approval"
+    ]
+
+    assert len(matching_routes) == 1
+    assert getattr(matching_routes[0], "methods", set()) == {"PUT"}
+
+
+def test_tool_approval_update_rejects_coerced_values() -> None:
+    with pytest.raises(ValidationError):
+        management.ToolApprovalUpdate(enabled="true", timeout_seconds=120)
+
+    with pytest.raises(ValidationError):
+        management.ToolApprovalUpdate(enabled=True, timeout_seconds=10)
 
 
 @pytest.mark.asyncio
@@ -772,6 +792,129 @@ async def test_update_global_tool_enabled_rejects_admin_machine_without_tool_wri
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "Missing required tool scope: tools:write"
+
+
+@pytest.mark.asyncio
+async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime_tool = _runtime_tool("search_web", id="system-runtime-id", description="Search the web.")
+    persisted = ToolData(
+        id="system-tool-id",
+        name="search_web",
+        description="Search the web.",
+        function_code="",
+        is_system_tool=True,
+        is_active=True,
+        configuration={"require_approval": False, "approval_timeout": 300},
+    )
+    updated = ToolData(
+        id="system-tool-id",
+        name="search_web",
+        description="Search the web.",
+        function_code="",
+        is_system_tool=True,
+        is_active=True,
+        configuration={"require_approval": True, "approval_timeout": 120},
+    )
+    approval_calls: list[tuple[str, bool, int]] = []
+    tenant_state_invalidated = False
+    cache_invalidated = False
+
+    async def fake_require_admin(_current_user):
+        return None
+
+    async def fake_sync_catalog():
+        return None
+
+    async def fake_resolve_global_tool(_tool_identifier: str):
+        return persisted, runtime_tool
+
+    async def fake_set_tool_approval_config(tool_id: str, *, require_approval: bool, approval_timeout: int):
+        approval_calls.append((tool_id, require_approval, approval_timeout))
+        return updated
+
+    async def fail_get_agent_by_id(_agent_id: str):
+        raise AssertionError("global catalog approval updates must not require an agent assignment")
+
+    class FakeToolRegistry:
+        @staticmethod
+        def invalidate_tenant_state():
+            nonlocal tenant_state_invalidated
+            tenant_state_invalidated = True
+
+    class FakeAgentRegistry:
+        @staticmethod
+        async def invalidate_cache(agent_id=None, global_invalidation: bool = False):
+            nonlocal cache_invalidated
+            assert agent_id is None
+            assert global_invalidation is False
+            cache_invalidated = True
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
+    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
+    monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
+    monkeypatch.setattr(ToolService, "set_tool_approval_config", fake_set_tool_approval_config)
+    monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
+    monkeypatch.setattr(management, "get_agent_by_id", fail_get_agent_by_id)
+    monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
+    monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
+
+    result = await management.update_global_tool_approval(
+        management.ToolApprovalUpdate(enabled=True, timeout_seconds=120),
+        tool_identifier="system-tool-id",
+        current_user=_user_principal(),
+    )
+
+    assert approval_calls == [("system-tool-id", True, 120)]
+    assert tenant_state_invalidated is True
+    assert cache_invalidated is True
+    assert result.id == "system-tool-id"
+    assert result.name == "search_web"
+    assert result.requires_approval is True
+
+
+@pytest.mark.asyncio
+async def test_update_global_tool_approval_rejects_admin_machine_without_approval_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_sync_catalog():
+        raise AssertionError("machine tokens without tools:approve-config must fail before catalog mutation work")
+
+    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fail_sync_catalog)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management.update_global_tool_approval(
+            management.ToolApprovalUpdate(enabled=True, timeout_seconds=120),
+            tool_identifier="system-tool-id",
+            current_user=_machine_principal(token_scopes=["agentflow:admin", "tools:write"]),
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Missing required tool scope: tools:approve-config"
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_assignment_approval_overrides_catalog_default() -> None:
+    runtime_tool = _runtime_tool("search_web", id="runtime-search-web", description="Search the web.")
+    persisted = ToolData(
+        id="system-tool-id",
+        name="search_web",
+        description="Search the web.",
+        function_code="",
+        is_system_tool=True,
+        configuration={"require_approval": True, "approval_timeout": 120},
+    )
+
+    result = await management._build_tool_info(
+        runtime_tool,
+        None,
+        "agent-main",
+        assignment_config={"require_approval": False},
+        persisted_tool=persisted,
+    )
+
+    assert result.requires_approval is False
 
 
 @pytest.mark.asyncio

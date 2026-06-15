@@ -41,6 +41,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "icon_type",
         "icon_variant",
         "mcp",
+        "approval_timeout",
         "require_approval",
         "show_in_panel",
         "show_in_timeline",
@@ -110,6 +111,15 @@ def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
     return parsed
 
 
+def _approval_timeout_from_config(config: dict[str, Any]) -> int:
+    timeout = config.get("approval_timeout", 300)
+    if timeout is None:
+        timeout = 300
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 30 or timeout > 3600:
+        raise ValueError("configuration.approval_timeout must be an integer between 30 and 3600")
+    return timeout
+
+
 @dataclass
 class ToolData:
     """Persistence row for a tool. Agent assignments live in ``agent_tools``."""
@@ -152,6 +162,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         require_approval = config.get("require_approval", True)
         if not isinstance(require_approval, bool):
             raise ValueError("configuration.require_approval must be a boolean")
+        approval_timeout = _approval_timeout_from_config(config)
         execution_timeout = config.get("execution_timeout")
         mcp_tool = McpTool(
             name=tool_data.name,
@@ -159,6 +170,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             mcp_config=mcp_config,
             label=config.get("display_name"),
             require_approval=require_approval,
+            approval_timeout=approval_timeout,
             tags=config.get("tags", []),
             group=config.get("group", "MCP"),
             icon=config.get("icon"),
@@ -183,9 +195,16 @@ def tool_runtime_from_data(tool_data: "ToolData"):
 
     from framework.models.approval_models import ApprovalConfig
 
+    require_approval = config.get("require_approval", False)
+    if not isinstance(require_approval, bool):
+        raise ValueError("configuration.require_approval must be a boolean")
     approval_cfg = (
-        ApprovalConfig(enabled=True, timeout_seconds=300, auto_approve_after_success=0)
-        if config.get("require_approval")
+        ApprovalConfig(
+            enabled=True,
+            timeout_seconds=_approval_timeout_from_config(config),
+            auto_approve_after_success=0,
+        )
+        if require_approval
         else None
     )
     # Conditionally include `execution_timeout` only when the persisted config
@@ -260,11 +279,16 @@ def _validate_tool_runtime_contract(
             or execution_timeout <= 0
         ):
             raise ValueError("MCP tool configuration.execution_timeout must be a positive number")
+        _approval_timeout_from_config(configuration)
         parse_mcp_tool_configuration(configuration)
         return
     if function_code is None:
         raise ValueError("Only MCP tools may persist function_code=NULL")
 
+    require_approval = configuration.get("require_approval", False)
+    if not isinstance(require_approval, bool):
+        raise ValueError("configuration.require_approval must be a boolean")
+    _approval_timeout_from_config(configuration)
     execution_timeout = configuration.get("execution_timeout")
     Tool(
         name=name,
@@ -636,6 +660,55 @@ class ToolService:
                     "enabled": enabled,
                     "updated_at": utc_now_naive(),
                     "inactive_reason": TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+            row = result.fetchone()
+            await session.commit()
+            return ToolService._row_to_tool_data(row) if row else None
+
+    @staticmethod
+    async def set_tool_approval_config(
+        tool_id: str,
+        *,
+        require_approval: bool,
+        approval_timeout: int,
+    ) -> ToolData | None:
+        """Update tenant-global approval defaults in the tool catalog row."""
+        if not isinstance(require_approval, bool):
+            raise ValueError("require_approval must be a boolean")
+        if isinstance(approval_timeout, bool) or not isinstance(approval_timeout, int):
+            raise ValueError("approval_timeout must be an integer")
+        _approval_timeout_from_config({"approval_timeout": approval_timeout})
+
+        async with (await get_database()).async_session_factory() as raw_session:
+            session = cast(AsyncSession, raw_session)
+            tool = await ToolService._get_tool_in_session(session, tool_id)
+            if tool is None:
+                return None
+            if (tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+                return None
+            if not isinstance(tool.configuration, dict):
+                raise ValueError("tools.configuration must be a JSON object")
+
+            updated_configuration = {
+                **tool.configuration,
+                "require_approval": require_approval,
+                "approval_timeout": approval_timeout,
+            }
+            result = await session.execute(
+                sa.text("""
+                    UPDATE tools
+                    SET configuration = CAST(:configuration AS jsonb),
+                        updated_at = :updated_at
+                    WHERE id = :tool_id
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    RETURNING *
+                """),
+                {
+                    "tool_id": tool_id,
+                    "configuration": json.dumps(updated_configuration),
+                    "updated_at": utc_now_naive(),
                     "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
                 },
             )

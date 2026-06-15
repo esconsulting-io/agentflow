@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -32,8 +33,10 @@ class _FakeResult:
 
 
 class _FakeSession:
-    def __init__(self, *, active_assignment_count: int = 0) -> None:
+    def __init__(self, *, active_assignment_count: int = 0, select_row=None, update_row=None) -> None:  # noqa: ANN001
         self.active_assignment_count = active_assignment_count
+        self.select_row = select_row
+        self.update_row = update_row
         self.executions: list[tuple[str, dict[str, object]]] = []
         self.commits = 0
         self.rollbacks = 0
@@ -47,8 +50,12 @@ class _FakeSession:
     async def execute(self, statement, params: dict[str, object] | None = None) -> _FakeResult:  # noqa: ANN001
         sql = str(statement)
         self.executions.append((sql, dict(params or {})))
+        if "SELECT * FROM tools WHERE id = :tool_id" in sql:
+            return _FakeResult(row=self.select_row)
         if "COUNT(*) FROM agent_tools" in sql:
             return _FakeResult(scalar_value=self.active_assignment_count)
+        if "SET configuration = CAST(:configuration AS jsonb)" in sql:
+            return _FakeResult(rowcount=1, row=self.update_row)
         return _FakeResult(rowcount=1)
 
     async def commit(self) -> None:
@@ -76,6 +83,23 @@ def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
         configuration={"secure_execution": True, "credentials": {"existing": "value"}},
         is_system_tool=is_system_tool,
         metadata={"version": version},
+    )
+
+
+def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[str, object] | None = None):
+    return SimpleNamespace(
+        id="tool-1",
+        created_by_user_id="auth0|user",
+        name="custom_lookup",
+        description="Lookup a thing",
+        function_code="def custom_lookup():\n    return {'ok': True}\n",
+        configuration=configuration or {},
+        is_system_tool=False,
+        tool_type="custom",
+        created_at=None,
+        updated_at=None,
+        is_active=True,
+        extra_metadata=metadata or {},
     )
 
 
@@ -243,6 +267,54 @@ async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypat
     assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert params["enabled"] is True
     assert fake_session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_session = _FakeSession(
+        select_row=_tool_row(
+            configuration={
+                "tags": ["web"],
+                "require_approval": False,
+                "approval_timeout": 300,
+            }
+        ),
+        update_row=_tool_row(
+            configuration={
+                "tags": ["web"],
+                "require_approval": True,
+                "approval_timeout": 180,
+            }
+        ),
+    )
+
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+
+    result = await ToolService.set_tool_approval_config(
+        "tool-1",
+        require_approval=True,
+        approval_timeout=180,
+    )
+
+    assert result is not None
+    assert result.configuration == {
+        "tags": ["web"],
+        "require_approval": True,
+        "approval_timeout": 180,
+    }
+    assert fake_session.commits == 1
+    select_sql, select_params = fake_session.executions[0]
+    update_sql, update_params = fake_session.executions[1]
+    assert "SELECT * FROM tools WHERE id = :tool_id" in select_sql
+    assert select_params["tool_id"] == "tool-1"
+    assert "UPDATE tools" in update_sql
+    assert "configuration = CAST(:configuration AS jsonb)" in update_sql
+    assert update_params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
+    assert json.loads(update_params["configuration"]) == {
+        "tags": ["web"],
+        "require_approval": True,
+        "approval_timeout": 180,
+    }
 
 
 @pytest.mark.asyncio

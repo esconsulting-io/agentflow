@@ -217,6 +217,7 @@ class AgentFactory:
                     else:
                         logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
 
+            await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
             await cls._load_tool_config_overrides(db, agent, agent_id)
             await cls._load_agent_knowledge_bases(db, agent, agent_id)
             await cls._load_sub_agents(db, agent, agent_id, loading_path=loading_path, build_cache=build_cache)
@@ -270,6 +271,7 @@ class AgentFactory:
 
         agent._register_tools(scoped_tools)
 
+        await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
         await cls._load_tool_config_overrides(db, agent, agent_id)
 
         await cls._load_agent_knowledge_bases(db, agent, agent_id)
@@ -277,6 +279,62 @@ class AgentFactory:
 
         logger.info(f"Created agent '{agent.name}' (ID: {agent_id}) from database")
         return agent
+
+    @classmethod
+    async def _load_tool_catalog_approval_defaults(cls, db: Any, agent: Agent, agent_id: str) -> None:
+        """Load tenant-global catalog approval defaults below per-agent overrides."""
+        from framework.models.approval_models import ApprovalConfig
+
+        tool_names = list(getattr(agent.tool_manager, "tools", {}).keys())
+        if not tool_names:
+            return
+
+        try:
+            async with db.async_session_factory() as session:
+                result = await session.execute(
+                    text("""
+                        SELECT t.name, t.configuration
+                        FROM tools t
+                        JOIN agent_tools at ON at.tool_name = t.name
+                        WHERE at.agent_id = :agent_id
+                          AND at.is_active = true
+                          AND t.is_active = true
+                          AND t.name = ANY(:tool_names)
+                    """),
+                    {"agent_id": agent_id, "tool_names": tool_names},
+                )
+                rows = result.fetchall()
+        except Exception as e:  # noqa: BLE001 — non-critical DB enrichment; assignment overrides load next.
+            logger.warning(f"Failed to load tool catalog approval defaults for agent {agent_id}: {e}")
+            return
+
+        for row in rows:
+            tool_name = str(row.name)
+            try:
+                cfg = row.configuration or {}
+                if not isinstance(cfg, dict):
+                    raise ValueError("tool catalog configuration must be an object")
+                if "require_approval" not in cfg:
+                    continue
+                require_approval = cfg["require_approval"]
+                if not isinstance(require_approval, bool):
+                    raise ValueError("require_approval must be a boolean")
+                if require_approval:
+                    timeout = cfg.get("approval_timeout", 300)
+                    if timeout is None:
+                        timeout = 300
+                    if isinstance(timeout, bool) or not isinstance(timeout, int):
+                        raise ValueError("approval_timeout must be an integer")
+                    agent.tool_manager.set_approval_override(
+                        tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
+                    )
+                else:
+                    agent.tool_manager.set_approval_override(tool_name, None)
+            except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
+                agent.tool_manager.remove_tool(tool_name)
+                logger.error(
+                    f"Disabled tool '{tool_name}' for agent {agent_id} because its catalog config is invalid: {e}"
+                )
 
     @classmethod
     async def _load_tool_config_overrides(cls, db: Any, agent: Agent, agent_id: str) -> None:

@@ -220,6 +220,7 @@ class TenantToolState:
                         "auth": tool.auth,
                         "supports_async": tool.supports_async,
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
+                        "approval_timeout": getattr(approval_config, "timeout_seconds", 300),
                         "approval_config": approval_payload,
                         "target_agents": target_agents,
                     }
@@ -230,7 +231,23 @@ class TenantToolState:
                             VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
                             ON CONFLICT (name) DO UPDATE SET
                                 description = EXCLUDED.description,
-                                configuration = EXCLUDED.configuration,
+                                configuration = EXCLUDED.configuration
+                                    || CASE
+                                        WHEN tools.configuration ? 'require_approval'
+                                        THEN jsonb_build_object(
+                                            'require_approval',
+                                            tools.configuration->'require_approval'
+                                        )
+                                        ELSE '{}'::jsonb
+                                    END
+                                    || CASE
+                                        WHEN tools.configuration ? 'approval_timeout'
+                                        THEN jsonb_build_object(
+                                            'approval_timeout',
+                                            tools.configuration->'approval_timeout'
+                                        )
+                                        ELSE '{}'::jsonb
+                                    END,
                                 is_active = CASE
                                     WHEN tools.configuration->>'disabled_reason' = 'removed_from_code'
                                     THEN true

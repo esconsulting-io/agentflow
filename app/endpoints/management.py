@@ -175,6 +175,42 @@ def _validate_assignment_approval_config(config: dict[str, Any], *, tool_name: s
     return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
 
 
+def _catalog_approval_config_from_persisted(
+    persisted_tool: ToolData | None,
+    *,
+    tool_name: str,
+) -> ApprovalConfig | None | Any:
+    if persisted_tool is None:
+        return _UNSET
+    config = persisted_tool.configuration
+    if not isinstance(config, dict):
+        raise HTTPException(
+            status_code=500,
+            detail=f"tools.configuration for tool '{tool_name}' must be a JSON object",
+        )
+    if "require_approval" not in config:
+        return _UNSET
+    require_approval = config["require_approval"]
+    if not isinstance(require_approval, bool):
+        raise HTTPException(
+            status_code=500,
+            detail=f"tools.configuration.require_approval for tool '{tool_name}' must be a boolean",
+        )
+    if not require_approval:
+        return None
+    timeout = config.get("approval_timeout", 300)
+    if timeout is None:
+        timeout = 300
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 30 or timeout > 3600:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"tools.configuration.approval_timeout for tool '{tool_name}' must be an integer between 30 and 3600"
+            ),
+        )
+    return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
+
+
 def _apply_assignment_runtime_config(tool_manager: Any, tool_name: str, config: dict[str, Any]) -> None:
     if "require_approval" in config:
         tool_manager.set_approval_override(tool_name, _validate_assignment_approval_config(config, tool_name=tool_name))
@@ -399,6 +435,7 @@ async def _build_tool_info(
         examples = []
     version = int(getattr(tool, "version", getattr(tool, "revision", 1)) or 1)
     updated_at = getattr(tool, "updated_at", None)
+    catalog_approval = _catalog_approval_config_from_persisted(persisted_tool, tool_name=tool.name)
     if assignment_config is not None and "require_approval" in assignment_config:
         require_approval = assignment_config["require_approval"]
         if not isinstance(require_approval, bool):
@@ -407,6 +444,8 @@ async def _build_tool_info(
                 detail=f"agent_tools.config.require_approval for tool '{tool.name}' must be a boolean",
             )
         requires_approval = require_approval
+    elif catalog_approval is not _UNSET:
+        requires_approval = catalog_approval.enabled if isinstance(catalog_approval, ApprovalConfig) else False
     else:
         requires_approval = effective.enabled if isinstance(effective, ApprovalConfig) else False
     execution_timeout_overridden = False
@@ -790,6 +829,48 @@ async def update_global_tool_enabled(
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
     await _invalidate_global_tool_caches_after_committed_mutation("global tool enablement update")
+
+    try:
+        runtime_tool = _runtime_tool_from_catalog_row(updated)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Tool '{tool_identifier}' cannot be loaded: {exc}") from exc
+    if runtime_tool is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' is not available in the runtime catalog")
+
+    return await _build_tool_info(
+        runtime_tool,
+        None,
+        None,
+        enabled=bool(updated.is_active),
+        persisted_tool=updated,
+    )
+
+
+@router.put("/tools/catalog/{tool_identifier}/approval", response_model=ToolInfo)
+async def update_global_tool_approval(
+    update: ToolApprovalUpdate,
+    tool_identifier: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Update tenant-global approval defaults for a catalog tool."""
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope_for_machine(current_user, "tools:approve-config")
+    await _sync_tool_catalog_for_settings()
+
+    persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
+
+    try:
+        updated = await ToolService.set_tool_approval_config(
+            persisted.id,
+            require_approval=update.enabled,
+            approval_timeout=update.timeout_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+
+    await _invalidate_global_tool_caches_after_committed_mutation("global tool approval update")
 
     try:
         runtime_tool = _runtime_tool_from_catalog_row(updated)

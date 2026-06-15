@@ -23,6 +23,7 @@ class _ApprovalToolManager:
     def __init__(self) -> None:
         self.removed: list[str] = []
         self.overrides: dict[str, object] = {}
+        self.tools: dict[str, object] = {}
 
     def set_approval_override(self, tool_name: str, config: object | None) -> None:
         self.overrides[tool_name] = config
@@ -259,6 +260,58 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"] is None
     assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "bad_shape"}
+
+
+@pytest.mark.asyncio
+async def test_catalog_approval_defaults_load_before_assignment_overrides():
+    tool_manager = _ApprovalToolManager()
+    tool_manager.tools = {"send_email": object(), "approval_calc": object()}
+    agent = SimpleNamespace(tool_manager=tool_manager)
+
+    class FakeRows:
+        @staticmethod
+        def fetchall():
+            return [
+                SimpleNamespace(
+                    name="send_email",
+                    configuration={"require_approval": True, "approval_timeout": 120},
+                ),
+                SimpleNamespace(
+                    name="approval_calc",
+                    configuration={"require_approval": True, "approval_timeout": 90},
+                ),
+            ]
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            return FakeRows()
+
+    class FakeDB:
+        @staticmethod
+        def async_session_factory():
+            return FakeSession()
+
+        @staticmethod
+        async def get_agent_tool_configs(_agent_id: str):
+            return {"approval_calc": {"require_approval": False}}
+
+    await AgentFactory._load_tool_catalog_approval_defaults(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
+    assert tool_manager.overrides["send_email"].enabled is True
+    assert tool_manager.overrides["send_email"].timeout_seconds == 120
+    assert tool_manager.overrides["approval_calc"].enabled is True
+    assert tool_manager.overrides["approval_calc"].timeout_seconds == 90
+
+    await AgentFactory._load_tool_config_overrides(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
+
+    assert tool_manager.overrides["send_email"].enabled is True
+    assert tool_manager.overrides["send_email"].timeout_seconds == 120
+    assert tool_manager.overrides["approval_calc"] is None
 
 
 @pytest.mark.asyncio

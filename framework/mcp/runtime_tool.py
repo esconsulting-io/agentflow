@@ -74,6 +74,7 @@ class McpTool(Tool):
         mcp_config: McpToolConfiguration | dict[str, Any],
         label: str | None = None,
         require_approval: bool = True,
+        approval_timeout: int = 300,
         tags: list[str] | None = None,
         group: str | None = "MCP",
         icon: str | None = "plug",
@@ -98,6 +99,8 @@ class McpTool(Tool):
             or execution_timeout <= 0
         ):
             raise ValueError("MCP execution_timeout must be a positive number")
+        if isinstance(approval_timeout, bool) or not isinstance(approval_timeout, int):
+            raise ValueError("MCP approval_timeout must be an integer")
         if isinstance(mcp_config, McpToolConfiguration):
             self.mcp_config = mcp_config
         else:
@@ -107,7 +110,7 @@ class McpTool(Tool):
             read_timeout_seconds=float(execution_timeout),
         )
         approval_config = (
-            ApprovalConfig(enabled=True, timeout_seconds=300, auto_approve_after_success=0)
+            ApprovalConfig(enabled=True, timeout_seconds=approval_timeout, auto_approve_after_success=0)
             if require_approval
             else None
         )
