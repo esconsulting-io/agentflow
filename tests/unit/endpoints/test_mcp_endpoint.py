@@ -291,10 +291,14 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
     async def _list_imported_tools(_server_id: str) -> list[Any]:
         return []
 
+    async def _provision(**_kwargs: Any) -> list[str]:
+        return []
+
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
     monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
 
     async with _client(_principal()) as client:
         response = await client.post(f"/api/v1/mcp/servers/{server.id}/discover", json={})
@@ -304,6 +308,68 @@ async def test_discover_mcp_server_returns_catalog_contract(monkeypatch: pytest.
     assert body["server_name"] == "mcp-retail-server"
     assert body["tools"][0]["remote_tool_name"] == "return_policy"
     assert body["tools"][0]["imported_enabled"] is False
+
+
+@pytest.mark.parametrize("route", ["discover", "test"])
+async def test_discover_and_test_provision_missing_tools_to_main_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    server = _server()
+    discovery = _discovery()
+    provision_calls: list[dict[str, Any]] = []
+    invalidated: list[str] = []
+    agent_cache_invalidated: list[str] = []
+
+    async def _get_server(_server_id: str) -> McpServerRecord:
+        return server
+
+    async def _get_runtime_credential(**_kwargs: Any) -> McpCredentialRecord:
+        return _none_credential(server.id)
+
+    async def _discover_server(_server_id: str, *, headers: dict[str, str]) -> McpDiscoveryResult:
+        assert headers == {}
+        return discovery
+
+    async def _provision(**kwargs: Any) -> list[str]:
+        provision_calls.append(kwargs)
+        return ["mcp_retail_demo_return_policy"]
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return [
+            SimpleNamespace(
+                id="tool-retail-return-policy",
+                name="mcp_retail_demo_return_policy",
+                is_active=True,
+                configuration={"mcp": {"remote_tool_name": "return_policy", "catalog_status": "active"}},
+            )
+        ]
+
+    class _FakeAgentRegistry:
+        async def invalidate_cache(self, agent_id: Any = None, global_invalidation: bool = False) -> None:
+            agent_cache_invalidated.append("x")
+
+    monkeypatch.setattr(McpService, "get_server", _get_server)
+    monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+    monkeypatch.setattr(McpService, "discover_server", _discover_server)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
+    monkeypatch.setattr(mcp_endpoint_module, "get_agent_registry", lambda: _FakeAgentRegistry())
+
+    async with _client(_principal()) as client:
+        response = await client.post(f"/api/v1/mcp/servers/{server.id}/{route}", json={})
+
+    assert response.status_code == 200, response.text
+    assert len(provision_calls) == 1
+    assert provision_calls[0]["server"] is server
+    assert provision_calls[0]["discovery"] is discovery
+    assert provision_calls[0]["credential_scope_policy"] == "tenant_required"
+    assert provision_calls[0]["agent_name"] == "MainAgent"
+    assert provision_calls[0]["created_by_user_id"] == "auth0|admin"
+    assert invalidated == ["x"]
+    assert agent_cache_invalidated == ["x"]
+    assert response.json()["tools"][0]["imported_enabled"] is True
 
 
 async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -610,6 +676,77 @@ async def test_patch_mcp_server_oauth_fields_round_trip_without_leaking_secret(
     assert body["oauth_issuer"] == "https://auth.tools/"
     assert body["oauth_client_id"] == "client-xyz"
     assert body["has_oauth_client_secret"] is True
+
+
+async def test_patch_mcp_server_with_stored_catalog_provisions_active_default_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    discovery = _discovery()
+    server = _server(last_catalog=discovery.catalog_payload(), catalog_digest=discovery.catalog_digest)
+    provision_calls: list[dict[str, Any]] = []
+    invalidated: list[str] = []
+    agent_cache_invalidated: list[str] = []
+
+    async def _update_server(_server_id: str, **_kwargs: Any) -> McpServerRecord:
+        return server
+
+    async def _get_runtime_credential(**kwargs: Any) -> McpCredentialRecord:
+        assert kwargs["server_id"] == server.id
+        assert kwargs["credential_scope"] == "tenant"
+        assert kwargs["user_id"] is None
+        return _none_credential(server.id)
+
+    async def _provision(**kwargs: Any) -> list[str]:
+        provision_calls.append(kwargs)
+        return ["mcp_retail_demo_return_policy"]
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return [
+            SimpleNamespace(
+                id="tool-retail-return-policy",
+                name="mcp_retail_demo_return_policy",
+                is_active=True,
+                configuration={"mcp": {"remote_tool_name": "return_policy", "catalog_status": "active"}},
+            )
+        ]
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    class _FakeAgentRegistry:
+        async def invalidate_cache(self, agent_id: Any = None, global_invalidation: bool = False) -> None:
+            agent_cache_invalidated.append("x")
+
+    def _unexpected_registry_invalidation(_reason: str) -> None:
+        raise AssertionError("provisioning already invalidates caches")
+
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+    monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
+    monkeypatch.setattr(mcp_endpoint_module, "get_agent_registry", lambda: _FakeAgentRegistry())
+    monkeypatch.setattr(
+        mcp_endpoint_module,
+        "_invalidate_tool_registry_after_committed_mcp_mutation",
+        _unexpected_registry_invalidation,
+    )
+
+    async with _client(_principal()) as client:
+        response = await client.patch(
+            f"/api/v1/mcp/servers/{server.id}",
+            json={"display_name": "Retail Demo"},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["imported_tool_count"] == 1
+    assert len(provision_calls) == 1
+    assert provision_calls[0]["server"] is server
+    assert provision_calls[0]["credential_scope_policy"] == "tenant_required"
+    assert provision_calls[0]["agent_name"] == "MainAgent"
+    assert invalidated == ["x"]
+    assert agent_cache_invalidated == ["x"]
 
 
 async def test_upsert_credential_rejects_oauth_auth_type_at_schema() -> None:
@@ -1112,11 +1249,15 @@ async def test_discover_refreshes_expiring_runtime_oauth_credential(
     async def _list_imported_tools(_server_id: str) -> list[Any]:
         return []
 
+    async def _provision(**_kwargs: Any) -> list[str]:
+        return []
+
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
     monkeypatch.setattr(mcp_endpoint_module, "refresh_oauth_credential", _refresh)
     monkeypatch.setattr(McpService, "discover_server", _discover_server)
     monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(McpService, "provision_catalog_tools_to_agent", staticmethod(_provision))
     monkeypatch.setattr(
         mcp_endpoint_module, "_invalidate_tool_registry_after_committed_mcp_mutation", lambda _reason: None
     )
@@ -1439,9 +1580,13 @@ async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytes
     async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
         raise AssertionError("an already-imported tool must not be re-imported")
 
+    async def _set_tool_active(_tool_id: str, _enabled_flag: bool) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("an already-imported tool must not be re-enabled")
+
     monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
     monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
     monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
+    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
 
     provisioned = await McpService.provision_catalog_tools_to_agent(
         server=server,

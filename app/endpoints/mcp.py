@@ -16,7 +16,7 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.logging.enhanced_logger import get_logger
-from framework.mcp.client import McpClientError
+from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.models import (
     AuthType,
@@ -324,6 +324,141 @@ def _invalidate_tool_registry_after_committed_mcp_mutation(operation: str) -> No
         ) from exc
 
 
+async def _invalidate_mcp_provisioning_caches(server_id: str) -> None:
+    tool_registry.invalidate_tenant_state()
+    try:
+        await get_agent_registry().invalidate_cache()
+    except Exception as exc:  # noqa: BLE001 - cache refresh is best-effort, never fatal
+        logger.warning(
+            f"Auto-provision could not invalidate the agent cache: {redact_text(str(exc))}",
+            event="mcp.auto_provision_agent_cache_invalidation_failed",
+            data={"server_id": server_id},
+        )
+
+
+async def _provision_mcp_discovery_to_main_agent(
+    *,
+    server: McpServerRecord,
+    discovery: McpDiscoveryResult,
+    credential_scope: CredentialScope,
+    actor_user_id: str,
+) -> list[str]:
+    credential_scope_policy = "tenant_required" if credential_scope == "tenant" else "user_required"
+    provisioned = await McpService.provision_catalog_tools_to_agent(
+        server=server,
+        discovery=discovery,
+        created_by_user_id=actor_user_id,
+        credential_scope_policy=credential_scope_policy,
+        agent_name=MAIN_AGENT_NAME,
+    )
+    if provisioned:
+        await _invalidate_mcp_provisioning_caches(server.id)
+        logger.info(
+            f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
+            event="mcp.auto_provision",
+            data={"server_id": server.id, "tool_count": len(provisioned)},
+        )
+    return provisioned
+
+
+def _stored_catalog_discovery(server: McpServerRecord) -> McpDiscoveryResult | None:
+    catalog = server.last_catalog
+    if not isinstance(catalog, dict):
+        return None
+    raw_tools = catalog.get("tools")
+    server_name = catalog.get("server_name")
+    protocol_version = catalog.get("protocol_version")
+    catalog_digest = catalog.get("catalog_digest")
+    server_version = catalog.get("server_version")
+    if (
+        not isinstance(raw_tools, list)
+        or not isinstance(server_name, str)
+        or not isinstance(protocol_version, str)
+        or not isinstance(catalog_digest, str)
+        or (server_version is not None and not isinstance(server_version, str))
+    ):
+        return None
+
+    tools: list[DiscoveredMcpTool] = []
+    for entry in raw_tools:
+        if not isinstance(entry, dict):
+            return None
+        remote_tool_name = entry.get("remote_tool_name")
+        title = entry.get("title")
+        description = entry.get("description")
+        input_schema = entry.get("input_schema")
+        output_schema = entry.get("output_schema")
+        tool_digest = entry.get("tool_digest")
+        if (
+            not isinstance(remote_tool_name, str)
+            or (title is not None and not isinstance(title, str))
+            or (description is not None and not isinstance(description, str))
+            or not isinstance(input_schema, dict)
+            or (output_schema is not None and not isinstance(output_schema, dict))
+            or not isinstance(tool_digest, str)
+        ):
+            return None
+        tools.append(
+            DiscoveredMcpTool(
+                remote_tool_name=remote_tool_name,
+                title=title,
+                description=description,
+                input_schema=input_schema,
+                output_schema=output_schema,
+                digest=tool_digest,
+            )
+        )
+    return McpDiscoveryResult(
+        server_name=server_name,
+        server_version=server_version,
+        protocol_version=protocol_version,
+        tools=tools,
+        catalog_digest=catalog_digest,
+    )
+
+
+async def _auto_provision_existing_mcp_catalog_after_server_save(
+    *,
+    server: McpServerRecord,
+    current_user: Auth0User,
+) -> list[str]:
+    """Best-effort provisioning for a saved server that is already connected.
+
+    Server create/update only writes metadata and should not perform a remote
+    connection. When the server already has a stored catalog plus an active
+    credential, though, a save is enough information to repair an empty Imported
+    state without overriding existing imported tools.
+    """
+    if server.status != "active":
+        return []
+    discovery = _stored_catalog_discovery(server)
+    if discovery is None:
+        return []
+    credential_scope = server.default_credential_scope
+    user_id = current_user.auth0_user_id if credential_scope == "user" else None
+    try:
+        credential = await McpService.get_runtime_credential(
+            server_id=server.id,
+            credential_scope=credential_scope,
+            user_id=user_id,
+        )
+        if credential is None or credential.status != "active":
+            return []
+        return await _provision_mcp_discovery_to_main_agent(
+            server=server,
+            discovery=discovery,
+            credential_scope=credential_scope,
+            actor_user_id=current_user.auth0_user_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - the server save already committed
+        logger.warning(
+            f"Best-effort MCP auto-provision after server save failed: {redact_text(str(exc))}",
+            event="mcp.auto_provision_after_server_save_failed",
+            data={"server_id": server.id, "credential_scope": credential_scope},
+        )
+        return []
+
+
 async def _auto_provision_mcp_after_credential_change(
     *,
     server_id: str,
@@ -356,34 +491,12 @@ async def _auto_provision_mcp_after_credential_change(
             tenant_context_header=server.tenant_context_header,
         )
         discovery = await McpService.discover_server(server.id, headers=headers)
-        credential_scope_policy = "tenant_required" if credential.credential_scope == "tenant" else "user_required"
-        provisioned = await McpService.provision_catalog_tools_to_agent(
+        await _provision_mcp_discovery_to_main_agent(
             server=server,
             discovery=discovery,
-            created_by_user_id=actor_user_id,
-            credential_scope_policy=credential_scope_policy,
-            agent_name=MAIN_AGENT_NAME,
+            credential_scope=credential.credential_scope,
+            actor_user_id=actor_user_id,
         )
-        if provisioned:
-            # Refresh BOTH caches so the change actually reaches MainAgent. Invalidating only
-            # the tool registry is not enough: an already-built agent instance keeps the tool
-            # set it was constructed with, so the cached MainAgent (what the runtime and the
-            # /agent/{id}/tools endpoint serve) would stay stale until rebuilt. Mirrors the
-            # tool-mutation path in management.py, which clears both.
-            tool_registry.invalidate_tenant_state()
-            try:
-                await get_agent_registry().invalidate_cache()
-            except Exception as exc:  # noqa: BLE001 - cache refresh is best-effort, never fatal
-                logger.warning(
-                    f"Auto-provision could not invalidate the agent cache: {redact_text(str(exc))}",
-                    event="mcp.auto_provision_agent_cache_invalidation_failed",
-                    data={"server_id": server.id},
-                )
-            logger.info(
-                f"Auto-provisioned {len(provisioned)} MCP tool(s) from server {server.name!r} to {MAIN_AGENT_NAME}",
-                event="mcp.auto_provision",
-                data={"server_id": server.id, "tool_count": len(provisioned)},
-            )
     except Exception as exc:  # noqa: BLE001 - post-commit best-effort must swallow every failure
         # A credential write already succeeded, so provisioning failure must never turn it
         # into a 5xx. CancelledError (BaseException) still propagates so cancellation is honored.
@@ -605,7 +718,12 @@ async def update_mcp_server(
         raise
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    _invalidate_tool_registry_after_committed_mcp_mutation("mcp server update")
+    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+        server=server,
+        current_user=current_user,
+    )
+    if not provisioned:
+        _invalidate_tool_registry_after_committed_mcp_mutation("mcp server update")
     imported_tool_count = len(await McpService.list_imported_tools(server.id))
     return _server_response(
         server,
@@ -1006,7 +1124,14 @@ async def _discover_mcp_server(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except McpServiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
+    provisioned = await _provision_mcp_discovery_to_main_agent(
+        server=server,
+        discovery=discovery,
+        credential_scope=credential_scope,
+        actor_user_id=current_user.auth0_user_id,
+    )
+    if not provisioned:
+        _invalidate_tool_registry_after_committed_mcp_mutation("mcp discovery")
     return await _discovery_response(discovery, server_id=server.id)
 
 
