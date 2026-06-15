@@ -131,9 +131,8 @@ JUDGMENT_TYPE_LABELS: dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Lifecycle copy. Inline rotating status lines are declared on the @tool via
-# ``progress_updates`` (see ``model_council.py``); these are the artifact-side
-# panel-header strings written at specific phase transitions.
+# Lifecycle copy. These are the artifact-side panel-header strings written at
+# specific phase transitions.
 # ---------------------------------------------------------------------------
 
 # Rendered when every model in a council member's fallback chain has failed —
@@ -161,6 +160,16 @@ INDEPENDENT_MEMBER_DONE_TEMPLATE: str = "{name} emerges with a finished page."
 SYNTHESIS_STATUS: str = "Distilling the symposium..."
 COURT_SYNTHESIS_STATUS: str = "Drafting the judgment..."
 RAPPORTEUR_SYNTHESIS_STATUS: str = "The Rapporteur reconciles the independent findings..."
-COMPLETE_STATUS: str = "The Council has reached a verdict."
+COMPLETE_STATUS: str = "The Council has delivered its recommendation."
 COURT_COMPLETE_STATUS: str = "The Council has entered judgment."
 RAPPORTEUR_COMPLETE_STATUS: str = "The Rapporteur files the concordance."
+COUNCIL_DEGRADED_STATUS: str = "The hall stayed empty — no member could take the floor."
+COUNCIL_ERROR_STATUS: str = "The Council drops its chalk and adjourns."
+COUNCIL_CANCELLED_STATUS: str = "The Council stands down."
+
+# Honest synthesis text returned when every council member failed to speak. No
+# synthesizer LLM is invoked in this case; surfacing a fabricated recommendation
+# over an empty room would be dishonest.
+COUNCIL_DEGRADED_SYNTHESIS: str = (
+    "The Council could not convene — every member was unavailable. No recommendation was produced."
+)

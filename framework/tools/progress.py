@@ -183,8 +183,8 @@ class DeclarativeProgressEmitter:
     actual generation progress.
 
     Randomized mode (``randomize=True``): picks ``random.choice`` each tick,
-    avoiding immediate repeats when more than one phrase exists. Tools like
-    ``model_council`` use this for flavor variety across a single phase.
+    avoiding immediate repeats when more than one phrase exists, for flavor
+    variety across a single phase.
     """
 
     def __init__(

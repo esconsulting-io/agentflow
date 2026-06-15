@@ -41,5 +41,4 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
         "turn_count": len(turns),
         "phase": phase,
         "synthesis_preview": synthesis[:240] if isinstance(synthesis, str) else "",
-        "rapporteur": content.get("rapporteur") if isinstance(content.get("rapporteur"), dict) else None,
     }

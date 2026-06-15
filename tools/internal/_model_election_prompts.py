@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from framework.llm.response_formats import strict_json_schema
-from tools.internal._model_council_prompts import _render_cast_list, _render_transcript
+from tools.internal._model_council_prompts import _render_cast_list, _render_transcript, render_persona_header
 
 BallotType = Literal["true_false", "single_choice", "multi_choice"]
 
@@ -36,9 +36,7 @@ def build_vote_prompt(
         else "one selected option string"
     )
     return (
-        f"YOU ARE {member['name']}.\n"
-        f"YOUR ASSIGNED PERSONALITY / POV: {member['pov']}\n"
-        f"YOUR DELIBERATION STYLE: {member['deliberation_style']}.\n\n"
+        f"{render_persona_header(member)}\n"
         "You have finished deliberating with the Model Election panel. Cast your final vote now.\n\n"
         f"{render_ballot_question(question, ballot_type, options)}\n\n"
         "PANEL MEMBERS:\n"

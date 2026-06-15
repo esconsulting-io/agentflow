@@ -215,6 +215,79 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
     assert [vote["status"] for vote in error_delta["content"]["votes"]] == ["abstained", "abstained"]
 
 
+async def test_failed_member_excluded_from_vote_deliberation_transcript():
+    """A panelist that exhausts its fallback chain leaves a COUNCIL_ABSENT placeholder
+    turn; that placeholder must NOT seed the voters' deliberation transcript."""
+    from tools.internal import model_election as election_module
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "interrogate assumptions", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "systems pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    captured_vote_transcripts: list[list[dict[str, Any]]] = []
+    real_cast_vote = election_module._cast_vote
+
+    async def _capture_cast_vote(**kwargs):
+        captured_vote_transcripts.append([dict(t) for t in kwargs["transcript"]])
+        return await real_cast_vote(**kwargs)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        if member_name == "Hypatia":
+            # Hypatia's every attempt fails → she exhausts her chain and is absent.
+            yield Event(
+                type=EventType.ERROR,
+                call_id="sub",
+                parent_call_id=_CALL_ID,
+                content={"error_message": "Hypatia provider down"},
+                metadata=EventMetadata(),
+            )
+            return
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "Socrates speaks plainly."},
+            metadata=EventMetadata(),
+        )
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        return _make_artifact(dict(content))
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_election.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["Ship", "Ship"]),
+        ),
+        patch("tools.internal.model_election._cast_vote", new=_capture_cast_vote),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Which launch path should we choose?",
+            ballot_type="single_choice",
+            options=("Ship", "Wait"),
+            council_size=2,
+            rounds=1,
+        )
+
+    final = results[-1]
+    assert final["type"] == "model_election_result"
+    # Every voter saw only the member who actually spoke — no absent placeholder.
+    assert captured_vote_transcripts, "no vote was cast"
+    for transcript in captured_vote_transcripts:
+        speakers = {turn["speaker"] for turn in transcript}
+        assert speakers == {"Socrates"}
+        assert all(not turn.get("failed") for turn in transcript)
+
+
 async def test_multi_choice_vote_validation_rejects_duplicate_option():
     from tools.internal.model_election import _validate_vote_payload
 

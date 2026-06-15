@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import AsyncGenerator
 import contextlib
 import json
-import math
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -19,24 +18,22 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.tools.progress import ArtifactProgress
-from tools.internal._model_council_personas import CAST_ASSEMBLED_TEMPLATE, DELIBERATION_STYLES
+from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
-    mark_model_panel_complete,
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
     update_model_panel_artifact,
 )
 from tools.internal.model_council import (
+    _active_turns,
     _build_member_fallback_chain,
-    _cast_council,
     _completed_turn_count,
-    _direct_next_speaker,
     _finalized_transcript,
-    _round_status,
+    _planned_turns,
     _rounds_run,
-    _run_visible_member_turn,
+    run_panel_deliberation,
 )
 
 _ARTIFACT_TYPE = "model_election"
@@ -257,10 +254,11 @@ async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id
 
 
 async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await mark_model_panel_complete(
+    return await mark_model_panel_state(
         artifact_id,
         content,
         message_id,
+        stream_status="complete",
         event_prefix=_EVENT_PREFIX,
         artifact_label=_ARTIFACT_TYPE,
     )
@@ -554,139 +552,34 @@ async def model_election(
         )
         yield _model_election_progress(artifact_id, "casting", status_label=content["status_label"])
 
-        cast = await _cast_council(
-            llm_service,
-            discussion_question,
-            council_size,
-            deliberation_style,
-            tenant_id,
+        async for update in run_panel_deliberation(
+            llm_service=llm_service,
+            question=discussion_question,
+            council_size=council_size,
+            deliberation_style=deliberation_style,
+            rounds=rounds,
+            max_turns=max_turns,
+            orchestration_mode=orchestration_mode,
+            content=content,
+            artifact_id=artifact_id,
+            message_id=message_id,
+            conversation_id=conversation_id,
+            parent_call_id=parent_call_id,
+            tenant_id=tenant_id,
+            cancellation_token=cancellation_token,
+            update_artifact_fn=_update_artifact,
+            result_delta_fn=_model_election_result_delta,
+            progress_fn=_model_election_progress,
             tool_name=_TOOL_NAME,
             event_prefix=_EVENT_PREFIX,
-        )
-        if not cast:
-            raise ValueError("casting produced an empty panel")
+            panel_label="Model Election",
+            convene_destination="voting",
+            allow_independent=False,
+        ):
+            yield update
 
-        content["cast"] = cast
-        content["phase"] = "cast_assembled"
-        content["status_label"] = CAST_ASSEMBLED_TEMPLATE.format(names=", ".join(member["name"] for member in cast))
-        artifact = await _update_artifact(artifact_id, content, message_id)
-        yield _model_election_result_delta(
-            artifact_id,
-            content,
-            artifact=artifact,
-            state={"stream_status": "in_progress"},
-            conversation_id=conversation_id,
-        )
-        yield _model_election_progress(
-            artifact_id,
-            "cast_assembled",
-            cast=[member["name"] for member in cast],
-            status_label=content["status_label"],
-        )
-
-        planned_turns = len(cast) * rounds if orchestration_mode == "round_robin" else max_turns
-        if orchestration_mode == "round_robin":
-            for r in range(1, rounds + 1):
-                content["phase"] = f"round_{r}"
-                content["status_label"] = _round_status(r, rounds)
-                artifact = await _update_artifact(artifact_id, content, message_id)
-                yield _model_election_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=artifact,
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_election_progress(
-                    artifact_id,
-                    f"round_{r}_start",
-                    round=r,
-                    rounds=rounds,
-                    completed_turns=_completed_turn_count(content["turns"]),
-                    total_turns=planned_turns,
-                    status_label=content["status_label"],
-                )
-
-                for member in cast:
-                    async for update in _run_visible_member_turn(
-                        member=member,
-                        question=discussion_question,
-                        cast=cast,
-                        content=content,
-                        round_num=r,
-                        total_rounds=rounds,
-                        total_turns=planned_turns,
-                        turn_phase=f"round_{r}_turn",
-                        turn_done_phase=f"round_{r}_turn_done",
-                        artifact_id=artifact_id,
-                        message_id=message_id,
-                        conversation_id=conversation_id,
-                        parent_call_id=parent_call_id,
-                        cancellation_token=cancellation_token,
-                        update_artifact_fn=_update_artifact,
-                        result_delta_fn=_model_election_result_delta,
-                        progress_fn=_model_election_progress,
-                    ):
-                        yield update
-        else:
-            cast_by_name = {member["name"]: member for member in cast}
-            directed_rounds = max(1, math.ceil(max_turns / len(cast)))
-            for turn_number in range(1, max_turns + 1):
-                decision = await _direct_next_speaker(
-                    llm_service=llm_service,
-                    question=discussion_question,
-                    cast=cast,
-                    transcript=_finalized_transcript(content["turns"]),
-                    max_turns=max_turns,
-                    tenant_id=tenant_id,
-                    convene_destination="voting",
-                    tool_name=_TOOL_NAME,
-                    event_prefix=_EVENT_PREFIX,
-                )
-                if decision["convene_panel"]:
-                    break
-
-                round_num = max(1, math.ceil(turn_number / len(cast)))
-                content["phase"] = f"directed_turn_{turn_number}"
-                content["status_label"] = _round_status(round_num, directed_rounds)
-                artifact = await _update_artifact(artifact_id, content, message_id)
-                yield _model_election_result_delta(
-                    artifact_id,
-                    content,
-                    artifact=artifact,
-                    state={"stream_status": "executing"},
-                    conversation_id=conversation_id,
-                )
-                yield _model_election_progress(
-                    artifact_id,
-                    f"directed_turn_{turn_number}_start",
-                    round=round_num,
-                    rounds=directed_rounds,
-                    completed_turns=_completed_turn_count(content["turns"]),
-                    total_turns=max_turns,
-                    status_label=content["status_label"],
-                )
-
-                async for update in _run_visible_member_turn(
-                    member=cast_by_name[decision["next_speaker"]],
-                    question=discussion_question,
-                    cast=cast,
-                    content=content,
-                    round_num=round_num,
-                    total_rounds=directed_rounds,
-                    total_turns=max_turns,
-                    turn_phase=f"directed_turn_{turn_number}",
-                    turn_done_phase=f"directed_turn_{turn_number}_done",
-                    artifact_id=artifact_id,
-                    message_id=message_id,
-                    conversation_id=conversation_id,
-                    parent_call_id=parent_call_id,
-                    cancellation_token=cancellation_token,
-                    update_artifact_fn=_update_artifact,
-                    result_delta_fn=_model_election_result_delta,
-                    progress_fn=_model_election_progress,
-                ):
-                    yield update
+        cast = content["cast"]
+        planned_turns = _planned_turns(orchestration_mode, len(cast), rounds, max_turns)
 
         content["phase"] = "voting"
         content["status_label"] = BALLOT_VOTING_STATUS
@@ -707,7 +600,10 @@ async def model_election(
         )
 
         vote_semaphore = asyncio.Semaphore(4)
-        transcript = _finalized_transcript(content["turns"])
+        # Exclude failed members' COUNCIL_ABSENT placeholders so a member who
+        # never actually spoke can't seed the voters' deliberation transcript
+        # with an absence dressed up as a position.
+        transcript = _finalized_transcript(_active_turns(content["turns"]))
 
         async def _cast_member_vote(index: int, member: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, Any]]:
             async with vote_semaphore:
@@ -755,13 +651,11 @@ async def model_election(
             raise
 
         votes = [vote for _index, vote in sorted(completed_votes, key=lambda item: item[0])]
-        content["votes"] = votes
-        content["tally"] = _tally_votes(options_list, votes)
-
         tally = _tally_votes(options_list, votes)
+        content["votes"] = votes
+        content["tally"] = tally
+
         if tally["cast_ballots"] == 0:
-            content["votes"] = votes
-            content["tally"] = tally
             raise ToolError(
                 "Model Election voting failed: no panelist cast a valid vote.",
                 tool_name=_TOOL_NAME,
@@ -770,8 +664,6 @@ async def model_election(
         answer = _format_answer(tally)
         content["phase"] = "complete"
         content["status_label"] = BALLOT_COMPLETE_STATUS
-        content["votes"] = votes
-        content["tally"] = tally
         content["answer"] = answer
         artifact = await _mark_complete(artifact_id, content, message_id)
         yield _model_election_result_delta(

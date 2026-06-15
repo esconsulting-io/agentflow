@@ -130,7 +130,7 @@ def build_director_prompt(
         "Rules:\n"
         "- Return convene_panel=false when another council member should speak.\n"
         "- Return convene_panel=true when the panel has deliberated enough and "
-        "should move to synthesis.\n"
+        f"should move to {convene_destination}.\n"
         "- If no one has spoken yet, convene_panel must be false.\n"
         "- next_speaker must always be one of the listed council members.\n"
         "- Prefer speakers who add a distinct viewpoint, have not spoken recently, "
@@ -158,6 +158,24 @@ DIRECTOR_RESPONSE_FORMAT: dict[str, Any] = strict_json_schema(
 # ---------------------------------------------------------------------------
 
 
+def render_persona_header(member: dict[str, str]) -> str:
+    """The per-member persona header that opens every member-facing prompt.
+
+    Carries the member's distinct voice (name, deliberation style + its behavior
+    guidance, and assigned POV) even though the underlying agent role is shared
+    across all invocations. Shared by the council debate/independent prompts and
+    the election vote prompt so the persona framing — including the style-behavior
+    line — stays identical across both panels.
+    """
+    style_guidance = DELIBERATION_STYLE_GUIDANCE[member["deliberation_style"]]
+    return (
+        f"YOU ARE {member['name']}.\n"
+        f"YOUR DELIBERATION STYLE: {member['deliberation_style']}.\n"
+        f"STYLE BEHAVIOR: {style_guidance}.\n"
+        f"YOUR ASSIGNED PERSONALITY / POV: {member['pov']}\n"
+    )
+
+
 def _render_cast_list(cast: list[dict[str, str]]) -> str:
     return "\n".join(f"  - {member['name']} [{member['deliberation_style']}] — {member['pov']}" for member in cast)
 
@@ -179,8 +197,9 @@ def build_debater_user_prompt(
     transcript: list[dict[str, Any]],
     round_num: int,
     total_rounds: int,
+    *,
+    is_final: bool,
 ) -> str:
-    is_final = round_num == total_rounds
     convergence_rule = (
         "\n- This is the FINAL round. Begin converging: name what the Council agrees "
         "on and what remains genuinely contested. Do not introduce brand new lines "

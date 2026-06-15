@@ -54,6 +54,22 @@ def _json_response(payload: dict) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
 
 
+def _stream_chunk(piece: str) -> SimpleNamespace:
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=piece))])
+
+
+def _json_chunks(payload: dict, *, stride: int = 24) -> list[str]:
+    """Serialize ``payload`` to JSON and slice it into stride-sized stream pieces.
+
+    The rapporteur path streams structured JSON; chunking it forces the
+    incremental partial-JSON surfacing in ``_stream_rapporteur_synthesis`` to
+    run across multiple ticks (the fused answer grows, arrays fill) instead of
+    arriving whole.
+    """
+    text = json.dumps(payload)
+    return [text[i : i + stride] for i in range(0, len(text), stride)]
+
+
 def _casting_response(casting_payload: dict) -> SimpleNamespace:
     return _json_response(casting_payload)
 
@@ -185,10 +201,110 @@ async def test_happy_path_council_size_2_rounds_1():
     assert {turn["speaker"] for turn in final_content["turns"]} == {"Socrates", "Hypatia"}
     for turn in final_content["turns"]:
         assert turn["streaming"] is False
+        assert turn["failed"] is False
         assert turn["deliberation_style"] in {"skeptical", "pragmatic"}
         assert turn["argument"].startswith("Turn argument from model")
+    assert final["turns_failed"] == 0
     assert any("YOUR DELIBERATION STYLE: skeptical" in message for message in member_messages)
     assert any("STYLE BEHAVIOR: withhold easy agreement" in message for message in member_messages)
+
+
+async def test_run_panel_deliberation_yields_same_turn_shape_for_both_panels():
+    """The shared driver produces identical cast/turn/round structure regardless of
+    which tool's injected delta/progress fns it runs under, so council and election
+    stay in lockstep on the deliberation phase."""
+    from tools.internal import model_council as council_module
+    from tools.internal.model_council import run_panel_deliberation
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} speaks."},
+            metadata=EventMetadata(),
+        )
+
+    async def _drive(progress_phases_out: list[str]) -> dict[str, Any]:
+        content: dict[str, Any] = {"cast": [], "turns": []}
+
+        def _progress(_aid, phase, **_extra):
+            progress_phases_out.append(phase)
+            return SimpleNamespace(type="artifact_progress", phase=phase)
+
+        def _delta(_aid, _content, **_extra):
+            return {"type": "artifact_result_delta"}
+
+        async def _update(_aid, _content, _mid):
+            return _make_artifact(content=dict(_content))
+
+        async for _ in run_panel_deliberation(
+            llm_service=_mock_llm_service(casting, []),
+            question="Should we ship?",
+            council_size=2,
+            deliberation_style="balanced",
+            rounds=2,
+            max_turns=10,
+            orchestration_mode="round_robin",
+            content=content,
+            artifact_id=_ART_ID,
+            message_id=_MSG_ID,
+            conversation_id=_CONV_ID,
+            parent_call_id=_CALL_ID,
+            tenant_id=_TENANT,
+            cancellation_token=None,
+            update_artifact_fn=_update,
+            result_delta_fn=_delta,
+            progress_fn=_progress,
+            tool_name="t",
+            event_prefix="e",
+            panel_label="P",
+            convene_destination="synthesis",
+            allow_independent=False,
+        ):
+            pass
+        return content
+
+    with (
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        council_phases: list[str] = []
+        election_phases: list[str] = []
+        content_a = await _drive(council_phases)
+        content_b = await _drive(election_phases)
+
+    # The same constants/primitives drive both: identical cast, turn count, round
+    # spread, and per-turn key shape — only the injected fns differ.
+    assert [m["name"] for m in content_a["cast"]] == [m["name"] for m in content_b["cast"]]
+    assert len(content_a["turns"]) == len(content_b["turns"]) == 4  # 2 members × 2 rounds
+    assert [t["round"] for t in content_a["turns"]] == [t["round"] for t in content_b["turns"]] == [1, 1, 2, 2]
+    for ta, tb in zip(content_a["turns"], content_b["turns"], strict=True):
+        assert ta.keys() == tb.keys()
+        assert set(ta.keys()) == {
+            "round",
+            "speaker",
+            "pov",
+            "deliberation_style",
+            "model",
+            "argument",
+            "failed",
+            "streaming",
+        }
+        assert ta["failed"] is tb["failed"] is False
+    assert council_phases == election_phases
+    assert council_module is not None  # module import sanity
 
 
 async def test_model_council_llm_calls_use_long_tool_request_timeout():
@@ -328,26 +444,57 @@ async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
     assert {"stream_status": "cancelled"} in update_states
 
 
-async def test_result_delta_fallback_preserves_conversation_id(monkeypatch):
-    from tools.internal import _model_panel_artifacts as model_panel_artifacts, model_council as model_council_module
+async def test_error_path_emits_in_voice_terminal_progress():
+    """The top-level except handler must yield an ``artifact_progress`` whose
+    ``status`` is the in-voice ``COUNCIL_ERROR_STATUS`` so the inline chip lands
+    on a terminal line instead of freezing on the last live phase. The raw error
+    stays confined to the result delta and the panel header, never the chip."""
+    from tools.internal._model_council_personas import COUNCIL_ERROR_STATUS
 
-    monkeypatch.setattr(model_panel_artifacts, "artifact_result_delta_payload", lambda **_kwargs: None)
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=None),
+        patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
+        patch("tools.internal.model_council._cast_council", new=AsyncMock(side_effect=RuntimeError("casting down"))),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
 
-    payload = model_council_module._model_council_result_delta(
-        "art_without_helper_payload",
-        {"phase": "casting"},
-        state={"stream_status": "in_progress"},
-        conversation_id=_CONV_ID,
-    )
+    error_progress = [r for r in results if r.get("type") == "artifact_progress" and r.get("phase") == "error"]
+    assert error_progress, "the error path must yield a terminal artifact_progress"
+    assert error_progress[-1]["status"] == COUNCIL_ERROR_STATUS
+    assert "casting down" not in error_progress[-1]["status"], "the chip must not surface the raw error"
 
-    assert payload == {
-        "type": "artifact_result_delta",
-        "artifact_id": "art_without_helper_payload",
-        "artifact_type": "model_council",
-        "conversation_id": _CONV_ID,
-        "content": {"phase": "casting"},
-        "state": {"stream_status": "in_progress"},
-    }
+
+async def test_cancelled_path_emits_stood_down_progress_before_propagating():
+    """A real cancellation (``OperationCancelled``, not ``aclose``) yields an
+    in-voice ``cancelled`` progress before re-raising so the inline chip lands on
+    a 'stood down' line rather than freezing on the last live phase."""
+    from framework.cancellation import OperationCancelled
+    from tools.internal._model_council_personas import COUNCIL_CANCELLED_STATUS
+    from tools.internal.model_council import model_council
+
+    progress_statuses: list[str] = []
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
+        patch(
+            "tools.internal.model_council._cast_council",
+            new=AsyncMock(side_effect=OperationCancelled(_CALL_ID)),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+        pytest.raises(OperationCancelled),
+    ):
+        async for item in model_council(question="x", council_size=2, rounds=1, **_KWARGS):
+            payload = item.model_dump() if hasattr(item, "model_dump") else item
+            if payload.get("type") == "artifact_progress" and payload.get("phase") == "cancelled":
+                progress_statuses.append(payload["status"])
+
+    assert progress_statuses == [COUNCIL_CANCELLED_STATUS]
 
 
 async def test_bounds_reject_out_of_range_values():
@@ -569,7 +716,9 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
     for turn in turns:
         assert turn["round"] == 1
         assert turn["streaming"] is False
+        assert turn["failed"] is False
         assert turn["argument"].endswith("analyzes alone.")
+    assert final["turns_failed"] == 0
 
     # No cross-talk: every member's message embeds the independent prompt and
     # carries no debate transcript / "DELIBERATION SO FAR" section.
@@ -686,10 +835,10 @@ def _rapporteur_analysis() -> dict[str, list[str]]:
     }
 
 
-async def test_rapporteur_run_attaches_structured_concordance_and_responses():
-    """A rapporteur run sets synthesis to the fused answer, fills analysis with
-    exactly the five list keys, and attaches one response per cast member pulled
-    deterministically from the transcript."""
+async def test_rapporteur_run_attaches_structured_concordance():
+    """A rapporteur run sets synthesis to the fused answer and fills analysis with
+    exactly the five list keys. The per-member statements live in content.turns, so
+    the rapporteur payload is analysis-only (no responses[])."""
     casting = {
         "cast": [
             _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
@@ -700,21 +849,28 @@ async def test_rapporteur_run_attaches_structured_concordance_and_responses():
     rapporteur_payload = {"fused_answer": "Ship behind a feature flag.", "analysis": analysis}
     update_calls: list[dict[str, Any]] = []
     rapporteur_prompts: list[str] = []
-    non_stream_calls = 0
+    casting_calls = 0
+    # Capture the artifact content snapshot at every persist so we can prove the
+    # fused answer and analysis filled in INCREMENTALLY, not all at once.
+    synthesis_progression: list[Any] = []
 
     async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
         update_calls.append(dict(content))
+        synthesis_progression.append(content.get("synthesis"))
         return _make_artifact(content=dict(content))
 
+    async def _rapporteur_stream():
+        for piece in _json_chunks(rapporteur_payload):
+            yield _stream_chunk(piece)
+
     async def create_chat_completion(**kwargs):
-        nonlocal non_stream_calls
-        assert kwargs.get("stream") is not True, "rapporteur synthesis must be a non-streaming call"
-        non_stream_calls += 1
-        if non_stream_calls == 1:
-            return _casting_response(casting)
-        rapporteur_prompts.append(kwargs["messages"][0]["content"])
-        assert kwargs["response_format"]["json_schema"]["name"] == "model_council_rapporteur"
-        return _json_response(rapporteur_payload)
+        nonlocal casting_calls
+        if kwargs.get("stream"):
+            rapporteur_prompts.append(kwargs["messages"][0]["content"])
+            assert kwargs["response_format"]["json_schema"]["name"] == "model_council_rapporteur"
+            return _rapporteur_stream()
+        casting_calls += 1
+        return _casting_response(casting)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
         from framework.models.executable import Event, EventMetadata, EventType
@@ -769,19 +925,323 @@ async def test_rapporteur_run_attaches_structured_concordance_and_responses():
         assert isinstance(value, list)
     assert rapporteur["analysis"] == analysis
 
-    # One response per cast member, attached from the transcript (not echoed by the LLM).
-    responses = rapporteur["responses"]
-    assert len(responses) == 2
-    assert {r["persona"] for r in responses} == {"Socrates", "Hypatia"}
-    by_persona = {r["persona"]: r for r in responses}
-    assert by_persona["Socrates"]["model"] == "anthropic/claude-opus-4-6"
-    assert by_persona["Hypatia"]["model"] == "openai/gpt-5.5"
-    assert by_persona["Socrates"]["content"] == "Socrates analyzes alone."
-    assert by_persona["Hypatia"]["content"] == "Hypatia analyzes alone."
+    # The rapporteur payload is analysis-only — member statements are not duplicated
+    # into a responses[] array (they already render from content.turns).
+    assert set(rapporteur.keys()) == {"analysis"}
+
+    # The member statements are still present in the turn list the panel renders.
+    assert {turn["speaker"] for turn in final_content["turns"]} == {"Socrates", "Hypatia"}
 
     # The structured analysis must NOT leak into the tool result — it lives only in the artifact.
     assert "rapporteur" not in final
     assert "the Rapporteur of the Model Council" in rapporteur_prompts[0]
+
+    # STREAMING EVIDENCE: the fused answer must have surfaced DURING the stream,
+    # not only at the end. The synthesis was persisted non-empty on at least one
+    # intermediate update before the final authoritative persist, and every
+    # surfaced value is a valid prefix of the final answer (it only grows).
+    intermediate_synths = [s for s in synthesis_progression[:-1] if s]
+    assert intermediate_synths, "fused answer must stream incrementally, not arrive only at the end"
+    assert all("Ship behind a feature flag.".startswith(s) for s in intermediate_synths)
+    # And the rapporteur produced strictly more than one content persist while
+    # streaming (cast + per-tick rapporteur surfacing + final), proving deltas flowed.
+    assert len(synthesis_progression) > 2
+
+
+async def test_rapporteur_streams_sections_incrementally_with_stable_key_set():
+    """While streaming, ``content.rapporteur.analysis`` always carries all five
+    keys (defaulting unfinished arrays to []), and ``rapporteur`` stays None
+    until there's something real to show — so the SPA never flashes its
+    all-empty 'No notable divergence' line mid-stream."""
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    analysis = _rapporteur_analysis()
+    rapporteur_payload = {"fused_answer": "Ship behind a feature flag.", "analysis": analysis}
+    rapporteur_snapshots: list[Any] = []
+    casting_calls = 0
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        rapporteur_snapshots.append(content.get("rapporteur"))
+        return _make_artifact(content=dict(content))
+
+    async def _rapporteur_stream():
+        # Small stride forces many surfacing ticks across the document.
+        for piece in _json_chunks(rapporteur_payload, stride=12):
+            yield _stream_chunk(piece)
+
+    async def create_chat_completion(**kwargs):
+        nonlocal casting_calls
+        if kwargs.get("stream"):
+            return _rapporteur_stream()
+        casting_calls += 1
+        return _casting_response(casting)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        await _run_tool(
+            question="Should we ship?",
+            council_size=2,
+            rounds=1,
+            orchestration_mode="independent",
+            judgment_type=("rapporteur",),
+        )
+
+    # Every non-None rapporteur snapshot must already carry the FULL five-key set.
+    surfaced = [snap for snap in rapporteur_snapshots if snap is not None]
+    assert surfaced, "rapporteur must surface incrementally during the stream"
+    for snap in surfaced:
+        assert set(snap["analysis"].keys()) == {
+            "consensus",
+            "contradictions",
+            "partial_coverage",
+            "unique_insights",
+            "blind_spots",
+        }
+        for value in snap["analysis"].values():
+            assert isinstance(value, list)
+
+    # At least one snapshot was a genuine partial — some arrays still empty —
+    # proving sections filled one-by-one rather than appearing whole.
+    assert any(
+        any(not v for v in snap["analysis"].values()) and any(v for v in snap["analysis"].values()) for snap in surfaced
+    ), "analysis arrays must fill incrementally"
+
+
+# These two parse-helper tests are intentionally synchronous; the module-level
+# ``asyncio`` mark (which the async-heavy suite needs) would otherwise warn that
+# a sync test carries the asyncio marker. Scope the suppression to just them.
+@pytest.mark.filterwarnings(
+    "ignore:.*marked with '@pytest.mark.asyncio' but it is not an async function.*:pytest.PytestWarning"
+)
+def test_partial_concordance_withholds_analysis_until_a_section_has_content():
+    """An in-flight buffer where the ``analysis`` object has opened but every
+    array is still empty must NOT surface an analysis (so ``content.rapporteur``
+    stays None and the SPA can't flash its all-empty 'No notable divergence'
+    line). Once any array gains an element, the analysis surfaces with all five
+    keys present and only the populated one filled."""
+    from tools.internal.model_council import _partial_concordance
+
+    # The analysis object has opened with all arrays present but empty.
+    opened_empty = (
+        '{"fused_answer": "Ship behind a flag.", "analysis": '
+        '{"consensus": [], "contradictions": [], "partial_coverage": [], '
+        '"unique_insights": [], "blind_spots": []'
+    )
+    fused_answer, analysis = _partial_concordance(opened_empty)
+    assert fused_answer == "Ship behind a flag."
+    assert analysis is None, "an all-empty analysis must not be surfaced mid-stream"
+
+    # The first section element has arrived.
+    one_section = (
+        '{"fused_answer": "Ship behind a flag.", "analysis": '
+        '{"consensus": ["All members agree shipping is right."], "contradictions": []'
+    )
+    fused_answer, analysis = _partial_concordance(one_section)
+    assert fused_answer == "Ship behind a flag."
+    assert analysis is not None
+    assert set(analysis.keys()) == {
+        "consensus",
+        "contradictions",
+        "partial_coverage",
+        "unique_insights",
+        "blind_spots",
+    }
+    assert analysis["consensus"] == ["All members agree shipping is right."]
+    assert all(analysis[key] == [] for key in analysis if key != "consensus")
+
+
+@pytest.mark.filterwarnings(
+    "ignore:.*marked with '@pytest.mark.asyncio' but it is not an async function.*:pytest.PytestWarning"
+)
+def test_extract_concordance_surfaces_an_all_empty_final_analysis():
+    """The AUTHORITATIVE final parse must still surface the analysis even when
+    every array is genuinely empty — a true no-divergence result, where the SPA
+    correctly shows 'No notable divergence' at the END of the stream."""
+    from tools.internal.model_council import _extract_concordance
+
+    payload = {
+        "fused_answer": "The council largely agreed.",
+        "analysis": {
+            key: []
+            for key in (
+                "consensus",
+                "contradictions",
+                "partial_coverage",
+                "unique_insights",
+                "blind_spots",
+            )
+        },
+    }
+    fused_answer, analysis = _extract_concordance(payload)
+    assert fused_answer == "The council largely agreed."
+    assert set(analysis.keys()) == {
+        "consensus",
+        "contradictions",
+        "partial_coverage",
+        "unique_insights",
+        "blind_spots",
+    }
+    assert all(value == [] for value in analysis.values())
+
+
+async def test_rapporteur_falls_over_to_next_model_when_stream_errors_midway():
+    """A synthesizer whose stream raises after emitting some tokens must fall
+    over to the next SYNTHESIZER_MODEL, which produces the valid concordance."""
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    analysis = _rapporteur_analysis()
+    rapporteur_payload = {"fused_answer": "Ship behind a feature flag.", "analysis": analysis}
+    stream_attempts = 0
+    casting_calls = 0
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        return _make_artifact(content=dict(content))
+
+    async def _failing_stream():
+        # Emit a couple of tokens, then blow up mid-stream.
+        yield _stream_chunk('{"fused_answer":"Sh')
+        yield _stream_chunk("ip beh")
+        raise RuntimeError("provider dropped the rapporteur stream")
+
+    async def _good_stream():
+        for piece in _json_chunks(rapporteur_payload):
+            yield _stream_chunk(piece)
+
+    async def create_chat_completion(**kwargs):
+        nonlocal stream_attempts, casting_calls
+        if kwargs.get("stream"):
+            stream_attempts += 1
+            if stream_attempts == 1:
+                return _failing_stream()
+            return _good_stream()
+        casting_calls += 1
+        return _casting_response(casting)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=2,
+            rounds=1,
+            orchestration_mode="independent",
+            judgment_type=("rapporteur",),
+        )
+
+    assert stream_attempts >= 2, "a mid-stream error must trigger fallover to the next synthesizer model"
+    final = results[-1]
+    assert final["answer"] == "Ship behind a feature flag."
+
+
+async def test_rapporteur_all_streams_fail_raises_exhausted():
+    """When every synthesizer model's stream errors before producing a valid
+    concordance, the tool surfaces RAPPORTEUR_EXHAUSTED via the error delta."""
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    casting_calls = 0
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        return _make_artifact(content=dict(content))
+
+    async def _broken_stream():
+        yield _stream_chunk('{"fused_answer":"Sh')
+        raise RuntimeError("provider outage")
+
+    async def create_chat_completion(**kwargs):
+        nonlocal casting_calls
+        if kwargs.get("stream"):
+            return _broken_stream()
+        casting_calls += 1
+        return _casting_response(casting)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=2,
+            rounds=1,
+            orchestration_mode="independent",
+            judgment_type=("rapporteur",),
+        )
+
+    error_deltas = [
+        r for r in results if r.get("type") == "artifact_result_delta" and r["state"].get("stream_status") == "error"
+    ]
+    assert error_deltas, "all-streams-fail must produce an error delta"
 
 
 async def test_directed_orchestration_uses_director_to_select_speaker_and_convene_panel():
@@ -1093,17 +1553,85 @@ async def test_per_member_fallback_succeeds_on_second_model():
         )
 
 
-async def test_per_member_fallback_gives_up_after_full_chain():
-    """When every model in the fallback chain fails, each council member yields a placeholder
-    and the council still converges to a synthesized answer."""
+async def test_fallback_turn_records_the_model_that_actually_ran():
+    """When a member's primary model fails and a fallback succeeds, the persisted
+    turn's ``model`` must be the fallback that produced the text — not the pinned
+    primary — so the artifact turn list and cost attribution are honest."""
     casting = {
         "cast": [
             _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
             _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
         ]
     }
+    update_calls: list[dict[str, Any]] = []
 
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def _flaky_anthropic_debater(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        model = kwargs["model"]
+        # Every anthropic attempt fails so Socrates (primary anthropic) falls
+        # over to a cross-provider model; Hypatia's openai primary succeeds first try.
+        if model.startswith("anthropic/"):
+            raise RuntimeError("anthropic down")
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"Spoken via {model}."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_flaky_anthropic_debater),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="x", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert "answer" in final
+    assert final["turns_failed"] == 0
+    turns_by_speaker = {turn["speaker"]: turn for turn in update_calls[-1]["turns"]}
+
+    # Socrates' anthropic primary failed → the recorded model is the fallback that ran.
+    socrates = turns_by_speaker["Socrates"]
+    assert socrates["failed"] is False
+    assert not socrates["model"].startswith("anthropic/"), "fallback model must replace the pinned primary"
+    assert socrates["argument"] == f"Spoken via {socrates['model']}."
+
+    # Hypatia's primary succeeded first try → her model is unchanged.
+    hypatia = turns_by_speaker["Hypatia"]
+    assert hypatia["model"] == "openai/gpt-5.5"
+
+
+async def test_per_member_fallback_gives_up_after_full_chain():
+    """When every model in the fallback chain fails, each council member yields a placeholder
+    turn flagged ``failed=True`` (excluded from completed counts) and the council still
+    converges to a synthesized answer."""
+    from tools.internal._model_council_personas import COUNCIL_ABSENT_LINES
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
     call_count = {"n": 0}
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
 
     async def _always_failing_debater(self, **kwargs):  # noqa: ARG001
         from framework.models.executable import Event, EventMetadata, EventType
@@ -1121,7 +1649,7 @@ async def test_per_member_fallback_gives_up_after_full_chain():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
@@ -1138,6 +1666,309 @@ async def test_per_member_fallback_gives_up_after_full_chain():
     # The tool still completes (synthesis runs over the placeholders).
     final = results[-1]
     assert "answer" in final
+
+    # Both members exhausted their chains: every turn is flagged failed, carries a
+    # COUNCIL_ABSENT_LINES placeholder argument, and is excluded from completed counts.
+    final_content = update_calls[-1]
+    turns = final_content["turns"]
+    assert len(turns) == 2
+    for turn in turns:
+        assert turn["failed"] is True
+        # The placeholder is one of COUNCIL_ABSENT_LINES rendered with the speaker name.
+        placeholders = {line.format(name=turn["speaker"]) for line in COUNCIL_ABSENT_LINES}
+        assert turn["argument"] in placeholders
+    assert final["turns_run"] == 0
+    assert final["turns_failed"] == 2
+
+
+async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
+    """A member that exhausts its fallback chain must not feed its COUNCIL_ABSENT
+    placeholder into the prose synthesizer as if it were a real position."""
+    from tools.internal._model_council_prompts import build_synthesis_prompt as _real_build
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    captured_transcripts: list[list[dict[str, Any]]] = []
+
+    def _capture_synthesis_prompt(question, cast, transcript, judgment_type):
+        captured_transcripts.append([dict(t) for t in transcript])
+        return _real_build(question, cast, transcript, judgment_type)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        if member_name == "Hypatia":
+            # Hypatia's every attempt fails — she'll exhaust her chain.
+            yield Event(
+                type=EventType.ERROR,
+                call_id="sub",
+                parent_call_id=_CALL_ID,
+                content={"error_message": "Hypatia provider down"},
+                metadata=EventMetadata(),
+            )
+            return
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "Socrates speaks plainly."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("tools.internal.model_council.build_synthesis_prompt", new=_capture_synthesis_prompt),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert final["turns_failed"] == 1
+    assert final["turns_run"] == 1
+
+    # The synthesis transcript carried only the member who actually spoke.
+    assert captured_transcripts, "synthesis prompt was never built"
+    synth_transcript = captured_transcripts[-1]
+    speakers = {turn["speaker"] for turn in synth_transcript}
+    assert speakers == {"Socrates"}
+    assert all(not turn.get("failed") for turn in synth_transcript)
+
+
+async def test_failed_member_is_excluded_from_rapporteur_transcript():
+    """A failed member must not feed its placeholder into the rapporteur prompt
+    transcript (its absence is not a position)."""
+    from tools.internal._model_council_prompts import build_rapporteur_prompt as _real_build
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    rapporteur_payload = {
+        "fused_answer": "Ship it.",
+        "analysis": {
+            "consensus": ["x"],
+            "contradictions": [],
+            "partial_coverage": [],
+            "unique_insights": [],
+            "blind_spots": [],
+        },
+    }
+    captured_transcripts: list[list[dict[str, Any]]] = []
+    casting_calls = 0
+
+    def _capture_rapporteur_prompt(question, cast, transcript):
+        captured_transcripts.append([dict(t) for t in transcript])
+        return _real_build(question, cast, transcript)
+
+    async def _rapporteur_stream():
+        for piece in _json_chunks(rapporteur_payload):
+            yield _stream_chunk(piece)
+
+    async def create_chat_completion(**kwargs):
+        nonlocal casting_calls
+        if kwargs.get("stream"):
+            return _rapporteur_stream()
+        casting_calls += 1
+        return _casting_response(casting)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        if member_name == "Hypatia":
+            yield Event(
+                type=EventType.ERROR,
+                call_id="sub",
+                parent_call_id=_CALL_ID,
+                content={"error_message": "Hypatia provider down"},
+                metadata=EventMetadata(),
+            )
+            return
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "Socrates analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("tools.internal.model_council.build_rapporteur_prompt", new=_capture_rapporteur_prompt),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=2,
+            rounds=1,
+            orchestration_mode="independent",
+            judgment_type=("rapporteur",),
+        )
+
+    final = results[-1]
+    assert final["answer"] == "Ship it."
+    assert final["turns_failed"] == 1
+
+    # Failed member absent from the rapporteur prompt transcript.
+    assert captured_transcripts, "rapporteur prompt was never built"
+    rap_transcript = captured_transcripts[-1]
+    assert {turn["speaker"] for turn in rap_transcript} == {"Socrates"}
+
+
+async def test_all_members_failed_returns_degraded_without_synthesis():
+    """When every member fails, the tool short-circuits before any synthesizer:
+    no synthesis LLM call runs, the result is degraded with an honest message,
+    rapporteur is None, and the artifact is still marked complete."""
+    from tools.internal._model_council_personas import COUNCIL_DEGRADED_STATUS
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    casting_response = _casting_response(casting)
+    stream_calls = {"n": 0}
+
+    async def create_chat_completion(**kwargs):
+        # A synthesizer call is the only streaming completion in this flow — if it
+        # ever runs over an all-failed council, that's the bug this test guards.
+        if kwargs.get("stream"):
+            stream_calls["n"] += 1
+            raise AssertionError("synthesizer must not run when every member failed")
+        return casting_response
+
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def _always_failing_debater(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        yield Event(
+            type=EventType.ERROR,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"error_message": "everything is down"},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_always_failing_debater),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
+
+    # No synthesizer LLM call was made.
+    assert stream_calls["n"] == 0
+
+    final = results[-1]
+    assert final["type"] == "model_council_result"
+    assert final["degraded"] is True
+    assert final["turns_failed"] == 2
+    assert final["turns_run"] == 0
+    assert "could not convene" in final["answer"].lower()
+
+    final_content = update_calls[-1]
+    assert final_content["degraded"] is True
+    assert final_content["rapporteur"] is None
+    assert final_content["phase"] == "complete"
+    assert "could not convene" in final_content["synthesis"].lower()
+    # The artifact is finished — an honest degraded result, not an error.
+    assert final_content["status_label"] == COUNCIL_DEGRADED_STATUS
+
+
+async def test_partial_failure_still_synthesizes_over_active_turns():
+    """A partial failure (some members spoke) is unchanged: synthesis runs over the
+    active turns only, the result is not degraded."""
+    from tools.internal._model_council_prompts import build_synthesis_prompt as _real_build
+
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "a", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "b", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    captured_transcripts: list[list[dict[str, Any]]] = []
+
+    def _capture_synthesis_prompt(question, cast, transcript, judgment_type):
+        captured_transcripts.append([dict(t) for t in transcript])
+        return _real_build(question, cast, transcript, judgment_type)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        if member_name == "Hypatia":
+            yield Event(
+                type=EventType.ERROR,
+                call_id="sub",
+                parent_call_id=_CALL_ID,
+                content={"error_message": "Hypatia provider down"},
+                metadata=EventMetadata(),
+            )
+            return
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": "Socrates speaks plainly."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["synth"]),
+        ),
+        patch("tools.internal.model_council.build_synthesis_prompt", new=_capture_synthesis_prompt),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
+
+    final = results[-1]
+    assert final.get("degraded") is not True
+    assert final["turns_failed"] == 1
+    assert final["turns_run"] == 1
+
+    # Synthesis ran over the one active turn only.
+    assert captured_transcripts, "synthesis prompt was never built"
+    synth_transcript = captured_transcripts[-1]
+    assert {turn["speaker"] for turn in synth_transcript} == {"Socrates"}
 
 
 async def test_synthesis_exhausted_raises_when_every_model_fails():

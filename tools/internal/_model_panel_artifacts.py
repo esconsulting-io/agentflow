@@ -34,7 +34,7 @@ def model_panel_result_delta(
     artifact: Any | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Build an artifact delta, falling back to the minimal payload if preview enrichment fails."""
+    """Build an artifact result delta for live panel rendering."""
     payload_extra = dict(extra)
     conversation_id = payload_extra.pop("conversation_id", None)
     payload = artifact_result_delta_payload(
@@ -46,19 +46,11 @@ def model_panel_result_delta(
         state=state,
         **payload_extra,
     )
-    if payload is not None:
-        return payload
-    fallback = {
-        "type": "artifact_result_delta",
-        "artifact_id": artifact_id,
-        "artifact_type": artifact_type,
-        "content": content,
-        "state": state,
-        **payload_extra,
-    }
-    if conversation_id:
-        fallback["conversation_id"] = conversation_id
-    return fallback
+    if payload is None:
+        raise ValueError(
+            f"artifact_result_delta_payload returned no payload for {artifact_type} artifact {artifact_id}"
+        )
+    return payload
 
 
 async def update_model_panel_artifact(
@@ -82,36 +74,6 @@ async def update_model_panel_artifact(
             data={"artifact_id": artifact_id, "error": redact_text(str(e))},
         )
     return None
-
-
-async def mark_model_panel_complete(
-    artifact_id: str,
-    content: dict[str, Any],
-    message_id: str,
-    *,
-    event_prefix: str,
-    artifact_label: str,
-) -> Any:
-    artifact = await update_model_panel_artifact(
-        artifact_id,
-        content,
-        message_id,
-        event_prefix=event_prefix,
-        artifact_label=artifact_label,
-    )
-    try:
-        state_artifact = await ArtifactService.update_artifact_state(
-            artifact_id=artifact_id,
-            state={"stream_status": "complete"},
-        )
-        return state_artifact or artifact
-    except (ValueError, TypeError, RuntimeError) as e:
-        logger.warning(
-            f"Failed to mark {artifact_label} artifact complete",
-            event=f"{event_prefix}.artifact_state_failed",
-            data={"artifact_id": artifact_id, "error": redact_text(str(e))},
-        )
-    return artifact
 
 
 async def mark_model_panel_state(
