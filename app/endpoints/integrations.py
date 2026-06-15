@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from framework.integrations.probes import run_integration_probe
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import (
@@ -273,15 +274,14 @@ async def test_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: Auth0User = Depends(get_current_principal),
 ) -> IntegrationTestResponse:
-    """Validate that every required field resolves (tenant override or platform).
+    """Run a real live-connection probe against the integration's provider.
 
-    v1 STUB: this only checks that each field's underlying key id resolves to a
-    non-empty value via the runtime resolver. It does NOT call the upstream
-    provider.
-
-    TODO(PR-2): swap this stub for real per-provider live connection probes
-    (e.g. a minimal authenticated request to each provider) instead of merely
-    confirming a credential is present.
+    Each field's underlying key id is resolved (tenant override or platform
+    fallback) into a plaintext credential set, then a per-provider probe issues
+    the cheapest authenticated request that distinguishes a valid credential
+    (2xx) from an invalid one (401/403). When a required field cannot be
+    resolved, the probe is skipped and the missing-credential error is returned
+    directly. The probe result is persisted on the active integration row.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     _require_known_integration(integration_id)
@@ -291,16 +291,28 @@ async def test_integration(
     ok = True
     error: str | None = None
     try:
+        credentials: dict[str, str] = {}
         unresolved: list[str] = []
         for field in spec.fields:
             resolved = await resolve_external_api_key(field.key_id, tenant_id)
-            # Optional fields (e.g. reddit user_agent) have a runtime default in
-            # the consuming tool, so a missing credential is not a probe failure.
-            if not resolved and field.required:
+            if resolved:
+                credentials[field.field_id] = resolved
+            elif field.default is not None:
+                # Optional fields (e.g. reddit user_agent) carry a runtime
+                # default the consuming tool falls back to; the probe uses it too.
+                credentials[field.field_id] = field.default
+            elif field.required:
                 unresolved.append(field.field_id)
+
         if unresolved:
             ok = False
             error = f"No credential resolves for field(s): {', '.join(sorted(unresolved))}"
+        else:
+            probe_result = await run_integration_probe(integration_id, credentials)
+            ok = probe_result.ok
+            # The probe layer already sanitizes every error string (see
+            # framework.integrations.probes); the result carries no credential.
+            error = probe_result.error
     except RuntimeError as exc:
         # Fail-closed decrypt errors surface here; never echo key material.
         ok = False
@@ -309,6 +321,19 @@ async def test_integration(
             f"Integration test failed to resolve credentials for {tenant_id}/{integration_id}",
             event="integration.test.resolve_failed",
             data={"integration_id": integration_id},
+        )
+    except (KeyError, ValueError) as exc:
+        # Probe input/registry drift: a probe read a field the spec did not
+        # supply (KeyError) or no probe exists for a spec id (ValueError from
+        # run_integration_probe). Fail closed with a sanitized, generic error
+        # rather than letting it surface as a raw 500. The message is redacted
+        # for defense in depth even though it carries no credential material.
+        ok = False
+        error = redact_text(f"Integration probe could not run: {exc}")
+        logger.warning(
+            f"Integration test probe drift for {tenant_id}/{integration_id}",
+            event="integration.test.probe_drift",
+            data={"integration_id": integration_id, "error_type": type(exc).__name__},
         )
 
     persisted_status = INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR

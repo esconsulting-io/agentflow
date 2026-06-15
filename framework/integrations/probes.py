@@ -1,0 +1,439 @@
+"""Per-provider live connection probes for first-party integrations.
+
+Each probe issues the *cheapest* authenticated request that distinguishes a
+valid credential (2xx) from an invalid one (401/403) for one integration. The
+endpoints, base URLs, and auth styles mirror the production tool that actually
+consumes each credential (``tools/research/...``, ``tools/basic/weather.py``,
+``tools/youtube/...``) so a probe validates the same path the runtime uses.
+
+Probes are kept as cheap as faithful validation allows: most are read-only
+lookups bounded to a single result, or token/auth handshakes that return
+nothing billable. A couple still incur a small per-press cost — the Perplexity
+probe issues a 1-token ``sonar-pro`` completion (sonar models carry a per-request
+fee that ``max_tokens=1`` only minimizes) and the YouTube probe spends 1 quota
+unit — so a connection test is not entirely free for those providers.
+
+Inputs are already-resolved plaintext credentials (``field_id -> value``);
+they are never interpolated into error text. Every externally visible error
+string is passed through :func:`framework.security.redaction.redact_text` so a
+provider response body can never leak; credentials are additionally kept out of
+error strings by construction (never interpolated), since some providers carry
+the credential in a query param that ``redact_text`` does not mask.
+"""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+import httpx
+
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+
+logger = get_logger()
+
+# Short, bounded timeout: a probe is a single round-trip and must not block the
+# tenant-admin request handler. connect is kept tighter than the overall budget.
+_PROBE_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+
+# Statuses that unambiguously mean "the credential was rejected".
+_AUTH_FAILURE_STATUSES = frozenset({401, 403})
+
+_AUTH_FAILURE_MESSAGE = "Authentication failed (invalid credentials)"
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    """Outcome of a single integration connection probe."""
+
+    ok: bool
+    error: str | None = None
+
+
+ProbeFn = Callable[[dict[str, str]], Awaitable[ProbeResult]]
+
+
+def _ok() -> ProbeResult:
+    return ProbeResult(ok=True, error=None)
+
+
+def _auth_failure() -> ProbeResult:
+    return ProbeResult(ok=False, error=_AUTH_FAILURE_MESSAGE)
+
+
+def _unreachable(provider: str) -> ProbeResult:
+    # ``provider`` is a static label, never credential-derived, but redact for
+    # defense in depth and consistent bounding.
+    return ProbeResult(ok=False, error=redact_text(f"Could not reach {provider}"))
+
+
+def _status_failure(provider: str, status_code: int) -> ProbeResult:
+    # Only the numeric status and static provider label are surfaced; the
+    # response body is deliberately never included to avoid echoing secrets.
+    return ProbeResult(ok=False, error=redact_text(f"{provider} returned an unexpected status ({status_code})"))
+
+
+def _classify(provider: str, status_code: int) -> ProbeResult:
+    """Map an HTTP status to a probe result with sanitized messaging."""
+    if 200 <= status_code < 300:
+        return _ok()
+    if status_code in _AUTH_FAILURE_STATUSES:
+        return _auth_failure()
+    return _status_failure(provider, status_code)
+
+
+def _missing_field(provider: str, field_id: str) -> ProbeResult:
+    # ``field_id`` is a static spec field name, never credential material.
+    return ProbeResult(ok=False, error=redact_text(f"{provider} probe is missing required field {field_id!r}"))
+
+
+# Non-HTTPError httpx failures (e.g. ``httpx.InvalidURL`` for an oversized
+# credential, ``httpx.CookieConflict``, ``httpx.StreamError``) are not
+# subclasses of ``httpx.HTTPError`` and would otherwise escape the probe and the
+# endpoint's ``except RuntimeError`` handler as a 500. Folding the full httpx
+# exception hierarchy into ``_unreachable`` keeps every transport-shaped failure
+# inside a sanitized ``ProbeResult``.
+_PROBE_TRANSPORT_ERRORS = (httpx.HTTPError, httpx.InvalidURL, httpx.CookieConflict, httpx.StreamError)
+
+
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=_PROBE_TIMEOUT)
+
+
+async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
+    """Validate a Perplexity key with a 1-token chat completion.
+
+    Mirrors ``tools/research/search_web.py`` (Bearer auth, sonar-pro at
+    ``https://api.perplexity.ai/chat/completions``). ``max_tokens=1`` keeps the
+    request cheap while still requiring a valid key (401 on a bad one). Note the
+    completion is billable (sonar models carry a per-request fee), not free.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("Perplexity", "api_key")
+    api_key = credentials["api_key"]
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    payload = {
+        "model": "sonar-pro",
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 1,
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.post(
+                "https://api.perplexity.ai/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("Perplexity")
+    return _classify("Perplexity", response.status_code)
+
+
+async def _probe_newsapi(credentials: dict[str, str]) -> ProbeResult:
+    """Validate a NewsAPI key via a 1-article top-headlines lookup.
+
+    Mirrors ``tools/research/account_research/sources/news_api.py`` (apiKey query
+    param at ``https://newsapi.org/v2``). ``pageSize=1`` keeps it quota-light.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("NewsAPI", "api_key")
+    api_key = credentials["api_key"]
+    params = {"country": "us", "pageSize": 1, "apiKey": api_key}
+    try:
+        async with _new_client() as client:
+            response = await client.get("https://newsapi.org/v2/top-headlines", params=params)
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("NewsAPI")
+    return _classify("NewsAPI", response.status_code)
+
+
+async def _probe_x_bearer_token(credentials: dict[str, str]) -> ProbeResult:
+    """Validate an X bearer token via a single public user lookup.
+
+    Mirrors ``tools/research/account_research/sources/x_api.py`` (Bearer auth at
+    ``https://api.x.com/2``). A user-by-username lookup is the cheapest
+    authenticated read and returns 401/403 for a bad/under-scoped token.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("X", "api_key")
+    bearer_token = credentials["api_key"]
+    headers = {
+        "Authorization": f"Bearer {bearer_token}",
+        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.get(
+                "https://api.x.com/2/users/by/username/x",
+                headers=headers,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("X")
+    return _classify("X", response.status_code)
+
+
+async def _probe_reddit(credentials: dict[str, str]) -> ProbeResult:
+    """Validate Reddit credentials by obtaining a client-credentials token.
+
+    Mirrors ``tools/research/account_research/sources/reddit.py``: HTTP Basic
+    auth(client_id, client_secret) + User-Agent header against
+    ``https://www.reddit.com/api/v1/access_token`` with
+    ``grant_type=client_credentials``. Obtaining the token validates all three
+    fields at once; a 401 means the id/secret pair is rejected.
+    """
+    for required in ("client_id", "client_secret", "user_agent"):
+        if required not in credentials:
+            return _missing_field("Reddit", required)
+    client_id = credentials["client_id"]
+    client_secret = credentials["client_secret"]
+    user_agent = credentials["user_agent"]
+
+    auth_b64 = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode("utf-8")
+    headers = {
+        "Authorization": f"Basic {auth_b64}",
+        "User-Agent": user_agent,
+    }
+    data = {"grant_type": "client_credentials"}
+    try:
+        async with _new_client() as client:
+            response = await client.post(
+                "https://www.reddit.com/api/v1/access_token",
+                headers=headers,
+                data=data,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("Reddit")
+
+    if response.status_code in _AUTH_FAILURE_STATUSES:
+        return _auth_failure()
+    if not (200 <= response.status_code < 300):
+        return _status_failure("Reddit", response.status_code)
+
+    # Reddit can return 200 with an ``error`` payload (e.g. invalid grant) rather
+    # than a token; treat a missing access_token as an auth failure.
+    try:
+        token_payload = response.json()
+    except ValueError:
+        return _status_failure("Reddit", response.status_code)
+    if isinstance(token_payload, dict) and token_payload.get("access_token"):
+        return _ok()
+    return _auth_failure()
+
+
+async def _probe_theirstack(credentials: dict[str, str]) -> ProbeResult:
+    """Validate a TheirStack key via a zero-result job search.
+
+    Mirrors ``tools/research/account_research/sources/theirstack.py`` (Bearer
+    auth at ``https://api.theirstack.com``, POST /v1/jobs/search). TheirStack
+    bills 1 credit per *returned* job, so a deliberately non-matching filter
+    keeps the probe free while still requiring a valid key (401 on a bad one).
+    """
+    if "api_key" not in credentials:
+        return _missing_field("TheirStack", "api_key")
+    api_key = credentials["api_key"]
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+    }
+    # limit=1 with a non-matching domain returns 0 jobs -> 0 credits consumed.
+    payload = {
+        "limit": 1,
+        "posted_at_max_age_days": 1,
+        "company_domain_or": ["agentflow-integration-probe.invalid"],
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.post(
+                "https://api.theirstack.com/v1/jobs/search",
+                headers=headers,
+                json=payload,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("TheirStack")
+    return _classify("TheirStack", response.status_code)
+
+
+async def _probe_technologychecker(credentials: dict[str, str]) -> ProbeResult:
+    """Validate a TechnologyChecker key via a single cached-domain lookup.
+
+    Mirrors ``tools/research/account_research/sources/technology_checker.py``
+    (Bearer auth at ``https://api.technologychecker.io``, GET /v1/domain/{domain}).
+    A 404 (domain not found) still proves the key authenticates, so only
+    401/403 count as auth failure.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("TechnologyChecker", "api_key")
+    api_key = credentials["api_key"]
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "Syncly AgentFlow AccountResearch/1.0",
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.get(
+                "https://api.technologychecker.io/v1/domain/example.com",
+                headers=headers,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("TechnologyChecker")
+    if response.status_code == 404:
+        # Authenticated, record just not present — the key is valid.
+        return _ok()
+    return _classify("TechnologyChecker", response.status_code)
+
+
+async def _probe_opencorporates(credentials: dict[str, str]) -> ProbeResult:
+    """Validate an OpenCorporates token via a 1-result company search.
+
+    Mirrors ``tools/research/account_research/sources/opencorporates.py``
+    (api_token query param at ``https://api.opencorporates.com/v0.4``). A bad
+    token returns 401; a valid token returns 200. OpenCorporates uses 403 for a
+    rate/credit limit (500/month free tier), not invalid credentials — matching
+    the consuming tool's ``403 -> rate limit`` / ``401 -> invalid key`` split —
+    so a quota-limited but valid token must not be reported as invalid.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("OpenCorporates", "api_key")
+    api_token = credentials["api_key"]
+    params = {"q": "test", "per_page": 1, "api_token": api_token}
+    headers = {"User-Agent": "AccountResearch/1.0"}
+    try:
+        async with _new_client() as client:
+            response = await client.get(
+                "https://api.opencorporates.com/v0.4/companies/search",
+                params=params,
+                headers=headers,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("OpenCorporates")
+    if response.status_code == 403:
+        # 403 = rate/credit limit on a token that *did* authenticate; the key is
+        # valid, so treat this as a successful probe rather than auth failure.
+        return _ok()
+    return _classify("OpenCorporates", response.status_code)
+
+
+async def _probe_openweather(credentials: dict[str, str]) -> ProbeResult:
+    """Validate an OpenWeather key via a single current-weather lookup.
+
+    Mirrors ``tools/basic/weather.py`` (appid query param at
+    ``https://api.openweathermap.org/data/2.5/weather``). A bad key returns 401.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("OpenWeather", "api_key")
+    api_key = credentials["api_key"]
+    params = {"q": "London", "appid": api_key}
+    headers = {"User-Agent": "AgentFlow-Weather-Tool/1.0"}
+    try:
+        async with _new_client() as client:
+            response = await client.get(
+                "https://api.openweathermap.org/data/2.5/weather",
+                params=params,
+                headers=headers,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("OpenWeather")
+    return _classify("OpenWeather", response.status_code)
+
+
+# YouTube 403 reasons that mean "the key authenticated but the request was
+# throttled/over quota", not "the key is invalid". Google surfaces these in the
+# JSON error body's ``errors[].reason``.
+_YOUTUBE_QUOTA_REASONS = frozenset(
+    {"quotaexceeded", "ratelimitexceeded", "dailylimitexceeded", "userratelimitexceeded"}
+)
+
+
+def _youtube_403_reasons(response: httpx.Response) -> set[str]:
+    """Extract lowercased ``errors[].reason`` values from a YouTube error body."""
+    try:
+        body = response.json()
+    except ValueError:
+        return set()
+    if not isinstance(body, dict):
+        return set()
+    error_block = body.get("error")
+    errors = error_block.get("errors") if isinstance(error_block, dict) else None
+    if not isinstance(errors, list):
+        return set()
+    reasons: set[str] = set()
+    for entry in errors:
+        if isinstance(entry, dict):
+            reason = entry.get("reason")
+            if isinstance(reason, str):
+                reasons.add(reason.lower())
+    return reasons
+
+
+async def _probe_youtube(credentials: dict[str, str]) -> ProbeResult:
+    """Validate a YouTube Data API key via a 1-unit i18nLanguages lookup.
+
+    Mirrors ``tools/youtube/client_singleton.py`` (key query param at
+    ``https://www.googleapis.com/youtube/v3``) but uses ``i18nLanguages.list``
+    (1 quota unit) instead of ``search.list`` (100 units) so a connection test
+    is quota-light. Google returns 400 (keyInvalid) for a bad key, so 400 is
+    treated as auth failure alongside 401. A 403 is ambiguous — it covers both a
+    genuinely forbidden key and a quota/rate limit on a *valid* key — so the
+    error body's ``errors[].reason`` is inspected and quota/rate-limit reasons
+    are treated as a successful (authenticated) probe.
+    """
+    if "api_key" not in credentials:
+        return _missing_field("YouTube", "api_key")
+    api_key = credentials["api_key"]
+    params = {
+        "part": "snippet",
+        "key": api_key,
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.get(
+                "https://www.googleapis.com/youtube/v3/i18nLanguages",
+                params=params,
+            )
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable("YouTube")
+    # Google surfaces an invalid key as 400 (keyInvalid) in addition to 401.
+    if response.status_code == 400:
+        return _auth_failure()
+    if response.status_code == 403:
+        # Quota/rate-limit 403s mean the key authenticated; only a genuine
+        # forbidden 403 (no quota reason) is an auth failure.
+        if _youtube_403_reasons(response) & _YOUTUBE_QUOTA_REASONS:
+            return _ok()
+        return _auth_failure()
+    return _classify("YouTube", response.status_code)
+
+
+INTEGRATION_PROBES: dict[str, ProbeFn] = {
+    "perplexity": _probe_perplexity,
+    "newsapi": _probe_newsapi,
+    "x_bearer_token": _probe_x_bearer_token,
+    "reddit": _probe_reddit,
+    "theirstack": _probe_theirstack,
+    "technologychecker": _probe_technologychecker,
+    "opencorporates": _probe_opencorporates,
+    "openweather": _probe_openweather,
+    "youtube": _probe_youtube,
+}
+
+
+async def run_integration_probe(integration_id: str, credentials: dict[str, str]) -> ProbeResult:
+    """Run the live connection probe for ``integration_id``.
+
+    ``credentials`` maps each field id to its already-resolved plaintext value.
+    Raises ``ValueError`` for an unknown integration id (the spec drifted from
+    the probe registry). Probe-internal HTTP/transport failures are folded into
+    a ``ProbeResult`` rather than raised.
+    """
+    probe = INTEGRATION_PROBES.get(integration_id)
+    if probe is None:
+        supported = ", ".join(sorted(INTEGRATION_PROBES))
+        raise ValueError(f"No connection probe for integration id {integration_id!r}. Supported: {supported}")
+    return await probe(credentials)

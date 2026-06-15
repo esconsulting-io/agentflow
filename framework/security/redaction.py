@@ -60,8 +60,8 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _INLINE_BEARER_RE = re.compile(r"\bBearer\s+[^,\s;&]+", re.IGNORECASE)
 _INLINE_AUTHORIZATION_RE = re.compile(r"\b(authorization)(\s*[:=]\s*)([^,;&]+)", re.IGNORECASE)
 _INLINE_SECRET_PAIR_RE = re.compile(
-    r"\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
-    r"id[_-]?token|bearer[_-]?token|token|secret|password|passwd)"
+    r"\b(api[_-]?key|apikey|appid|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"id[_-]?token|bearer[_-]?token|token|secret|password|passwd|key)"
     r"(\s*[:=]\s*)([^,\s;&]+)",
     re.IGNORECASE,
 )

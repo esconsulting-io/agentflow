@@ -114,3 +114,28 @@ def test_redact_text_keeps_observability_counters():
     text = "usage total_tokens=1801 input_tokens=1234 output_tokens=567 cost=0.5 retries=3"
 
     assert redact_text(text) == text
+
+
+def test_redact_text_masks_query_param_credentials():
+    """Provider URLs carry credentials in query params that are neither an
+    ``api_key`` nor an ``Authorization`` header: OpenWeather uses ``appid`` and
+    the YouTube Data API uses a bare ``key``. ``redact_text`` must mask both so a
+    flattened URL in a diagnostic does not leak the secret."""
+    from framework.security.redaction import redact_text
+
+    # raw diagnostic -> (expected redacted fragment, secret that must be gone)
+    cases = {
+        "weather https://api.openweathermap.org/data/2.5/weather?q=London&appid=SUPERSECRETAPPID": (
+            "appid=[REDACTED]",
+            "SUPERSECRETAPPID",
+        ),
+        "youtube https://www.googleapis.com/youtube/v3/i18nLanguages?part=snippet&key=SUPERSECRETYTKEY": (
+            "key=[REDACTED]",
+            "SUPERSECRETYTKEY",
+        ),
+    }
+
+    for raw, (expected_fragment, secret) in cases.items():
+        redacted = redact_text(raw)
+        assert expected_fragment in redacted, f"{raw!r} -> {redacted!r}"
+        assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
