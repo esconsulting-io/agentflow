@@ -9,6 +9,7 @@ without paying for real LLM calls.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -369,7 +370,7 @@ async def test_orchestration_mode_schema_is_strict():
     max_turns_schema = schema["properties"]["max_turns"]
 
     assert mode_schema["default"] == "round_robin"
-    assert mode_schema["enum"] == ["round_robin", "directed"]
+    assert mode_schema["enum"] == ["round_robin", "directed", "independent"]
     assert max_turns_schema["default"] == 12
     assert max_turns_schema["minimum"] == 1
     assert max_turns_schema["maximum"] == 20
@@ -493,6 +494,166 @@ async def test_court_judgment_type_updates_prompt_and_artifact_status():
     assert "## Majority Opinion" in synthesis_prompts[-1]
     assert "## Dissenting Opinion" in synthesis_prompts[-1]
     assert "## Concurring Opinion" not in synthesis_prompts[-1]
+
+
+async def test_orchestration_mode_independent_passes_validation():
+    from tools.internal.model_council import model_council
+
+    schema = model_council.get().args_schema.model_json_schema()
+    mode_schema = schema["properties"]["orchestration_mode"]
+    assert mode_schema["enum"] == ["round_robin", "directed", "independent"]
+
+
+async def test_independent_orchestration_runs_each_member_alone_in_parallel():
+    """Independent mode yields exactly len(cast) turns, all round 1, each with a
+    non-empty argument, and gives every member the same question with no
+    transcript/cross-talk."""
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+            _cast_member("Euclid", "first-principles", "xai/grok-4", "grounded"),
+        ]
+    }
+    update_calls: list[dict[str, Any]] = []
+    member_messages: list[str] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_messages.append(kwargs["message"])
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=3,
+            rounds=3,
+            orchestration_mode="independent",
+        )
+
+    final = results[-1]
+    assert final["type"] == "model_council_result"
+    assert final["orchestration_mode"] == "independent"
+    assert final["answer"] == "Reconciled answer."
+    assert final["turns_run"] == 3
+
+    final_content = update_calls[-1]
+    turns = final_content["turns"]
+    assert len(turns) == 3  # exactly len(cast), single pass
+    assert {turn["speaker"] for turn in turns} == {"Socrates", "Hypatia", "Euclid"}
+    for turn in turns:
+        assert turn["round"] == 1
+        assert turn["streaming"] is False
+        assert turn["argument"].endswith("analyzes alone.")
+
+    # No cross-talk: every member's message embeds the independent prompt and
+    # carries no debate transcript / "DELIBERATION SO FAR" section.
+    assert len(member_messages) == 3
+    for message in member_messages:
+        assert "analyzing this question INDEPENDENTLY" in message
+        assert "DELIBERATION SO FAR" not in message
+        assert "It is your turn to speak" not in message
+
+    phases_seen = [r.get("phase") for r in results if "phase" in r]
+    assert "independent_analysis_start" in phases_seen
+    assert "independent_turn_done" in phases_seen
+
+
+async def test_independent_orchestration_maps_turns_to_members_under_out_of_order_completion():
+    """Independent members complete in a DIFFERENT order than they were cast.
+
+    The first cast member (Socrates) sleeps longest so it lands LAST, exercising
+    the index→turn slot mapping under real ``asyncio.as_completed`` reordering.
+    Each ``turns[i]["speaker"]`` must still equal ``cast[i]["name"]`` and carry
+    that member's own argument — proving the slot mapping holds when completion
+    order != cast order.
+    """
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+            _cast_member("Euclid", "first-principles", "xai/grok-4", "grounded"),
+        ]
+    }
+    cast = casting["cast"]
+    # Sleep so cast order (Socrates, Hypatia, Euclid) completes in REVERSE:
+    # Euclid first, then Hypatia, then Socrates last.
+    member_sleep = {"Socrates": 0.06, "Hypatia": 0.03, "Euclid": 0.0}
+    completion_order: list[str] = []
+    update_calls: list[dict[str, Any]] = []
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        await asyncio.sleep(member_sleep[member_name])
+        completion_order.append(member_name)
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name}'s independent analysis."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=3,
+            orchestration_mode="independent",
+        )
+
+    # Sanity: completion order really was different from cast order.
+    assert completion_order == ["Euclid", "Hypatia", "Socrates"]
+    assert [member["name"] for member in cast] == ["Socrates", "Hypatia", "Euclid"]
+
+    final = results[-1]
+    assert final["type"] == "model_council_result"
+    assert final["turns_run"] == 3
+
+    turns = update_calls[-1]["turns"]
+    assert len(turns) == 3
+    # Each slot maps to its OWN cast member despite out-of-order completion.
+    for i, member in enumerate(cast):
+        assert turns[i]["speaker"] == member["name"]
+        assert turns[i]["argument"] == f"{member['name']}'s independent analysis."
+        assert turns[i]["streaming"] is False
 
 
 async def test_directed_orchestration_uses_director_to_select_speaker_and_convene_panel():

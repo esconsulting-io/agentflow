@@ -208,6 +208,30 @@ def build_debater_user_prompt(
 
 
 # ---------------------------------------------------------------------------
+# Independent turn
+# ---------------------------------------------------------------------------
+
+
+def build_independent_user_prompt(question: str) -> str:
+    return (
+        f"QUESTION:\n{question}\n\n"
+        "You are analyzing this question INDEPENDENTLY. Other Council members "
+        "are analyzing the very same question in parallel, but you will NOT see "
+        "their answers and they will NOT see yours. After everyone finishes, a "
+        "synthesizer reconciles all of the independent answers into one.\n\n"
+        "RULES:\n"
+        "- Give a single best, self-contained answer reasoned from your own "
+        "perspective. It must stand on its own.\n"
+        "- Ground factual claims with your read-only tools only when the "
+        "question genuinely demands it — at most 1-2 calls.\n"
+        "- Be substantive but tight: a short paragraph, not an essay.\n"
+        "- Do NOT address other members or reference a debate — there is none "
+        "to reference.\n\n"
+        "Give your analysis now — no preamble, no name tag."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Synthesis
 # ---------------------------------------------------------------------------
 

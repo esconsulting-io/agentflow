@@ -30,7 +30,7 @@ import contextlib
 import json
 import math
 import random
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field
 
@@ -59,6 +59,8 @@ from tools.internal._model_council_personas import (
     COURT_SYNTHESIS_STATUS,
     DELIBERATION_STYLE_GUIDANCE,
     DELIBERATION_STYLES,
+    INDEPENDENT_ANALYSIS_STATUS,
+    INDEPENDENT_MEMBER_DONE_TEMPLATE,
     JUDGMENT_TYPES,
     MODEL_POOL,
     POV_EXAMPLES,
@@ -74,6 +76,7 @@ from tools.internal._model_council_prompts import (
     build_casting_prompt,
     build_debater_user_prompt,
     build_director_prompt,
+    build_independent_user_prompt,
     build_synthesis_prompt,
 )
 from tools.internal._model_panel_artifacts import (
@@ -109,14 +112,21 @@ MaxTurns = Annotated[
     ),
 ]
 OrchestrationMode = Annotated[
-    Literal["round_robin", "directed"],
+    Literal["round_robin", "directed", "independent"],
     Field(
         description=(
             "Speaker scheduling mode. round_robin hears every council member for each requested round. directed uses "
-            "a hidden Director to choose the next speaker and optionally convene the panel early."
+            "a hidden Director to choose the next speaker and optionally convene the panel early. independent has each "
+            "member analyze the question alone in parallel — no cross-talk, single pass — before synthesis reconciles "
+            "their separate answers. As each mode ignores the others' knobs, independent ignores both rounds and "
+            "max_turns: it is always a single pass, one turn per member."
         )
     ),
 ]
+# Single source of truth for the allowed orchestration modes — derived from the
+# OrchestrationMode Literal so the runtime validation check can't drift from the
+# annotated type. (Annotated[Literal[...], Field] → unwrap Annotated, then Literal.)
+ORCHESTRATION_MODES: tuple[str, ...] = get_args(get_args(OrchestrationMode)[0])
 DeliberationStyle = Annotated[
     Literal[
         "balanced",
@@ -675,36 +685,38 @@ async def _run_member_turn_with_model(
     return text, None
 
 
-async def _run_member_turn(
+def _persona_prefix(member: dict[str, str]) -> str:
+    """The per-member persona header prepended to every council member message.
+
+    Carries the member's distinct voice even though ModelCouncilAgent's base
+    role is shared across all invocations.
+    """
+    style_guidance = DELIBERATION_STYLE_GUIDANCE[member["deliberation_style"]]
+    return (
+        f"YOU ARE {member['name']}.\n"
+        f"YOUR DELIBERATION STYLE: {member['deliberation_style']}.\n"
+        f"STYLE BEHAVIOR: {style_guidance}.\n"
+        f"YOUR ASSIGNED PERSONALITY / POV: {member['pov']}\n\n"
+    )
+
+
+async def _invoke_member(
     member: dict[str, str],
-    question: str,
-    cast: list[dict[str, str]],
-    transcript: list[dict[str, Any]],
-    round_num: int,
-    total_rounds: int,
+    base_message: str,
     conversation_id: str | None,
     message_id: str | None,
     parent_call_id: str | None,
     cancellation_token: asyncio.Event | None,
 ) -> str:
-    """Invoke ModelCouncilAgent for a single council member's turn, falling back across models on failure."""
-    message = build_debater_user_prompt(
-        question=question,
-        cast=cast,
-        transcript=transcript,
-        round_num=round_num,
-        total_rounds=total_rounds,
-    )
-    # Prepend the per-member persona so each invocation carries a distinct voice
-    # even though the base role on ModelCouncilAgent is shared.
-    style_guidance = DELIBERATION_STYLE_GUIDANCE[member["deliberation_style"]]
-    message = (
-        f"YOU ARE {member['name']}.\n"
-        f"YOUR DELIBERATION STYLE: {member['deliberation_style']}.\n"
-        f"STYLE BEHAVIOR: {style_guidance}.\n"
-        f"YOUR ASSIGNED PERSONALITY / POV: {member['pov']}\n\n"
-        f"{message}"
-    )
+    """Prepend the persona to ``base_message`` and run the model fallback chain.
+
+    Shared by the debate (``_run_member_turn``) and independent
+    (``_run_independent_member_turn``) callers so the persona-prepend and
+    fallback-chain logic live in exactly one place. Returns the council member's
+    contribution text, or a whimsical absent-line placeholder when every model
+    in the chain fails.
+    """
+    message = f"{_persona_prefix(member)}{base_message}"
 
     chain = _build_member_fallback_chain(member["model"])
     last_error: Exception | None = None
@@ -726,7 +738,6 @@ async def _run_member_turn(
                         "member": member["name"],
                         "primary_model": member["model"],
                         "fallback_model": attempt_model,
-                        "round": round_num,
                     },
                 )
             return text
@@ -737,7 +748,6 @@ async def _run_member_turn(
             data={
                 "member": member["name"],
                 "model": attempt_model,
-                "round": round_num,
                 "error": redact_text(str(error), max_chars=240) if error else "empty_response",
             },
         )
@@ -748,11 +758,60 @@ async def _run_member_turn(
         data={
             "member": member["name"],
             "primary_model": member["model"],
-            "round": round_num,
             "error": redact_text(str(last_error), max_chars=240) if last_error else "empty_response",
         },
     )
     return random.choice(COUNCIL_ABSENT_LINES).format(name=member["name"])
+
+
+async def _run_member_turn(
+    member: dict[str, str],
+    question: str,
+    cast: list[dict[str, str]],
+    transcript: list[dict[str, Any]],
+    round_num: int,
+    total_rounds: int,
+    conversation_id: str | None,
+    message_id: str | None,
+    parent_call_id: str | None,
+    cancellation_token: asyncio.Event | None,
+) -> str:
+    """Invoke ModelCouncilAgent for a single council member's debate turn."""
+    base_message = build_debater_user_prompt(
+        question=question,
+        cast=cast,
+        transcript=transcript,
+        round_num=round_num,
+        total_rounds=total_rounds,
+    )
+    return await _invoke_member(
+        member=member,
+        base_message=base_message,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        parent_call_id=parent_call_id,
+        cancellation_token=cancellation_token,
+    )
+
+
+async def _run_independent_member_turn(
+    member: dict[str, str],
+    question: str,
+    conversation_id: str | None,
+    message_id: str | None,
+    parent_call_id: str | None,
+    cancellation_token: asyncio.Event | None,
+) -> str:
+    """Invoke ModelCouncilAgent for a single council member's independent (no cross-talk) analysis."""
+    base_message = build_independent_user_prompt(question)
+    return await _invoke_member(
+        member=member,
+        base_message=base_message,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        parent_call_id=parent_call_id,
+        cancellation_token=cancellation_token,
+    )
 
 
 async def _run_visible_member_turn(
@@ -1003,7 +1062,13 @@ async def model_council(
         orchestration_mode: Speaker scheduling mode. "round_robin" preserves the
             fixed rounds behavior. "directed" uses a hidden Director to choose
             only who speaks next and when to convene the panel for synthesis.
-        max_turns: Maximum speaker turns in directed orchestration mode.
+            "independent" has each council member analyze the question alone, in
+            parallel, with no visibility into the others — a single pass — and
+            then synthesis reconciles their separate answers. "independent"
+            ignores both rounds and max_turns (single pass, one turn per member),
+            just as "round_robin" ignores max_turns and "directed" ignores rounds.
+        max_turns: Maximum speaker turns in directed orchestration mode. Ignored
+            by round_robin and independent.
 
     Returns:
         {"artifact_id": str, "answer": str} where ``answer`` is the Chair's
@@ -1021,9 +1086,9 @@ async def model_council(
     max_turns = _require_int_bound(max_turns, field_name="max_turns", lo=_MAX_TURNS_MIN, hi=_MAX_TURNS_MAX)
     deliberation_style = _require_deliberation_style(deliberation_style)
     judgment_type = _require_judgment_type(judgment_type)
-    if orchestration_mode not in ("round_robin", "directed"):
+    if orchestration_mode not in ORCHESTRATION_MODES:
         raise ToolError(
-            "orchestration_mode must be one of: round_robin, directed.",
+            f"orchestration_mode must be one of: {', '.join(ORCHESTRATION_MODES)}.",
             tool_name="model_council",
             error_type="INVALID_ORCHESTRATION_MODE",
         )
@@ -1107,7 +1172,13 @@ async def model_council(
         )
 
         # --- 2. Debate turns ------------------------------------------------
-        planned_turns = len(cast) * rounds if orchestration_mode == "round_robin" else max_turns
+        if orchestration_mode == "round_robin":
+            planned_turns = len(cast) * rounds
+        elif orchestration_mode == "directed":
+            planned_turns = max_turns
+        else:  # independent
+            planned_turns = len(cast)
+
         if orchestration_mode == "round_robin":
             for r in range(1, rounds + 1):
                 content["phase"] = f"round_{r}"
@@ -1148,7 +1219,7 @@ async def model_council(
                         cancellation_token=cancellation_token,
                     ):
                         yield update
-        else:
+        elif orchestration_mode == "directed":
             cast_by_name = {member["name"]: member for member in cast}
             directed_rounds = max(1, math.ceil(max_turns / len(cast)))
             for turn_number in range(1, max_turns + 1):
@@ -1201,6 +1272,81 @@ async def model_council(
                     cancellation_token=cancellation_token,
                 ):
                     yield update
+        elif orchestration_mode == "independent":
+            content["phase"] = "independent_analysis"
+            content["status_label"] = INDEPENDENT_ANALYSIS_STATUS
+            # Pre-seed one placeholder turn per member (cast order) so the panel
+            # renders all the slots up front; each fills in as its member lands.
+            for member in cast:
+                content["turns"].append(
+                    {
+                        "round": 1,
+                        "speaker": member["name"],
+                        "pov": member["pov"],
+                        "deliberation_style": member["deliberation_style"],
+                        "model": member["model"],
+                        "argument": "",
+                        "streaming": True,
+                    }
+                )
+            artifact = await _update_artifact(artifact_id, content, message_id)
+            yield _model_council_result_delta(
+                artifact_id,
+                content,
+                artifact=artifact,
+                state={"stream_status": "executing"},
+                conversation_id=conversation_id,
+            )
+            yield _model_council_progress(
+                artifact_id,
+                "independent_analysis_start",
+                completed_turns=0,
+                total_turns=planned_turns,
+                status_label=content["status_label"],
+            )
+
+            async def _analyze(index: int, member: dict[str, str]) -> tuple[int, str]:
+                text = await _run_independent_member_turn(
+                    member=member,
+                    question=question,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    parent_call_id=parent_call_id,
+                    cancellation_token=cancellation_token,
+                )
+                return index, text
+
+            tasks = [asyncio.ensure_future(_analyze(index, member)) for index, member in enumerate(cast)]
+            try:
+                for coro in asyncio.as_completed(tasks):
+                    index, text = await coro
+                    content["turns"][index]["argument"] = text
+                    content["turns"][index]["streaming"] = False
+                    speaker = content["turns"][index]["speaker"]
+                    content["status_label"] = INDEPENDENT_MEMBER_DONE_TEMPLATE.format(name=speaker)
+                    artifact = await _update_artifact(artifact_id, content, message_id)
+                    yield _model_council_result_delta(
+                        artifact_id,
+                        content,
+                        artifact=artifact,
+                        state={"stream_status": "executing"},
+                        conversation_id=conversation_id,
+                    )
+                    yield _model_council_progress(
+                        artifact_id,
+                        "independent_turn_done",
+                        speaker=speaker,
+                        completed_turns=_completed_turn_count(content["turns"]),
+                        total_turns=planned_turns,
+                        status_label=content["status_label"],
+                    )
+            finally:
+                # Cancellation / GeneratorExit must not leak orphaned member
+                # sub-agents — cancel anything still running and drain the tasks.
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
         # --- 3. Synthesis ---------------------------------------------------
         content["phase"] = "synthesizing"
