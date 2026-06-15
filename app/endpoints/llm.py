@@ -2,7 +2,6 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import json
-import os
 import time
 from typing import Any, Literal, cast
 import uuid
@@ -54,10 +53,8 @@ from framework.services.bedrock_llm import (
     validate_bedrock_secret_value,
 )
 from framework.services.tenant_external_api_key_service import (
-    get_external_api_key_provider_options,
     get_tenant_external_api_key_service,
     is_external_api_key_provider,
-    normalize_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
@@ -814,7 +811,8 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
         "openai": "OpenAI",
         "xai": "xAI",
     }
-    options = [
+    # External providers are surfaced by the integrations API, not here.
+    return [
         APIKeyProviderOption(
             provider=provider,
             provider_type="llm",
@@ -826,19 +824,6 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
         )
         for provider in sorted(SUPPORTED_PROVIDER_IDS)
     ]
-    for spec in get_external_api_key_provider_options():
-        options.append(
-            APIKeyProviderOption(
-                provider=spec.id,
-                provider_type="external",
-                display_name=spec.display_name,
-                category=spec.category,
-                env_vars=list(spec.env_vars),
-                description=spec.description,
-                platform_configured=any((os.getenv(env_var) or "").strip() for env_var in spec.env_vars),
-            )
-        )
-    return options
 
 
 def _configuration_response(config: Any) -> LLMConfigResponse:
@@ -869,9 +854,13 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     tenant_service = get_tenant_llm_service()
     configs = await tenant_service.get_tenant_configurations(tenant_id)
     policy = await tenant_service.get_model_policy(tenant_id)
+    # External providers are managed via /api/v1/integrations and live in
+    # ``tenant_integrations``. Keep only LLM-provider rows so stale external
+    # rows left in ``llm_configurations`` never surface here.
+    llm_configs = [config for config in configs if str(config.provider).strip().lower() in SUPPORTED_PROVIDER_IDS]
     return LLMConfigListResponse(
         mode=policy.mode,
-        configurations=[_configuration_response(config) for config in configs],
+        configurations=[_configuration_response(config) for config in llm_configs],
         allowed_models=sort_model_ids_for_display(policy.allowed_models),
         disabled_providers=sorted(policy.disabled_providers),
         disabled_models=sort_model_ids_for_display(policy.disabled_models),
@@ -1091,26 +1080,10 @@ async def save_llm_configuration(
     try:
         request_provider = request.provider.strip().lower()
         if is_external_api_key_provider(request_provider):
-            _reject_bedrock_fields_for_non_bedrock(request, request_provider)
-            provider = normalize_external_api_key_provider(request_provider)
-            if request.model_preferences or request.allowed_models:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Model preferences can only be configured for LLM providers.",
-                )
-            if not request.api_key:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Provide api_key to create or update an external API key configuration.",
-                )
-            external_key_service = get_tenant_external_api_key_service()
-            config = await external_key_service.save_tenant_key(
-                tenant_id=current_user.tenant_name,
-                provider=provider,
-                api_key=request.api_key,
-                user_id=current_user.auth0_user_id,
+            raise HTTPException(
+                status_code=400,
+                detail="External providers are configured via /api/v1/integrations",
             )
-            return _configuration_response(config)
 
         tenant_service = get_tenant_llm_service()
         _reject_bedrock_fields_for_non_bedrock(request, request_provider)
@@ -1346,7 +1319,6 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
     if not success:
         raise HTTPException(status_code=404, detail="Configuration not found")
 
-    get_tenant_external_api_key_service().invalidate_tenant_cache(current_user.tenant_name)
     return SuccessResponse(success=True)
 
 

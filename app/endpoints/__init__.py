@@ -27,6 +27,7 @@ from app.endpoints.email_ai_drafting import router as email_ai_drafting_router
 from app.endpoints.emails import router as emails_router
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
+from app.endpoints.integrations import router as integrations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.management import router as management_router
@@ -87,6 +88,7 @@ __all__ = [
     "llm_internal_router",
     "batches_router",
     "files_router",
+    "integrations_router",
     "vapi_webhook_router",
     "skills_router",
     "artifact_types_router",

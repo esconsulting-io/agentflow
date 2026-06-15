@@ -1,0 +1,355 @@
+"""First-party integrations API — tenant-admin CRUD for external provider keys.
+
+External tool providers (Perplexity, NewsAPI, X, Reddit, …) are configured here
+as first-class *integrations*. Each integration groups one or more credential
+fields; the runtime resolver still works in terms of the underlying *key id*.
+
+Storage lives in the dedicated ``tenant_integrations`` table and is mediated by
+:mod:`framework.services.tenant_external_api_key_service`. The platform
+environment keys remain the fallback when a tenant has not configured an
+integration field.
+
+Every route requires a tenant-admin principal (same guard as the LLM-config
+endpoints). Secret values are never echoed back; only non-secret descriptors
+(``last_four``, configuration state) are returned.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.shared import SuccessResponse
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+from framework.services.tenant_external_api_key_service import (
+    INTEGRATION_SPECS,
+    INTEGRATION_STATUS_CONNECTED,
+    INTEGRATION_STATUS_ERROR,
+    IntegrationField,
+    IntegrationStatus,
+    get_tenant_external_api_key_service,
+    resolve_external_api_key,
+)
+
+router = APIRouter(prefix="/integrations", tags=["integrations"])
+logger = get_logger()
+
+# Reddit's user-agent field is a public string, not a secret. Every other
+# credential field is a secret whose value is write-only at the API boundary.
+_NON_SECRET_FIELD_IDS = frozenset({"user_agent"})
+
+
+def _field_is_secret(field: IntegrationField) -> bool:
+    return field.field_id not in _NON_SECRET_FIELD_IDS
+
+
+class IntegrationFieldSpecResponse(BaseModel):
+    """Static descriptor for one credential field of an integration."""
+
+    id: str
+    label: str
+    secret: bool
+    required: bool
+    placeholder: str | None = None
+    help: str | None = None
+
+
+class IntegrationFieldStatusResponse(BaseModel):
+    """Per-field configuration state for the current tenant."""
+
+    id: str
+    configured: bool
+    last_four: str | None = None
+    source: str  # "tenant" | "platform" | "none"
+
+
+class IntegrationResponse(BaseModel):
+    """Full integration view: spec + per-tenant configuration status."""
+
+    id: str
+    display_name: str
+    category: str
+    description: str
+    docs_url: str | None = None
+    fields: list[IntegrationFieldSpecResponse]
+    configured: bool
+    source: str  # "tenant" | "platform" | "none"
+    field_status: list[IntegrationFieldStatusResponse]
+    status: str
+    last_tested_at: datetime | None = None
+    last_test_error: str | None = None
+
+
+class IntegrationListResponse(BaseModel):
+    integrations: list[IntegrationResponse]
+
+
+class SaveIntegrationRequest(BaseModel):
+    """Replace an integration's credentials.
+
+    ``credentials`` maps each field id to its plaintext value. All required
+    fields for the integration must be present and non-empty; unknown field ids
+    are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    credentials: dict[str, str] = Field(..., description="Field id -> plaintext credential value")
+
+
+class IntegrationTestResponse(BaseModel):
+    ok: bool
+    error: str | None = None
+
+
+def _field_source(field_status) -> str:
+    if field_status.tenant_configured:
+        return "tenant"
+    if field_status.platform_configured:
+        return "platform"
+    return "none"
+
+
+def _integration_source(status: IntegrationStatus) -> str:
+    """Roll per-field sources into one integration-level source.
+
+    ``tenant`` when any field is tenant-configured, else ``platform`` when every
+    field has a platform fallback, else ``none``.
+    """
+    if any(field.tenant_configured for field in status.fields):
+        return "tenant"
+    if status.fields and all(field.platform_configured for field in status.fields):
+        return "platform"
+    return "none"
+
+
+def _integration_configured(status: IntegrationStatus) -> bool:
+    """True when every field resolves (tenant override or platform fallback)."""
+    if not status.fields:
+        return False
+    return all(field.tenant_configured or field.platform_configured for field in status.fields)
+
+
+def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
+    spec = INTEGRATION_SPECS[status.integration_id]
+    field_specs = [
+        IntegrationFieldSpecResponse(
+            id=field.field_id,
+            label=field.display_name,
+            secret=_field_is_secret(field),
+            required=field.required,
+            placeholder=None,
+            help=field.description or None,
+        )
+        for field in spec.fields
+    ]
+    field_status = [
+        IntegrationFieldStatusResponse(
+            id=field.field_id,
+            configured=field.tenant_configured,
+            last_four=field.last_four,
+            source=_field_source(field),
+        )
+        for field in status.fields
+    ]
+    return IntegrationResponse(
+        id=status.integration_id,
+        display_name=status.display_name,
+        category=status.category,
+        description=status.description,
+        docs_url=None,
+        fields=field_specs,
+        configured=_integration_configured(status),
+        source=_integration_source(status),
+        field_status=field_status,
+        status=status.status,
+        last_tested_at=status.last_tested_at,
+        last_test_error=status.last_test_error,
+    )
+
+
+def _require_known_integration(integration_id: str) -> None:
+    if integration_id not in INTEGRATION_SPECS:
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+
+
+async def _integration_status_or_404(tenant_id: str, integration_id: str) -> IntegrationStatus:
+    _require_known_integration(integration_id)
+    statuses = await get_tenant_external_api_key_service().list_integration_status(tenant_id)
+    for status in statuses:
+        if status.integration_id == integration_id:
+            return status
+    # ``list_integration_status`` always returns a row per spec; a miss here
+    # means the spec drifted from the service and must surface, not 404.
+    raise HTTPException(status_code=500, detail=f"Integration {integration_id!r} status could not be resolved.")
+
+
+@router.get("", response_model=IntegrationListResponse)
+async def list_integrations(
+    current_user: Auth0User = Depends(get_current_principal),
+) -> IntegrationListResponse:
+    """List every integration with its per-tenant configuration status."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    statuses = await get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name)
+    return IntegrationListResponse(integrations=[_integration_response(status) for status in statuses])
+
+
+@router.get("/{integration_id}", response_model=IntegrationResponse)
+async def get_integration(
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> IntegrationResponse:
+    """Return a single integration with its per-tenant configuration status."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    status = await _integration_status_or_404(current_user.tenant_name, integration_id)
+    return _integration_response(status)
+
+
+@router.put("/{integration_id}", response_model=IntegrationResponse)
+async def save_integration(
+    request: SaveIntegrationRequest,
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> IntegrationResponse:
+    """Replace an integration's credentials (full set of required fields)."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    _require_known_integration(integration_id)
+    spec = INTEGRATION_SPECS[integration_id]
+
+    valid_field_ids = {field.field_id for field in spec.fields}
+    unknown = sorted(set(request.credentials) - valid_field_ids)
+    if unknown:
+        allowed = ", ".join(sorted(valid_field_ids))
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} has no field(s) {unknown}. Allowed fields: {allowed}",
+        )
+
+    # Required fields must be present and non-empty. Optional fields (e.g. reddit
+    # user_agent) may be omitted entirely — the tool supplies a runtime default —
+    # but any field that *is* supplied must still be non-empty (rejected below by
+    # the service / save layer when blank). Collect both classes of problem.
+    missing: list[str] = []
+    blank: list[str] = []
+    for field in spec.fields:
+        value = request.credentials.get(field.field_id)
+        present = isinstance(value, str) and bool(value.strip())
+        if field.required and not present:
+            missing.append(field.field_id)
+        elif field.field_id in request.credentials and not present:
+            blank.append(field.field_id)
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} requires non-empty value(s) for: {', '.join(sorted(missing))}",
+        )
+    if blank:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} received empty value(s) for: {', '.join(sorted(blank))}",
+        )
+
+    try:
+        await get_tenant_external_api_key_service().save_integration_credentials(
+            tenant_id=current_user.tenant_name,
+            integration_id=integration_id,
+            credentials=request.credentials,
+            user_id=current_user.auth0_user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    status = await _integration_status_or_404(current_user.tenant_name, integration_id)
+    return _integration_response(status)
+
+
+@router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
+async def test_integration(
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> IntegrationTestResponse:
+    """Validate that every required field resolves (tenant override or platform).
+
+    v1 STUB: this only checks that each field's underlying key id resolves to a
+    non-empty value via the runtime resolver. It does NOT call the upstream
+    provider.
+
+    TODO(PR-2): swap this stub for real per-provider live connection probes
+    (e.g. a minimal authenticated request to each provider) instead of merely
+    confirming a credential is present.
+    """
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    _require_known_integration(integration_id)
+    spec = INTEGRATION_SPECS[integration_id]
+    tenant_id = current_user.tenant_name
+
+    ok = True
+    error: str | None = None
+    try:
+        unresolved: list[str] = []
+        for field in spec.fields:
+            resolved = await resolve_external_api_key(field.key_id, tenant_id)
+            # Optional fields (e.g. reddit user_agent) have a runtime default in
+            # the consuming tool, so a missing credential is not a probe failure.
+            if not resolved and field.required:
+                unresolved.append(field.field_id)
+        if unresolved:
+            ok = False
+            error = f"No credential resolves for field(s): {', '.join(sorted(unresolved))}"
+    except RuntimeError as exc:
+        # Fail-closed decrypt errors surface here; never echo key material.
+        ok = False
+        error = redact_text(str(exc))
+        logger.warning(
+            f"Integration test failed to resolve credentials for {tenant_id}/{integration_id}",
+            event="integration.test.resolve_failed",
+            data={"integration_id": integration_id},
+        )
+
+    persisted_status = INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR
+    try:
+        persisted = await get_tenant_external_api_key_service().set_integration_probe_result(
+            tenant_id=tenant_id,
+            integration_id=integration_id,
+            status=persisted_status,
+            last_test_error=error,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not persisted:
+        # No active tenant integration row exists (e.g. resolution succeeded via
+        # platform env keys only), so the probe result was not recorded. The
+        # GET/LIST status will still read 'unconfigured' with no last_tested_at;
+        # surface the divergence rather than letting it pass silently.
+        logger.warning(
+            f"Integration test probe result not persisted for {tenant_id}/{integration_id}; "
+            "no active tenant integration row to record it on.",
+            event="integration.test.probe_not_persisted",
+            data={"integration_id": integration_id, "probe_status": persisted_status},
+        )
+
+    return IntegrationTestResponse(ok=ok, error=error)
+
+
+@router.delete("/{integration_id}", response_model=SuccessResponse)
+async def delete_integration(
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> SuccessResponse:
+    """Soft-delete a tenant integration's stored credentials."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_external_api_key_service().delete_integration(
+            tenant_id=current_user.tenant_name,
+            integration_id=integration_id,
+            user_id=current_user.auth0_user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return SuccessResponse(success=True)

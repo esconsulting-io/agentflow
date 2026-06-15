@@ -187,6 +187,12 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
         "disabled_models": [],
         "provider_options": expected_provider_options,
     }
+    # External providers are surfaced via /api/v1/integrations now, never here.
+    returned_providers = {option["provider"] for option in response.json()["provider_options"]}
+    assert all(option["provider_type"] == "llm" for option in response.json()["provider_options"])
+    assert "perplexity" not in returned_providers
+    assert "reddit" not in returned_providers
+    assert "theirstack" not in returned_providers
 
 
 def test_configuration_response_does_not_claim_missing_tenant_key():
@@ -230,7 +236,9 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
         config_uuid="config-123",
         user_id="service-user",
     )
-    external_service.invalidate_tenant_cache.assert_called_once_with("tenant-a")
+    # Decoupling: deleting an LLM config no longer touches the external
+    # integrations cache (external credentials live in tenant_integrations now).
+    external_service.invalidate_tenant_cache.assert_not_called()
 
 
 def test_save_llm_configuration_rejects_non_admin_user_principal():
@@ -492,7 +500,9 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
     tenant_service.save_tenant_key.assert_not_called()
 
 
-def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
+def test_save_llm_configuration_rejects_external_provider(monkeypatch):
+    # External providers are decoupled: they are now configured via
+    # /api/v1/integrations and must be rejected on the LLM-config endpoint.
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
@@ -500,17 +510,6 @@ def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
 
     tenant_service = AsyncMock()
     external_service = AsyncMock()
-    created_config = SimpleNamespace(
-        uuid="cfg-perplexity",
-        provider="perplexity",
-        key_source="tenant",
-        encrypted_api_key="encrypted-perplexity",
-        model_preferences=None,
-        allowed_models=[],
-        key_last_four="pplx",
-        is_active=True,
-    )
-    external_service.save_tenant_key = AsyncMock(return_value=created_config)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_tenant_external_api_key_service", lambda: external_service)
 
@@ -522,27 +521,16 @@ def test_save_llm_configuration_creates_external_api_key_config(monkeypatch):
         },
     )
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "uuid": "cfg-perplexity",
-        "provider": "perplexity",
-        "provider_type": "external",
-        "has_custom_key": True,
-        "model_preferences": None,
-        "allowed_models": [],
-        "key_last_four": "pplx",
-        "is_active": True,
-    }
-    external_service.save_tenant_key.assert_awaited_once_with(
-        tenant_id="tenant-a",
-        provider="perplexity",
-        api_key="tenant-pplx",
-        user_id="auth0|user_123",
-    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "External providers are configured via /api/v1/integrations"}
     tenant_service.get_tenant_configurations.assert_not_called()
+    external_service.save_tenant_key.assert_not_called()
 
 
-def test_save_external_api_key_rejects_model_preferences(monkeypatch):
+def test_save_llm_configuration_rejects_external_provider_before_model_preferences(monkeypatch):
+    # Even with model_preferences present, an external provider is rejected with
+    # the integrations-decoupling error (external providers never reach the
+    # LLM-provider model-preference path).
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
@@ -561,7 +549,7 @@ def test_save_external_api_key_rejects_model_preferences(monkeypatch):
     )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Model preferences can only be configured for LLM providers."}
+    assert response.json() == {"detail": "External providers are configured via /api/v1/integrations"}
 
 
 def test_set_llm_key_mode_for_admin_user(monkeypatch):

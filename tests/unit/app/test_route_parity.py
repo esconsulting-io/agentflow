@@ -47,8 +47,11 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 
 # Total number of distinct ``(method, path, name, operation_id)`` routes mounted
 # on the ASGI app. The pure mechanical split preserved this exactly (335 routes,
-# per PR #349's byte-identical parity diff against clean es/main).
-EXPECTED_TOTAL_ROUTE_COUNT = 335
+# per PR #349's byte-identical parity diff against clean es/main). PR #368 added
+# the ``/api/v1/integrations`` router (5 routes: GET "", GET/PUT/DELETE
+# "/{integration_id}", POST "/{integration_id}/test"), raising the surface to 340.
+# When you intentionally add or remove routes, bump this count to match.
+EXPECTED_TOTAL_ROUTE_COUNT = 340
 
 # Pseudo-methods that FastAPI/Starlette synthesize for every route and that are
 # not part of the declared API surface.
