@@ -417,6 +417,7 @@ async def test_judgment_type_is_strict_tool_selection():
         "majority_opinion",
         "concurring_opinion",
         "dissenting_opinion",
+        "rapporteur",
     ]
 
     invalid_values = [
@@ -425,6 +426,8 @@ async def test_judgment_type_is_strict_tool_selection():
         ["consolidated_recommendation", "majority_opinion"],
         ["majority_opinion", "majority_opinion"],
         ["majority_opinion", "unknown_opinion"],
+        ["rapporteur", "consolidated_recommendation"],
+        ["rapporteur", "majority_opinion"],
     ]
     for invalid in invalid_values:
         with pytest.raises(Exception, match="judgment_type"):
@@ -654,6 +657,131 @@ async def test_independent_orchestration_maps_turns_to_members_under_out_of_orde
         assert turns[i]["speaker"] == member["name"]
         assert turns[i]["argument"] == f"{member['name']}'s independent analysis."
         assert turns[i]["streaming"] is False
+
+
+async def test_rapporteur_alone_passes_judgment_validation():
+    from tools.internal.model_council import _require_judgment_type
+
+    assert _require_judgment_type(["rapporteur"]) == ["rapporteur"]
+    assert _require_judgment_type(("rapporteur",)) == ["rapporteur"]
+
+
+async def test_rapporteur_cannot_combine_with_other_sections():
+    from framework.exceptions import ToolError
+    from tools.internal.model_council import _require_judgment_type
+
+    with pytest.raises(ToolError, match="rapporteur"):
+        _require_judgment_type(["rapporteur", "consolidated_recommendation"])
+    with pytest.raises(ToolError, match="rapporteur"):
+        _require_judgment_type(["rapporteur", "majority_opinion"])
+
+
+def _rapporteur_analysis() -> dict[str, list[str]]:
+    return {
+        "consensus": ["All members agree shipping is the right call."],
+        "contradictions": ["Socrates wants a slow rollout; Hypatia wants it immediately."],
+        "partial_coverage": ["Only Socrates addressed the rollback plan."],
+        "unique_insights": ["Hypatia: a feature flag de-risks the launch."],
+        "blind_spots": ["No member raised the on-call burden of a launch week."],
+    }
+
+
+async def test_rapporteur_run_attaches_structured_concordance_and_responses():
+    """A rapporteur run sets synthesis to the fused answer, fills analysis with
+    exactly the five list keys, and attaches one response per cast member pulled
+    deterministically from the transcript."""
+    casting = {
+        "cast": [
+            _cast_member("Socrates", "risk-first", "anthropic/claude-opus-4-6", "skeptical"),
+            _cast_member("Hypatia", "pragmatist", "openai/gpt-5.5", "pragmatic"),
+        ]
+    }
+    analysis = _rapporteur_analysis()
+    rapporteur_payload = {"fused_answer": "Ship behind a feature flag.", "analysis": analysis}
+    update_calls: list[dict[str, Any]] = []
+    rapporteur_prompts: list[str] = []
+    non_stream_calls = 0
+
+    async def _capture_update(artifact_id: str, content: dict[str, Any], updated_by_part_id: str):  # noqa: ARG001
+        update_calls.append(dict(content))
+        return _make_artifact(content=dict(content))
+
+    async def create_chat_completion(**kwargs):
+        nonlocal non_stream_calls
+        assert kwargs.get("stream") is not True, "rapporteur synthesis must be a non-streaming call"
+        non_stream_calls += 1
+        if non_stream_calls == 1:
+            return _casting_response(casting)
+        rapporteur_prompts.append(kwargs["messages"][0]["content"])
+        assert kwargs["response_format"]["json_schema"]["name"] == "model_council_rapporteur"
+        return _json_response(rapporteur_payload)
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        from framework.models.executable import Event, EventMetadata, EventType
+
+        member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
+        yield Event(
+            type=EventType.END,
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content={"result": f"{member_name} analyzes alone."},
+            metadata=EventMetadata(),
+        )
+
+    with (
+        patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
+        patch(
+            "tools.internal.model_council.ServiceRegistry.get",
+            return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
+        ),
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        results = await _run_tool(
+            question="Should we ship?",
+            council_size=2,
+            rounds=1,
+            orchestration_mode="independent",
+            judgment_type=("rapporteur",),
+        )
+
+    final = results[-1]
+    assert final["type"] == "model_council_result"
+    assert final["judgment_type"] == ["rapporteur"]
+    assert final["answer"] == "Ship behind a feature flag."
+
+    final_content = update_calls[-1]
+    assert final_content["phase"] == "complete"
+    assert final_content["status_label"] == "The Rapporteur files the concordance."
+    assert final_content["synthesis"] == "Ship behind a feature flag."
+
+    rapporteur = final_content["rapporteur"]
+    assert set(rapporteur["analysis"].keys()) == {
+        "consensus",
+        "contradictions",
+        "partial_coverage",
+        "unique_insights",
+        "blind_spots",
+    }
+    for value in rapporteur["analysis"].values():
+        assert isinstance(value, list)
+    assert rapporteur["analysis"] == analysis
+
+    # One response per cast member, attached from the transcript (not echoed by the LLM).
+    responses = rapporteur["responses"]
+    assert len(responses) == 2
+    assert {r["persona"] for r in responses} == {"Socrates", "Hypatia"}
+    by_persona = {r["persona"]: r for r in responses}
+    assert by_persona["Socrates"]["model"] == "anthropic/claude-opus-4-6"
+    assert by_persona["Hypatia"]["model"] == "openai/gpt-5.5"
+    assert by_persona["Socrates"]["content"] == "Socrates analyzes alone."
+    assert by_persona["Hypatia"]["content"] == "Hypatia analyzes alone."
+
+    # The structured analysis must NOT leak into the tool result — it lives only in the artifact.
+    assert "rapporteur" not in final
+    assert "the Rapporteur of the Model Council" in rapporteur_prompts[0]
 
 
 async def test_directed_orchestration_uses_director_to_select_speaker_and_convene_panel():

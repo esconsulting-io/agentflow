@@ -64,6 +64,8 @@ from tools.internal._model_council_personas import (
     JUDGMENT_TYPES,
     MODEL_POOL,
     POV_EXAMPLES,
+    RAPPORTEUR_COMPLETE_STATUS,
+    RAPPORTEUR_SYNTHESIS_STATUS,
     ROUND_FINAL_STATUS,
     ROUND_MIDDLE_STATUS,
     ROUND_OPENING_STATUS,
@@ -73,10 +75,12 @@ from tools.internal._model_council_personas import (
 from tools.internal._model_council_prompts import (
     CASTING_RESPONSE_FORMAT,
     DIRECTOR_RESPONSE_FORMAT,
+    RAPPORTEUR_RESPONSE_FORMAT,
     build_casting_prompt,
     build_debater_user_prompt,
     build_director_prompt,
     build_independent_user_prompt,
+    build_rapporteur_prompt,
     build_synthesis_prompt,
 )
 from tools.internal._model_panel_artifacts import (
@@ -150,6 +154,7 @@ JudgmentType = Literal[
     "majority_opinion",
     "concurring_opinion",
     "dissenting_opinion",
+    "rapporteur",
 ]
 JudgmentTypeSelection = Annotated[
     tuple[JudgmentType, ...],
@@ -159,7 +164,9 @@ JudgmentTypeSelection = Annotated[
         description=(
             "One or more final answer sections. Use ['consolidated_recommendation'] for the standard chair "
             "recommendation. For court-style judgments, use ['majority_opinion'] and optionally add "
-            "'concurring_opinion' and/or 'dissenting_opinion'."
+            "'concurring_opinion' and/or 'dissenting_opinion'. Use ['rapporteur'] for a structured "
+            "concordance (JSON: agreement/divergence map plus one fused recommendation) instead of prose; "
+            "'rapporteur' must be used alone."
         ),
     ),
 ]
@@ -219,6 +226,13 @@ def _require_judgment_type(value: Any) -> list[str]:
             )
         selected.append(item)
 
+    if "rapporteur" in selected and len(selected) > 1:
+        raise ToolError(
+            "judgment_type 'rapporteur' must be used alone; it cannot be combined with other sections.",
+            tool_name="model_council",
+            error_type="INVALID_JUDGMENT_TYPE",
+        )
+
     court_sections = [item for item in selected if item in COURT_JUDGMENT_TYPES]
     if "consolidated_recommendation" in selected and court_sections:
         raise ToolError(
@@ -237,6 +251,10 @@ def _require_judgment_type(value: Any) -> list[str]:
 
 def _is_court_judgment(judgment_type: list[str]) -> bool:
     return any(item in COURT_JUDGMENT_TYPES for item in judgment_type)
+
+
+def _is_rapporteur_judgment(judgment_type: list[str]) -> bool:
+    return "rapporteur" in judgment_type
 
 
 def _round_status(round_num: int, total_rounds: int) -> str:
@@ -313,6 +331,7 @@ async def _create_initial_artifact(
             "cast": [],
             "turns": [],
             "synthesis": None,
+            "rapporteur": None,
         },
         created_by_part_id=message_id,
         state={"stream_status": "in_progress"},
@@ -1013,6 +1032,95 @@ async def _stream_synthesis(
     }
 
 
+_RAPPORTEUR_ANALYSIS_KEYS = (
+    "consensus",
+    "contradictions",
+    "partial_coverage",
+    "unique_insights",
+    "blind_spots",
+)
+
+
+async def _run_rapporteur_synthesis(
+    llm_service: Any,
+    question: str,
+    cast: list[dict[str, str]],
+    transcript: list[dict[str, Any]],
+    tenant_id: str | None,
+    artifact_id: str,
+    message_id: str,
+    artifact_content: dict[str, Any],
+) -> str:
+    """Run the Rapporteur — one non-streaming structured call producing a concordance.
+
+    Cascades through ``SYNTHESIZER_MODELS`` on any provider/parse error. The model
+    returns ``fused_answer`` plus the five-array ``analysis`` (validated below).
+    The per-member ``responses`` array is attached deterministically from
+    ``transcript`` rather than echoed by the model, so each statement is preserved
+    verbatim. Writes ``rapporteur`` and ``synthesis`` onto ``artifact_content``,
+    persists, and returns the ``fused_answer`` string.
+    """
+    prompt = build_rapporteur_prompt(question, cast, transcript)
+    messages = [{"role": "user", "content": prompt}]
+
+    fused_answer = ""
+    analysis: dict[str, list[str]] | None = None
+    last_error: Exception | None = None
+    for model in SYNTHESIZER_MODELS:
+        try:
+            response = await llm_service.create_chat_completion(
+                messages=messages,
+                model=model,
+                temperature=0.3,
+                stream=False,
+                response_format=RAPPORTEUR_RESPONSE_FORMAT,
+                max_tokens=1600,
+                tenant_id=tenant_id,
+                model_use_case="tool",
+                request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
+            )
+            content = response.choices[0].message.content or ""
+            payload = json.loads(content)
+            candidate_answer = payload.get("fused_answer")
+            candidate_analysis = payload.get("analysis")
+            if not isinstance(candidate_answer, str) or not candidate_answer.strip():
+                raise ValueError("rapporteur returned an empty fused_answer")
+            if not isinstance(candidate_analysis, dict) or not all(
+                isinstance(candidate_analysis.get(key), list) for key in _RAPPORTEUR_ANALYSIS_KEYS
+            ):
+                raise ValueError("rapporteur analysis is missing one of the required arrays")
+            fused_answer = candidate_answer.strip()
+            analysis = {key: candidate_analysis[key] for key in _RAPPORTEUR_ANALYSIS_KEYS}
+            last_error = None
+            break
+        except (asyncio.CancelledError, OperationCancelled):
+            raise
+        except Exception as e:  # noqa: BLE001 — any provider/parse error triggers fallover
+            last_error = e
+            logger.warning(
+                "Model Council rapporteur attempt failed; trying next model",
+                event="model_council.rapporteur_retry",
+                data={"model": model, "error": redact_text(str(e), max_chars=240)},
+            )
+            continue
+
+    if analysis is None:
+        raise ToolError(
+            "Model Council rapporteur failed: every model errored before producing a valid concordance.",
+            tool_name="model_council",
+            details={"last_error": redact_text(str(last_error), max_chars=240)} if last_error else None,
+            error_type="RAPPORTEUR_EXHAUSTED",
+        )
+
+    responses = [
+        {"persona": turn["speaker"], "model": turn["model"], "content": turn["argument"]} for turn in transcript
+    ]
+    artifact_content["rapporteur"] = {"analysis": analysis, "responses": responses}
+    artifact_content["synthesis"] = fused_answer
+    await _update_artifact(artifact_id, artifact_content, message_id)
+    return fused_answer
+
+
 @tool(
     agent=["MainAgent"],
     name="model_council",
@@ -1058,7 +1166,11 @@ async def model_council(
         judgment_type: One or more final answer sections. Use
             ["consolidated_recommendation"] for the standard chair synthesis.
             For court-style judgments, include "majority_opinion" and optionally
-            add "concurring_opinion" and/or "dissenting_opinion".
+            add "concurring_opinion" and/or "dissenting_opinion". Use
+            ["rapporteur"] for a structured concordance (a JSON map of where the
+            members agree and diverge plus one fused recommendation) instead of
+            prose; "rapporteur" must be used alone and pairs naturally with the
+            "independent" orchestration mode.
         orchestration_mode: Speaker scheduling mode. "round_robin" preserves the
             fixed rounds behavior. "directed" uses a hidden Director to choose
             only who speaks next and when to convene the panel for synthesis.
@@ -1133,6 +1245,7 @@ async def model_council(
         "cast": [],
         "turns": [],
         "synthesis": None,
+        "rapporteur": None,
     }
     try:
         yield _model_council_result_delta(
@@ -1349,8 +1462,14 @@ async def model_council(
                 await asyncio.gather(*tasks, return_exceptions=True)
 
         # --- 3. Synthesis ---------------------------------------------------
+        is_rapporteur = _is_rapporteur_judgment(judgment_type)
         content["phase"] = "synthesizing"
-        content["status_label"] = COURT_SYNTHESIS_STATUS if _is_court_judgment(judgment_type) else SYNTHESIS_STATUS
+        if is_rapporteur:
+            content["status_label"] = RAPPORTEUR_SYNTHESIS_STATUS
+        elif _is_court_judgment(judgment_type):
+            content["status_label"] = COURT_SYNTHESIS_STATUS
+        else:
+            content["status_label"] = SYNTHESIS_STATUS
         artifact = await _update_artifact(artifact_id, content, message_id)
         yield _model_council_result_delta(
             artifact_id,
@@ -1368,39 +1487,72 @@ async def model_council(
         )
 
         synthesis_text = ""
-        async for update in _stream_synthesis(
-            llm_service=llm_service,
-            question=question,
-            cast=cast,
-            transcript=_finalized_transcript(content["turns"]),
-            judgment_type=judgment_type,
-            tenant_id=tenant_id,
-            artifact_id=artifact_id,
-            message_id=message_id,
-            artifact_content=content,
-        ):
-            if "synthesis_text" in update:
-                synthesis_text = update["synthesis_text"]
+        if is_rapporteur:
+            synthesis_text = await _run_rapporteur_synthesis(
+                llm_service=llm_service,
+                question=question,
+                cast=cast,
+                transcript=_finalized_transcript(content["turns"]),
+                tenant_id=tenant_id,
+                artifact_id=artifact_id,
+                message_id=message_id,
+                artifact_content=content,
+            )
             yield _model_council_result_delta(
                 artifact_id,
                 content,
-                artifact=update.get("artifact"),
+                artifact=artifact,
                 state={"stream_status": "executing"},
                 conversation_id=conversation_id,
-                synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
+                synthesis_chars=len(synthesis_text),
             )
             yield _model_council_progress(
                 artifact_id,
                 "synthesizing",
-                synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
+                synthesis_chars=len(synthesis_text),
                 completed_turns=_completed_turn_count(content["turns"]),
                 total_turns=planned_turns,
                 status_label=content["status_label"],
             )
+        else:
+            async for update in _stream_synthesis(
+                llm_service=llm_service,
+                question=question,
+                cast=cast,
+                transcript=_finalized_transcript(content["turns"]),
+                judgment_type=judgment_type,
+                tenant_id=tenant_id,
+                artifact_id=artifact_id,
+                message_id=message_id,
+                artifact_content=content,
+            ):
+                if "synthesis_text" in update:
+                    synthesis_text = update["synthesis_text"]
+                yield _model_council_result_delta(
+                    artifact_id,
+                    content,
+                    artifact=update.get("artifact"),
+                    state={"stream_status": "executing"},
+                    conversation_id=conversation_id,
+                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
+                )
+                yield _model_council_progress(
+                    artifact_id,
+                    "synthesizing",
+                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
+                    completed_turns=_completed_turn_count(content["turns"]),
+                    total_turns=planned_turns,
+                    status_label=content["status_label"],
+                )
 
         # --- 4. Mark complete -----------------------------------------------
         content["phase"] = "complete"
-        content["status_label"] = COURT_COMPLETE_STATUS if _is_court_judgment(judgment_type) else COMPLETE_STATUS
+        if is_rapporteur:
+            content["status_label"] = RAPPORTEUR_COMPLETE_STATUS
+        elif _is_court_judgment(judgment_type):
+            content["status_label"] = COURT_COMPLETE_STATUS
+        else:
+            content["status_label"] = COMPLETE_STATUS
         content["synthesis"] = synthesis_text
         artifact = await _mark_complete(artifact_id, content, message_id)
         yield _model_council_result_delta(

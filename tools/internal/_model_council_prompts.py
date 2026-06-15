@@ -304,3 +304,86 @@ def build_synthesis_prompt(
         "4. Be concise. This is the answer the user sees; respect their time.\n\n"
         "Write in clear prose, no bullet lists unless truly needed. No preamble."
     )
+
+
+# ---------------------------------------------------------------------------
+# Rapporteur
+# ---------------------------------------------------------------------------
+
+
+def build_rapporteur_prompt(
+    question: str,
+    cast: list[dict[str, str]],
+    transcript: list[dict[str, Any]],
+) -> str:
+    """Build the Rapporteur prompt — a structured concordance over the members' statements.
+
+    The Rapporteur reads the members' statements and emits a structured map of
+    where they agree and diverge plus a single fused recommendation, rather than
+    prose. The LLM returns strict JSON matching ``RAPPORTEUR_RESPONSE_FORMAT``:
+    ``fused_answer`` and the five-array ``analysis`` object. The ``responses``
+    array is NOT requested from the model — the orchestration layer attaches it
+    deterministically from the transcript so each member's exact statement,
+    persona, and model are preserved verbatim rather than re-summarized.
+    """
+    return (
+        "You are the Rapporteur of the Model Council. The council members have each "
+        "stated their findings on the question below. Your job is to reconcile their "
+        "statements into a structured concordance — mapping precisely where they "
+        "agree and where they diverge — and to produce a single fused recommendation. "
+        "You do not add a new voice to the debate; you report on it.\n\n"
+        f"QUESTION:\n{question}\n\n"
+        "COUNCIL MEMBERS:\n"
+        f"{_render_cast_list(cast)}\n\n"
+        "MEMBER STATEMENTS:\n"
+        f"{_render_transcript(transcript)}\n\n"
+        "Produce TWO things:\n\n"
+        "1. fused_answer — a single best reconciled recommendation in concise "
+        "Markdown. Fuse the strongest, most-supported reasoning across the members "
+        "into one direct answer the user can act on. Lead with the answer; keep it "
+        "tight.\n\n"
+        "2. analysis — a structured concordance with these five arrays, each a list "
+        "of short strings:\n"
+        "   - consensus: points most or all members agree on.\n"
+        "   - contradictions: direct disagreements between specific members — name "
+        "the members on each side of the disagreement.\n"
+        "   - partial_coverage: points only some members addressed — coverage gaps "
+        "across the answers (what some raised and others were silent on).\n"
+        "   - unique_insights: distinct, valuable points raised by a single member — "
+        "attribute each by member name.\n"
+        "   - blind_spots: important considerations NO member raised — your own gap "
+        "analysis of what the council collectively missed.\n\n"
+        "Leave an array empty only when it genuinely has no entries. Keep each entry "
+        "to one tight sentence. Return ONLY valid JSON matching the required schema."
+    )
+
+
+# Strict JSON schema for the Rapporteur structured call. ``responses`` is
+# intentionally absent — the orchestration layer attaches it deterministically
+# from the transcript rather than letting the model echo (and potentially
+# mangle) each member's verbatim statement.
+RAPPORTEUR_RESPONSE_FORMAT: dict[str, Any] = strict_json_schema(
+    "model_council_rapporteur",
+    properties={
+        "fused_answer": {"type": "string", "minLength": 1},
+        "analysis": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "consensus": {"type": "array", "items": {"type": "string"}},
+                "contradictions": {"type": "array", "items": {"type": "string"}},
+                "partial_coverage": {"type": "array", "items": {"type": "string"}},
+                "unique_insights": {"type": "array", "items": {"type": "string"}},
+                "blind_spots": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": [
+                "consensus",
+                "contradictions",
+                "partial_coverage",
+                "unique_insights",
+                "blind_spots",
+            ],
+        },
+    },
+    required=["fused_answer", "analysis"],
+)

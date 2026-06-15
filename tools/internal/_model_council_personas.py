@@ -113,6 +113,7 @@ JUDGMENT_TYPES: list[str] = [
     "majority_opinion",
     "concurring_opinion",
     "dissenting_opinion",
+    "rapporteur",
 ]
 
 COURT_JUDGMENT_TYPES: list[str] = [
@@ -126,6 +127,7 @@ JUDGMENT_TYPE_LABELS: dict[str, str] = {
     "majority_opinion": "Majority Opinion",
     "concurring_opinion": "Concurring Opinion",
     "dissenting_opinion": "Dissenting Opinion",
+    "rapporteur": "Rapporteur",
 }
 
 # ---------------------------------------------------------------------------
@@ -158,5 +160,7 @@ INDEPENDENT_ANALYSIS_STATUS: str = "The Council scatters to separate studies..."
 INDEPENDENT_MEMBER_DONE_TEMPLATE: str = "{name} emerges with a finished page."
 SYNTHESIS_STATUS: str = "Distilling the symposium..."
 COURT_SYNTHESIS_STATUS: str = "Drafting the judgment..."
+RAPPORTEUR_SYNTHESIS_STATUS: str = "The Rapporteur reconciles the independent findings..."
 COMPLETE_STATUS: str = "The Council has reached a verdict."
 COURT_COMPLETE_STATUS: str = "The Council has entered judgment."
+RAPPORTEUR_COMPLETE_STATUS: str = "The Rapporteur files the concordance."
