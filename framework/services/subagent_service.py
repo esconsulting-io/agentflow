@@ -428,9 +428,15 @@ class SubAgentService:
         """
         db = await get_database()
         async with db.async_session_factory() as session:
+            lock_key = SubAgentService._cycle_lock_key(parent_id, child_id)
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": SubAgentService._cycle_lock_key(parent_id, child_id)},
+                {"lock_key": lock_key},
+            )
+            logger.debug(
+                f"Acquired sub-agent cycle lock {lock_key}",
+                event="subagent.cycle_lock_acquired",
+                data={"lock_key": lock_key, "parent_id": parent_id, "child_id": child_id, "operation": "create"},
             )
             if await SubAgentService.would_create_cycle(parent_id, child_id, session=session):
                 raise ValueError("Sub-agent relationship would create a cycle")
@@ -456,9 +462,15 @@ class SubAgentService:
         db = await get_database()
         async with db.async_session_factory() as session:
             if enabled:
+                lock_key = SubAgentService._cycle_lock_key(parent_id, child_id)
                 await session.execute(
                     text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                    {"lock_key": SubAgentService._cycle_lock_key(parent_id, child_id)},
+                    {"lock_key": lock_key},
+                )
+                logger.debug(
+                    f"Acquired sub-agent cycle lock {lock_key}",
+                    event="subagent.cycle_lock_acquired",
+                    data={"lock_key": lock_key, "parent_id": parent_id, "child_id": child_id, "operation": "enable"},
                 )
                 if await SubAgentService.would_create_cycle(parent_id, child_id, session=session):
                     raise ValueError("Sub-agent relationship would create a cycle")
