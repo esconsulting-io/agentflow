@@ -398,6 +398,15 @@ class TimelineBuilder:
                         child_metadata["content_type"] = child_extra.get("content_type")
                     if "show_in_timeline" in child_extra:
                         child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
+                    for transcript_key in (
+                        "message_kind",
+                        "message_direction",
+                        "message_mode",
+                        "sub_agent_name",
+                        "source",
+                    ):
+                        if child_extra.get(transcript_key):
+                            child_metadata[transcript_key] = child_extra.get(transcript_key)
                     events.append(
                         {
                             "type": "delta",
@@ -437,6 +446,14 @@ class TimelineBuilder:
                     )
                     seq_cursor += 1
                 elif child.part_type == "user" and child.content and child_extra.get("injected"):
+                    injected_metadata: dict[str, Any] = {
+                        "source": child_extra.get("source", "parent_agent"),
+                        "source_agent_name": child_extra.get("source_agent_name"),
+                        "injected": True,
+                    }
+                    for transcript_key in ("message_kind", "message_mode"):
+                        if child_extra.get(transcript_key):
+                            injected_metadata[transcript_key] = child_extra.get(transcript_key)
                     events.append(
                         {
                             "type": "message",
@@ -449,11 +466,7 @@ class TimelineBuilder:
                             "call_type": call_type,
                             "call_name": ep.tool_name,
                             "seq": seq_cursor,
-                            "metadata": {
-                                "source": child_extra.get("source", "parent_agent"),
-                                "source_agent_name": child_extra.get("source_agent_name"),
-                                "injected": True,
-                            },
+                            "metadata": injected_metadata,
                         }
                     )
                     seq_cursor += 1
