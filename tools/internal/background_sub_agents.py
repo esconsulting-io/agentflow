@@ -927,7 +927,7 @@ async def message_parent(
     label="Stop Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
-    icon="stop-circle",
+    icon="x_circle",
     description=(
         "Stop a running or queued background sub-agent you delegated to. Interrupts a mid-run sub-agent cleanly "
         "via the same cancellation path the UI uses."
