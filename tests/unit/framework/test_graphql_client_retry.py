@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+
 import httpx
 import pytest
 
@@ -508,3 +511,48 @@ async def test_response_without_data_envelope_raises_malformed(_patch_sleep: lis
     assert "missing 'data' envelope" in excinfo.value.message
     assert excinfo.value.details["operation"] == "Op"
     assert _patch_sleep == []  # not a retryable case
+
+
+@pytest.fixture
+def _isolated_graphql_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate profile loading from ``.env`` and ambient GRAPHQL_* env vars."""
+    monkeypatch.setattr("framework.services.graphql_client.load_dotenv", lambda **_: None)
+    for key in list(os.environ):
+        if key.startswith("GRAPHQL_") or key in {"TASKS_GRAPHQL_URL", "BEARER_TOKEN"}:
+            monkeypatch.delenv(key, raising=False)
+
+
+def test_default_profile_survives_without_static_token(monkeypatch: pytest.MonkeyPatch, _isolated_graphql_env: None):
+    """``GRAPHQL_DEFAULT_URL`` with no static bearer token keeps ``default`` usable.
+
+    The token may arrive at request time via context/proxy auth, so the named
+    profile pass must not re-derive ``default`` and drop the env-loaded profile.
+    """
+    monkeypatch.setenv("GRAPHQL_DEFAULT_URL", "https://gql.test/graphql")
+
+    client = GraphQLClient()
+    try:
+        prof = client._get_profile("default")
+        assert prof.base_url == "https://gql.test/graphql"
+        assert prof.bearer_token == ""
+    finally:
+        asyncio.run(client._http_client.aclose())
+
+
+def test_named_profile_does_not_override_default(monkeypatch: pytest.MonkeyPatch, _isolated_graphql_env: None):
+    """A real named profile loads alongside the default without disturbing it."""
+    monkeypatch.setenv("GRAPHQL_DEFAULT_URL", "https://default.test/graphql")
+    monkeypatch.setenv("GRAPHQL_REPORTS_URL", "https://reports.test/graphql")
+    monkeypatch.setenv("GRAPHQL_REPORTS_BEARER_TOKEN", "reports-token")
+
+    client = GraphQLClient()
+    try:
+        default_prof = client._get_profile("default")
+        assert default_prof.base_url == "https://default.test/graphql"
+        assert default_prof.bearer_token == ""
+
+        reports_prof = client._get_profile("reports")
+        assert reports_prof.base_url == "https://reports.test/graphql"
+        assert reports_prof.bearer_token == "reports-token"
+    finally:
+        asyncio.run(client._http_client.aclose())

@@ -165,11 +165,16 @@ class GraphQLClient:
             self._profiles["default"] = GraphQLProfile(base_url=base_url, bearer_token=token or "")
 
     def _load_named_profiles(self) -> None:
-        # Scan env for GRAPHQL_<NAME>_URL and GRAPHQL_<NAME>_BEARER_TOKEN pairs
+        # Scan env for GRAPHQL_<NAME>_URL and GRAPHQL_<NAME>_BEARER_TOKEN pairs.
+        # The default profile is owned solely by _load_default_profile so the
+        # named pass never re-derives or clobbers it (its token may arrive via
+        # request context/proxy auth rather than a static env token).
         for key, value in os.environ.items():
             if not key.startswith("GRAPHQL_") or not key.endswith("_URL"):
                 continue
             name = key[len("GRAPHQL_") : -len("_URL")].lower()
+            if name == "default":
+                continue
             url = value
             token_key = f"GRAPHQL_{name.upper()}_BEARER_TOKEN"
             token = os.getenv(token_key)
@@ -300,6 +305,18 @@ class GraphQLClient:
                 is_retryable=False,
                 error_type="GRAPHQL_AUTH_ERROR",
             )
+
+        # Resolve which auth source supplied the token so credential issues are
+        # diagnosable. Log the path NAME only — never the token value.
+        if use_internal_proxy:
+            auth_path = "internal_proxy"
+        elif token_override is not None:
+            auth_path = "bearer_override"
+        elif context_bearer_token is not None:
+            auth_path = "context_bearer"
+        else:
+            auth_path = "profile_token"
+        logger.debug(f"GraphQL auth resolved: {operation_name} (profile={profile or 'default'}, auth_path={auth_path})")
 
         auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
         headers = {
