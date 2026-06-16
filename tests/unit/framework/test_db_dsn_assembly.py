@@ -381,6 +381,45 @@ async def test_health_check_database_reports_sqlalchemy_failures_unhealthy(monke
     assert await connection_module.health_check_database() is False
 
 
+@pytest.mark.asyncio
+async def test_health_check_database_propagates_capacity_runtimeerror(monkeypatch):
+    """A capacity fault must surface — not be masked as transient unhealthiness."""
+
+    async def at_capacity_get_database():
+        raise RuntimeError("Tenant database instance cache is at capacity")
+
+    monkeypatch.setattr(connection_module, "get_database", at_capacity_get_database)
+
+    with pytest.raises(RuntimeError, match="at capacity"):
+        await connection_module.health_check_database()
+
+
+@pytest.mark.asyncio
+async def test_health_check_database_propagates_misconfiguration_runtimeerror(monkeypatch):
+    """A missing-DATABASE_URL misconfiguration must surface, not return False."""
+
+    async def misconfigured_get_database():
+        raise RuntimeError("DATABASE_URL environment variable is required but not set.")
+
+    monkeypatch.setattr(connection_module, "get_database", misconfigured_get_database)
+
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        await connection_module.health_check_database()
+
+
+@pytest.mark.asyncio
+async def test_check_migrations_current_propagates_misconfiguration_runtimeerror(monkeypatch):
+    """Migration readiness must not report a hard config fault as merely out-of-date."""
+
+    async def misconfigured_readiness_database():
+        raise RuntimeError("DATABASE_URL environment variable is required but not set.")
+
+    monkeypatch.setattr(connection_module, "_readiness_database", misconfigured_readiness_database)
+
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        await connection_module.check_migrations_current()
+
+
 # ---------------------------------------------------------------------------
 # parse_database_url
 # ---------------------------------------------------------------------------

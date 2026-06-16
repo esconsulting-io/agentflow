@@ -589,6 +589,21 @@ class TestReadinessGatedOnAppInit:
         assert json.loads(resp.body) == {"ready": False, "reason": "database unavailable"}
 
     @pytest.mark.asyncio
+    async def test_initialized_but_db_misconfiguration_propagates_not_masked(self, monkeypatch):
+        """A config/capacity RuntimeError is a hard fault — it must surface, not
+        be flattened into a transient "database unavailable" 503."""
+        from app.asgi import app, readiness_check
+
+        async def db_misconfigured():
+            raise RuntimeError("DATABASE_URL environment variable is required but not set.")
+
+        monkeypatch.setattr("framework.database.connection.health_check_database", db_misconfigured)
+        monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+
+        with pytest.raises(RuntimeError, match="DATABASE_URL"):
+            await readiness_check()
+
+    @pytest.mark.asyncio
     async def test_initialized_but_startup_tenant_unready_is_not_ready(self, monkeypatch):
         from app.asgi import app, readiness_check
 

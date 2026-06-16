@@ -38,7 +38,15 @@ _tenant_init_locks_guard = asyncio.Lock()
 _healthcheck_database_instance: DatabaseInterface | None = None
 _healthcheck_database_lock = asyncio.Lock()
 MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
-_DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+# Errors that mean "the database is unreachable right now" — safe to report as
+# unhealthy/not-ready and retry. ``RuntimeError`` is deliberately excluded: it is
+# also how ``get_database()`` signals misconfiguration/capacity faults (missing
+# ``DATABASE_URL``, tenant-instance cache at capacity, "Tenant is required"),
+# which must surface as hard faults rather than be masked as transient
+# connectivity loss. Only the "Tenant is required" case is benign and is routed
+# to the unscoped fallback via ``_is_missing_tenant_error``.
+DATABASE_CONNECTIVITY_ERRORS = (ConnectionError, OSError, SQLAlchemyError)
+_MISSING_TENANT_MESSAGE = "Tenant is required"
 _EXPECTED_ALEMBIC_HEADS: frozenset[str] | None = None
 
 
@@ -229,7 +237,7 @@ async def get_database() -> DatabaseInterface:
             except (ArgumentError, ValueError):
                 tenant_name = None
     if not tenant_name:
-        raise RuntimeError("Tenant is required. Set tenant via Auth0 request context or set TENANT env var.")
+        raise RuntimeError(f"{_MISSING_TENANT_MESSAGE}. Set tenant via Auth0 request context or set TENANT env var.")
     tenant_name = validate_tenant_name(tenant_name)
 
     existing = _tenant_database_instances.get(tenant_name)
@@ -253,6 +261,15 @@ async def get_database() -> DatabaseInterface:
         return instance
 
 
+def _is_missing_tenant_error(exc: BaseException) -> bool:
+    """True when ``get_database()`` failed only because no tenant is bound.
+
+    This is not a fault: readiness/health paths fall back to an unscoped
+    connection so a tenant-agnostic worker can still verify reachability.
+    """
+    return isinstance(exc, RuntimeError) and _MISSING_TENANT_MESSAGE in str(exc)
+
+
 @contextlib.asynccontextmanager
 async def get_async_session():
     """Yield an async SQLAlchemy session for the current tenant database."""
@@ -268,14 +285,14 @@ async def close_database() -> None:
         for tenant_name, db in list(_tenant_database_instances.items()):
             try:
                 await db.close()
-            except _DATABASE_CONNECTIVITY_ERRORS as e:
+            except DATABASE_CONNECTIVITY_ERRORS as e:
                 logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
         _tenant_database_instances.clear()
         logger.info("Tenant database connections closed")
     if _healthcheck_database_instance is not None:
         try:
             await _healthcheck_database_instance.close()
-        except _DATABASE_CONNECTIVITY_ERRORS as e:
+        except DATABASE_CONNECTIVITY_ERRORS as e:
             logger.warning(f"Failed closing readiness database connection: {e}")
         _healthcheck_database_instance = None
         logger.info("Readiness database connection closed")
@@ -295,24 +312,35 @@ async def _health_check_unscoped_database() -> bool:
 
 async def health_check_database() -> bool:
     """
-    Check if the database is healthy.
+    Check if the database is reachable.
 
     Returns:
-        True if database is healthy, False otherwise.
+        True if the database answers, False if it is unreachable (transient
+        connectivity loss).
 
     Raises:
-        RuntimeError: If database is not configured.
+        RuntimeError: For misconfiguration or capacity faults (missing
+            ``DATABASE_URL``, tenant-instance cache at capacity). These are hard
+            faults and must not be masked as transient unreachability.
     """
     try:
         db = await get_database()
+    except RuntimeError as e:
+        if not _is_missing_tenant_error(e):
+            logger.error(f"Database hard fault (config/capacity), surfacing instead of reporting unhealthy: {e}")
+            raise
+        try:
+            return await _health_check_unscoped_database()
+        except DATABASE_CONNECTIVITY_ERRORS as fallback_error:
+            logger.warning(f"Database health check failed: {fallback_error}")
+            return False
+    except DATABASE_CONNECTIVITY_ERRORS as e:
+        logger.warning(f"Database health check failed: {e}")
+        return False
+
+    try:
         return await db.health_check()
-    except _DATABASE_CONNECTIVITY_ERRORS as e:
-        if isinstance(e, RuntimeError) and "Tenant is required" in str(e):
-            try:
-                return await _health_check_unscoped_database()
-            except _DATABASE_CONNECTIVITY_ERRORS as fallback_error:
-                logger.warning(f"Database health check failed: {fallback_error}")
-                return False
+    except DATABASE_CONNECTIVITY_ERRORS as e:
         logger.warning(f"Database health check failed: {e}")
         return False
 
@@ -330,17 +358,20 @@ def _expected_alembic_heads() -> frozenset[str]:
 async def _readiness_database() -> DatabaseInterface:
     try:
         return await get_database()
-    except _DATABASE_CONNECTIVITY_ERRORS as exc:
-        if isinstance(exc, RuntimeError) and "Tenant is required" in str(exc):
-            global _healthcheck_database_instance
-            async with _healthcheck_database_lock:
-                if _healthcheck_database_instance is None:
-                    config = parse_database_url(_build_healthcheck_database_url())
-                    instance = create_database_instance(config)
-                    await instance.initialize()
-                    _healthcheck_database_instance = instance
-                return _healthcheck_database_instance
-        raise
+    except RuntimeError as exc:
+        if not _is_missing_tenant_error(exc):
+            logger.error(
+                f"Database hard fault (config/capacity) during readiness check, surfacing instead of masking: {exc}"
+            )
+            raise
+        global _healthcheck_database_instance
+        async with _healthcheck_database_lock:
+            if _healthcheck_database_instance is None:
+                config = parse_database_url(_build_healthcheck_database_url())
+                instance = create_database_instance(config)
+                await instance.initialize()
+                _healthcheck_database_instance = instance
+            return _healthcheck_database_instance
 
 
 async def check_migrations_current() -> bool:
@@ -356,13 +387,14 @@ async def check_migrations_current() -> bool:
             result = await session.execute(sa.text("SELECT version_num FROM alembic_version"))
             applied_heads = frozenset(str(row.version_num) for row in result.fetchall())
         return applied_heads == expected_heads
-    except _DATABASE_CONNECTIVITY_ERRORS as exc:
+    except DATABASE_CONNECTIVITY_ERRORS as exc:
         logger.warning(f"Migration readiness check failed: {exc}")
         return False
 
 
 # Export the main functions
 __all__ = [
+    "DATABASE_CONNECTIVITY_ERRORS",
     "get_database",
     "get_async_session",
     "close_database",

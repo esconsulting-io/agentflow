@@ -10,7 +10,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import (
     activity_router,
@@ -639,11 +638,18 @@ async def readiness_check():
     if application is None or not application.is_initialized():
         return JSONResponse(content={"ready": False, "reason": "application not initialized"}, status_code=503)
 
-    from framework.database.connection import check_migrations_current, health_check_database
+    from framework.database.connection import (
+        DATABASE_CONNECTIVITY_ERRORS,
+        check_migrations_current,
+        health_check_database,
+    )
 
+    # Only true connectivity loss is reported as "database unavailable" (retry).
+    # A misconfiguration/capacity ``RuntimeError`` must propagate to the global
+    # handler as a 500 rather than be masked as a transient DB-down probe.
     try:
         db_ok = await health_check_database()
-    except (ConnectionError, RuntimeError, OSError, SQLAlchemyError):
+    except DATABASE_CONNECTIVITY_ERRORS:
         db_ok = False
 
     if not db_ok:
