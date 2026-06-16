@@ -141,6 +141,55 @@ async def test_generate_title_inflight_is_tenant_scoped(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_generate_title_concurrent_first_messages_run_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "framework.services.conversation_title_service.get_tenant_id",
+        lambda: "tenant-a",
+    )
+
+    get_conversation_started = asyncio.Event()
+    release_get_conversation = asyncio.Event()
+
+    async def _get_conversation(_conversation_id: str) -> None:
+        # Hold inside the DB round-trip so a second concurrent call reaches the
+        # dedup critical section while the first is still mid-lookup.
+        get_conversation_started.set()
+        await release_get_conversation.wait()
+        return None
+
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.get_conversation",
+        AsyncMock(side_effect=_get_conversation),
+    )
+
+    service = ConversationTitleService()
+    generate_calls = 0
+
+    async def _do_generate_title(
+        _message: str,
+        _conversation_id: str,
+        _max_length: int,
+        *,
+        cache_tenant: str | None = None,
+    ) -> str:
+        nonlocal generate_calls
+        generate_calls += 1
+        return "Concurrent title"
+
+    monkeypatch.setattr(service, "_do_generate_title", _do_generate_title)
+
+    task_first = asyncio.create_task(service.generate_title("hello", "conv_1"))
+    await get_conversation_started.wait()
+    task_second = asyncio.create_task(service.generate_title("hello", "conv_1"))
+
+    release_get_conversation.set()
+    results = await asyncio.gather(task_first, task_second)
+
+    assert results == ["Concurrent title", "Concurrent title"]
+    assert generate_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_persist_title_updates_cache_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "framework.services.conversation_title_service.get_tenant_id",

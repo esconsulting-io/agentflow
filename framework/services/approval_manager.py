@@ -39,6 +39,7 @@ class ApprovalManager:
         self.resolving_requests: set[str] = set()
         self.approval_stats: dict[str, ApprovalStats] = {}
         self.auto_approval_cache: set[str] = set()
+        self._stats_lock = asyncio.Lock()
         self.default_config = ApprovalConfig()
         logger.debug("ApprovalManager initialized")
 
@@ -380,41 +381,49 @@ class ApprovalManager:
             logger.warning(f"Failed to persist approval request {request.id} to Redis: {e}")
 
     async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
-        """Update approval statistics for a tool."""
-        if request.tool_id not in self.approval_stats:
-            self.approval_stats[request.tool_id] = ApprovalStats(
-                tool_id=request.tool_id,
-                tool_name=request.tool_name,
-                first_request=request.timestamp,
-            )
+        """Update approval statistics for a tool.
 
-        stats = self.approval_stats[request.tool_id]
-        stats.total_requests += 1
-        stats.last_request = request.timestamp
+        Serialized under ``_stats_lock``: the per-tool ``ApprovalStats`` and the
+        ``auto_approval_cache`` are process-shared singleton state, so an
+        unguarded read-modify-write would tear the running average and
+        ``success_rate`` under concurrent approvals — and that ratio drives the
+        auto-approval decision.
+        """
+        async with self._stats_lock:
+            if request.tool_id not in self.approval_stats:
+                self.approval_stats[request.tool_id] = ApprovalStats(
+                    tool_id=request.tool_id,
+                    tool_name=request.tool_name,
+                    first_request=request.timestamp,
+                )
 
-        if response.status == ApprovalStatus.APPROVED:
-            stats.approved_count += 1
-        elif response.status == ApprovalStatus.DENIED:
-            stats.denied_count += 1
-        elif response.status == ApprovalStatus.TIMEOUT:
-            stats.timeout_count += 1
-        elif response.status == ApprovalStatus.BYPASSED:
-            stats.bypassed_count += 1
-        elif response.status == ApprovalStatus.CANCELLED:
-            stats.cancelled_count += 1
+            stats = self.approval_stats[request.tool_id]
+            stats.total_requests += 1
+            stats.last_request = request.timestamp
 
-        if response.auto_approved:
-            stats.auto_approved_count += 1
+            if response.status == ApprovalStatus.APPROVED:
+                stats.approved_count += 1
+            elif response.status == ApprovalStatus.DENIED:
+                stats.denied_count += 1
+            elif response.status == ApprovalStatus.TIMEOUT:
+                stats.timeout_count += 1
+            elif response.status == ApprovalStatus.BYPASSED:
+                stats.bypassed_count += 1
+            elif response.status == ApprovalStatus.CANCELLED:
+                stats.cancelled_count += 1
 
-        if response_time > 0:
-            stats.avg_response_time = (
-                stats.avg_response_time * (stats.total_requests - 1) + response_time
-            ) / stats.total_requests
+            if response.auto_approved:
+                stats.auto_approved_count += 1
 
-        stats.success_rate = stats.calculate_success_rate()
+            if response_time > 0:
+                stats.avg_response_time = (
+                    stats.avg_response_time * (stats.total_requests - 1) + response_time
+                ) / stats.total_requests
 
-        if stats.success_rate < 0.9 and request.tool_id in self.auto_approval_cache:
-            self.auto_approval_cache.remove(request.tool_id)
+            stats.success_rate = stats.calculate_success_rate()
+
+            if stats.success_rate < 0.9 and request.tool_id in self.auto_approval_cache:
+                self.auto_approval_cache.remove(request.tool_id)
 
     async def _persist_request_background(self, request: ApprovalRequest):
         """Persist approval artifact and Redis state without blocking the caller."""
