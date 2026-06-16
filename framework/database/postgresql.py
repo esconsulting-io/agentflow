@@ -1689,7 +1689,7 @@ class PostgreSQLDatabase(
                 stmt = (
                     select(ArtifactInstance)
                     .where(ArtifactInstance.conversation_id == conversation_id)
-                    .order_by(ArtifactInstance.created_at)
+                    .order_by(ArtifactInstance.created_at, ArtifactInstance.id)
                 )
                 result = await session.execute(stmt)
                 artifacts = result.scalars().all()
@@ -1705,13 +1705,16 @@ class PostgreSQLDatabase(
         artifact_type: str,
         conversation_id: str | None = None,
     ) -> list[ArtifactData]:
-        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        """Get artifacts filtered by type, optionally scoped to a conversation.
+
+        Ordered by ``(created_at, id)`` ascending.
+        """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(ArtifactInstance).where(ArtifactInstance.artifact_type == artifact_type)
                 if conversation_id is not None:
                     stmt = stmt.where(ArtifactInstance.conversation_id == conversation_id)
-                stmt = stmt.order_by(ArtifactInstance.created_at)
+                stmt = stmt.order_by(ArtifactInstance.created_at, ArtifactInstance.id)
                 result = await session.execute(stmt)
                 artifacts = result.scalars().all()
 

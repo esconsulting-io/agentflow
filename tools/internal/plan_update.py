@@ -213,11 +213,14 @@ async def update_plan(
     if not message_id:
         raise ToolError(tool_name="update_plan", message="update_plan requires message_id")
 
+    # ``get_artifacts_by_conversation`` returns artifacts ordered by
+    # ``(created_at, id)`` ascending, so the last match for a ``plan_uuid`` is the
+    # newest instance. Select it deterministically rather than the first/oldest.
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     plan_artifact = next(
         (
             artifact
-            for artifact in artifacts
+            for artifact in reversed(artifacts)
             if artifact.artifact_type == _PLAN_ARTIFACT_TYPE
             and isinstance(artifact.content, dict)
             and artifact.content.get("plan_uuid") == plan_uuid

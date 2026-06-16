@@ -292,6 +292,37 @@ async def test_update_plan_accepts_step_update_models_and_trims_content():
     assert written_steps[0]["content"] == "Revised step"
 
 
+async def test_update_plan_targets_newest_instance_for_duplicate_plan_uuid():
+    """When several artifacts share a plan_uuid, the newest (last in the
+    (created_at, id)-ascending list) is updated, not the oldest."""
+    oldest = ArtifactData(
+        id="art_oldest",
+        conversation_id=_CONV_ID,
+        artifact_type="draft_plan",
+        content={"plan_uuid": _PLAN_UUID, "version": 1, "steps": _make_plan(1).content["steps"]},
+    )
+    newest = ArtifactData(
+        id="art_newest",
+        conversation_id=_CONV_ID,
+        artifact_type="draft_plan",
+        content={"plan_uuid": _PLAN_UUID, "version": 7, "steps": _make_plan(7).content["steps"]},
+    )
+    updated = _make_plan(version=8)
+
+    with (
+        _patch_list([oldest, newest]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
+
+    assert mock_update.call_args.kwargs["artifact_id"] == "art_newest"
+    assert mock_update.call_args.kwargs["expected_version"] == 7
+
+
 async def test_update_plan_rejects_extra_step_update_fields_before_loading_artifacts():
     with (
         _patch_list([]) as mock_list,

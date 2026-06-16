@@ -1952,7 +1952,7 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def get_artifacts_by_conversation(self, conversation_id: str) -> list["ArtifactData"]:
-        """Get all artifacts for a conversation."""
+        """Get all artifacts for a conversation, ordered by ``(created_at, id)`` ascending."""
         pass
 
     @abstractmethod
@@ -1961,7 +1961,10 @@ class DatabaseInterface(ABC):
         artifact_type: str,
         conversation_id: str | None = None,
     ) -> list["ArtifactData"]:
-        """Get artifacts filtered by type, optionally scoped to a conversation."""
+        """Get artifacts filtered by type, optionally scoped to a conversation.
+
+        Ordered by ``(created_at, id)`` ascending.
+        """
         pass
 
     @abstractmethod
