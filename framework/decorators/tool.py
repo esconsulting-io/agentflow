@@ -33,12 +33,15 @@ from collections.abc import Callable
 import functools
 import inspect
 import re
+import types
 from typing import (
     Any,
     Generic,
     Optional,
     TypeVar,
     Union,
+    get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
@@ -93,11 +96,11 @@ def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
         if annotation in type_map:
             return type_map[annotation]
 
-        origin = getattr(annotation, "__origin__", None)
-        args = getattr(annotation, "__args__", ())
+        origin = get_origin(annotation)
+        args = get_args(annotation)
 
-        # Handle Optional/Union
-        if origin is Union:
+        # Handle Optional/Union for both typing.Union and PEP-604 (X | None) spellings
+        if origin is Union or origin is types.UnionType:
             non_none = [a for a in args if a is not type(None)]  # noqa: E721
             if len(non_none) == 1:
                 return _map_return_annotation_to_openai_type(non_none[0])

@@ -7,7 +7,9 @@ testing patterns from the unified utilities and correct Tool/Registry APIs.
 
 import asyncio
 import copy
+import inspect
 from types import SimpleNamespace
+from typing import Optional, Union
 
 from pydantic import BaseModel
 import pytest
@@ -15,6 +17,7 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
+from framework.decorators.tool import _map_return_annotation_to_openai_type
 from framework.exceptions import ToolExecutionError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
@@ -942,3 +945,46 @@ class TestToolIntegration:
 
         assert len(valid_events) > 0
         assert len(missing_events) > 0  # Should handle the error
+
+
+class TestReturnAnnotationMapping:
+    """Map Python return annotations to OpenAI JSON Schema base types."""
+
+    @pytest.mark.parametrize(
+        ("annotation", "expected"),
+        [
+            (str, "string"),
+            (int, "integer"),
+            (float, "number"),
+            (bool, "boolean"),
+            (list, "array"),
+            (dict, "object"),
+            (dict[str, int], "object"),
+            (list[int], "array"),
+            (tuple[int, str], "array"),
+            # PEP-604 unions (X | None) — the style used across this codebase.
+            (dict | None, "object"),
+            (str | None, "string"),
+            (int | None, "integer"),
+            (list | None, "array"),
+            # typing.Union / Optional spellings unwrap identically to PEP-604.
+            (Optional[dict], "object"),  # noqa: UP045
+            (Union[str, None], "string"),  # noqa: UP007
+            # Multi-arm unions fall back to "string" for both spellings.
+            (int | str | None, "string"),
+            (Union[int, str], "string"),  # noqa: UP007
+        ],
+    )
+    def test_maps_annotation_to_openai_type(self, annotation, expected):
+        assert _map_return_annotation_to_openai_type(annotation) == expected
+
+    def test_pep604_optional_does_not_leak_raw_annotation_string(self):
+        # Regression: PEP-604 unions previously skipped the unwrap branch and
+        # returned str(annotation) like "dict | None" in the Returns: hint.
+        result = _map_return_annotation_to_openai_type(dict | None)
+        assert result == "object"
+        assert "|" not in result
+
+    def test_missing_annotation_returns_none(self):
+        assert _map_return_annotation_to_openai_type(inspect.Signature.empty) is None
+        assert _map_return_annotation_to_openai_type(None) is None
