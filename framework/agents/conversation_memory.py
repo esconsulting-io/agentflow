@@ -163,10 +163,11 @@ async def fit_recent_tail_to_budget(
     exceeds ``max_tokens`` the single-message list is returned — the caller
     must detect this and surface a terminal error.
 
-    If after dropping the tail collapses to a single ``tool`` message (every
-    surviving message was an orphaned tool row), returns ``[]`` so the caller
-    can raise ``HistoryBudgetExceeded`` with a clear "tail collapsed" message
-    rather than handing the LLM an invalid history that starts with ``tool``.
+    If after dropping the tail consists only of orphaned ``tool`` messages
+    (every surviving message was a tool row with no preceding assistant turn),
+    returns ``[]`` so the caller can raise ``HistoryBudgetExceeded`` with a
+    clear "tail collapsed" message rather than handing the LLM an invalid
+    history that starts with ``tool``.
 
     Per-message token counts are computed once per message and reused across
     turns via ``token_memo``; concurrency contract: see
@@ -198,9 +199,16 @@ async def fit_recent_tail_to_budget(
         while len(messages) > 1 and normalize_role(messages[0].get("role")) == "tool":
             total -= per_msg_tokens.pop(0)
             messages = messages[1:]
-    # A surviving tail of just one ``tool`` message is invalid. Signal the
-    # caller (via empty list) to raise a terminal error.
-    if len(messages) == 1 and normalize_role(messages[0].get("role")) == "tool":
+    # Trimming can leave a head of one-or-more orphan ``tool`` messages (the
+    # in-loop guard keeps a non-tool message after it, but the surviving prefix
+    # may still begin mid tool-turn). A leading ``tool`` with no preceding
+    # assistant/tool_calls turn is an invalid LLM request, so strip every
+    # leading orphan tool result.
+    while messages and normalize_role(messages[0].get("role")) == "tool":
+        messages = messages[1:]
+    # The tail collapsed to nothing but orphaned tool rows. Signal the caller
+    # (via empty list) to raise a terminal error.
+    if not messages:
         return []
     return messages
 
@@ -227,17 +235,42 @@ class MemoryConfig(BaseModel):
             summary_max_tokens=getattr(cfg, "summary_max_tokens", HISTORY_SUMMARY_MAX_TOKENS),
         )
 
-    def max_history_tokens_for(self, model: str) -> int | None:
+    def max_history_tokens_for(
+        self, model: str, *, prefix_tokens: int = 0, summary_reserve_tokens: int = 0
+    ) -> int | None:
         """Compute per-call max tokens for the recent tail given the active model.
 
         Returns ``None`` when the model has no registered context window — the
         caller (``fit_recent_tail_to_budget``) treats ``None`` as "no ceiling"
         so models outside the registry continue to work on count alone.
+
+        The assembled history the recent tail joins is
+        ``front (system) + [summary message] + recent tail``. All three share
+        the model window. The tail target is ``recent_tail_pct`` of the window,
+        but the system prefix and the summary live in the NON-tail portion, so
+        the tail must also fit whatever is left after them:
+        ``window - prefix_tokens - summary_reserve_tokens``. The budget is the
+        smaller of those two — capping the tail by remaining room rather than
+        subtracting prefix+summary from the percentage slice (which would
+        double-charge the tail and collapse small-window models to zero).
+
+        ``prefix_tokens`` is the measured token cost of the system prefix.
+        ``summary_reserve_tokens`` is the window room to hold back for the
+        summary: ``0`` when no summary is prepended this pass, and the summary's
+        bounded size (``summary_max_tokens``) when one is — the summary text
+        does not exist yet at fit time, and its cap is the tight upper bound on
+        what it can occupy, so reserving the cap is what guarantees
+        ``front + summary + tail`` fits the window. The single source of truth
+        for the tail budget lives here.
         """
         window = get_model_context_window(model)
         if window is None:
             return None
-        return int(window * self.recent_tail_pct)
+        budget = min(
+            int(window * self.recent_tail_pct),
+            window - prefix_tokens - summary_reserve_tokens,
+        )
+        return max(0, budget)
 
 
 class MemoryCheckpoint(BaseModel):
@@ -543,8 +576,31 @@ class ConversationMemoryManager:
         recent_first_idx = len(body_msgs) - len(recent_msgs)
         target_covered_count = max(0, recent_first_idx)
 
+        # A real (LLM-produced) summary message is prepended this pass exactly
+        # when there are older messages to cover AND summarization is enabled AND
+        # a usable LLM service is present. With summarization disabled or no
+        # ``llm_service``, the older-message paths below return a small notice
+        # (or just the tail in recovery) — NOT a ``summary_max_tokens``-sized
+        # summary — so the summary reserve must be zero in those cases or it
+        # would shrink the tail budget to nothing on small-window models. This
+        # boolean is the single source of truth for both the budget reserve and
+        # the prepend decision so the two cannot drift.
+        will_prepend_summary = bool(target_covered_count > 0 and self.config.enable_summarization and self.llm_service)
+
         if active_model is not None:
-            max_history_tokens = self.config.max_history_tokens_for(active_model)
+            # The system prefix shares the model window with the summary and the
+            # recent tail. Reserve the prefix's measured tokens; reserve the
+            # summary only when one will actually be prepended this pass. Its size
+            # is bounded by the summary cap, which is the safe upper bound to
+            # reserve before the summary text exists; ``max_history_tokens_for``
+            # caps the tail by the room the window has left after prefix+summary,
+            # so the reserve cannot starve the percentage-based tail slice on
+            # small-window models.
+            prefix_tokens = await count_message_tokens(front, active_model) if front else 0
+            summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
+            max_history_tokens = self.config.max_history_tokens_for(
+                active_model, prefix_tokens=prefix_tokens, summary_reserve_tokens=summary_reserve
+            )
             if max_history_tokens is not None and recent_msgs:
                 fitted = await fit_recent_tail_to_budget(
                     recent_msgs,
@@ -580,7 +636,7 @@ class ConversationMemoryManager:
         if target_covered_count <= 0:
             return front + recent_msgs
 
-        if not self.config.enable_summarization or not self.llm_service:
+        if not will_prepend_summary:
             if recovery_mode:
                 # Recovery already shrank to the tail; with no summarizer there
                 # is nothing to prepend, and a notice would only re-spend the
@@ -1306,8 +1362,15 @@ class ConversationMemoryManager:
         # replaceable body — not anchored as the leading system message —
         # so the next compaction folds it into ``prior_summary`` instead of
         # stacking a fresh summary in front of the stale one.
+        #
+        # Match the full ``system_event_block`` envelope the writer emits — the
+        # message must START with ``<system_events>`` and carry the
+        # ``<conversation_summary>`` block — so user/tool content that merely
+        # mentions the tag is never mistaken for a system-generated summary.
         content = message.get("content")
-        return isinstance(content, str) and "<conversation_summary>" in content and "</conversation_summary>" in content
+        if not isinstance(content, str) or not content.lstrip().startswith("<system_events>"):
+            return False
+        return "<conversation_summary>" in content and "</conversation_summary>" in content
 
     @staticmethod
     def _is_history_compaction_marker_message(message: dict[str, Any]) -> bool:
@@ -1355,14 +1418,14 @@ class ConversationMemoryManager:
         if not messages:
             return None, messages
         head = messages[0]
-        content = head.get("content")
-        if not isinstance(content, str):
+        # Only a genuine system-generated summary message (the ``<system_events>``
+        # envelope produced by ``conversation_summary_event``) is a prior summary.
+        # A user/tool turn whose content merely contains the
+        # ``<conversation_summary>`` substring must not be mis-extracted and
+        # dropped from the summary input.
+        if not ConversationMemoryManager._is_conversation_summary_message(head):
             return None, messages
-        # Match the structure produced by ``conversation_summary_event``: an
-        # outer ``<system_events>`` envelope containing a ``<conversation_summary>``
-        # block. Extract the inner text only.
-        if "<conversation_summary>" not in content or "</conversation_summary>" not in content:
-            return None, messages
+        content = head["content"]
         start = content.index("<conversation_summary>") + len("<conversation_summary>")
         end = content.index("</conversation_summary>")
         summary_text = sanitize_assistant_artifacts(content[start:end].strip())

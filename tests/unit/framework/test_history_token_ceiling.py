@@ -178,6 +178,35 @@ async def test_fit_recent_tail_tool_boundary_protection_drops_orphaned_tool():
 
 
 @pytest.mark.asyncio
+async def test_fit_recent_tail_strips_leading_orphan_tool_head_without_trim():
+    """A tail that already begins with one-or-more orphan ``tool`` messages and
+    is under budget (so the trim loop never runs) must still have its leading
+    orphan tools stripped — the in-loop guard never fires here, so the
+    post-trim sweep is the only thing that prevents handing the LLM a history
+    that begins mid tool-turn (provider 400)."""
+    msgs = [
+        {"role": "tool", "tool_call_id": "t1", "content": "tool-one"},
+        {"role": "tool", "tool_call_id": "t2", "content": "tool-two"},
+        {"role": "assistant", "content": "final"},
+    ]
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=10_000, model="openai/gpt-5.4")
+    assert [m["role"] for m in result] == ["assistant"]
+    assert result[0]["content"] == "final"
+
+
+@pytest.mark.asyncio
+async def test_fit_recent_tail_all_tool_head_collapses_to_empty():
+    """If stripping leading orphan tools empties the tail, return ``[]`` so the
+    caller raises a terminal ``HistoryBudgetExceeded``."""
+    msgs = [
+        {"role": "tool", "tool_call_id": "t1", "content": "a"},
+        {"role": "tool", "tool_call_id": "t2", "content": "b"},
+    ]
+    result = await fit_recent_tail_to_budget(msgs, max_tokens=10_000, model="openai/gpt-5.4")
+    assert result == []
+
+
+@pytest.mark.asyncio
 async def test_fit_recent_tail_single_message_over_budget_returns_single_msg():
     """Single message larger than budget → returns single-message list.
 
@@ -194,6 +223,285 @@ async def test_fit_recent_tail_single_message_over_budget_returns_single_msg():
 @pytest.mark.asyncio
 async def test_fit_recent_tail_empty_input():
     assert await fit_recent_tail_to_budget([], max_tokens=100, model="openai/gpt-5.4") == []
+
+
+# ---------------------------------------------------------------------------
+# max_history_tokens_for — reserves system prefix + summary out of the budget
+# ---------------------------------------------------------------------------
+
+
+def test_max_history_tokens_for_caps_tail_by_window_room(monkeypatch):
+    """The tail budget is ``min(window * pct, window - prefix - summary_reserve)``.
+
+    On a large window the percentage slice is the binding cap (the window has
+    ample room after prefix+summary), so reserving prefix/summary does NOT cut
+    into the tail — the tail keeps its full ``recent_tail_pct`` slice."""
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 100_000)
+    config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
+
+    # No summary emitted (reserve 0) and no prefix → full percentage slice.
+    base = config.max_history_tokens_for("openai/gpt-5.4")
+    assert base == int(100_000 * 0.40)
+
+    # Even with a prefix and a reserved summary, the 40% slice still fits in the
+    # remaining window room (100k - 5k - 10k = 85k >= 40k), so the slice wins.
+    with_prefix = config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=5_000, summary_reserve_tokens=10_000)
+    assert with_prefix == int(100_000 * 0.40)
+    # The assembled history still fits the window: tail + prefix + summary.
+    assert with_prefix + 5_000 + 10_000 <= 100_000
+
+
+def test_max_history_tokens_for_no_summary_keeps_full_slice(monkeypatch):
+    """When no summary is prepended (``summary_reserve_tokens=0``) a large-window
+    model keeps its full percentage tail — the regression that unconditionally
+    subtracted the summary cap (losing ~27% of a 128k tail) must not recur."""
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 131_072)
+    config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
+    # No summary, small prefix → tail is the full 40% slice, not slice - 10k.
+    budget = config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=200, summary_reserve_tokens=0)
+    assert budget == int(131_072 * 0.40)
+
+
+def test_max_history_tokens_for_small_window_keeps_nonzero_tail(monkeypatch):
+    """A small-window model must keep a usable nonzero tail.
+
+    The regression computed ``int(window*pct) - prefix - summary_cap`` which
+    floored a 16,385-window model to 0 (3200-ish slice minus a 10k summary cap),
+    collapsing every history pass to a terminal budget error. The correct
+    ``min(window*pct, window - prefix - summary_reserve)`` keeps the tail
+    bounded by the room actually left in the window."""
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 16_385)
+    config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
+    # Summary reserved: min(6554, 16385 - 50 - 10000 = 6335) = 6335 — nonzero.
+    with_summary = config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=50, summary_reserve_tokens=10_000)
+    assert with_summary == 16_385 - 50 - 10_000
+    assert with_summary > 0
+    # No summary: the full 40% slice (6554) is the binding cap.
+    without_summary = config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=50, summary_reserve_tokens=0)
+    assert without_summary == int(16_385 * 0.40)
+
+
+def test_max_history_tokens_for_floors_at_zero_only_when_window_full(monkeypatch):
+    """The budget floors at 0 (never negative) only when prefix+summary already
+    consume the entire window — a pathological case, NOT a normal small model."""
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 8_000)
+    config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
+    # prefix(500) + summary(10_000) > window(8_000) → no room left → 0.
+    assert config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=500, summary_reserve_tokens=10_000) == 0
+    # But with no summary reserved the same window keeps its full 40% slice.
+    assert config.max_history_tokens_for("openai/gpt-5.4", prefix_tokens=500, summary_reserve_tokens=0) == int(
+        8_000 * 0.40
+    )
+
+
+def test_max_history_tokens_for_none_window_passthrough(monkeypatch):
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: None)
+    config = MemoryConfig(recent_tail_pct=0.40, summary_max_tokens=10_000)
+    assert config.max_history_tokens_for("unknown-model", prefix_tokens=999) is None
+
+
+@pytest.mark.asyncio
+async def test_manage_core_budget_accounts_for_large_system_prefix(monkeypatch):
+    """A large system prefix reserves window room for the assembled
+    ``front + summary + recent tail`` WITHOUT starving the tail: the prefix is
+    capped out of the *remaining* window room, not subtracted from the tail's
+    percentage slice. A normal conversation on a small window still completes
+    and keeps a nonzero recent tail."""
+    _install_checkpoint_store(monkeypatch)
+    _stub_system_events(monkeypatch)
+    # Small fake window so a modest prefix dominates the budget.
+    window = 4_000
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+            recent_tail_pct=0.40,
+            summary_max_tokens=200,
+        ),
+        llm_service=llm,
+    )
+
+    big_system = "S" * 1_000
+    history = [
+        {"role": "system", "content": big_system},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "x" * 600},
+    ]
+
+    pruned = await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_big_prefix",
+        active_model="openai/gpt-5.4",
+    )
+
+    # System prefix anchored, the recent tail survived (nonzero), and the whole
+    # assembled history fits the window.
+    assert pruned[0]["content"] == big_system
+    assert any(m.get("content") == "x" * 600 for m in pruned)
+    assert _byte_token_count(pruned, "openai/gpt-5.4") <= window
+
+
+@pytest.mark.asyncio
+async def test_manage_core_assembled_history_fits_window_with_prefix_and_summary(monkeypatch):
+    """End-to-end: with a real summary prepended, the assembled
+    ``front + summary + tail`` token count stays within the model window."""
+    _install_checkpoint_store(monkeypatch)
+    _stub_system_events(monkeypatch)
+    window = 4_000
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+            recent_tail_pct=0.40,
+            summary_max_tokens=200,
+        ),
+        llm_service=llm,
+    )
+
+    history = [
+        {"role": "system", "content": "S" * 300},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "x" * 100},
+    ]
+
+    pruned = await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_fits_window",
+        active_model="openai/gpt-5.4",
+    )
+    # The whole assembled history (system + summary + tail) fits the window.
+    assert _byte_token_count(pruned, "openai/gpt-5.4") <= window
+
+
+@pytest.mark.asyncio
+async def test_manage_core_small_window_completes_with_nonzero_tail_and_summary(monkeypatch):
+    """Regression guard: a ~16k-window model must complete a history-management
+    pass WITHOUT ``HistoryBudgetExceeded`` for a normal conversation, keep a
+    nonzero recent tail, prepend a summary, and have the assembled
+    ``front + summary + tail`` fit the window.
+
+    The over-correcting fix sized the tail budget as
+    ``int(window*pct) - prefix - summary_cap`` which, for a 16,385 window,
+    floored to 0 → ``fit_recent_tail_to_budget`` trimmed to one message →
+    ``HistoryBudgetExceeded``. Correct accounting keeps the tail."""
+    _install_checkpoint_store(monkeypatch)
+    _stub_system_events(monkeypatch)
+    window = 16_385
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
+
+    llm = _FakeLLMService()
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+            recent_tail_pct=0.40,
+            summary_max_tokens=10_000,
+        ),
+        llm_service=llm,
+    )
+
+    history = [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2 " + ("y" * 400)},
+        {"role": "assistant", "content": "a2 " + ("z" * 400)},
+    ]
+
+    pruned = await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_16k_window",
+        active_model="openai/gpt-5.4",
+    )
+
+    # A summary was prepended and the recent tail survived (nonzero).
+    assert any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
+    assert any("z" * 400 in (m.get("content") or "") for m in pruned)
+    # The assembled history fits the model window.
+    assert _byte_token_count(pruned, "openai/gpt-5.4") <= window
+    # The LLM summarizer was actually invoked (a summary was built, not skipped).
+    assert llm.prompts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enable_summarization", "with_llm_service"),
+    [
+        (False, True),  # summarization disabled → no real summary prepended
+        (True, False),  # no llm_service → no real summary prepended
+    ],
+)
+async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
+    monkeypatch, enable_summarization, with_llm_service
+):
+    """Regression guard (complements the summary-present case above): when older
+    messages exist (``target_covered_count > 0``) but NO real summary will be
+    prepended this pass — because summarization is disabled or there is no
+    ``llm_service`` — the tail budget must NOT reserve ``summary_max_tokens``.
+
+    A large system prefix (~6400) on a 16,385 window leaves
+    ``16385 - 6400 - 10000 < 0`` room once a phantom summary is reserved, so the
+    buggy unconditional reserve floored the tail budget to 0 →
+    ``fit_recent_tail_to_budget`` collapsed the tail → ``HistoryBudgetExceeded``,
+    re-introducing the exact regression this branch fixes. With the reserve gated
+    on a summary actually being prepended, the tail keeps its full 40% slice, the
+    pass completes, and a notice (not a summary) precedes a nonzero tail."""
+    _install_checkpoint_store(monkeypatch)
+    _stub_system_events(monkeypatch)
+    window = 16_385
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: window)
+
+    llm = _FakeLLMService() if with_llm_service else None
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+            recent_tail_pct=0.40,
+            summary_max_tokens=10_000,
+            enable_summarization=enable_summarization,
+        ),
+        llm_service=llm,
+    )
+
+    # Prefix large enough that reserving the 10k summary cap would leave the
+    # window with no room (16385 - 6400 - 10000 < 0 → buggy budget floored to 0),
+    # yet the tail comfortably fits when the phantom reserve is dropped.
+    big_system = "S" * 6_400
+    history = [
+        {"role": "system", "content": big_system},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2 " + ("y" * 400)},
+        {"role": "assistant", "content": "a2 " + ("z" * 400)},
+    ]
+
+    # Must NOT raise HistoryBudgetExceeded — the whole point of the gating fix.
+    pruned = await manager.manage_conversation_history(
+        _stamp_seqs(history),
+        conversation_id="conv_16k_no_summary",
+        active_model="openai/gpt-5.4",
+    )
+
+    # System prefix anchored and the recent tail survived (nonzero) — the tail
+    # kept its full slice because no summary reserve was taken.
+    assert pruned[0]["content"] == big_system
+    assert any("z" * 400 in (m.get("content") or "") for m in pruned)
+    # No real summary was prepended; older messages were noted instead.
+    assert not any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
+    assert any("earlier messages were dropped" in (m.get("content") or "") for m in pruned)
+    # The summarizer LLM was never invoked on the no-summary path.
+    if with_llm_service:
+        assert not llm.prompts
 
 
 # ---------------------------------------------------------------------------

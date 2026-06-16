@@ -1005,6 +1005,34 @@ def test_extract_prior_summary_sanitizes_stored_summary_event():
     assert remaining == [{"role": "user", "content": "new message"}]
 
 
+def test_extract_prior_summary_ignores_user_content_mentioning_tag():
+    """A user turn whose content merely contains the ``<conversation_summary>``
+    substring must NOT be mistaken for a system-generated prior summary — the
+    real summary is a ``<system_events>`` envelope, not arbitrary user text.
+
+    Without strict detection the user turn is mis-extracted as the summary and
+    dropped from the summarizer input."""
+    user_msg = {
+        "role": "user",
+        "content": "Why did my <conversation_summary>foo</conversation_summary> tag get mangled?",
+    }
+    assistant_msg = {"role": "assistant", "content": "Let me check."}
+    prior_summary, remaining = ConversationMemoryManager._extract_prior_summary([user_msg, assistant_msg])
+
+    assert prior_summary is None
+    assert remaining == [user_msg, assistant_msg]
+
+
+def test_is_conversation_summary_message_requires_system_events_envelope():
+    """Only the genuine ``<system_events>`` summary envelope counts — a bare
+    ``<conversation_summary>`` substring in user/tool content does not."""
+    genuine = {"role": "user", "content": conversation_summary_event("real summary")}
+    assert ConversationMemoryManager._is_conversation_summary_message(genuine) is True
+
+    spoofed = {"role": "user", "content": "see <conversation_summary>x</conversation_summary> above"}
+    assert ConversationMemoryManager._is_conversation_summary_message(spoofed) is False
+
+
 def test_extract_summary_text_sanitizes_protocol_leak_from_summarizer_output():
     response = types.SimpleNamespace(
         choices=[
