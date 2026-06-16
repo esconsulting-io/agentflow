@@ -57,12 +57,20 @@ SENSITIVE_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 # first, then the Authorization header value (whitespace-permissive so a
 # scheme-prefixed value is fully covered), then generic secret pairs. The
 # capture groups preserve the key and separator (``api_key=[REDACTED]``).
-_INLINE_BEARER_RE = re.compile(r"\bBearer\s+[^,\s;&]+", re.IGNORECASE)
+#
+# The value capture matches a whole quoted string first (``"..."`` /
+# ``'...'``) so a space-containing secret is fully redacted instead of
+# leaking everything after the first space; only when unquoted does it
+# fall back to a single ``[^,\s;&]+`` token, which keeps following prose
+# (``token=abc leaked``) and adjacent query params intact.
+_INLINE_VALUE = r"""("[^"]*"|'[^']*'|[^,\s;&]+)"""
+_INLINE_BEARER_RE = re.compile(rf"\bBearer\s+{_INLINE_VALUE}", re.IGNORECASE)
 _INLINE_AUTHORIZATION_RE = re.compile(r"\b(authorization)(\s*[:=]\s*)([^,;&]+)", re.IGNORECASE)
 _INLINE_SECRET_PAIR_RE = re.compile(
     r"\b(api[_-]?key|apikey|appid|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
     r"id[_-]?token|bearer[_-]?token|token|secret|password|passwd|key)"
-    r"(\s*[:=]\s*)([^,\s;&]+)",
+    r"(\s*[:=]\s*)"
+    rf"{_INLINE_VALUE}",
     re.IGNORECASE,
 )
 

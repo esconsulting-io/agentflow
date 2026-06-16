@@ -116,6 +116,63 @@ def test_redact_text_keeps_observability_counters():
     assert redact_text(text) == text
 
 
+def test_redact_text_redacts_quoted_multi_word_secret_values():
+    """A quoted secret value that contains spaces must be redacted in full.
+    The unquoted single-token capture stops at the first space, so a quoted
+    ``key: "a b c"`` would otherwise leak everything after the first word."""
+    from framework.security.redaction import redact_text
+
+    # raw diagnostic -> (expected redacted output, secret tail that must be gone)
+    cases = {
+        'password: "hunter2 long phrase" end': ("password: [REDACTED] end", "long phrase"),
+        "api_key='multi word secret' trailing": ("api_key=[REDACTED] trailing", "word secret"),
+        'Bearer "quoted token value" tail': ("Bearer [REDACTED] tail", "token value"),
+    }
+
+    for raw, (expected, tail) in cases.items():
+        redacted = redact_text(raw)
+        assert redacted == expected, f"{raw!r} -> {redacted!r}"
+        assert tail not in redacted, f"{tail!r} leaked from {raw!r}"
+
+
+def test_redact_text_redacts_quoted_and_multi_word_authorization_values():
+    """The ``authorization:`` header value class is ``[^,;&]+`` (greedy to the
+    next delimiter), which does not exclude quotes or whitespace. A quoted,
+    multi-word, or scheme-prefixed authorization value is therefore captured and
+    redacted in full, with no trailing secret characters left behind."""
+    from framework.security.redaction import redact_text
+
+    # raw diagnostic -> secret substrings that must be absent from the output
+    cases = {
+        'authorization: "my secret"': ("my secret", '"', "secret"),
+        "authorization: 'multi word secret'": ("multi word secret", "word", "secret"),
+        "authorization: Bearer my token here": ("my token here", "token here", "here"),
+        "Authorization=Token quoted phrase value": ("quoted phrase value", "phrase value"),
+    }
+
+    for raw, leaks in cases.items():
+        redacted = redact_text(raw)
+        assert "[REDACTED]" in redacted, f"no redaction marker in {redacted!r} for {raw!r}"
+        for leak in leaks:
+            assert leak not in redacted, f"{leak!r} leaked from {raw!r} -> {redacted!r}"
+
+
+def test_redact_text_unquoted_secret_does_not_over_redact_following_prose():
+    """An unquoted secret value is one token; the words after it are prose,
+    not part of the secret, and must survive. Guards against the inline
+    capture swallowing the rest of a diagnostic line."""
+    from framework.security.redaction import redact_text
+
+    cases = {
+        "token=plainsessionvalue leaked here": "token=[REDACTED] leaked here",
+        "api_key=shortkey then the request failed": "api_key=[REDACTED] then the request failed",
+        "password: hunter2 then retried": "password: [REDACTED] then retried",
+    }
+
+    for raw, expected in cases.items():
+        assert redact_text(raw) == expected, f"{raw!r} -> {redact_text(raw)!r}"
+
+
 def test_redact_text_masks_query_param_credentials():
     """Provider URLs carry credentials in query params that are neither an
     ``api_key`` nor an ``Authorization`` header: OpenWeather uses ``appid`` and
