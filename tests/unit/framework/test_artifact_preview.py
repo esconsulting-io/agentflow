@@ -61,6 +61,14 @@ def test_compute_artifact_preview_returns_none_for_unknown_type():
     assert compute_artifact_preview("unknown_type_xyz", {"foo": "bar"}) is None
 
 
+def test_compute_artifact_preview_raises_on_non_dict_content_for_registered_type():
+    # Corrupt (non-dict) content for a registered type must surface loudly
+    # rather than silently coercing to an empty, misleading preview.
+    for bad_content in ([{"foo": "bar"}], "corrupt", 42, None):
+        with pytest.raises(TypeError, match="must be a dict to summarize"):
+            compute_artifact_preview("account_health", bad_content)
+
+
 @pytest.mark.parametrize(
     "artifact_type",
     sorted(t for t in MINIMAL_CONTENT_BY_TYPE if t in _DEFAULTS),

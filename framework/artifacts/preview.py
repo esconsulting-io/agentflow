@@ -56,17 +56,25 @@ def compute_artifact_preview(artifact_type: str, content: Any) -> dict[str, Any]
     what the artifact IS, not where it is in its lifecycle (the status
     label handles that).
 
-    Validation is strict: a summarizer that returns a non-dict or a dict
-    missing ``title`` raises loudly so a registration bug surfaces at
-    first fetch rather than rendering a blank chip indefinitely.
+    Validation is strict: non-dict ``content`` raises ``TypeError`` so
+    corrupt artifact content surfaces loudly rather than rendering a
+    misleading empty preview, and a summarizer that returns a non-dict or
+    a dict missing ``title`` raises loudly so a registration bug surfaces
+    at first fetch rather than rendering a blank chip indefinitely. Both
+    callers catch these and degrade to a no-preview response with a loud
+    warning log carrying the artifact id.
     """
     from framework.artifacts.summarizers import get_summarizer, is_registered
 
     if not is_registered(artifact_type):
         return None
+    if not isinstance(content, dict):
+        raise TypeError(
+            f"Artifact {artifact_type!r} content is {type(content).__name__} but must be a dict to "
+            f"summarize. Corrupt artifact content cannot produce a meaningful preview."
+        )
     summarizer = get_summarizer(artifact_type)
-    content_dict = content if isinstance(content, dict) else {}
-    raw = summarizer(content_dict)
+    raw = summarizer(content)
     if not raw:
         return None
     return validate_preview(artifact_type, raw)

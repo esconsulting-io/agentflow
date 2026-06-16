@@ -33,10 +33,17 @@ class AutomationArtifactState(BaseModel):
     sync_status: AutomationSyncStatus = "unknown"
     last_error: StrictStr | None = None
 
-    @field_validator("last_operation", "last_operation_at", "last_error")
+    @field_validator("last_operation", "last_operation_at")
     @classmethod
-    def _validate_optional_text(cls, value: str | None, info: ValidationInfo) -> str | None:
+    def _validate_optional_id(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _validate_optional_state_id(value, info)
+
+    @field_validator("last_error")
+    @classmethod
+    def _normalize_last_error(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return value
 
     def to_delta(self) -> dict[str, Any]:
         return self.model_dump(mode="json")

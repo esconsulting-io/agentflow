@@ -41,6 +41,34 @@ def test_automation_artifact_state_rejects_loose_values():
             AutomationArtifactState.model_validate(state)
 
 
+def test_automation_artifact_state_persists_blank_last_error_as_none():
+    for blank in ("", "   ", "\t\n "):
+        state = AutomationArtifactState.model_validate({"last_error": blank})
+        assert state.last_error is None
+
+
+def test_automation_artifact_state_preserves_padded_last_error_text():
+    state = AutomationArtifactState.model_validate({"last_error": " timeout "})
+    assert state.last_error == " timeout "
+
+
+def test_normalize_artifact_state_persists_error_state_with_blank_last_error():
+    normalized = normalize_artifact_state(
+        "automation",
+        {
+            "last_operation": "create",
+            "launched": False,
+            "paused": False,
+            "deleted": False,
+            "sync_status": "error",
+            "last_error": "",
+        },
+    )
+
+    assert normalized["sync_status"] == "error"
+    assert normalized["last_error"] is None
+
+
 def test_normalize_artifact_state_applies_registered_automation_state_schema():
     normalized = normalize_artifact_state(
         "automation",
