@@ -397,6 +397,11 @@ class ArtifactMiddleware:
         # or a malformed nested ``<``.
         self._pending_partial_tag_name: str | None = None
         self._partial_tag_scan_start = 0
+        # Quote state (``"``/``'``/``None``) at ``_partial_tag_scan_start`` so the
+        # delimiter scan resumes from that offset instead of re-walking the whole
+        # opener from index 1 each chunk — keeps a long attribute value streamed
+        # across many chunks O(total) instead of O(total^2).
+        self._partial_tag_quote_state: str | None = None
         # UI component opening tags are safe for the client to see before the
         # body is complete. Track the emitted opening tag so close/flush emits
         # only the remaining text.
@@ -1208,11 +1213,17 @@ class ArtifactMiddleware:
 
     def _remember_pending_partial_tag_scan(self, tag_name: str | None) -> None:
         self._pending_partial_tag_name = tag_name
-        self._partial_tag_scan_start = len(self.buffer) if tag_name else 0
+        # ``output`` before the opener was just sliced off the buffer, so the
+        # opener starts at index 0. Scanning begins at index 1 (past the leading
+        # ``<``) with no quote open; the first delimiter scan walks the existing
+        # opener once and then advances the resume offset for later chunks.
+        self._partial_tag_scan_start = 1 if tag_name else 0
+        self._partial_tag_quote_state = None
 
     def _clear_pending_partial_tag_scan(self) -> None:
         self._pending_partial_tag_name = None
         self._partial_tag_scan_start = 0
+        self._partial_tag_quote_state = None
 
     def _pending_partial_tag_is_waiting(self) -> bool:
         tag_name = self._pending_partial_tag_name
@@ -1228,11 +1239,12 @@ class ArtifactMiddleware:
         # A ``<`` or ``>`` inside an attribute value (for example
         # ``title="a<b"``) is data, not tag structure, so the opener must stay
         # held back rather than being treated as a closed tag or a malformed
-        # nested ``<`` and leaked as visible text. Scan the full opener so quote
-        # state opened before ``_partial_tag_scan_start`` is accounted for.
+        # nested ``<`` and leaked as visible text. The scan resumes from
+        # ``_partial_tag_scan_start`` with the quote state persisted at that
+        # offset, so a quote opened before it is still honored without
+        # re-walking the whole opener each chunk.
         start = min(max(1, self._partial_tag_scan_start), len(self.buffer))
-        close_idx = self._find_tag_delimiter(">", start)
-        nested_open_idx = self._find_tag_delimiter("<", start)
+        close_idx, nested_open_idx = self._find_tag_delimiters(start)
         if nested_open_idx != -1 and (close_idx == -1 or nested_open_idx < close_idx):
             self._clear_pending_partial_tag_scan()
             return False
@@ -1243,13 +1255,16 @@ class ArtifactMiddleware:
         self._clear_pending_partial_tag_scan()
         return False
 
-    def _find_tag_delimiter(self, delimiter: str, start: int) -> int:
-        """Find ``delimiter`` (``<`` or ``>``) in the buffered opener, skipping
-        any occurrence that falls inside an unterminated attribute-value quote.
+    def _find_tag_delimiters(self, start: int) -> tuple[int, int]:
+        """Find the first ``>`` and first ``<`` in the buffered opener at or after
+        ``start``, skipping any that fall inside an unterminated attribute-value
+        quote. Returns ``(close_idx, nested_open_idx)``, each ``-1`` if absent.
 
-        Quote state is tracked from index 1 (just past the opening ``<``) so a
-        quote opened before ``start`` is honored; only delimiters at or after
-        ``start`` are reported.
+        The walk begins at ``start`` from the quote state persisted at that
+        offset (``_partial_tag_quote_state``) rather than re-tracking quote state
+        from index 1, and persists the quote state at ``len(buffer)`` on exit so
+        the next chunk resumes from there — O(total) over the stream instead of
+        O(total^2) for an attribute value streamed across many chunks.
 
         Backslash-escaped quotes inside an attribute value are not handled: a
         ``\\"`` toggles quote state here as if the value had closed. This fails
@@ -1257,8 +1272,10 @@ class ArtifactMiddleware:
         leaked — and XML attribute values use entity escaping (``&quot;``), not
         backslash escapes, so a real artifact opener never hits this case.
         """
-        in_quote: str | None = None
-        for idx in range(1, len(self.buffer)):
+        in_quote = self._partial_tag_quote_state
+        close_idx = -1
+        nested_open_idx = -1
+        for idx in range(start, len(self.buffer)):
             char = self.buffer[idx]
             if in_quote is not None:
                 if char == in_quote:
@@ -1267,9 +1284,18 @@ class ArtifactMiddleware:
             if char in ('"', "'"):
                 in_quote = char
                 continue
-            if char == delimiter and idx >= start:
-                return idx
-        return -1
+            if char == ">" and close_idx == -1:
+                close_idx = idx
+            elif char == "<" and nested_open_idx == -1:
+                nested_open_idx = idx
+            if close_idx != -1 and nested_open_idx != -1:
+                break
+        # When the opener stays pending no delimiter was found, so the loop ran
+        # to ``len(buffer)`` and ``in_quote`` is exactly the quote state there;
+        # the caller advances ``_partial_tag_scan_start`` to match. The clear()
+        # paths reset this, so a stale value from an early break is never read.
+        self._partial_tag_quote_state = in_quote
+        return close_idx, nested_open_idx
 
     def _drain_non_tag_buffer(self) -> str:
         """Drain the buffer at stream end / rescue when not inside a tag.

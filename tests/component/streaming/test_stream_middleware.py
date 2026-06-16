@@ -2139,6 +2139,63 @@ class TestArtifactHotPathFixes:
         assert middleware.buffer.startswith("<draft_email")
 
     @pytest.mark.asyncio
+    async def test_c1_held_partial_opener_delimiter_scan_is_subquadratic(self, middleware):
+        """A long attribute value streamed across many deltas must not rescan
+        the whole held-back opener from index 1 each chunk.
+
+        ``_pending_partial_tag_is_waiting`` runs the delimiter scan on every
+        chunk while the opener is held. A from-index-1 rescan each delta sums to
+        ~O(total^2 / 2); the persisted scan offset keeps it O(total). Total work
+        is measured by counting every character the scan actually reads from the
+        buffer (a from-index-1 rescan would read the whole growing opener each
+        delta, exposing the quadratic blowup).
+        """
+        reads = {"chars": 0}
+
+        class _CountingStr(str):
+            def __getitem__(self, key):
+                if isinstance(key, int):
+                    reads["chars"] += 1
+                return str.__getitem__(self, key)
+
+        original_find = middleware._find_tag_delimiters
+
+        def _counting_find(start: int) -> tuple[int, int]:
+            saved = middleware.buffer
+            middleware.buffer = _CountingStr(saved)
+            try:
+                return original_find(start)
+            finally:
+                middleware.buffer = saved
+
+        middleware._find_tag_delimiters = _counting_find
+
+        # Open a buffered-tag opener with an attribute quote that never closes
+        # until the very end, so the opener stays held back the whole time.
+        assert await middleware.process_chunk('<timeline label="') == ""
+        assert middleware.buffer == '<timeline label="'
+
+        # Stream a long attribute value in small deltas. Each delta must only
+        # read the freshly-appended bytes, not the whole growing opener.
+        deltas = 800
+        for _ in range(deltas):
+            assert await middleware.process_chunk("data, " * 4) == ""
+
+        # The opener resolves once the quote and '>' arrive: nothing leaked.
+        out = await middleware.process_chunk('">{}</timeline> done')
+        assert out.startswith("<timeline label=")
+        assert out.endswith("</timeline> done")
+        assert middleware.buffer == ""
+
+        n = len(out)
+        naive_quadratic = (n * n) // 2
+        assert reads["chars"] < 8 * n, (
+            f"delimiter scan not sub-quadratic: read {reads['chars']} chars "
+            f"for a {n}-char opener across {deltas} deltas "
+            f"(naive from-index-1 rescan would be ~{naive_quadratic})"
+        )
+
+    @pytest.mark.asyncio
     async def test_c3_non_tag_path_overflow_flushes_as_visible_text(
         self,
         middleware,
