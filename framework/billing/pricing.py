@@ -5,11 +5,13 @@ Rates live in :mod:`framework.llm.model_registry` as ``ModelSpec.cost_per_1k_tok
 only computes per-call cost; it does not maintain a second rate table.
 
 When the model-catalog overlay (:mod:`framework.llm.model_catalog`) is active,
-``get_model_spec`` serves catalog-refreshed rates and :func:`get_pricing_version`
-returns the catalog snapshot id. ``PRICING_VERSION`` is the fallback stamped
-when no catalog snapshot is active — update it any time a code rate in
-``model_registry`` changes so rows in ``llm_usage_events`` remain auditable
-against a known rate snapshot.
+``get_model_spec`` serves catalog-refreshed rates. :func:`compute_cost` derives
+each row's ``pricing_version`` per model from the rates that priced it: the
+active catalog snapshot id for a model the overlay overrode, else the code
+``PRICING_VERSION`` for a code-priced model — so a code-priced row never claims
+a snapshot repricing it never received. ``PRICING_VERSION`` is the code rate
+snapshot id; update it any time a code rate in ``model_registry`` changes so
+rows in ``llm_usage_events`` remain auditable against a known rate snapshot.
 
 The lookup in :func:`compute_cost` raises ``KeyError`` on unknown models by
 design — silently defaulting to zero would under-bill customers and hide
@@ -37,10 +39,14 @@ PRICING_VERSION = "2026-05-28"
 
 
 def get_pricing_version() -> str:
-    """Return the identifier of the rate snapshot currently in effect.
+    """Return the global rate snapshot id for rows with no per-model basis.
 
-    The active catalog snapshot id when the model-catalog overlay is applied,
-    else the code ``PRICING_VERSION`` constant.
+    Used as the fallback stamp for usage rows that :func:`compute_cost` never
+    produced a breakdown for — failure paths and zero-token calls. Returns the
+    active catalog snapshot id when the model-catalog overlay is applied, else
+    the code ``PRICING_VERSION`` constant. Priced rows instead carry the
+    per-model ``pricing_version`` that :func:`compute_cost` derives from the
+    rates that billed them.
     """
     snapshot_id = get_active_catalog_snapshot_id()
     return snapshot_id if snapshot_id is not None else PRICING_VERSION
@@ -125,13 +131,19 @@ def compute_cost(
 
     canonical_id = get_canonical_model_id(model_name)
     canonical_model_name = canonical_id or model_name
-    pricing_version = get_pricing_version()
-    # Per-model source: a spec object differing from the code-owned spec can
-    # only be a catalog override. Models the catalog didn't cover bill code
-    # rates and are stamped "code" even while a snapshot is active.
-    pricing_source = "code"
-    if canonical_id is not None and spec is not get_code_model_spec(canonical_id):
+    # Per-model basis: a spec object differing from the code-owned spec can only
+    # be a catalog override, so it bills the active snapshot's rates and carries
+    # that snapshot id. Models the catalog didn't cover bill code rates and carry
+    # the code PRICING_VERSION even while a snapshot covers other models —
+    # stamping the snapshot id on a code-priced row would claim a repricing that
+    # never touched it.
+    snapshot_id = get_active_catalog_snapshot_id()
+    if canonical_id is not None and snapshot_id is not None and spec is not get_code_model_spec(canonical_id):
         pricing_source = "catalog"
+        pricing_version = snapshot_id
+    else:
+        pricing_source = "code"
+        pricing_version = PRICING_VERSION
 
     return {
         "input_cost_usd": input_cost,

@@ -81,15 +81,28 @@ def test_compute_cost_overlay_applies_to_openai_snapshot_alias():
     assert result["pricing_basis"]["model_name"] == "openai/gpt-5.4-mini"
 
 
-def test_pricing_source_is_per_model_not_snapshot_global():
+def test_pricing_version_is_per_model_not_snapshot_global():
     # Snapshot active, but xai/grok-3 carries no override: its rates come from
-    # the code registry and must be stamped accordingly. The snapshot id still
-    # stamps pricing_version (the generation everything was validated under).
+    # the code registry, so both pricing_source and pricing_version must reflect
+    # the code basis. Stamping the snapshot id here would claim a repricing that
+    # never touched this model and corrupt llm_usage_events auditability.
     _install_sonnet_override()
     result = compute_cost(model_name="xai/grok-3", input_tokens=1_000_000, output_tokens=0)
     assert result["input_cost_usd"] == pytest.approx(3.0)
-    assert result["pricing_version"] == _SNAPSHOT_ID
+    assert result["pricing_version"] == PRICING_VERSION
+    assert result["pricing_basis"]["pricing_version"] == PRICING_VERSION
     assert result["pricing_basis"]["pricing_source"] == "code"
+
+
+def test_pricing_version_tracks_basis_within_one_snapshot():
+    # Within a single active snapshot, an overridden model carries the snapshot
+    # id while a non-overridden model carries the code version — proving
+    # pricing_version follows the per-model basis, not the global snapshot.
+    _install_sonnet_override()
+    overridden = compute_cost(model_name="anthropic/claude-sonnet-4-5-20250929", input_tokens=1_000, output_tokens=0)
+    code_priced = compute_cost(model_name="xai/grok-3", input_tokens=1_000, output_tokens=0)
+    assert overridden["pricing_version"] == _SNAPSHOT_ID
+    assert code_priced["pricing_version"] == PRICING_VERSION
 
 
 def test_compute_cost_falls_back_to_code_constant_without_snapshot():

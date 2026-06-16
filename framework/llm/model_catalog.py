@@ -434,7 +434,7 @@ def _models_dev_rates(canonical_id: str, code_spec: ModelSpec, models_dev: dict[
             continue
         cost = model_entry.get("cost")
         if not isinstance(cost, dict):
-            return {}
+            continue
         rates: dict[str, float] = {}
         for key in ("input", "output"):
             value = cost.get(key)

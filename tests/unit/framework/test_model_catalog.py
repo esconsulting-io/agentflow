@@ -207,6 +207,18 @@ def test_models_dev_rates_resolve_google_provider_alias():
     assert rates["output"] == pytest.approx(0.01)
 
 
+def test_models_dev_rates_costless_first_key_does_not_abort_second_key():
+    # The litellm prefix ("gemini") carries an entry with a non-dict cost while
+    # the second provider key ("google") holds the real rates. A cost-less entry
+    # under one key must not abandon the cross-check against the other key.
+    spec = get_code_model_spec("gemini/gemini-2.5-pro")
+    models_dev = json.loads(json.dumps(_MODELS_DEV))
+    models_dev["gemini"] = {"models": {"gemini-2.5-pro": {"cost": None}}}
+    rates = model_catalog._models_dev_rates("gemini/gemini-2.5-pro", spec, models_dev)
+    assert rates["input"] == pytest.approx(0.00125)
+    assert rates["output"] == pytest.approx(0.01)
+
+
 def test_litellm_ref_falls_back_to_etag_when_commit_lookup_fails():
     class _FailingClient:
         async def get(self, *args, **kwargs):
