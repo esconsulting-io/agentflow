@@ -955,7 +955,7 @@ async def _trigger_agent_background_followup(
             "Do not dump raw JSON."
         )
 
-    await trigger_agent_follow_up(
+    follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,
         prompt=followup_prompt,
         seed_part_id=f"msg_bg_{job_id}",
@@ -969,6 +969,18 @@ async def _trigger_agent_background_followup(
             "enable_reflection": False,
         },
     )
+    if follow_up.failed:
+        logger.error(
+            "Background completion follow-up run failed",
+            data={
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "role": role,
+                "tool_name": tool_name,
+                "tool_call_id": tool_call_id,
+                "error": follow_up.error,
+            },
+        )
 
 
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
@@ -1030,7 +1042,7 @@ async def wake_parent_with_child_message(
     # completion follow-ups never pass through here, so they stay bounded only by
     # the batch worker pool.
     async with interim_wake_slot():
-        await trigger_agent_follow_up(
+        follow_up = await trigger_agent_follow_up(
             conversation_id=conversation_id,
             prompt=followup_prompt,
             seed_part_id=child_message_wake_seed_part_id(job_id, seq),
@@ -1055,6 +1067,18 @@ async def wake_parent_with_child_message(
                 # for a focused reply turn.
                 "enable_planning": False,
                 "enable_reflection": False,
+            },
+        )
+    if follow_up.failed:
+        logger.error(
+            "Parent wake follow-up run failed",
+            data={
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "sub_agent_name": sub_agent_name,
+                "child_call_id": child_call_id,
+                "wants_reply": wants_reply,
+                "error": follow_up.error,
             },
         )
 

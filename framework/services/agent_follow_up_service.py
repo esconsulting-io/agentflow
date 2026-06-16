@@ -8,6 +8,7 @@ from typing import Any
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_chat_runtime import error_info_from_event, is_root_error_event, root_end_error_info
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
@@ -18,10 +19,22 @@ logger = get_logger()
 
 @dataclass(frozen=True)
 class AgentFollowUpResult:
-    """Result of a hidden-seed follow-up attempt."""
+    """Result of a hidden-seed follow-up attempt.
+
+    ``error`` carries the run's terminal failure info when the follow-up agent
+    run emitted a root error/cancellation event; it is ``None`` for a clean
+    completion or a skip. ``agent.run`` reports failures as in-stream
+    ``Event.error`` root events rather than raising, so callers must inspect
+    this field instead of treating "returned without exception" as success.
+    """
 
     seed_part_id: str
     skipped: bool
+    error: dict[str, Any] | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.error is not None
 
 
 async def remove_seed_part_from_history(
@@ -130,21 +143,31 @@ async def trigger_agent_follow_up(
         agent = await AgentFactory.create_from_db(conversation.agent_id)
         run_options = dict(run_kwargs or {})
         run_options["history_preloaded"] = True
+        run_call_id = build_call_id(call_id_prefix)
         event_stream = agent.run(
             input=prompt,
             stream=False,
             verbose=False,
-            call_id=build_call_id(call_id_prefix),
+            call_id=run_call_id,
             conversation_id=conversation_id,
             message_id=seed_part_id,
             conversation_history=history,
             initial_seq=initial_seq + 1,
             **run_options,
         )
-        async for _event in event_stream:
-            pass
+        # ``agent.run`` reports failures as an in-stream root ``Event.error``
+        # (or an END event carrying an error result) rather than raising, so the
+        # drain inspects every event for the run's terminal failure instead of
+        # discarding them. Reuses the runtime's canonical root-failure detectors
+        # so "did this follow-up run fail" has one source of truth.
+        run_error: dict[str, Any] | None = None
+        async for event in event_stream:
+            if is_root_error_event(event, run_call_id):
+                run_error = error_info_from_event(event)
+            elif end_error := root_end_error_info(event, run_call_id):
+                run_error = end_error
 
-    return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False)
+    return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error)
 
 
 __all__ = ["AgentFollowUpResult", "remove_seed_part_from_history", "trigger_agent_follow_up"]

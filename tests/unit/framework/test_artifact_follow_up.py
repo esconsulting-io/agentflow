@@ -80,3 +80,31 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
+    assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_artifact_action_follow_up_propagates_run_failure():
+    """A failed follow-up run must propagate its error onto the result so the
+    fire-and-forget caller leaves an observable failure trail."""
+    seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
+    error = {"error_type": "ChatError", "error_message": "boom"}
+
+    with patch(
+        "framework.artifacts.follow_up.trigger_agent_follow_up",
+        new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
+    ):
+        result = await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id=seed_part_id,
+        )
+
+    assert result.skipped is False
+    assert result.error == error

@@ -11,15 +11,24 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
+from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
+
+logger = get_logger()
 
 
 @dataclass(frozen=True)
 class ArtifactActionFollowUp:
-    """Result of an artifact action follow-up attempt."""
+    """Result of an artifact action follow-up attempt.
+
+    ``error`` mirrors the follow-up run's terminal failure info (``None`` for a
+    clean completion or skip) so a discarded fire-and-forget result still leaves
+    an observable failure trail in logs rather than reporting silent success.
+    """
 
     seed_part_id: str
     skipped: bool
+    error: dict[str, Any] | None = None
 
 
 def artifact_action_follow_up_part_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
@@ -103,7 +112,23 @@ async def trigger_artifact_action_follow_up(
             "action_part_id": action_part_id,
         },
     )
-    return ArtifactActionFollowUp(seed_part_id=result.seed_part_id, skipped=result.skipped)
+    if result.failed:
+        logger.error(
+            "Artifact action follow-up run failed",
+            data={
+                "conversation_id": conversation_id,
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "action_name": action_name,
+                "event_id": event_id,
+                "error": result.error,
+            },
+        )
+    return ArtifactActionFollowUp(
+        seed_part_id=result.seed_part_id,
+        skipped=result.skipped,
+        error=result.error,
+    )
 
 
 __all__ = [

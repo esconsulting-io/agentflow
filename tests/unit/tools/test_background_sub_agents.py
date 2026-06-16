@@ -9,6 +9,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
+from framework.services.agent_follow_up_service import AgentFollowUpResult
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
     _build_progress_context,
@@ -875,7 +876,7 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
 
     async def _trigger_agent_follow_up(**kwargs):
         seed_calls.update(kwargs)
-        return SimpleNamespace(seed_part_id=kwargs["seed_part_id"], skipped=False)
+        return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
 
@@ -1215,7 +1216,7 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
             await release.wait()
         finally:
             running -= 1
-        return SimpleNamespace(seed_part_id="seed", skipped=False)
+        return AgentFollowUpResult(seed_part_id="seed", skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
 
@@ -1394,7 +1395,7 @@ async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
 
     async def _trigger_agent_follow_up(**kwargs):
         seed_calls.update(kwargs)
-        return SimpleNamespace(seed_part_id=kwargs["seed_part_id"], skipped=False)
+        return AgentFollowUpResult(seed_part_id=kwargs["seed_part_id"], skipped=False)
 
     monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
 
