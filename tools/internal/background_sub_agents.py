@@ -1,14 +1,16 @@
 """
 Tools for background sub-agent communication.
 
-- get_background_sub_agent_result: Poll terminal results for completed background tasks.
 - fetch_sub_agent_progress: Read-only progress answer from recent sub-agent history.
 - message_sub_agent: Inject a persistent parent message into a sub-agent conversation.
+
+Background task completion is delivered by a pushed root-agent follow-up turn
+(framework/batch/processor.py -> framework/services/agent_follow_up_service.py),
+so there is no terminal-result poll tool.
 """
 
 import asyncio
 from datetime import datetime, timezone
-import json
 import math
 from typing import Annotated, Any, Literal, cast
 
@@ -18,7 +20,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import tool
 from framework.batch.job_store import (
-    get_results,
     get_status,
     is_running_async_job_status,
     is_terminal_async_job_status,
@@ -54,7 +55,6 @@ _MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
 _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
-_TASK_OUTPUT_PREVIEW_MAX_CHARS = 12000
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
 
@@ -258,20 +258,6 @@ async def _execution_state_snapshot(config: dict[str, Any]) -> dict[str, Any] | 
     }
 
 
-def _bounded_terminal_output(output: Any) -> tuple[Any, bool]:
-    try:
-        serialized = json.dumps(output, default=str, ensure_ascii=False)
-    except (TypeError, ValueError):
-        serialized = str(output)
-    if len(serialized) <= _TASK_OUTPUT_PREVIEW_MAX_CHARS:
-        return output, False
-    return {
-        "truncated": True,
-        "original_type": type(output).__name__,
-        "preview": serialized[:_TASK_OUTPUT_PREVIEW_MAX_CHARS],
-    }, True
-
-
 async def _wait_for_sub_agent_reply(
     *,
     task_id: str,
@@ -313,78 +299,6 @@ async def _wait_for_sub_agent_reply(
 
 @tool(
     agent=["MainAgent"],
-    label="Background Task Status",
-    tags=["sub_agent", "background", "capability"],
-    group="Agent Capabilities",
-    icon="clock",
-    description=("Check status for a non-blocking background task and optionally return its terminal output."),
-)
-async def get_background_sub_agent_result(
-    task_id: str,
-    include_output: bool = True,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """
-    Retrieve status and optional output for a background async task.
-
-    Use this to poll non-blocking sub-agent/tool runs after receiving a
-    `task_id` from an async/background invocation.
-
-    Args:
-        task_id: Background task identifier returned by non-blocking tool/sub-agent calls.
-        include_output: Whether to include terminal output payload when available.
-
-    Returns:
-        Structured task status with output/error when terminal.
-    """
-    job = await get_status(task_id)
-    if not job:
-        raise ToolError(f"Background task not found: {task_id}")
-
-    try:
-        config = _extract_job_config(job, current_conversation_id=_runtime_conversation_id(kwargs))
-    except (PermissionError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-    raw_status = str(job.get("status") or "unknown")
-    status = public_async_job_status(raw_status)
-    response: dict[str, Any] = {
-        "task_id": task_id,
-        "status": status,
-        "ready": is_terminal_async_job_status(raw_status),
-        "tool_call_id": config.get("tool_call_id"),
-        "tool_name": config.get("tool_name"),
-        "created_at": job.get("created_at").isoformat() if job.get("created_at") else None,
-        "started_at": job.get("started_at").isoformat() if job.get("started_at") else None,
-        "completed_at": job.get("completed_at").isoformat() if job.get("completed_at") else None,
-        "error": _redacted_job_error(job),
-    }
-    response.update(_task_identity_fields(config))
-    response.update(_task_follow_up_fields(raw_status))
-    if is_running_async_job_status(raw_status):
-        started_at = job.get("started_at") or job.get("created_at")
-        elapsed = _elapsed_seconds_since(started_at)
-        if elapsed is not None:
-            response["running_for_seconds"] = elapsed
-        heartbeat_age = _heartbeat_age_seconds(job)
-        if heartbeat_age is not None:
-            response["heartbeat_age_seconds"] = heartbeat_age
-            response["stale"] = heartbeat_age > _TASK_STALE_AFTER_SECONDS
-        execution_state = await _execution_state_snapshot(config)
-        if execution_state is not None:
-            response["execution_state"] = execution_state
-
-    if include_output and is_terminal_async_job_status(raw_status):
-        rows = await get_results(task_id, offset=0, limit=1)
-        if rows:
-            response["output"], response["output_truncated"] = _bounded_terminal_output(rows[0].get("result"))
-            if not response.get("error") and isinstance(rows[0].get("error"), str):
-                response["error"] = redact_text(rows[0]["error"])
-
-    return response
-
-
-@tool(
-    agent=["MainAgent"],
     label="Fetch Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -392,7 +306,7 @@ async def get_background_sub_agent_result(
     description=(
         "Ask a running background sub-agent for a read-only progress update. "
         "Uses a separate LLM pass over the sub-agent's recent history — it does not interrupt the sub-agent. "
-        "For completed tasks, use get_background_sub_agent_result instead."
+        "Completed tasks deliver their result via a pushed follow-up turn; do not poll for completion."
     ),
 )
 async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = None, **kwargs: Any) -> dict[str, Any]:
@@ -450,7 +364,8 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
     if is_terminal_async_job_status(raw_status):
         if raw_status == "completed":
             response["summary"] = (
-                "The background sub-agent task has completed. Use get_background_sub_agent_result for the final output."
+                "The background sub-agent task has completed. Its result is delivered automatically by a pushed "
+                "follow-up turn — no further action is needed to retrieve it."
             )
         elif raw_status == "failed":
             response["error"] = _redacted_job_error(job)

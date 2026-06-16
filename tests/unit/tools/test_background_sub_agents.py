@@ -9,7 +9,6 @@ from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_T
 from framework.exceptions import ToolError
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
-    _bounded_terminal_output,
     _build_progress_context,
     _elapsed_seconds_since,
 )
@@ -17,6 +16,19 @@ from tools.internal.background_sub_agents import (
 
 def _part(part_type: str, content: str | None = None, **kwargs):
     return SimpleNamespace(part_type=part_type, content=content, **kwargs)
+
+
+def test_terminal_result_poll_tool_is_removed():
+    """Completion is delivered by a pushed follow-up turn, so the terminal-result
+    poll tool must not exist, be importable, or be registered."""
+    from framework.registry import tool_registry
+
+    assert not hasattr(background_sub_agents, "get_background_sub_agent_result")
+    assert tool_registry.get_tool("get_background_sub_agent_result") is None
+    with pytest.raises(ImportError):
+        from tools.internal.background_sub_agents import (  # noqa: F401
+            get_background_sub_agent_result,
+        )
 
 
 def test_build_progress_context_uses_agent_text_and_skips_reasoning_parts():
@@ -77,21 +89,6 @@ def test_build_progress_context_sanitizes_leaked_tool_call_artifacts():
     messages = _build_progress_context([_part(AGENT_TEXT_PART_TYPE, f"Reading the inbox. {leak}")])
 
     assert messages == [{"role": "assistant", "content": "Reading the inbox. [corrupted tool-call artifact removed]"}]
-
-
-def test_bounded_terminal_output_truncates_large_payload():
-    compacted, was_truncated = _bounded_terminal_output({"items": ["x" * 1000] * 30})
-
-    assert was_truncated is True
-    assert compacted["truncated"] is True
-    assert len(compacted["preview"]) < 13000
-
-
-def test_bounded_terminal_output_does_not_redact_actual_result_payload():
-    output, was_truncated = _bounded_terminal_output({"token": "keep-visible-result"})
-
-    assert was_truncated is False
-    assert output == {"token": "keep-visible-result"}
 
 
 @pytest.mark.asyncio
@@ -261,47 +258,6 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     assert result["next_check_after_seconds"] == 5
     assert result["stale_after_seconds"] == 900
     assert "queued" in result["summary"]
-
-
-@pytest.mark.asyncio
-async def test_background_task_status_accepts_naive_database_timestamps(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
-    naive_started_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)
-
-    async def _get_status(_task_id: str):
-        return {
-            "status": "processing",
-            "created_by_user_id": "user_1",
-            "started_at": naive_started_at,
-            "metadata": {
-                "operation": "tool_async",
-                "config": {
-                    "agent_id": "parent_agent",
-                    "conversation_id": "conv_1",
-                    "tool_call_id": "tool_call_1",
-                    "tool_name": "search_web",
-                },
-            },
-        }
-
-    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
-    monkeypatch.setattr(
-        background_sub_agents,
-        "_execution_state_snapshot",
-        AsyncMock(return_value={"part_id": "tool_call_1", "status": "running", "seq": 3}),
-    )
-
-    try:
-        result = await background_sub_agents.get_background_sub_agent_result("task_1", conversation_id="conv_1")
-    finally:
-        clear_context()
-
-    assert result["status"] == "running"
-    assert result["running_for_seconds"] >= 0
-    assert result["operation"] == "tool_async"
-    assert result["conversation_id"] == "conv_1"
-    assert result["next_check_after_seconds"] == 5
-    assert result["execution_state"] == {"part_id": "tool_call_1", "status": "running", "seq": 3}
 
 
 @pytest.mark.asyncio

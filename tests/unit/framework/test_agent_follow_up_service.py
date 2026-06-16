@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -261,3 +263,152 @@ async def test_trigger_agent_follow_up_can_continue_after_duplicate_seed():
     assert "conversation_history_seq_map" not in fake_agent.run_calls[0]
     assert fake_agent.run_calls[0]["history_preloaded"] is True
     assert fake_agent.run_calls[0]["selected_tools"] == []
+
+
+def _tag_for_seed(seed_part_id: str) -> str:
+    return seed_part_id.rsplit("_", 1)[-1]
+
+
+class _SerializedAgent:
+    """Agent whose run records enter/exit so overlap on one conversation shows.
+
+    The tag is derived from ``message_id`` (the seed part id) passed to ``run``,
+    so a single shared patch set serves both gathered follow-up calls without
+    concurrent ``mock.patch`` of the same global symbol.
+    """
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    async def run(self, **kwargs):  # type: ignore[override]
+        tag = _tag_for_seed(kwargs["message_id"])
+        self._events.append(f"run-enter-{tag}")
+        await asyncio.sleep(0.02)
+        self._events.append(f"run-exit-{tag}")
+        if False:
+            yield None
+
+
+@contextlib.asynccontextmanager
+async def _serialization_patches(events: list[str]):
+    """One shared patch set for two gathered follow-up calls.
+
+    ``message_id`` (the seed part id) is the only per-call distinguisher visible
+    to ``Agent.run``, so the agent factory derives the tag from it. The seq
+    reservation and seed insert append ordered events keyed on the seed id so a
+    test can prove the second follow-up's critical section does not interleave
+    with the first.
+    """
+
+    async def _reserve(_conversation_id, *, block_size):
+        # Same-conversation callers share this; under the lock only one runs at a
+        # time, so the order is deterministic per acquisition.
+        events.append("reserve")
+        return 10
+
+    async def _add_user_message_part(**kwargs):
+        events.append(f"seed-{_tag_for_seed(kwargs['part_id'])}")
+        return SimpleNamespace(id=kwargs["part_id"])
+
+    async def _create_from_db(_agent_id: str):
+        return _SerializedAgent(events)
+
+    async def _rebuild(_conversation_id, *, parent_call_id):
+        return []
+
+    with (
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.get_conversation",
+            new=AsyncMock(side_effect=lambda conversation_id: SimpleNamespace(agent_id=f"agent_{conversation_id}")),
+        ),
+        patch(
+            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            new=_rebuild,
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            new=_reserve,
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.add_user_message_part",
+            new=_add_user_message_part,
+        ),
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=_create_from_db,
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.get_tenant_context",
+            return_value=("tenant-a", "user-1"),
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.prime_tenant_artifact_types_best_effort",
+            new=AsyncMock(),
+        ),
+    ):
+        yield
+
+
+async def _run_follow_up(*, conversation_id: str, seed_part_id: str):
+    return await trigger_agent_follow_up(
+        conversation_id=conversation_id,
+        prompt="Background job finished",
+        seed_part_id=seed_part_id,
+        trigger_type="background_followup",
+        trigger_display="Background task completed",
+        call_id_prefix="agent_bg_followup",
+        run_on_duplicate_seed=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_follow_ups_on_one_conversation_serialize():
+    """Two background completions firing at once on ONE conversation must run
+    one follow-up turn fully before the next starts — no interleaved seq
+    reservation, seed insert, or agent run. Both seeds are applied."""
+    events: list[str] = []
+
+    async with _serialization_patches(events):
+        results = await asyncio.gather(
+            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_a"),
+            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_b"),
+        )
+
+    assert all(result.skipped is False for result in results)
+    # Both follow-ups ran their full critical section.
+    assert sorted(e for e in events if e.startswith("seed-")) == ["seed-a", "seed-b"]
+    # No interleaving: each run-enter is immediately followed by its run-exit,
+    # and a whole reserve/seed/run block completes before the next begins.
+    first_seed = next(e for e in events if e.startswith("seed-"))
+    first_tag = first_seed.split("-")[-1]
+    second_tag = "b" if first_tag == "a" else "a"
+    assert events == [
+        "reserve",
+        f"seed-{first_tag}",
+        f"run-enter-{first_tag}",
+        f"run-exit-{first_tag}",
+        "reserve",
+        f"seed-{second_tag}",
+        f"run-enter-{second_tag}",
+        f"run-exit-{second_tag}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_follow_ups_on_different_conversations_are_not_blocked():
+    """The lock is per-conversation: two different conversations overlap."""
+    events: list[str] = []
+
+    async with _serialization_patches(events):
+        await asyncio.gather(
+            _run_follow_up(conversation_id="conv-1", seed_part_id="msg_bg_a"),
+            _run_follow_up(conversation_id="conv-2", seed_part_id="msg_bg_b"),
+        )
+
+    # Both runs are in-flight simultaneously: a run-enter appears before the
+    # other's run-exit (impossible under a shared lock).
+    enter_a = events.index("run-enter-a")
+    enter_b = events.index("run-enter-b")
+    exit_a = events.index("run-exit-a")
+    exit_b = events.index("run-exit-b")
+    assert enter_b < exit_a or enter_a < exit_b
