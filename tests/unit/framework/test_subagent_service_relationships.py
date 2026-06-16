@@ -108,11 +108,11 @@ class _FakeSession:
     async def execute(self, statement: Any, params: dict[str, Any] | None = None):
         sql = str(statement)
         bound_params = params or getattr(statement.compile(), "params", {})
+        self.executed_sql.append(sql)
         if "JOIN agents" in sql and "agent_subagents" in sql:
             parent_id = bound_params.get("parent_id") or bound_params.get("parent_id_1")
             active_only = "agent_subagents.is_active IS true" in sql or "agent_subagents.is_active = true" in sql
             exclude_system = "agents.is_system_agent IS false" in sql or "agents.is_system_agent = false" in sql
-            self.executed_sql.append(sql)
             rows = []
             for (parent, child_id), enabled in self.edges.items():
                 if parent != parent_id or (active_only and not enabled):
@@ -307,6 +307,35 @@ async def test_create_agent_relationship_rejects_cycles(fake_database):
         await SubAgentService._create_agent_relationship("a", "b")
 
     assert ("a", "b") not in fake_database.session.inserted_edges
+
+
+async def test_create_agent_relationship_locks_before_cycle_check(fake_database):
+    """The advisory lock must be taken before the graph is read, so concurrent
+    opposing inserts serialize and the second observes the first's edge."""
+    await SubAgentService._create_agent_relationship("parent", "a")
+
+    executed = fake_database.session.executed_sql
+    lock_index = next(i for i, sql in enumerate(executed) if "pg_advisory_xact_lock" in sql)
+    read_index = next(i for i, sql in enumerate(executed) if "SELECT parent_id, child_id FROM agent_subagents" in sql)
+    insert_index = next(i for i, sql in enumerate(executed) if "INSERT INTO agent_subagents" in sql)
+    assert lock_index < read_index < insert_index
+
+
+async def test_create_agent_relationship_uses_order_independent_lock_key(fake_database):
+    """A->B and B->A must hash to the same advisory-lock key to serialize."""
+    assert SubAgentService._cycle_lock_key("a", "b") == SubAgentService._cycle_lock_key("b", "a")
+
+
+async def test_create_agent_relationship_rejects_cycle_from_concurrent_edge(fake_database):
+    """Second inserter observing the first's edge (within the locked transaction)
+    must reject the opposing edge as a cycle rather than persist it."""
+    await SubAgentService._create_agent_relationship("parent", "a")
+    assert ("parent", "a") in fake_database.session.inserted_edges
+
+    with pytest.raises(ValueError, match="cycle"):
+        await SubAgentService._create_agent_relationship("a", "parent")
+
+    assert ("a", "parent") not in fake_database.session.inserted_edges
 
 
 async def test_set_relationship_enabled_filters_relationship_after_disable(fake_database):

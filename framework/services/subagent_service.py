@@ -6,6 +6,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_TOOL_LLM_CONFIG
 from framework.database.agent_mapping import agent_model_to_config
@@ -367,17 +368,36 @@ class SubAgentService:
             return bool(row[0])
 
     @staticmethod
-    async def would_create_cycle(parent_id: str, child_id: str) -> bool:
-        """Return whether adding parent -> child would create a relationship cycle."""
+    def _cycle_lock_key(parent_id: str, child_id: str) -> str:
+        """Order-independent advisory-lock key serializing both directions of a pair.
+
+        A->B and B->A hash to the same key so concurrent inserts of opposing
+        edges block each other and cannot both pass the cycle check.
+        """
+        low, high = sorted((parent_id, child_id))
+        return f"subagent-cycle:{low}:{high}"
+
+    @staticmethod
+    async def would_create_cycle(parent_id: str, child_id: str, session: AsyncSession | None = None) -> bool:
+        """Return whether adding parent -> child would create a relationship cycle.
+
+        When ``session`` is provided the graph is read inside the caller's
+        transaction so pending (uncommitted-but-locked) edges are observed.
+        """
         if parent_id == child_id:
             return True
 
+        if session is not None:
+            return await SubAgentService._cycle_via_session(session, parent_id, child_id)
+
         db = await get_database()
-        async with db.async_session_factory() as session:
-            result = await session.execute(
-                text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true")
-            )
-            rows = result.fetchall()
+        async with db.async_session_factory() as owned_session:
+            return await SubAgentService._cycle_via_session(owned_session, parent_id, child_id)
+
+    @staticmethod
+    async def _cycle_via_session(session: AsyncSession, parent_id: str, child_id: str) -> bool:
+        result = await session.execute(text("SELECT parent_id, child_id FROM agent_subagents WHERE is_active = true"))
+        rows = result.fetchall()
 
         children_by_parent: dict[str, set[str]] = {}
         for row in rows:
@@ -400,12 +420,20 @@ class SubAgentService:
 
     @staticmethod
     async def _create_agent_relationship(parent_id: str, child_id: str) -> None:
-        """Create parent-child relationship in agent_subagents table."""
-        if await SubAgentService.would_create_cycle(parent_id, child_id):
-            raise ValueError("Sub-agent relationship would create a cycle")
+        """Create parent-child relationship in agent_subagents table.
 
+        The advisory lock, cycle check, and insert run in one transaction so two
+        concurrent inserts of opposing edges serialize: the second observes the
+        first's edge and the cycle invariant holds under concurrency.
+        """
         db = await get_database()
         async with db.async_session_factory() as session:
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": SubAgentService._cycle_lock_key(parent_id, child_id)},
+            )
+            if await SubAgentService.would_create_cycle(parent_id, child_id, session=session):
+                raise ValueError("Sub-agent relationship would create a cycle")
             await session.execute(
                 text(
                     "INSERT INTO agent_subagents (parent_id, child_id, is_active) "
@@ -420,11 +448,20 @@ class SubAgentService:
 
     @staticmethod
     async def set_relationship_enabled(parent_id: str, child_id: str, enabled: bool) -> bool:
-        """Enable or disable an existing parent-child relationship."""
+        """Enable or disable an existing parent-child relationship.
+
+        Re-enabling re-checks the cycle invariant under the same lock and
+        transaction as the update so a concurrent opposing enable cannot race it.
+        """
         db = await get_database()
-        if enabled and await SubAgentService.would_create_cycle(parent_id, child_id):
-            raise ValueError("Sub-agent relationship would create a cycle")
         async with db.async_session_factory() as session:
+            if enabled:
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": SubAgentService._cycle_lock_key(parent_id, child_id)},
+                )
+                if await SubAgentService.would_create_cycle(parent_id, child_id, session=session):
+                    raise ValueError("Sub-agent relationship would create a cycle")
             result = await session.execute(
                 text(
                     "UPDATE agent_subagents "
