@@ -137,6 +137,87 @@ def test_tool_call_deltas_do_not_append_idless_fragment_to_single_open_call():
     }
 
 
+def test_tool_call_deltas_do_not_double_build_repeated_function_name():
+    # Some provider bridges resend the FULL function name on every delta while
+    # streaming argument fragments. The name must be assigned, not appended, or
+    # it double-builds (``search_web`` -> ``search_websearch_web`` -> "Unknown
+    # tool"). Arguments still accumulate across fragments.
+    agent = Agent.__new__(Agent)
+    tool_calls_buffer: dict[str, dict] = {}
+
+    agent._process_tool_call_deltas(
+        [SimpleNamespace(index=0, id="call_a", function=SimpleNamespace(name="search_web", arguments='{"q"'))],
+        tool_calls_buffer,
+    )
+    agent._process_tool_call_deltas(
+        [SimpleNamespace(index=0, id=None, function=SimpleNamespace(name="search_web", arguments=': "x"}'))],
+        tool_calls_buffer,
+    )
+
+    call = tool_calls_buffer["index:0"]
+    assert call["function"]["name"] == "search_web"
+    assert call["function"]["arguments"] == '{"q": "x"}'
+
+
+def test_tool_call_deltas_set_name_once_when_streamed_only_on_opening_delta():
+    # OpenAI delivers the name only on the opening delta and streams arguments
+    # as fragments afterward; later fragments carry ``name=None``.
+    agent = Agent.__new__(Agent)
+    tool_calls_buffer: dict[str, dict] = {}
+
+    agent._process_tool_call_deltas(
+        [SimpleNamespace(index=0, id="call_a", function=SimpleNamespace(name="tool_a", arguments='{"a"'))],
+        tool_calls_buffer,
+    )
+    agent._process_tool_call_deltas(
+        [SimpleNamespace(index=0, id=None, function=SimpleNamespace(name=None, arguments=": 1}"))],
+        tool_calls_buffer,
+    )
+
+    call = tool_calls_buffer["index:0"]
+    assert call["function"]["name"] == "tool_a"
+    assert call["function"]["arguments"] == '{"a": 1}'
+
+
+class _CustomMetricsStub:
+    """Minimal ``ExecutionContext`` stand-in for custom-metric recording."""
+
+    def __init__(self):
+        self._metrics: dict = {}
+
+    def get_custom_metrics(self) -> dict:
+        return self._metrics
+
+    def add_custom_metric(self, key: str, value) -> None:
+        self._metrics[key] = value
+
+
+def test_forced_final_dropped_tool_calls_are_surfaced_not_silently_lost():
+    # A provider that ignores ``tool_choice="none"`` on the wrap-up turn returns
+    # tool calls that cannot be dispatched (budget exhausted). They must be
+    # surfaced on the run's custom metrics, not silently discarded.
+    context = _CustomMetricsStub()
+    Agent._record_forced_final_dropped_tool_calls(
+        context,
+        [
+            {"id": "call_a", "function": {"name": "search_web", "arguments": "{}"}},
+            {"id": "call_b", "function": {"name": "fetch_records", "arguments": "{}"}},
+        ],
+    )
+    assert context.get_custom_metrics()["forced_final_dropped_tool_calls"] == ["search_web", "fetch_records"]
+
+
+def test_forced_final_dropped_tool_calls_accumulate_across_retries():
+    context = _CustomMetricsStub()
+    Agent._record_forced_final_dropped_tool_calls(
+        context, [{"id": "call_a", "function": {"name": "search_web", "arguments": "{}"}}]
+    )
+    Agent._record_forced_final_dropped_tool_calls(
+        context, [{"id": "call_b", "function": {"name": "fetch_records", "arguments": "{}"}}]
+    )
+    assert context.get_custom_metrics()["forced_final_dropped_tool_calls"] == ["search_web", "fetch_records"]
+
+
 def test_stringify_non_list_non_string_falls_back_to_str():
     # Some callers pass dicts or numbers — must not raise.
     assert extract_text_from_content({"a": 1}) == "{'a': 1}"

@@ -196,6 +196,50 @@ async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
     assert "good_child" in parent.list_sub_agent_ids()
 
 
+async def test_name_colliding_sub_agent_is_skipped_not_aborting_parent_build(monkeypatch):
+    """A second child sharing a name must be skipped, not abort the whole build.
+
+    Regression for the bug where the dedup guard was keyed by id
+    (``has_tool_id``) while ``register_sub_agent`` raises on NAME collision.
+    A distinct-id child with a duplicate name passed the id guard, then the
+    ValueError escaped the per-child loop into the broad ``except`` and
+    re-raised — failing the entire parent build on one bad child.
+    """
+    db = _FakeDB()
+    db.agents["child_one"] = AgentConfig(
+        id="child_one",
+        name="DupName",
+        is_system_agent=False,
+        metadata={},
+    )
+    db.agents["child_two"] = AgentConfig(
+        id="child_two",
+        name="DupName",
+        is_system_agent=False,
+        metadata={},
+    )
+    db.session = _FakeSession(
+        relationships={
+            "parent": ["child_one", "child_two"],
+            "child_one": [],
+            "child_two": [],
+        }
+    )
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    parent = await AgentFactory.create_from_db("parent")
+
+    # The parent build succeeds; the first child registers, the name-colliding
+    # second child is skipped with a warning rather than aborting the build.
+    assert parent.tool_manager.get_tool_by_id("child_one") is not None
+    assert parent.tool_manager.get_tool_by_id("child_two") is None
+    assert parent.list_sub_agents() == ["DupName"]
+
+
 async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
     """A sub-agent reachable through multiple parents in one build tree
     (a diamond: P -> A -> C and P -> B -> C) is constructed once, not once

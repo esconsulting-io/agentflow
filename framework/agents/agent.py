@@ -1248,8 +1248,15 @@ class Agent(PromptMixin, Executable):
                     tool_calls_buffer[buffer_key]["provider_specific_fields"] = {"thought_signature": thought_signature}
 
                 if delta.function:
+                    # The function name is sent whole, not as fragments. OpenAI
+                    # delivers it once on the opening delta; some bridges resend
+                    # the full name on every delta. Assigning (not appending)
+                    # keeps both correct — appending double-builds the name
+                    # (``search_web`` -> ``search_websearch_web``). Arguments,
+                    # by contrast, legitimately stream as fragments and must
+                    # accumulate.
                     if delta.function.name:
-                        tool_calls_buffer[buffer_key]["function"]["name"] += delta.function.name
+                        tool_calls_buffer[buffer_key]["function"]["name"] = delta.function.name
                     if delta.function.arguments:
                         tool_calls_buffer[buffer_key]["function"]["arguments"] += delta.function.arguments
 
@@ -2836,9 +2843,7 @@ class Agent(PromptMixin, Executable):
                 if forced_result is None:
                     raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
                 if forced_result.tool_calls:
-                    logger.error(
-                        'Invariant violation: forced final turn returned tool calls despite tool_choice="none".'
-                    )
+                    self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
         except Exception:
             _remove_forced_final_message()
             raise
@@ -2905,6 +2910,34 @@ class Agent(PromptMixin, Executable):
             seq=context.next_seq(),
             metadata=context.metadata,
         )
+
+    @staticmethod
+    def _record_forced_final_dropped_tool_calls(context: ExecutionContext, tool_calls: list[dict[str, Any]]) -> None:
+        """Surface tool calls the model emitted on the forced-final wrap-up turn.
+
+        The wrap-up turn runs with ``tool_choice="none"`` because the tool
+        budget is exhausted; it exists to force a final prose answer. A
+        provider that ignores ``tool_choice="none"`` and returns tool calls
+        anyway has those calls discarded by design — they are never
+        dispatched. Discarding them silently hides model-intended work, so
+        record the dropped call names on the run's custom metrics (surfaced on
+        the END event) alongside an error log, making the loss observable.
+        """
+        dropped_names = [
+            name
+            for tool_call in tool_calls
+            if isinstance(name := (tool_call.get("function") or {}).get("name"), str) and name
+        ]
+        logger.error(
+            'Forced final turn returned tool calls despite tool_choice="none"; discarding them.',
+            event="agent.forced_final.dropped_tool_calls",
+            data={"count": len(tool_calls), "tool_names": dropped_names},
+        )
+        existing = context.get_custom_metrics().get("forced_final_dropped_tool_calls", [])
+        if not isinstance(existing, list):
+            existing = []
+        existing.extend(dropped_names)
+        context.add_custom_metric("forced_final_dropped_tool_calls", existing)
 
     async def _log_final_metrics(
         self,

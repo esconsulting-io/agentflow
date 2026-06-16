@@ -502,6 +502,18 @@ class AgentFactory:
                 if sub_agent is None:
                     continue
                 if not parent_agent.tool_manager.has_tool_id(child_id):
+                    # ``has_tool_id`` only guards the id space; a distinct child
+                    # id can still collide on name, which ``register_sub_agent``
+                    # rejects with ValueError. Skip the colliding child with a
+                    # warning — consistent with how a failed per-child build is
+                    # skipped above — instead of letting one bad child abort the
+                    # entire parent build through the broad ``except`` below.
+                    if sub_agent.name in parent_agent.tool_manager.tools:
+                        logger.warning(
+                            f"Skipping sub-agent {child_id}: name '{sub_agent.name}' already "
+                            f"registered on '{parent_agent.name}'"
+                        )
+                        continue
                     parent_agent.register_sub_agent(sub_agent)
                 parent_agent._sub_agents_cache[child_id] = sub_agent
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
