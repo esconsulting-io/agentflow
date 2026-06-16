@@ -42,7 +42,6 @@ class TestV1RoutesMounted:
             "/api/v1/llm/chat",
             "/api/v1/meetings/summarize-transcript",
             "/api/v1/questions/{question_id}/respond",
-            "/api/v1/s3/stats",
             "/api/v1/artifacts/{artifact_id}",
             "/api/v1/cancel/{call_id}",
             "/api/v1/memories",
@@ -89,7 +88,6 @@ class TestLegacyMountsDeleted:
             "/api/llm",
             "/api/meetings",
             "/api/questions",
-            "/api/s3",
             "/api/knowledge-bases",
         ],
     )
