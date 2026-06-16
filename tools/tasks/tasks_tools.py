@@ -31,6 +31,7 @@ MAX_TASK_ID_CHARS = 128
 MAX_TASK_DATE_CHARS = 64
 MAX_TASK_ASSIGNEES = 50
 MAX_TASK_UUID_FILTERS = 100
+DEFAULT_TASK_LIMIT = 22
 MAX_TASK_LIMIT = 200
 MAX_TASK_ORDER = 1_000_000
 MAX_LINEAR_ISSUE_SOURCE_URL_CHARS = 2048
@@ -1318,7 +1319,7 @@ async def list_tasks(
     sort_field: TaskSortField | None = None,
     sort_order: SortOrder = "asc",
     offset: TaskOffset = 0,
-    limit: TaskLimit = 50,
+    limit: TaskLimit = DEFAULT_TASK_LIMIT,
 ) -> dict[str, Any]:
     """
     Query tasks with flexible filtering options.
@@ -1345,7 +1346,7 @@ async def list_tasks(
         sort_field: Field to sort by: name, createdAt, record, dueDate, or priority.
         sort_order: Sort direction. For priority, asc means high -> medium -> low.
         offset: Pagination offset.
-        limit: Page size. Must be between 1 and 200.
+        limit: Page size. Defaults to 22 and must be between 1 and 200.
     """
     tool_name = "list_tasks"
     completed = _validate_optional_bool(completed, field_name="completed", tool_name=tool_name)

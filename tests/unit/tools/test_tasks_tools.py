@@ -41,6 +41,7 @@ def _stub_execute_graphql(monkeypatch, payload: object) -> dict:
 def test_task_tool_schemas_expose_bounds() -> None:
     list_schema = tasks_tools.list_tasks.get().input_schema_openai
     assert list_schema["properties"]["offset"]["minimum"] == 0
+    assert list_schema["properties"]["limit"]["default"] == tasks_tools.DEFAULT_TASK_LIMIT
     assert list_schema["properties"]["limit"]["maximum"] == tasks_tools.MAX_TASK_LIMIT
     assert set(list_schema["properties"]["current_user_scope"]["enum"]) == set(tasks_tools.ALLOWED_TASK_USER_SCOPES)
     assert "assignee_user_ids" not in list_schema["properties"]
@@ -177,7 +178,7 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
 async def test_list_tasks_defaults_to_current_user_assigned_or_created_scope(monkeypatch):
     captured = _stub_execute_graphql(
         monkeypatch,
-        {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": 50}}},
+        {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT}}},
     )
     monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
 
@@ -186,7 +187,7 @@ async def test_list_tasks_defaults_to_current_user_assigned_or_created_scope(mon
     assert captured["variables"] == {
         "query": {
             "offset": 0,
-            "limit": 50,
+            "limit": tasks_tools.DEFAULT_TASK_LIMIT,
             "completed": False,
             "assignees": ["user-1"],
             "createdBy": ["user-1"],
@@ -205,7 +206,7 @@ async def test_list_tasks_defaults_to_current_user_assigned_or_created_scope(mon
 async def test_list_tasks_supports_current_user_scope_variants(monkeypatch, scope, expected_filter):
     captured = _stub_execute_graphql(
         monkeypatch,
-        {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": 50}}},
+        {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT}}},
     )
     monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
 
@@ -214,7 +215,7 @@ async def test_list_tasks_supports_current_user_scope_variants(monkeypatch, scop
     assert captured["variables"] == {
         "query": {
             "offset": 0,
-            "limit": 50,
+            "limit": tasks_tools.DEFAULT_TASK_LIMIT,
             **expected_filter,
         }
     }

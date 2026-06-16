@@ -105,6 +105,31 @@ def test_list_tasks_forwards_uuid_filter_sorting_limit_and_auth(monkeypatch):
     ]
 
 
+def test_list_tasks_uses_smaller_default_limit(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[tasks.get_current_user] = _test_user
+    client = TestClient(app)
+    graphql_client = _FakeGraphQLClient()
+
+    async def fake_get_graphql_client():
+        return graphql_client
+
+    monkeypatch.setattr(tasks, "get_graphql_client", fake_get_graphql_client)
+
+    response = client.get(
+        "/tasks/",
+        headers={"Authorization": "Bearer user-token"},
+    )
+
+    assert response.status_code == 200
+    assert graphql_client.calls[0]["variables"] == {
+        "query": {
+            "offset": 0,
+            "limit": tasks.DEFAULT_TASK_LIMIT,
+        }
+    }
+
+
 def test_list_tasks_rejects_limit_above_api_cap(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[tasks.get_current_user] = _test_user
