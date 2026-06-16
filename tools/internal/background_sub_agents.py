@@ -33,6 +33,10 @@ from framework.batch.job_store import (
     sub_agent_async_job_id,
     validate_async_job_access,
 )
+from framework.batch.wake_throttle import (
+    conversation_wake_budget,
+    increment_conversation_wake_count,
+)
 from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
@@ -383,6 +387,24 @@ async def _wait_for_scoped_reply(
         if remaining <= 0:
             return None
         await asyncio.sleep(min(_MESSAGE_WAIT_POLL_SECONDS, remaining))
+
+
+async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
+    """Whether the parent's interim-message wake turn actually ran.
+
+    ``wake_parent_with_child_message`` persists a deterministic root-scope seed
+    part before running the parent turn, so its presence means the parent was
+    woken and ran; its absence means the wake has not run yet. Lets a timed-out
+    ``send_and_wait`` child distinguish "parent ran but chose not to reply" from
+    "wake never ran" instead of silently guessing.
+    """
+    from framework.batch.processor import child_message_wake_seed_part_id
+    from framework.database.connection import get_database
+
+    seed_part_id = child_message_wake_seed_part_id(job_id, seq)
+    db = await get_database()
+    seed_part = await db.get_conversation_part(seed_part_id)
+    return seed_part is not None
 
 
 @tool(
@@ -777,6 +799,38 @@ async def message_parent(
             ),
         }
 
+    # Aggregate per-conversation budget. The per-child budget above bounds one
+    # child, but a woken parent can dispatch more children that each wake again,
+    # so total interim fan-out per conversation is unbounded without this cap.
+    # Checked BEFORE persistence for the same reason as the per-child budget:
+    # over budget, nothing new is written and the parent is not woken.
+    conversation_wake_count = await increment_conversation_wake_count(
+        tenant_id=get_tenant_id(),
+        conversation_id=conversation_id,
+    )
+    aggregate_budget = conversation_wake_budget()
+    if conversation_wake_count > aggregate_budget:
+        logger.warning(
+            "Conversation parent-message wake budget exhausted; message dropped and parent not woken",
+            data={
+                "task_id": job_id,
+                "conversation_id": conversation_id,
+                "child_call_id": child_call_id,
+                "conversation_wake_count": conversation_wake_count,
+                "budget": aggregate_budget,
+            },
+        )
+        return {
+            "sent": False,
+            "task_id": job_id,
+            "mode": mode,
+            "parent_wake_scheduled": False,
+            "note": (
+                "Message not sent: this conversation has reached its aggregate parent-message budget across all "
+                "sub-agents. Stop messaging the parent, finish your work, and let it complete."
+            ),
+        }
+
     persisted = await _persist_child_message_in_scope(
         conversation_id=conversation_id,
         child_call_id=child_call_id,
@@ -806,7 +860,10 @@ async def message_parent(
     # deadlock), and the parent turn's teardown cancels the child. Instead the
     # child returns (send_and_continue) or polls its own scope concurrently
     # (send_and_wait); neither blocks while holding/needing the conversation
-    # mutex. The coroutine inherits the child's tenant/user/agent context vars.
+    # mutex. The wake task acquires the interim-wake semaphore (in
+    # wake_parent_with_child_message) before running the parent turn, capping
+    # concurrent parent-wake turns without blocking the child. The coroutine
+    # inherits the child's tenant/user/agent context vars.
     fire_and_forget(
         wake_parent_with_child_message(
             job_id=job_id,
@@ -843,10 +900,25 @@ async def message_parent(
     response["reply_ready"] = reply is not None
     response["reply"] = reply
     if reply is None:
-        response["note"] = (
-            "Message sent, but no parent reply was observed before the wait timed out. "
-            "Continue your work; the parent may still reply on its next turn."
+        parent_ran = await _parent_wake_turn_ran(
+            job_id=job_id,
+            seq=persisted.seq,
         )
+        response["parent_ran"] = parent_ran
+        if parent_ran:
+            response["no_reply_reason"] = "parent_ran_no_reply"
+            response["note"] = (
+                "The parent agent ran but did not reply before the wait timed out. Do NOT keep waiting: proceed with "
+                "an explicit stated assumption (say what you are assuming) and continue your work; the parent may "
+                "still reply on its next turn and you can adjust then."
+            )
+        else:
+            response["no_reply_reason"] = "wake_not_observed"
+            response["note"] = (
+                "No parent turn was observed before the wait timed out (it may not have run yet). Do NOT keep "
+                "waiting: proceed with an explicit stated assumption (say what you are assuming) and continue your "
+                "work; the parent may still reply on its next turn and you can adjust then."
+            )
     return response
 
 

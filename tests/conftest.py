@@ -146,6 +146,7 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 
+from framework.batch import wake_throttle as _wake_throttle  # noqa: E402 — must follow sys.path setup above
 from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
 from framework.utils import (  # noqa: E402 — must follow sys.path setup above
     conversation_serializer as _conversation_serializer,
@@ -210,6 +211,7 @@ def clean_test_environment():
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
+    _wake_throttle._reset_for_testing()
     yield
 
     # Clean up after test
@@ -242,6 +244,7 @@ def clean_test_environment():
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
+    _wake_throttle._reset_for_testing()
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:

@@ -1184,3 +1184,326 @@ async def test_stop_sub_agent_rejects_terminal_child(monkeypatch):
 
     assert result["stopped"] is False
     assert result["status"] == "completed"
+
+
+# ---------------------------------------------------------------------------
+# Wake-lifecycle hardening: interim capacity, aggregate budget, signals.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch):
+    """CAPACITY: the interim-wake semaphore caps how many parent-wake turns run at
+    once. With the cap at 2, no more than 2 concurrent wake_parent_with_child_message
+    parent turns run even when many fire together. Before the cap the interim wake
+    ran as a bare fire-and-forget task with no ceiling (peak == N)."""
+    from framework.batch import wake_throttle
+    from framework.batch.processor import wake_parent_with_child_message
+
+    wake_throttle._reset_for_testing()
+    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "2")
+
+    running = 0
+    peak = 0
+    release = asyncio.Event()
+
+    async def _trigger_agent_follow_up(**_kwargs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        try:
+            await release.wait()
+        finally:
+            running -= 1
+        return SimpleNamespace(seed_part_id="seed", skipped=False)
+
+    monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+
+    wakes = [
+        asyncio.create_task(
+            wake_parent_with_child_message(
+                job_id=f"sub_agent_call_{i}",
+                conversation_id=f"conv_{i}",
+                sub_agent_name="ResearchAgent",
+                child_call_id=f"call_{i}",
+                message="Heads up.",
+                wants_reply=False,
+                seq=i,
+            )
+        )
+        for i in range(6)
+    ]
+    # Let the semaphore admit as many parent turns as the cap allows.
+    await asyncio.sleep(0.05)
+    assert peak == 2, f"expected at most 2 concurrent interim wakes, saw peak {peak}"
+    assert running == 2
+
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*wakes), timeout=2.0)
+    assert peak == 2
+
+
+@pytest.mark.asyncio
+async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
+    """REGRESSION (F1 guard): a sub-agent COMPLETION follow-up runs inline,
+    bounded only by the worker pool — it must NOT be gated by the interim-wake
+    semaphore. With the interim cap fully saturated (all slots held), a completion
+    follow-up still runs to completion promptly. A prior design routed completions
+    through the same global wake semaphore, starving cross-tenant completions."""
+    from framework.batch import wake_throttle
+    from framework.batch.processor import _finalize_background_job
+
+    wake_throttle._reset_for_testing()
+    monkeypatch.setenv("INTERIM_WAKE_CONCURRENCY", "1")
+
+    # Saturate the single interim slot and hold it for the whole test, modeling a
+    # long-running interim parent-wake turn occupying the cap.
+    held = asyncio.Event()
+
+    async def _hold_interim_slot():
+        async with wake_throttle.interim_wake_slot():
+            await held.wait()
+
+    hold_task = asyncio.create_task(_hold_interim_slot())
+    await asyncio.sleep(0.01)  # let it acquire the only slot
+    assert wake_throttle.interim_wake_slot().locked()
+
+    completion_ran = asyncio.Event()
+
+    async def _trigger_completion(**_kwargs):
+        completion_ran.set()
+
+    async def _reserve(_conversation_id, block_size=1):
+        return 99
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    async def _get_status(_job_id):
+        return {"status": "completed"}
+
+    async def _get_database():
+        class _DB:
+            async def get_parts_by_call_id(self, _call_id):
+                return []
+
+        return _DB()
+
+    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_completion)
+    monkeypatch.setattr("framework.batch.processor.mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+    )
+    monkeypatch.setattr("framework.services.execution_service.ExecutionService.complete_execution_part", _noop)
+    monkeypatch.setattr("framework.services.conversation_service.ConversationService.clear_last_response_id", _noop)
+    monkeypatch.setattr("framework.batch.processor.get_status", _get_status)
+    monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
+
+    try:
+        await asyncio.wait_for(
+            _finalize_background_job(
+                job_id="sub_agent_done",
+                role="sub-agent",
+                tool_call_id="sub_call_done",
+                tool_name="ResearchAgent",
+                conversation_id="conv_done",
+                success=True,
+                background_result={"ok": True},
+            ),
+            timeout=2.0,
+        )
+        # The completion follow-up ran even though the interim slot stays held.
+        assert completion_ran.is_set()
+        assert wake_throttle.interim_wake_slot().locked()
+    finally:
+        held.set()
+        await asyncio.wait_for(hold_task, timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypatch):
+    """AGGREGATE BUDGET: once the per-conversation aggregate cap is hit, further
+    interim wakes don't fire and nothing is persisted — even though each call is a
+    DISTINCT child within its own per-child budget. The per-child budget alone
+    cannot bound this (every child reads wake_count==1)."""
+    monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "2")
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+    wakes: list[dict] = []
+
+    async def _get_status(_task_id):
+        return _sub_agent_job()
+
+    async def _incr(_job_id):
+        # Each call is a fresh child: its OWN per-child counter is always 1.
+        return 1
+
+    # Stub the aggregate counter so the test owns the sequence (1, 2, 3, ...)
+    # rather than reading a real Redis-backed counter. _reset_for_testing only
+    # clears the process-local fallback dict; under CI's Redis the shared key
+    # (and 960s TTL) would otherwise carry over increments from sibling
+    # message_parent tests on the same conv_1, pushing the first call already
+    # over the budget of 2. Driving the count here makes the budget assertion
+    # deterministic and Redis-independent.
+    aggregate_count = 0
+
+    async def _incr_conversation(*, tenant_id, conversation_id):
+        nonlocal aggregate_count
+        aggregate_count += 1
+        return aggregate_count
+
+    async def _wake(**kwargs):
+        wakes.append(kwargs)
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+    monkeypatch.setattr(background_sub_agents, "increment_conversation_wake_count", _incr_conversation)
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
+
+    try:
+        first = await background_sub_agents.message_parent(
+            "msg 1", mode="send_and_continue", **_message_parent_runtime_kwargs()
+        )
+        second = await background_sub_agents.message_parent(
+            "msg 2", mode="send_and_continue", **_message_parent_runtime_kwargs()
+        )
+        third = await background_sub_agents.message_parent(
+            "msg 3", mode="send_and_continue", **_message_parent_runtime_kwargs()
+        )
+    finally:
+        clear_context()
+
+    assert first["sent"] is True
+    assert second["sent"] is True
+    # Third is over the aggregate cap of 2: not sent, parent not woken.
+    assert third["sent"] is False
+    assert third["parent_wake_scheduled"] is False
+    assert "aggregate" in third["note"]
+    # Only the two within-budget messages persisted in the child scope.
+    child_parts = await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
+    assert len(child_parts) == 2
+
+
+@pytest.mark.asyncio
+async def test_wake_parent_prompt_directs_reply_when_wants_reply(monkeypatch):
+    """PROMPT: the wants_reply=True follow-up prompt must firmly direct the parent
+    to reply via message_sub_agent(task_id=...) so the blocked child isn't left
+    hanging."""
+    seed_calls: dict = {}
+
+    async def _trigger_agent_follow_up(**kwargs):
+        seed_calls.update(kwargs)
+        return SimpleNamespace(seed_part_id=kwargs["seed_part_id"], skipped=False)
+
+    monkeypatch.setattr("framework.batch.processor.trigger_agent_follow_up", _trigger_agent_follow_up)
+
+    from framework.batch.processor import wake_parent_with_child_message
+
+    await wake_parent_with_child_message(
+        job_id="sub_agent_sub_call_1",
+        conversation_id="conv_1",
+        sub_agent_name="ResearchAgent",
+        child_call_id="sub_call_1",
+        message="Which dataset should I use?",
+        wants_reply=True,
+        seq=7,
+    )
+    prompt = seed_calls["prompt"]
+    assert "message_sub_agent" in prompt
+    assert "BLOCKED" in prompt
+    assert "sub_agent_sub_call_1" in prompt
+
+
+@pytest.mark.asyncio
+async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypatch):
+    """SIGNAL: on a send_and_wait timeout where the parent's wake turn ran but did
+    not reply, the result distinguishes 'parent ran, no reply' from 'wake never
+    ran', and instructs the child to proceed with a stated assumption. Before this
+    the child got an undifferentiated 'no reply' note."""
+    from framework.batch.processor import child_message_wake_seed_part_id
+    from framework.services.conversation_service import ConversationService
+
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+
+    async def _get_status(_task_id):
+        # Still running: the poller polls for the whole timeout window (a
+        # send_and_wait child is not terminal), giving the concurrent wake time to
+        # persist its seed before the no-reply branch checks for it.
+        return _sub_agent_job(status="processing")
+
+    async def _incr(_job_id):
+        return 1
+
+    async def _wake(**kwargs):
+        # Model the parent turn running: persist the deterministic wake seed part
+        # in root scope (what trigger_agent_follow_up does) but post NO reply.
+        seed_id = child_message_wake_seed_part_id(kwargs["job_id"], kwargs["seq"])
+        seq = await ConversationService.reserve_conversation_part_seq_block("conv_1", 2)
+        await ConversationService.add_user_message_part(
+            conversation_id="conv_1",
+            content="wake",
+            seq=seq,
+            part_id=seed_id,
+            extra_metadata={"ui_hidden": True},
+        )
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
+
+    try:
+        result = await background_sub_agents.message_parent(
+            "Should I include archived rows?",
+            mode="send_and_wait",
+            timeout_seconds=2.0,
+            **_message_parent_runtime_kwargs(),
+        )
+    finally:
+        clear_context()
+
+    assert result["reply_ready"] is False
+    assert result["parent_ran"] is True
+    assert result["no_reply_reason"] == "parent_ran_no_reply"
+    assert "assumption" in result["note"]
+
+
+@pytest.mark.asyncio
+async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatch):
+    """SIGNAL (other branch): when no wake seed exists at timeout, the child is told
+    the wake was not observed (distinct reason), still with a stated-assumption
+    instruction."""
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+
+    async def _get_status(_task_id):
+        return _sub_agent_job(status="completed")
+
+    async def _incr(_job_id):
+        return 1
+
+    async def _wake(**_kwargs):
+        # Wake never persists a seed (models a wake that has not run yet).
+        return None
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
+
+    try:
+        result = await background_sub_agents.message_parent(
+            "Should I include archived rows?",
+            mode="send_and_wait",
+            timeout_seconds=2.0,
+            **_message_parent_runtime_kwargs(),
+        )
+    finally:
+        clear_context()
+
+    assert result["reply_ready"] is False
+    assert result["parent_ran"] is False
+    assert result["no_reply_reason"] == "wake_not_observed"
+    assert "assumption" in result["note"]
