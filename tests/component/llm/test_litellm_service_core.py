@@ -413,6 +413,90 @@ async def test_streaming_cost_drift_bills_requested_model_floor(service):
 
 
 @pytest.mark.asyncio
+async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(service):
+    """When a stream reports no provider usage object, the tiktoken fallback
+    must count both prompt and completion tokens so output cost is recorded —
+    counting input alone silently zeroes the entire turn's output spend.
+    """
+    fake_breakdown = {
+        "input_cost_usd": 0.01,
+        "output_cost_usd": 0.02,
+        "cached_cost_usd": 0.0,
+        "cache_write_cost_usd": 0.0,
+        "total_cost_usd": 0.03,
+        "pricing_version": "test-pricing",
+        "pricing_basis": {"model_name": "openai/gpt-5.4", "pricing_version": "test-pricing"},
+    }
+
+    async def _fake_stream():
+        # No `usage` attribute anywhere → forces the tiktoken fallback path.
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hello world answer"))])
+
+    def _token_counter(*, model, messages=None, text=None):
+        if messages is not None:
+            return 11
+        return 7  # completion text token count
+
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=_fake_stream(),
+        messages=[{"role": "user", "content": "hi"}],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+        tenant_id="tenant-123",
+    )
+
+    with (
+        patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter),
+        patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
+        patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+    ):
+        async for _ in wrapped:
+            pass
+
+    usage_payload = usage_event.await_args.kwargs
+    assert usage_payload["input_tokens"] == 11
+    assert usage_payload["output_tokens"] == 7
+    assert usage_payload["output_cost_usd"] == pytest.approx(0.02)
+    assert usage_payload["total_cost_usd"] == pytest.approx(0.03)
+
+
+@pytest.mark.asyncio
+async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_turn(service):
+    """A completed turn whose fallback token count raises must not be booked
+    silently as zero-cost — the failure is surfaced as StreamTokenCountingError.
+    """
+    from framework.llm.litellm_service import StreamTokenCountingError
+
+    async def _fake_stream():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
+
+    def _boom(*, model, messages=None, text=None):
+        raise ValueError("tiktoken exploded")
+
+    wrapped = service._wrap_stream_with_metrics(
+        stream_generator=_fake_stream(),
+        messages=[{"role": "user", "content": "hi"}],
+        model="openai/gpt-5.4",
+        context=None,
+        stream=True,
+        tenant_id="tenant-123",
+    )
+
+    with (
+        patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_boom),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        pytest.raises(StreamTokenCountingError),
+    ):
+        async for _ in wrapped:
+            pass
+
+
+@pytest.mark.asyncio
 async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service):
     """Closing the wrapper before exhaustion must close the provider iterator."""
 

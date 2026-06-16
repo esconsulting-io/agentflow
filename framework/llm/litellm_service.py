@@ -868,6 +868,34 @@ def _litellm_token_counter(*, model: str, messages: list[dict] | None = None, te
     return int(cast(Any, fn(model=model, text=text or "")))
 
 
+def _join_completion_text(
+    collected_content: list[str],
+    collected_reasoning: list[str],
+    tool_call_slots: dict[int | str, dict[str, Any]],
+) -> str:
+    """Reassemble the full completion text a stream produced for token counting.
+
+    The model's output is the visible answer, its reasoning, and any tool-call
+    names + arguments — all three carry output tokens the provider would have
+    billed, so the fallback must count every part, not just visible content.
+    """
+    parts: list[str] = [*collected_content, *collected_reasoning]
+    for slot in tool_call_slots.values():
+        parts.extend(slot.get("_name_parts", ()))
+        parts.extend(slot.get("_argument_parts", ()))
+    return "".join(parts)
+
+
+def _count_stream_fallback_tokens(*, model: str, messages: list[dict], output_text: str) -> tuple[int, int]:
+    """Count input (prompt) and output (completion) tokens for a stream that
+    reported no provider usage object. Runs off the event loop via
+    ``asyncio.to_thread`` because tiktoken encoding is synchronous and slow.
+    """
+    input_tokens = _litellm_token_counter(model=model, messages=messages)
+    output_tokens = _litellm_token_counter(model=model, text=output_text) if output_text else 0
+    return input_tokens, output_tokens
+
+
 def _emit_llm_histograms_async(
     *,
     model: str,
@@ -1536,6 +1564,19 @@ class ModelPricingMissingError(RuntimeError):
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
         super().__init__(f"Model {model_name!r} is missing pricing in the AgentFlow model registry")
+
+
+class StreamTokenCountingError(RuntimeError):
+    """Raised when the tiktoken fallback fails on a completed streaming turn.
+
+    The provider returned no usage object, so manual token counting is the
+    only accounting source. Swallowing the failure would record a real
+    completion as ``input_tokens=0, cost=0``, so it is surfaced instead.
+    """
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        super().__init__(f"Fallback token counting failed for model {model_name!r} on a completed streaming turn")
 
 
 class StreamIdleTimeout(TimeoutError):
@@ -3875,18 +3916,33 @@ class LiteLLMService:
                 output_tokens = 0
                 if self.enable_token_counting and messages:
                     # Fallback only fires when the provider sent no usage
-                    # info. tiktoken encoding of the full message list can
-                    # take 50-200ms for long contexts — run it off the event
-                    # loop so the stream's finally block doesn't block the
-                    # generator's close on a slow synchronous count.
+                    # info. Count both the prompt (input) and the accumulated
+                    # completion (output) so output cost is recorded — counting
+                    # input alone zeroes the entire turn's output spend.
+                    # tiktoken encoding can take 50-200ms for long contexts, so
+                    # run it off the event loop to keep the stream's finally
+                    # block from blocking the generator's close on a slow count.
+                    output_text = _join_completion_text(collected_content, collected_reasoning, tool_call_slots)
                     try:
-                        input_tokens = await asyncio.to_thread(
-                            _litellm_token_counter,
+                        input_tokens, output_tokens = await asyncio.to_thread(
+                            _count_stream_fallback_tokens,
                             model=model,
                             messages=messages,
+                            output_text=output_text,
                         )
                     except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                        logger.warning(f"Fallback token counting failed: {e}")
+                        # A completed turn whose tokens we can't count would be
+                        # silently booked as input=0/output=0/cost=0. Surface it
+                        # instead of burying a real turn as zero-cost. When the
+                        # stream itself errored (completed is False) we're inside
+                        # the finally of an in-flight exception, so don't mask it.
+                        logger.error(
+                            "Fallback token counting failed on streaming turn",
+                            event="llm.stream.fallback_token_counting_failed",
+                            data={"model": model, "tenant_id": tenant_id, "error": str(e)},
+                        )
+                        if completed:
+                            raise StreamTokenCountingError(model) from e
 
             total_tokens = input_tokens + output_tokens
 
