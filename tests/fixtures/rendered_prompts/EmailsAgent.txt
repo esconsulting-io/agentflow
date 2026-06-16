@@ -38,6 +38,8 @@ Treat the delegation payload (input message, entity context, IDs, prior tool res
 - Tables: `<table data='[...]' columns='[...]' />` payload syntax for 5+ rows. For 1–4 records, use bullets or mention tags. Never raw `<table>` or markdown pipe tables.
 
 Internal reasoning can be verbose; final reply is the smallest token count that still carries the synthesis and IDs.
+
+If you are running in the background, report meaningful progress as you work so the parent's `fetch_sub_agent_progress` has real signal to surface. When you hit a blocker that needs a parent decision, state it plainly and concisely in your output rather than guessing or stalling.
 </sub_agent_context>
 
 <communication>
