@@ -2,7 +2,9 @@
 Tools for background sub-agent communication.
 
 - fetch_sub_agent_progress: Read-only progress answer from recent sub-agent history.
-- message_sub_agent: Inject a persistent parent message into a sub-agent conversation.
+- message_sub_agent: Inject a persistent parent message into a sub-agent conversation (parent → child).
+- message_parent: A running non-blocking sub-agent sends a message to its parent (child → parent).
+- stop_sub_agent: Cancel a running or queued non-blocking sub-agent (parent → child).
 
 Background task completion is delivered by a pushed root-agent follow-up turn
 (framework/batch/processor.py -> framework/services/agent_follow_up_service.py),
@@ -10,6 +12,7 @@ so there is no terminal-result poll tool.
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 import math
 from typing import Annotated, Any, Literal, cast
@@ -17,16 +20,20 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
+from config.settings import DEFAULT_TOOL_LLM_MODEL, SUB_AGENT_NAMES
 from framework import tool
 from framework.batch.job_store import (
     get_status,
+    increment_child_message_wake_count,
     is_running_async_job_status,
     is_terminal_async_job_status,
+    mark_cancelled,
     parse_metadata_dict,
     public_async_job_status,
+    sub_agent_async_job_id,
     validate_async_job_access,
 )
+from framework.cancellation import cancel_call
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
@@ -50,6 +57,7 @@ _PROGRESS_MAX_PARTS = 20
 _PROGRESS_MODEL = DEFAULT_TOOL_LLM_MODEL
 _PROGRESS_TEMPERATURE = 0.2
 _MESSAGE_MODES = frozenset({"send", "send_and_wait"})
+_PARENT_MESSAGE_MODES = frozenset({"send_and_continue", "send_and_wait"})
 _MESSAGE_WAIT_DEFAULT_SECONDS = 60.0
 _MESSAGE_WAIT_MAX_SECONDS = 300.0
 _MESSAGE_WAIT_POLL_SECONDS = 0.75
@@ -57,8 +65,15 @@ _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
+# Per-delegation cap on how many times a running child may wake its parent.
+# Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
+# parent -> parent messages child -> child wakes parent -> ...). When the cap is
+# hit the message is still persisted in the child's scope, but the parent is not
+# woken again and the truncation is logged (no silent drop).
+_CHILD_MESSAGE_WAKE_BUDGET = 12
 
 MessageMode = Literal["send", "send_and_wait"]
+ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
 ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
 ParentMessage = Annotated[str, Field(min_length=1, max_length=_MESSAGE_MAX_CHARS)]
 MessageWaitTimeout = Annotated[float, Field(gt=0, le=_MESSAGE_WAIT_MAX_SECONDS)]
@@ -78,13 +93,26 @@ def _extract_job_config(
     *,
     required_operation: str | None = None,
     current_conversation_id: str | None = None,
+    child_access: bool = False,
 ) -> dict[str, Any]:
-    """Extract the config dict from a batch job's metadata."""
+    """Extract the config dict from a batch job's metadata.
+
+    Parent-side callers (``message_sub_agent``, ``stop_sub_agent``,
+    ``fetch_sub_agent_progress``) own the job and must match its
+    ``config.agent_id``, so ``get_agent_id()`` is passed as ``expected_agent_id``.
+
+    The child-side caller (``message_parent``) is the running sub-agent itself,
+    whose agent id is *not* the job's ``config.agent_id`` (that is the parent
+    that delegated it). It proves ownership instead by deriving the job id from
+    its own execution call_id (``sub_agent_async_job_id``); with
+    ``child_access=True`` the agent-id equality check is skipped while the
+    conversation + operation checks still apply.
+    """
     metadata = validate_async_job_access(
         job,
         get_user_id(),
         required_operation=required_operation,
-        expected_agent_id=get_agent_id(),
+        expected_agent_id=None if child_access else get_agent_id(),
         expected_conversation_id=current_conversation_id,
     )
     config = dict(metadata.get("config")) if isinstance(metadata.get("config"), dict) else {}
@@ -168,6 +196,36 @@ def _require_message_mode(mode: str) -> MessageMode:
     if not isinstance(mode, str) or mode not in _MESSAGE_MODES:
         raise ToolError("mode must be 'send' or 'send_and_wait'.")
     return cast(MessageMode, mode)
+
+
+def _require_parent_message_mode(mode: str) -> ParentMessageMode:
+    if not isinstance(mode, str) or mode not in _PARENT_MESSAGE_MODES:
+        raise ToolError("mode must be 'send_and_continue' or 'send_and_wait'.")
+    return cast(ParentMessageMode, mode)
+
+
+def _require_child_execution_call_id(kwargs: dict[str, Any]) -> str:
+    """The running child's own execution call_id (the sub-agent's tool_call_id).
+
+    The framework injects a tool's hidden kwargs as ``call_id`` = the tool call's
+    OWN id and ``parent_call_id`` = the *calling agent's* execution call_id
+    (``framework/tools/tool.py``; ``framework/agents/tool_executor.py``). So when
+    a sub-agent invokes ``message_parent``, the sub-agent's execution call_id —
+    the scope its run loop polls for injections and the id the background job is
+    keyed on (``sub_agent_async_job_id``) — arrives as ``parent_call_id``, not
+    ``call_id``. That is the id this tool must use to resolve its job and scope.
+    """
+    value = kwargs.get("parent_call_id")
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ToolError("This tool can only be called from inside a running sub-agent execution.")
+    return value
+
+
+def _require_runtime_conversation_id(kwargs: dict[str, Any]) -> str:
+    value = kwargs.get("conversation_id")
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ToolError("This tool requires an active conversation context.")
+    return value
 
 
 def _validate_timeout_seconds(timeout_seconds: float | int | None) -> float:
@@ -258,15 +316,45 @@ async def _execution_state_snapshot(config: dict[str, Any]) -> dict[str, Any] | 
     }
 
 
-async def _wait_for_sub_agent_reply(
+def _matches_reply_part(part: Any) -> bool:
+    """Next assistant text part — the sub-agent's reply to a parent message.
+
+    The sub-agent's own ``message_parent`` interim message is also persisted as
+    an ``agent_text`` part in the same scope (``message_kind ==
+    'child_agent_message'``); it is a child→parent message, not the sub-agent's
+    turn reply, so a parent waiting for a reply must skip it.
+    """
+    if getattr(part, "part_type", None) != AGENT_TEXT_PART_TYPE or not getattr(part, "content", None):
+        return False
+    metadata = getattr(part, "extra_metadata", None)
+    return not (isinstance(metadata, dict) and metadata.get("message_kind") == "child_agent_message")
+
+
+def _matches_parent_reply_part(part: Any) -> bool:
+    """Next injected parent-agent user part — the parent's reply to a child message."""
+    if getattr(part, "part_type", None) != "user" or not getattr(part, "content", None):
+        return False
+    metadata = getattr(part, "extra_metadata", None)
+    return isinstance(metadata, dict) and metadata.get("message_kind") == "parent_agent_message"
+
+
+async def _wait_for_scoped_reply(
     *,
     task_id: str,
     conversation_id: str,
-    tool_call_id: str,
+    scope_call_id: str,
     after_seq: int,
     timeout_seconds: float,
+    matches: Callable[[Any], bool],
 ) -> dict[str, Any] | None:
-    """Wait for the next assistant text part in the sub-agent call scope."""
+    """Poll a call scope for the next part the parent/child is waiting on.
+
+    Shared by both directions: the parent waits on the sub-agent's assistant
+    reply (``_matches_reply_part``); a child waits on the parent's injected
+    reply (``_matches_parent_reply_part``). Both poll the same call scope
+    (``parent_call_id == scope_call_id``) for parts newer than ``after_seq`` and
+    give up once the job is terminal or the deadline elapses.
+    """
     from framework.services.conversation_service import ConversationService
 
     loop = asyncio.get_running_loop()
@@ -274,11 +362,11 @@ async def _wait_for_sub_agent_reply(
     while True:
         parts = await ConversationService.get_conversation_parts(
             conversation_id,
-            parent_call_id=tool_call_id,
+            parent_call_id=scope_call_id,
             min_seq=after_seq,
         )
         for part in parts:
-            if getattr(part, "part_type", None) == AGENT_TEXT_PART_TYPE and getattr(part, "content", None):
+            if matches(part):
                 return {
                     "part_id": part.id,
                     "seq": part.seq,
@@ -549,12 +637,13 @@ async def message_sub_agent(
         "note": "Message saved. The sub-agent will see it at its next turn boundary if still running.",
     }
     if mode == "send_and_wait":
-        reply = await _wait_for_sub_agent_reply(
+        reply = await _wait_for_scoped_reply(
             task_id=task_id,
             conversation_id=conversation_id,
-            tool_call_id=tool_call_id,
+            scope_call_id=tool_call_id,
             after_seq=injected_part.seq,
             timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+            matches=_matches_reply_part,
         )
         response["reply_ready"] = reply is not None
         response["reply"] = reply
@@ -564,3 +653,273 @@ async def message_sub_agent(
                 "The sub-agent may still incorporate it if it reaches another turn."
             )
     return response
+
+
+async def _persist_child_message_in_scope(
+    *,
+    conversation_id: str,
+    child_call_id: str,
+    root_call_id: str | None,
+    sub_agent_name: str | None,
+    message: str,
+    mode: ParentMessageMode,
+) -> Any:
+    """Persist the child→parent message inside the child's own execution scope.
+
+    Scoped under ``parent_call_id == child_call_id`` so it nests in that
+    sub-agent's container transcript and never appears in the root timeline
+    (root timeline parts have ``parent_call_id`` None). The separate root-scope
+    ``ui_hidden`` wake seed carries the same words to the parent.
+    """
+    from framework.services.conversation_service import ConversationService
+    from framework.services.execution_service import ExecutionService
+
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    return await ExecutionService.record_agent_text_segment(
+        conversation_id=conversation_id,
+        call_id=child_call_id,
+        parent_call_id=child_call_id,
+        root_call_id=root_call_id,
+        content=message,
+        seq=seq,
+        status="completed",
+        extra_metadata={
+            "message_kind": "child_agent_message",
+            "source": "sub_agent",
+            "message_direction": "to_parent",
+            "message_mode": mode,
+            "sub_agent_name": sub_agent_name,
+        },
+    )
+
+
+@tool(
+    agent=list(SUB_AGENT_NAMES),
+    label="Message Parent Agent",
+    tags=["sub_agent", "background", "capability"],
+    group="Agent Capabilities",
+    icon="chat_bubble_left_right",
+    description=(
+        "Send a message from this running background sub-agent to the parent agent that delegated the work. "
+        "Use mode='send_and_continue' to notify the parent and keep working, or mode='send_and_wait' to ask a "
+        "question and block until the parent replies."
+    ),
+)
+async def message_parent(
+    message: ParentMessage,
+    mode: ParentMessageMode = "send_and_continue",
+    timeout_seconds: MessageWaitTimeout | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """
+    Send a message from a running non-blocking sub-agent to its parent agent.
+
+    The message is persisted in this sub-agent's own conversation scope (so it
+    renders inside this task's container transcript) and a hidden root-agent
+    follow-up turn wakes the parent so it can read and respond. The parent
+    replies via message_sub_agent, which this sub-agent picks up at its next
+    turn boundary.
+
+    Args:
+        message: The message content to send to the parent agent.
+        mode: "send_and_continue" to wake the parent and keep working, or
+            "send_and_wait" to block until the parent replies and return the reply.
+        timeout_seconds: Optional wait timeout for mode="send_and_wait".
+    """
+    message = _require_parent_message(message)
+    mode = _require_parent_message_mode(mode)
+    wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
+
+    child_call_id = _require_child_execution_call_id(kwargs)
+    conversation_id = _require_runtime_conversation_id(kwargs)
+    root_call_id = kwargs.get("root_call_id")
+    if root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
+        raise ToolError("This tool requires a valid root execution context.")
+
+    job_id = sub_agent_async_job_id(child_call_id)
+    job = await get_status(job_id)
+    if not job:
+        raise ToolError("Cannot message parent: this sub-agent has no background task context.")
+    try:
+        config = _extract_job_config(
+            job,
+            required_operation="sub_agent_async",
+            current_conversation_id=conversation_id,
+            child_access=True,
+        )
+    except (PermissionError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    sub_agent_name = config.get("tool_name") if isinstance(config.get("tool_name"), str) else None
+
+    # Check the per-delegation wake budget BEFORE persisting anything. A looping
+    # child past the cap must not keep appending parts and burning seq blocks;
+    # over budget we persist nothing further and return the "wrap up" note.
+    wake_count = await increment_child_message_wake_count(job_id)
+    if wake_count > _CHILD_MESSAGE_WAKE_BUDGET:
+        logger.warning(
+            "Child→parent wake budget exhausted; message dropped and parent not woken",
+            data={
+                "task_id": job_id,
+                "child_call_id": child_call_id,
+                "wake_count": wake_count,
+                "budget": _CHILD_MESSAGE_WAKE_BUDGET,
+            },
+        )
+        return {
+            "sent": False,
+            "task_id": job_id,
+            "mode": mode,
+            "parent_wake_scheduled": False,
+            "note": (
+                "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
+                "finish your work, and let it complete."
+            ),
+        }
+
+    persisted = await _persist_child_message_in_scope(
+        conversation_id=conversation_id,
+        child_call_id=child_call_id,
+        root_call_id=root_call_id,
+        sub_agent_name=sub_agent_name,
+        message=message,
+        mode=mode,
+    )
+
+    response: dict[str, Any] = {
+        "sent": True,
+        "task_id": job_id,
+        "mode": mode,
+        "message_part_id": persisted.id,
+        "message_seq": persisted.seq,
+        "parent_wake_scheduled": False,
+    }
+
+    from framework.batch.processor import wake_parent_with_child_message
+    from framework.utils.async_tasks import fire_and_forget
+
+    # Fire-and-forget the wake in BOTH modes. Awaiting it would run the parent's
+    # whole root turn inside this child's worker task: the parent acquires the
+    # per-conversation follow-up mutex and may call message_sub_agent, which
+    # waits on THIS child's scope for a reply — but the child is blocked in the
+    # await and can never reach another turn to produce one (cross-task
+    # deadlock), and the parent turn's teardown cancels the child. Instead the
+    # child returns (send_and_continue) or polls its own scope concurrently
+    # (send_and_wait); neither blocks while holding/needing the conversation
+    # mutex. The coroutine inherits the child's tenant/user/agent context vars.
+    fire_and_forget(
+        wake_parent_with_child_message(
+            job_id=job_id,
+            conversation_id=conversation_id,
+            sub_agent_name=sub_agent_name or "sub-agent",
+            child_call_id=child_call_id,
+            message=message,
+            wants_reply=mode == "send_and_wait",
+            seq=persisted.seq,
+        ),
+        description=f"child→parent wake {job_id}",
+    )
+    # The wake runs in a detached task: scheduled here, but it can still fail
+    # inside that task (logged, not raised). So this reports that the wake was
+    # SCHEDULED, not that the parent has been woken.
+    response["parent_wake_scheduled"] = True
+
+    if mode == "send_and_continue":
+        response["note"] = "Message sent to the parent agent; continuing your work."
+        return response
+
+    # send_and_wait: the parent's woken turn runs concurrently (fired above);
+    # poll this sub-agent's own scope for the parent's injected reply (the parent
+    # answers via message_sub_agent, which writes into this child's scope).
+    response["note"] = "Message sent to the parent agent."
+    reply = await _wait_for_scoped_reply(
+        task_id=job_id,
+        conversation_id=conversation_id,
+        scope_call_id=child_call_id,
+        after_seq=persisted.seq,
+        timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
+        matches=_matches_parent_reply_part,
+    )
+    response["reply_ready"] = reply is not None
+    response["reply"] = reply
+    if reply is None:
+        response["note"] = (
+            "Message sent, but no parent reply was observed before the wait timed out. "
+            "Continue your work; the parent may still reply on its next turn."
+        )
+    return response
+
+
+@tool(
+    agent=["MainAgent"],
+    label="Stop Sub-agent",
+    tags=["sub_agent", "background", "capability"],
+    group="Agent Capabilities",
+    icon="stop-circle",
+    description=(
+        "Stop a running or queued background sub-agent you delegated to. Interrupts a mid-run sub-agent cleanly "
+        "via the same cancellation path the UI uses."
+    ),
+)
+async def stop_sub_agent(task_id: str, **kwargs: Any) -> dict[str, Any]:
+    """
+    Cancel a non-blocking background sub-agent.
+
+    A running sub-agent is interrupted via its cancellation token; a queued one
+    is marked cancelled before it starts. On cancel the framework skips the
+    completion follow-up, so stopping a sub-agent you initiated does not push a
+    spurious "completed" turn.
+
+    Args:
+        task_id: Background task identifier for the target sub-agent.
+    """
+    job = await get_status(task_id)
+    if not job:
+        raise ToolError(f"Background task not found: {task_id}")
+
+    try:
+        config = _extract_job_config(
+            job,
+            required_operation="sub_agent_async",
+            current_conversation_id=_runtime_conversation_id(kwargs),
+        )
+    except (PermissionError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    raw_status = str(job.get("status") or "unknown")
+    if is_terminal_async_job_status(raw_status):
+        return {
+            "task_id": task_id,
+            "stopped": False,
+            "status": public_async_job_status(raw_status),
+            "note": f"Sub-agent is already {public_async_job_status(raw_status)}; nothing to stop.",
+        }
+
+    if raw_status == "queued":
+        cancelled = await mark_cancelled(task_id, "Stopped by parent agent")
+        return {
+            "task_id": task_id,
+            "stopped": cancelled,
+            "status": "cancelled" if cancelled else public_async_job_status(raw_status),
+            "note": "Queued sub-agent cancelled before it started."
+            if cancelled
+            else "Sub-agent could not be cancelled from its current state.",
+        }
+
+    tool_call_id = config.get("tool_call_id")
+    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+        raise ToolError("Cannot stop sub-agent: task has no cancellation handle.")
+
+    requested = await cancel_call(
+        tool_call_id.strip(),
+        tenant=get_tenant_id(),
+        user_id=get_user_id(),
+    )
+    return {
+        "task_id": task_id,
+        "stopped": requested,
+        "status": "cancellation_requested" if requested else public_async_job_status(raw_status),
+        "note": "Sub-agent cancellation requested; it will stop at its next cooperative checkpoint."
+        if requested
+        else "Sub-agent is running but has no active cancellation handle.",
+    }

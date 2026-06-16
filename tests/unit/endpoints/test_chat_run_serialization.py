@@ -1,0 +1,129 @@
+"""Unit tests for /chat-vs-follow-up serialization wiring.
+
+2A's serializer covers follow-up-vs-follow-up; a live ``/chat`` turn calls
+``Agent.run`` directly without it, so a background child→parent wake (a
+follow-up) could race the user's own turn on the same conversation. The
+``_serialized_chat_run`` wrapper closes that gap by holding the per-conversation
+mutex for the duration of run consumption. These tests prove the wrapper
+serializes same-conversation runs against a concurrent follow-up holder and
+leaves different conversations independent — without standing up FastAPI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import pytest
+
+from app.endpoints.execution import _serialized_chat_run
+from framework.utils import conversation_serializer
+from framework.utils.conversation_serializer import serialize_conversation_follow_up
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture()
+def _no_redis(monkeypatch):
+    async def _none():
+        return None
+
+    monkeypatch.setattr(conversation_serializer, "get_shared_redis", _none)
+    yield
+
+
+async def _events(tag: str, marks: list[str], hold: float) -> AsyncIterator[str]:
+    marks.append(f"enter-{tag}")
+    await asyncio.sleep(hold)
+    yield tag
+    marks.append(f"exit-{tag}")
+
+
+@pytest.mark.asyncio
+async def test_chat_run_serializes_with_concurrent_follow_up(_no_redis):
+    """A /chat run and a follow-up holder on the same conversation never overlap:
+    the run's history mutation window is held under the same mutex."""
+    marks: list[str] = []
+
+    async def _follow_up_holder() -> None:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            marks.append("enter-followup")
+            await asyncio.sleep(0.02)
+            marks.append("exit-followup")
+
+    async def _chat() -> list[str]:
+        collected: list[str] = []
+        async for event in _serialized_chat_run(
+            tenant_id="t",
+            conversation_id="conv-1",
+            event_generator=_events("chat", marks, hold=0.02),
+        ):
+            collected.append(event)
+        return collected
+
+    follow_up_task = asyncio.create_task(_follow_up_holder())
+    await asyncio.sleep(0)  # let the follow-up acquire first
+    chat_events = await _chat()
+    await follow_up_task
+
+    assert chat_events == ["chat"]
+    # The follow-up fully completes before the chat run's body enters (or vice
+    # versa) — the two windows are disjoint, never interleaved.
+    enter_followup = marks.index("enter-followup")
+    exit_followup = marks.index("exit-followup")
+    enter_chat = marks.index("enter-chat")
+    assert exit_followup < enter_chat or marks.index("exit-chat") < enter_followup
+
+
+@pytest.mark.asyncio
+async def test_chat_runs_on_different_conversations_run_in_parallel(_no_redis):
+    """Distinct conversations are independent — the wrapper does not serialize
+    unrelated chats."""
+    active = 0
+    max_active = 0
+    started = asyncio.Event()
+
+    async def _events_blocking(conversation_id: str) -> AsyncIterator[str]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        if active >= 2:
+            started.set()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        active -= 1
+        yield conversation_id
+
+    async def _chat(conversation_id: str) -> None:
+        async for _event in _serialized_chat_run(
+            tenant_id="t",
+            conversation_id=conversation_id,
+            event_generator=_events_blocking(conversation_id),
+        ):
+            pass
+
+    await asyncio.gather(_chat("conv-1"), _chat("conv-2"))
+
+    assert max_active == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_run_releases_mutex_when_consumption_raises(_no_redis):
+    """A mid-run failure still releases the mutex so the next turn is not stranded."""
+
+    async def _boom() -> AsyncIterator[str]:
+        yield "first"
+        raise ValueError("mid-run failure")
+
+    with pytest.raises(ValueError, match="mid-run failure"):
+        async for _event in _serialized_chat_run(
+            tenant_id="t",
+            conversation_id="conv-1",
+            event_generator=_boom(),
+        ):
+            pass
+
+    # The mutex is free: a fresh acquire on the same conversation runs immediately.
+    ran = False
+    async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+        ran = True
+    assert ran is True

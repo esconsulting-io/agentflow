@@ -73,6 +73,26 @@ def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+SUB_AGENT_ASYNC_JOB_ID_PREFIX = "sub_agent"
+TOOL_ASYNC_JOB_ID_PREFIX = "tool"
+
+
+def async_job_id(job_id_prefix: str, tool_call_id: str) -> str:
+    """Compose the deterministic background job id for a non-blocking dispatch.
+
+    The job id is derived purely from the dispatch role prefix and the
+    originating ``tool_call_id`` so the dispatcher, the resume path, and a
+    running child (which knows its own ``call_id``) all resolve the same row
+    without a lookup table.
+    """
+    return f"{job_id_prefix}_{tool_call_id}"
+
+
+def sub_agent_async_job_id(tool_call_id: str) -> str:
+    """Resolve a running sub-agent's own background job id from its call id."""
+    return async_job_id(SUB_AGENT_ASYNC_JOB_ID_PREFIX, tool_call_id)
+
+
 def public_async_job_status(value: Any, *, default: str = "unknown") -> str:
     """Return the public async-job status label used by agent-facing APIs."""
     status = str(value or default)
@@ -97,7 +117,16 @@ def validate_async_job_access(
     expected_agent_id: str | None = None,
     expected_conversation_id: str | None = None,
 ) -> dict[str, Any]:
-    """Validate that a job is a supported async task visible to the current user."""
+    """Validate that a job is a supported async task visible to the current user.
+
+    Pass ``expected_agent_id`` for the parent-side direction (the dispatching
+    agent owns the job and must match ``config.agent_id``). For the child-side
+    direction the running sub-agent legitimately is *not* the job's
+    ``config.agent_id`` (that is the parent that delegated it) — those callers
+    omit ``expected_agent_id`` and prove ownership another way (by deriving the
+    job id from their own ``call_id``), relying on the conversation + operation
+    checks here.
+    """
     metadata = parse_job_metadata(job)
     operation = metadata.get("operation")
     if operation not in ASYNC_JOB_OPERATIONS:
@@ -436,6 +465,39 @@ async def refresh_processing_lease(job_id: str) -> bool:
         )
         await session.commit()
         return (result.rowcount or 0) > 0
+
+
+async def increment_child_message_wake_count(job_id: str) -> int:
+    """Atomically bump the child→parent wake counter and return the new total.
+
+    Used as the per-delegation loop budget so a child cannot wake its parent an
+    unbounded number of times (free-form child↔parent exchange can otherwise
+    ping-pong forever). Returns ``0`` when the job row is missing so a vanished
+    job reads as "no budget consumed" rather than crashing the child.
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET metadata = jsonb_set(
+                    COALESCE(metadata, '{}'::jsonb),
+                    '{child_message_wakes}',
+                    to_jsonb(COALESCE((metadata->>'child_message_wakes')::int, 0) + 1),
+                    true
+                )
+                WHERE id = :job_id
+                RETURNING (metadata->>'child_message_wakes')::int AS wakes
+                """
+            ),
+            {"job_id": job_id},
+        )
+        row = result.first()
+        await session.commit()
+        if row is None:
+            return 0
+        return int(row._mapping["wakes"])
 
 
 async def mark_completed(job_id: str) -> bool:
@@ -1463,7 +1525,11 @@ __all__ = [
     "ASYNC_JOB_RUNNING_STATUSES",
     "ASYNC_JOB_TERMINAL_STATUSES",
     "SELF_MANAGED_JOB_MARKER",
+    "SUB_AGENT_ASYNC_JOB_ID_PREFIX",
+    "TOOL_ASYNC_JOB_ID_PREFIX",
     "JobMetadata",
+    "async_job_id",
+    "sub_agent_async_job_id",
     "PendingJobItem",
     "is_running_async_job_status",
     "is_terminal_async_job_status",
@@ -1480,6 +1546,7 @@ __all__ = [
     "get_failed_items",
     "get_pending_items",
     "get_submitted_provider_jobs",
+    "increment_child_message_wake_count",
     "mark_processing",
     "mark_completed",
     "mark_failed",

@@ -46,8 +46,15 @@ from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
 
-_DEFAULT_TTL_SECONDS = 300.0
-_DEFAULT_WAIT_SECONDS = 300.0
+# The held-lock TTL must exceed the longest turn a holder can legitimately run
+# while holding it, or the key expires mid-turn and a queued follow-up proceeds
+# concurrently — exactly the interleave this mutex exists to prevent. The
+# background job/turn ceiling is BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS (900s) and
+# a live /chat root turn can run at least as long, so the TTL sits above that
+# ceiling with margin. It stays bounded so a crashed holder still expires and a
+# waiter eventually proceeds (crash recovery is the TTL, not forever).
+_DEFAULT_TTL_SECONDS = 960.0
+_DEFAULT_WAIT_SECONDS = 960.0
 _POLL_INTERVAL_SECONDS = 0.1
 _MAX_LOCAL_LOCKS = 10_000
 

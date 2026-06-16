@@ -17,7 +17,15 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
 from framework.agents.hydration_retention import evict_stale_tool_results
 from framework.agents.message_seq import SEQ_KEY, message_seq
-from framework.batch.job_store import JobMetadata, create_job, get_status, public_async_job_status
+from framework.batch.job_store import (
+    SUB_AGENT_ASYNC_JOB_ID_PREFIX,
+    TOOL_ASYNC_JOB_ID_PREFIX,
+    JobMetadata,
+    async_job_id,
+    create_job,
+    get_status,
+    public_async_job_status,
+)
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
@@ -927,7 +935,7 @@ class ToolExecutor:
     ) -> dict[str, str]:
         """Shared non-blocking dispatch for tools and sub-agents."""
         context = batch.context
-        job_id = f"{job_id_prefix}_{tool_call_id}"
+        job_id = async_job_id(job_id_prefix, tool_call_id)
         background_auth_mode = _require_background_internal_auth(operation=operation, tool_name=tool_name)
         config_payload = {
             "operation": operation,
@@ -1029,7 +1037,7 @@ class ToolExecutor:
     ) -> dict[str, str] | None:
         """Return an existing non-blocking job handle without inserting execution rows."""
         context = batch.context
-        job_id = f"{job_id_prefix}_{tool_call_id}"
+        job_id = async_job_id(job_id_prefix, tool_call_id)
         existing_job = await get_status(job_id)
         if not existing_job:
             return None
@@ -1575,7 +1583,7 @@ class ToolExecutor:
                     dispatch_extra_additional_data = {"require_approval": True}
             dispatch = _DispatchDescriptor(
                 role="sub_agent" if is_sub_agent else "tool",
-                job_id_prefix="sub_agent" if is_sub_agent else "tool",
+                job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX if is_sub_agent else TOOL_ASYNC_JOB_ID_PREFIX,
                 operation="sub_agent_async" if is_sub_agent else "tool_async",
                 extra_additional_data=dispatch_extra_additional_data,
             )

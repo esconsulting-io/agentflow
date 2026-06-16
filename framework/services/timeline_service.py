@@ -562,6 +562,10 @@ class TimelineBuilder:
         ts_ms = self._to_timestamp_ms(user_part.started_at, user_part.completed_at)
 
         if bool(user_extra.get("ui_hidden")):
+            # A fully-hidden seed (e.g. an interim child→parent wake) produces no
+            # timeline row at all — it must not surface even as an event chip.
+            if bool(user_extra.get("fully_hidden")):
+                return {"_hide_user": True}
             trigger_type = str(user_extra.get("trigger_type") or "background_followup")
             trigger_display = str(user_extra.get("trigger_display") or "System event")
             return {

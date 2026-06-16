@@ -7,6 +7,7 @@ This module contains endpoints for executing agents, tools, and sub-agents
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol
@@ -111,6 +112,7 @@ from framework.services.conversation_service import (
 )
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.conversation_serializer import serialize_conversation_follow_up
 from framework.utils.event_collection import collect_events_to_json
 
 # Import execution utilities directly
@@ -1103,6 +1105,35 @@ async def _finish_conversation_run_from_events(
     return final_status, error_info
 
 
+async def _serialized_chat_run(
+    *,
+    tenant_id: str | None,
+    conversation_id: str,
+    event_generator: AsyncIterator[Any],
+) -> AsyncIterator[Any]:
+    """Hold the per-conversation root-turn mutex for the duration of a /chat run.
+
+    2A's ``serialize_conversation_follow_up`` already serializes follow-up root
+    turns against each other, but a live ``/chat`` turn calls ``Agent.run``
+    directly without the lock — so a background child→parent wake (a follow-up)
+    could rebuild and append root history concurrently with the user's own turn
+    and interleave the timeline. Wrapping the run consumption in the same mutex
+    closes that gap: a user turn and a follow-up on the same conversation run one
+    at a time, while different conversations stay independent.
+
+    This wraps the *consumption* of the run (where history is mutated), not just
+    request acceptance, and runs in the detached/shielded execution task — not
+    the worker process where completion/child wakes fire — so it never nests a
+    follow-up under its own held lock (the serializer is re-entrant-unsafe).
+    """
+    async with (
+        serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id),
+        contextlib.aclosing(event_generator) as guarded,
+    ):
+        async for event in guarded:
+            yield event
+
+
 async def _execute_non_stream_run(
     *,
     event_generator: Any,
@@ -1653,7 +1684,11 @@ async def _chat_with_agent_impl(
                     )
                     consume_started = True
                     await _consume_detached_chat_stream(
-                        event_generator=event_generator,
+                        event_generator=_serialized_chat_run(
+                            tenant_id=current_user.tenant_name,
+                            conversation_id=conversation_id,
+                            event_generator=event_generator,
+                        ),
                         relay=relay,
                         conversation_id=conversation_id,
                         user_id=current_user.auth0_user_id,
@@ -1816,7 +1851,11 @@ async def _chat_with_agent_impl(
             agent_id=agent._db_agent_id,
             stream=False,
             surface="chat",
-            event_generator=event_generator,
+            event_generator=_serialized_chat_run(
+                tenant_id=current_user.tenant_name,
+                conversation_id=conversation_id,
+                event_generator=event_generator,
+            ),
             schedule_memory=prepared_run.schedule_memory,
             persist_error_on_failure=True,
             cancelled_message="Agent chat request was cancelled.",

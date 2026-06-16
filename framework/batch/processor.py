@@ -970,6 +970,74 @@ async def _trigger_agent_background_followup(
     )
 
 
+async def wake_parent_with_child_message(
+    *,
+    job_id: str,
+    conversation_id: str,
+    sub_agent_name: str,
+    child_call_id: str,
+    message: str,
+    wants_reply: bool,
+    seq: int,
+) -> None:
+    """Wake the parent with an interim message a running sub-agent sent it.
+
+    Distinct from the completion follow-up (``_trigger_agent_background_followup``):
+    the sub-agent is still running and is asking the parent to read/answer a
+    mid-run message, not reporting terminal results. The wake seed is a
+    root-scope ``ui_hidden`` user part (it never becomes a timeline-visible
+    turn); the message itself is persisted separately in the child's own scope
+    by the calling tool so it renders in that sub-agent's container transcript.
+
+    ``seq`` makes the seed part id unique per message so successive interim
+    messages from the same child never collide with each other or with the
+    completion seed (``msg_bg_{job_id}``).
+    """
+    reply_instruction = (
+        "Respond to it — typically by replying with message_sub_agent(task_id=...) to continue the dialogue, "
+        "or by adjusting or stopping the sub-agent."
+        if wants_reply
+        else "Take it into account. Reply with message_sub_agent(task_id=...) only if the sub-agent needs guidance; "
+        "otherwise let it keep working."
+    )
+    followup_prompt = (
+        f"The {sub_agent_name} sub-agent you delegated to (still running) sent you a message:\n"
+        f'"{message}"\n'
+        f"- task_id: {job_id}\n"
+        f"- call_id: {child_call_id}\n\n"
+        f"{reply_instruction} "
+        "Only surface something to the user's main chat if they need to know it now; otherwise just handle the "
+        "sub-agent without writing to the user timeline."
+    )
+
+    await trigger_agent_follow_up(
+        conversation_id=conversation_id,
+        prompt=followup_prompt,
+        seed_part_id=f"msg_childmsg_{job_id}_{seq}",
+        trigger_type="background_sub_agent_message",
+        trigger_display=f"{sub_agent_name} sent a message",
+        call_id_prefix="agent_childmsg_followup",
+        # ``fully_hidden`` suppresses the timeline event chip entirely: an
+        # interim child→parent message must not surface a "X sent a message" row
+        # in the main timeline (it lives only in the sub-agent container). The
+        # completion follow-up keeps its chip (it does not set this flag).
+        extra_metadata={"child_call_id": child_call_id, "task_id": job_id, "fully_hidden": True},
+        run_on_duplicate_seed=False,
+        run_kwargs={
+            # Give the woken parent its full toolset (selected_tools omitted ⇒
+            # full set, see Agent._resolve_selected_tool_definitions) so it can
+            # actually respond — at minimum message_sub_agent / stop_sub_agent /
+            # fetch_sub_agent_progress to continue the dialogue, plus its own
+            # tools to answer substantive clarifying questions. Decoupling
+            # send_and_wait (the child polls without holding the conversation
+            # mutex) makes handing the parent message_sub_agent deadlock-safe.
+            # Planning/reflection stay off for a focused reply turn.
+            "enable_planning": False,
+            "enable_reflection": False,
+        },
+    )
+
+
 async def _resolve_scheduled_sleep_origin(
     *,
     conversation_id: str,
@@ -1967,5 +2035,6 @@ __all__ = [
     "process_sub_agent_job",
     "process_tool_job",
     "process_kb_ingest_job",
+    "wake_parent_with_child_message",
     "_trigger_scheduled_sleep_followup",
 ]

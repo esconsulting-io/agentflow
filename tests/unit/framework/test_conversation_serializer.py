@@ -143,6 +143,42 @@ async def test_redis_acquire_error_falls_back_to_local_lock():
     assert not hasattr(redis_client.eval, "assert_awaited") or redis_client.eval.await_count == 0
 
 
+def test_held_lock_ttl_exceeds_background_job_ceiling():
+    """REGRESSION (finding D): the held-lock TTL must be >= the job/turn ceiling.
+
+    A /chat or follow-up holder running longer than the TTL would lose its key
+    mid-turn and a queued follow-up would proceed concurrently — the exact race
+    this mutex prevents. The old 300s TTL was below the 900s job ceiling.
+    """
+    from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+
+    assert conversation_serializer._DEFAULT_TTL_SECONDS >= BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+    # A contended waiter must also wait at least as long as a holder can hold,
+    # or it would give up and proceed unserialized before the holder finishes.
+    assert conversation_serializer._DEFAULT_WAIT_SECONDS >= BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_redis_acquire_sets_ttl_covering_job_ceiling():
+    """The Redis SET NX PX TTL written on acquire covers the job/turn ceiling so a
+    long-running holder's key does not expire mid-turn."""
+    from framework.batch.processor import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+
+    redis_client = MagicMock()
+    redis_client.set = AsyncMock(return_value=True)
+    redis_client.eval = AsyncMock(return_value=1)
+
+    async def _redis():
+        return redis_client
+
+    with patch.object(conversation_serializer, "get_shared_redis", _redis):
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            pass
+
+    px_ms = redis_client.set.await_args.kwargs["px"]
+    assert px_ms >= int(BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS * 1000)
+
+
 @pytest.mark.asyncio
 async def test_redis_release_runs_even_when_body_raises():
     redis_client = MagicMock()
