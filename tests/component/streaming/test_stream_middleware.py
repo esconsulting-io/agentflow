@@ -626,6 +626,29 @@ class TestPartialTagHandling:
         result2 = await middleware.process_chunk(">Example Source</cite> outro")
         assert result2 == '<cite type="web" id="https://example.com" source_name="Example">Example Source</cite> outro'
 
+    @pytest.mark.asyncio
+    async def test_partial_open_tag_with_lt_in_attribute_value_does_not_leak(self, middleware):
+        """A '<' inside an attribute value is data, not a nested tag.
+
+        The opener must stay held back across chunks instead of being flushed
+        as visible raw XML once a '<' arrives before the closing '>'.
+        """
+        result1 = await middleware.process_chunk('<timeline label="Hi ')
+        assert result1 == ""
+        assert middleware.buffer == '<timeline label="Hi '
+
+        # '<' arrives inside the still-open attribute quote: must not leak.
+        result2 = await middleware.process_chunk("a < b")
+        assert result2 == ""
+        assert middleware.buffer == '<timeline label="Hi a < b'
+
+        # Quote closes, the real '>' arrives: opener resolves to a tag, never
+        # leaking the held-back '<timeline label="Hi a < b' prefix as prose.
+        result3 = await middleware.process_chunk('">{}</timeline> done')
+        assert result3 == '<timeline label="Hi a < b">{}</timeline> done'
+        assert middleware.buffer == ""
+        assert middleware.in_tag is False
+
 
 class TestBufferSafeguards:
     """Test buffer size limits and safeguards."""

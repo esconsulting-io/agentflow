@@ -78,6 +78,7 @@ def _install_artifact_fakes(
         content: dict,
         updated_by_part_id: str,
         validate_content: bool = True,
+        touch_conversation: bool = True,
     ):
         captured["content_updates"].append(
             {"artifact_id": artifact_id, "content": content, "updated_by_part_id": updated_by_part_id}
@@ -135,7 +136,9 @@ class TestRescueOnException:
 
         # First parseable field: closed <subject>. The progress-marker path
         # already persists this, so the draft is not lost purely by progress.
+        # The progress write is fire-and-forget; drain it before asserting.
         await middleware.process_chunk("<subject>Quarterly update</subject>")
+        await middleware._await_partial_artifact_write()
         assert middleware.in_tag is True
         assert captured["content_updates"], "progress marker should have persisted <subject>"
         assert captured["content_updates"][-1]["content"].get("subject") == "Quarterly update"
@@ -269,6 +272,27 @@ class TestRescueOnStreamEnd:
         # Middleware is fully reset.
         assert middleware.in_tag is False
         assert middleware.buffer == ""
+
+    @pytest.mark.asyncio
+    async def test_flush_drops_held_back_partial_tag_prefix(self, middleware, monkeypatch):
+        """A buffered, never-completed opener must not leak on clean stream end.
+
+        ``flush`` shares the exception path's holdback rule, so a held-back
+        partial opening tag is dropped rather than emitted as visible markup.
+        """
+        captured = _install_artifact_fakes(monkeypatch, artifact_id="art_flush_holdback_001")
+
+        visible = await middleware.process_chunk('Visible prose <artifact ref="art_')
+        assert visible == "Visible prose "
+        assert middleware.in_tag is False
+        assert middleware.buffer == '<artifact ref="art_'
+
+        flushed = await middleware.flush()
+
+        assert flushed == ""
+        assert middleware.buffer == ""
+        assert captured["state_updates"] == []
+        assert captured["content_updates"] == []
 
 
 class TestRescueOnBufferOverflow:

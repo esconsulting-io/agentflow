@@ -531,11 +531,7 @@ class ArtifactMiddleware:
         if not self.in_tag:
             # Nothing mid-tag to rescue. Plain buffered text should drain, but
             # an unresolved partial tag was intentionally held back from the UI.
-            output = "" if self._buffer_is_partial_tag_holdback() else self.buffer
-            self.buffer = ""
-            self._clear_pending_partial_tag_scan()
-            self._advance_markdown_code_context(output)
-            return output
+            return self._drain_non_tag_buffer()
 
         reason = f"stream_exception: {type(exc).__name__}: {redact_text(str(exc), max_chars=512)}"
         stream_status = "cancelled" if isinstance(exc, (asyncio.CancelledError, OperationCancelled)) else "error"
@@ -1229,9 +1225,14 @@ class ArtifactMiddleware:
             self._clear_pending_partial_tag_scan()
             return False
 
+        # A ``<`` or ``>`` inside an attribute value (for example
+        # ``title="a<b"``) is data, not tag structure, so the opener must stay
+        # held back rather than being treated as a closed tag or a malformed
+        # nested ``<`` and leaked as visible text. Scan the full opener so quote
+        # state opened before ``_partial_tag_scan_start`` is accounted for.
         start = min(max(1, self._partial_tag_scan_start), len(self.buffer))
-        close_idx = self.buffer.find(">", start)
-        nested_open_idx = self.buffer.find("<", start)
+        close_idx = self._find_tag_delimiter(">", start)
+        nested_open_idx = self._find_tag_delimiter("<", start)
         if nested_open_idx != -1 and (close_idx == -1 or nested_open_idx < close_idx):
             self._clear_pending_partial_tag_scan()
             return False
@@ -1241,6 +1242,57 @@ class ArtifactMiddleware:
 
         self._clear_pending_partial_tag_scan()
         return False
+
+    def _find_tag_delimiter(self, delimiter: str, start: int) -> int:
+        """Find ``delimiter`` (``<`` or ``>``) in the buffered opener, skipping
+        any occurrence that falls inside an unterminated attribute-value quote.
+
+        Quote state is tracked from index 1 (just past the opening ``<``) so a
+        quote opened before ``start`` is honored; only delimiters at or after
+        ``start`` are reported.
+
+        Backslash-escaped quotes inside an attribute value are not handled: a
+        ``\\"`` toggles quote state here as if the value had closed. This fails
+        safe — at worst the opener is held back and dropped at flush rather than
+        leaked — and XML attribute values use entity escaping (``&quot;``), not
+        backslash escapes, so a real artifact opener never hits this case.
+        """
+        in_quote: str | None = None
+        for idx in range(1, len(self.buffer)):
+            char = self.buffer[idx]
+            if in_quote is not None:
+                if char == in_quote:
+                    in_quote = None
+                continue
+            if char in ('"', "'"):
+                in_quote = char
+                continue
+            if char == delimiter and idx >= start:
+                return idx
+        return -1
+
+    def _drain_non_tag_buffer(self) -> str:
+        """Drain the buffer at stream end / rescue when not inside a tag.
+
+        Plain buffered prose drains to the client, but an unresolved partial
+        opening tag (for example ``<draft_email title="Hi``) was intentionally
+        held back; releasing it would leak half-formed artifact markup, so it is
+        dropped. Shared by ``flush`` and the exception rescue path so both
+        terminal exits apply the same holdback rule.
+        """
+        if self._buffer_is_partial_tag_holdback():
+            logger.warning(
+                f"Dropping held-back partial tag opener at stream end: {self.buffer[:120]!r}",
+                event="artifact.stream.partial_opener_dropped",
+                data={"conversation_id": self.conversation_id, "message_id": self.message_id},
+            )
+            output = ""
+        else:
+            output = self.buffer
+        self.buffer = ""
+        self._clear_pending_partial_tag_scan()
+        self._advance_markdown_code_context(output)
+        return output
 
     def _buffer_is_partial_tag_holdback(self) -> bool:
         if not self.buffer:
@@ -2413,8 +2465,4 @@ class ArtifactMiddleware:
             logger.warning(f"Stream ended with incomplete {self.tag_type} tag")
             return await self._rescue_partial_artifact("stream_end_with_incomplete_tag")
 
-        output = self.buffer
-        self.buffer = ""
-        self._clear_pending_partial_tag_scan()
-        self._advance_markdown_code_context(output)
-        return output
+        return self._drain_non_tag_buffer()
