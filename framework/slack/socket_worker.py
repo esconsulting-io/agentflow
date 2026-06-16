@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 import inspect
 from typing import Any, Protocol, cast
 
 from framework.logging.enhanced_logger import get_logger
 from framework.slack.events import SlackTurn, normalize_slack_event
+from framework.slack.interactive import REGENERATE_ACTION_ID, SlackRegenerateAction, normalize_regenerate_action
 
 logger = get_logger()
+
+RegenerateActionCallable = Callable[[SlackRegenerateAction], Awaitable[None] | None]
 
 
 class SlackTurnHandler(Protocol):
@@ -36,11 +39,13 @@ class SlackSocketWorker:
         *,
         deduper: SlackTurnDeduper | DeduperCallable | None = None,
         max_concurrency: int | None = None,
+        regenerate_handler: RegenerateActionCallable | None = None,
     ) -> None:
         if max_concurrency is not None and max_concurrency < 1:
             raise ValueError("max_concurrency must be >= 1")
         self._turn_handler = turn_handler
         self._deduper = deduper
+        self._regenerate_handler = regenerate_handler
         self._semaphore = asyncio.Semaphore(max_concurrency) if max_concurrency is not None else None
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -52,7 +57,20 @@ class SlackSocketWorker:
         if not await self._should_process(turn):
             return
 
-        task = asyncio.create_task(self._process_turn(turn))
+        self._spawn(self._process_turn(turn))
+
+    async def handle_regenerate_action(self, payload: Mapping[str, Any], ack: AckCallable | None = None) -> None:
+        """Ack a Regenerate ``block_actions`` payload within 3s, then re-run asynchronously."""
+        await acknowledge_socket_mode_envelope(ack)
+        if self._regenerate_handler is None:
+            return
+        action = normalize_regenerate_action(payload)
+        if action is None:
+            return
+        self._spawn(self._run_regenerate_handler(action))
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -84,6 +102,32 @@ class SlackSocketWorker:
                 data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": turn.message_id},
             )
 
+    async def _run_regenerate_handler(self, action: SlackRegenerateAction) -> None:
+        if self._semaphore is not None:
+            async with self._semaphore:
+                await self._invoke_regenerate_handler(action)
+            return
+        await self._invoke_regenerate_handler(action)
+
+    async def _invoke_regenerate_handler(self, action: SlackRegenerateAction) -> None:
+        handler = self._regenerate_handler
+        if handler is None:
+            return
+        try:
+            result = handler(action)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.exception(
+                "Slack Socket Mode regenerate action failed",
+                event="slack_socket_regenerate_failed",
+                data={
+                    "channel_id": action.notice_channel_id,
+                    "thread_ts": action.target.thread_ts,
+                    "user_part_id": action.target.user_part_id,
+                },
+            )
+
     async def _should_process(self, turn: SlackTurn) -> bool:
         if self._deduper is None:
             return True
@@ -103,6 +147,7 @@ async def run_bolt_socket_mode_worker(
     bot_token: str | None = None,
     deduper: SlackTurnDeduper | DeduperCallable | None = None,
     max_concurrency: int | None = None,
+    regenerate_handler: RegenerateActionCallable | None = None,
 ) -> None:
     """Run a Slack Bolt Socket Mode app and dispatch supported events.
 
@@ -122,7 +167,12 @@ async def run_bolt_socket_mode_worker(
         raise RuntimeError("slack-bolt must be installed to run the Slack Socket Mode worker") from exc
 
     app = AsyncApp(token=bot_token)
-    worker = SlackSocketWorker(turn_handler, deduper=deduper, max_concurrency=max_concurrency)
+    worker = SlackSocketWorker(
+        turn_handler,
+        deduper=deduper,
+        max_concurrency=max_concurrency,
+        regenerate_handler=regenerate_handler,
+    )
 
     async def _handle_event(body: Mapping[str, Any], ack: AckCallable) -> None:
         await worker.handle_envelope(body, ack)
@@ -134,6 +184,13 @@ async def run_bolt_socket_mode_worker(
         "assistant_thread_context_changed",
     ):
         app.event(event_type)(_handle_event)
+
+    if regenerate_handler is not None:
+
+        async def _handle_regenerate(body: Mapping[str, Any], ack: AckCallable) -> None:
+            await worker.handle_regenerate_action(body, ack)
+
+        app.action(REGENERATE_ACTION_ID)(_handle_regenerate)
 
     handler = AsyncSocketModeHandler(app, normalized_app_token)
     await handler.start_async()

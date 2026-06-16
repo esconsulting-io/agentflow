@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from framework.slack.interactive import SlackRegenerateAction, SlackRegenerateRequest, encode_regenerate_value
 from framework.slack.socket_worker import SlackSocketWorker
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
@@ -89,6 +90,53 @@ async def test_socket_worker_dedupes_after_ack_before_processing() -> None:
     assert "ack-2" in order
 
 
+def _regenerate_payload() -> dict:
+    target = SlackRegenerateRequest(
+        team_id="T123",
+        channel_id="C123",
+        thread_ts="1737677000.000001",
+        user_part_id="slack_msg_abc123",
+    )
+    return {
+        "type": "block_actions",
+        "user": {"id": "U999"},
+        "channel": {"id": "C123"},
+        "message": {"ts": "1737690000.000100"},
+        "actions": [{"action_id": "slack_regenerate", "type": "button", "value": encode_regenerate_value(target)}],
+    }
+
+
+async def test_socket_worker_acks_then_dispatches_regenerate_action() -> None:
+    order: list[str] = []
+    received: list[SlackRegenerateAction] = []
+
+    async def regenerate(action: SlackRegenerateAction) -> None:
+        order.append("regenerate")
+        received.append(action)
+
+    worker = SlackSocketWorker(lambda _turn: None, regenerate_handler=regenerate)
+
+    await worker.handle_regenerate_action(_regenerate_payload(), lambda: order.append("ack"))
+    assert order == ["ack"]
+
+    await worker.drain()
+
+    assert order == ["ack", "regenerate"]
+    assert received[0].target.user_part_id == "slack_msg_abc123"
+    assert received[0].clicked_by_user_id == "U999"
+    assert received[0].notice_message_ts == "1737690000.000100"
+
+
+async def test_socket_worker_ignores_regenerate_without_handler() -> None:
+    order: list[str] = []
+    worker = SlackSocketWorker(lambda _turn: None)
+
+    await worker.handle_regenerate_action(_regenerate_payload(), lambda: order.append("ack"))
+    await worker.drain()
+
+    assert order == ["ack"]
+
+
 async def test_socket_worker_respects_max_concurrency() -> None:
     running = 0
     max_seen = 0
@@ -109,6 +157,31 @@ async def test_socket_worker_respects_max_concurrency() -> None:
 
     await worker.handle_envelope(first)
     await worker.handle_envelope(second)
+    await asyncio.sleep(0)
+
+    assert max_seen == 1
+
+    release.set()
+    await worker.drain()
+    assert running == 0
+
+
+async def test_socket_worker_regenerate_respects_max_concurrency() -> None:
+    running = 0
+    max_seen = 0
+    release = asyncio.Event()
+
+    async def regenerate(action: SlackRegenerateAction) -> None:
+        nonlocal running, max_seen
+        running += 1
+        max_seen = max(max_seen, running)
+        await release.wait()
+        running -= 1
+
+    worker = SlackSocketWorker(lambda _turn: None, max_concurrency=1, regenerate_handler=regenerate)
+
+    await worker.handle_regenerate_action(_regenerate_payload())
+    await worker.handle_regenerate_action(_regenerate_payload())
     await asyncio.sleep(0)
 
     assert max_seen == 1

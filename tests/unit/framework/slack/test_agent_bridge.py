@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from framework.models.executable import EventType
 from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, build_runtime_request
 from framework.slack.events import normalize_slack_event
 
@@ -115,3 +118,220 @@ async def test_bridge_reports_terminal_failures_with_fresh_post_message() -> Non
             "text": "I hit an internal error while processing that request.",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_bridge_finalizes_open_stream_after_mid_stream_failure() -> None:
+    class StreamThenFailRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {"type": EventType.DELTA.value, "content": "partial answer "}
+            raise RuntimeError("boom mid-stream")
+
+    class StreamingSlackClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        async def chat_startStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.startStream", kwargs))
+            return {"ok": True, "ts": "1737679000.000001"}
+
+        async def chat_appendStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.appendStream", kwargs))
+            return {"ok": True}
+
+        async def chat_stopStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.stopStream", kwargs))
+            return {"ok": True}
+
+        async def chat_postMessage(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.postMessage", kwargs))
+            return {"ok": True}
+
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D123",
+                "user": "U123",
+                "text": "hello",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+    assert turn is not None
+    client = StreamingSlackClient()
+
+    await SlackAgentBridge(
+        runtime_service=StreamThenFailRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(turn)
+
+    methods = [name for name, _ in client.calls]
+    assert "chat.startStream" in methods
+    # The stream is finalized (stopStream) before the interrupted notice posts.
+    assert "chat.stopStream" in methods
+    assert methods.index("chat.stopStream") < methods.index("chat.postMessage")
+    # The interrupted notice is the only postMessage, and it carries the Regenerate button.
+    notice_posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
+    assert len(notice_posts) == 1
+    notice = notice_posts[0]
+    assert notice["text"] == "⚠️ This response was interrupted and may be incomplete."
+    blocks = notice["blocks"]
+    assert blocks[0]["type"] == "context"
+    button = blocks[1]["elements"][0]
+    assert button["action_id"] == "slack_regenerate"
+    assert button["text"]["text"] == "🔄 Regenerate"
+    value = json.loads(button["value"])
+    assert value == {
+        "t": "T123",
+        "c": "D123",
+        "h": "1737678000.123456",
+        "u": turn.message_id,
+    }
+
+
+def _im_turn():
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D123",
+                "user": "U123",
+                "text": "hello",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+    assert turn is not None
+    return turn
+
+
+class _StreamThenFailRuntime:
+    async def stream_turn(self, request):  # noqa: ANN001
+        yield {"type": EventType.DELTA.value, "content": "partial answer "}
+        raise RuntimeError("boom mid-stream")
+
+
+class _StreamingSlackClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    async def chat_startStream(self, **kwargs):  # noqa: ANN003
+        self.calls.append(("chat.startStream", kwargs))
+        return {"ok": True, "ts": "1737679000.000001"}
+
+    async def chat_appendStream(self, **kwargs):  # noqa: ANN003
+        self.calls.append(("chat.appendStream", kwargs))
+        return {"ok": True}
+
+    async def chat_stopStream(self, **kwargs):  # noqa: ANN003
+        self.calls.append(("chat.stopStream", kwargs))
+        return {"ok": True}
+
+    async def chat_postMessage(self, **kwargs):  # noqa: ANN003
+        self.calls.append(("chat.postMessage", kwargs))
+        return {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_regenerate_rerun_failure_notice_targets_override_part_not_original() -> None:
+    """A failing regenerate re-run's notice button must target the override (live) part.
+
+    Otherwise a retry-of-a-retry decodes to the original part id, which the cascade has
+    marked replaced, and the new Regenerate button is permanently dead.
+    """
+    from app.slack_turn_handler import _regenerate_turn
+    from framework.slack.interactive import SlackRegenerateRequest, decode_regenerate_value
+
+    override_id = "slack_msg_override_rerun"
+    original_user_part_id = "slack_msg_user_original"
+    turn = _regenerate_turn(
+        target=SlackRegenerateRequest(
+            team_id="T123",
+            channel_id="D123",
+            thread_ts="1737678000.123456",
+            user_part_id=original_user_part_id,
+        ),
+        text="what is the revenue trend?",
+        user_id="U123",
+        message_id=override_id,
+        route="message.im",
+    )
+    client = _StreamingSlackClient()
+
+    await SlackAgentBridge(
+        runtime_service=_StreamThenFailRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(
+        turn,
+        conversation_id="conv-slack-thread",
+        message_id_override=override_id,
+        regenerate_after_user_part_id=original_user_part_id,
+    )
+
+    notice_posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
+    assert len(notice_posts) == 1
+    button = notice_posts[0]["blocks"][1]["elements"][0]
+    decoded = decode_regenerate_value(button["value"])
+    # The button chains to the live override part, not the replaced original.
+    assert decoded.user_part_id == override_id
+    assert decoded.user_part_id != original_user_part_id
+
+
+@pytest.mark.asyncio
+async def test_regenerate_conflict_posts_already_updated_notice() -> None:
+    """A losing/stale regenerate (409 conflict) shows the already-updated copy, not a generic error."""
+    from framework.slack.interactive import REGENERATE_ALREADY_UPDATED_TEXT
+
+    class _ConflictRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            raise _Conflict409()
+            yield  # pragma: no cover - generator marker
+
+    class _Conflict409(Exception):
+        status_code = 409
+
+    client = _StreamingSlackClient()
+    turn = _im_turn()
+
+    await SlackAgentBridge(
+        runtime_service=_ConflictRuntime(),
+        slack_client=client,
+    ).handle_turn(
+        turn,
+        conversation_id="conv-slack-thread",
+        message_id_override="slack_msg_override",
+        regenerate_after_user_part_id="slack_msg_user_original",
+    )
+
+    posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
+    assert len(posts) == 1
+    assert posts[0]["text"] == REGENERATE_ALREADY_UPDATED_TEXT
+    # The conflict notice carries no Regenerate button (no blocks): retrying is pointless.
+    assert "blocks" not in posts[0]
+
+
+@pytest.mark.asyncio
+async def test_non_regenerate_failure_still_posts_generic_internal_error() -> None:
+    """A 409 on a plain (non-regenerate) turn must not be mistaken for an already-updated conflict."""
+
+    class _Conflict409(Exception):
+        status_code = 409
+
+    class _ConflictRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            raise _Conflict409()
+            yield  # pragma: no cover - generator marker
+
+    client = _StreamingSlackClient()
+    await SlackAgentBridge(runtime_service=_ConflictRuntime(), slack_client=client).handle_turn(_im_turn())
+
+    posts = [kwargs for name, kwargs in client.calls if name == "chat.postMessage"]
+    assert len(posts) == 1
+    assert posts[0]["text"] == "I hit an internal error while processing that request."

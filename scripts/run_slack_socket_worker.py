@@ -15,6 +15,7 @@ from config.settings import settings
 from framework.database.connection import tenant_context
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.events import SlackTurn
+from framework.slack.interactive import SlackRegenerateAction
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
 
 
@@ -89,12 +90,17 @@ async def _main() -> int:
                 error_info=None,
             )
 
+    async def handle_regenerate(action: SlackRegenerateAction) -> None:
+        async with tenant_context(tenant_id):
+            await handler.handle_regenerate(action)
+
     async with tenant_context(tenant_id):
         await run_bolt_socket_mode_worker(
             app_token=app_token,
             turn_handler=handle_turn,
             deduper=dedupe,
             max_concurrency=settings.SLACK_SOCKET_MODE_CONCURRENCY,
+            regenerate_handler=handle_regenerate,
         )
     return 0
 

@@ -59,6 +59,10 @@ class SlackStreamSink:
         self._fallback_to_post_message = False
 
     @property
+    def started(self) -> bool:
+        return self._started
+
+    @property
     def fallback_to_post_message(self) -> bool:
         return self._fallback_to_post_message
 
@@ -219,6 +223,49 @@ async def post_slack_message(slack_client: Any, *, channel_id: str, thread_ts: s
         channel=channel_id,
         thread_ts=thread_ts,
         text=_outbound_slack_text(text),
+    )
+    _ensure_ok(response)
+
+
+async def post_slack_blocks_message(
+    slack_client: Any,
+    *,
+    channel_id: str,
+    thread_ts: str | None,
+    text: str,
+    blocks: list[Mapping[str, Any]],
+) -> None:
+    """Post a Block Kit message.
+
+    ``text`` is the notification/fallback string Slack shows where blocks cannot render.
+    """
+    response = await _call_slack_api(
+        slack_client,
+        "chat.postMessage",
+        channel=channel_id,
+        thread_ts=thread_ts,
+        text=_outbound_slack_text(text),
+        blocks=blocks,
+    )
+    _ensure_ok(response)
+
+
+async def update_slack_blocks_message(
+    slack_client: Any,
+    *,
+    channel_id: str,
+    ts: str,
+    text: str,
+    blocks: list[Mapping[str, Any]],
+) -> None:
+    """Replace a posted Block Kit message in place via chat.update."""
+    response = await _call_slack_api(
+        slack_client,
+        "chat.update",
+        channel=channel_id,
+        ts=ts,
+        text=_outbound_slack_text(text),
+        blocks=blocks,
     )
     _ensure_ok(response)
 

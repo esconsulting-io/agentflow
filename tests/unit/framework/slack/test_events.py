@@ -201,3 +201,23 @@ def test_ignores_bot_message_events() -> None:
         )
         is None
     )
+
+
+def test_ignores_bot_authored_app_mention() -> None:
+    assert (
+        normalize_slack_event(
+            {
+                "team_id": "T123",
+                "event": {
+                    "type": "app_mention",
+                    "channel": "C123",
+                    "user": "U234",
+                    "bot_id": "B123",
+                    "text": "<@UAPP> echo loop",
+                    "thread_ts": "1737677999.000001",
+                    "ts": "1737678000.123456",
+                },
+            }
+        )
+        is None
+    )

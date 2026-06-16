@@ -9,7 +9,13 @@ from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType
 from framework.slack.events import SlackTurn
-from framework.slack.stream_sink import SlackStreamSink, post_slack_message
+from framework.slack.interactive import (
+    INTERRUPTED_NOTICE_TEXT,
+    REGENERATE_ALREADY_UPDATED_TEXT,
+    SlackRegenerateRequest,
+    build_interrupted_notice_blocks,
+)
+from framework.slack.stream_sink import SlackStreamSink, post_slack_blocks_message, post_slack_message
 
 logger = get_logger()
 
@@ -33,6 +39,7 @@ class SlackRuntimeRequest:
     stream: bool = False
     conversation_id: str | None = None
     title: str | None = None
+    regenerate_after_user_part_id: str | None = None
 
 
 class SlackRuntimeService(Protocol):
@@ -65,6 +72,8 @@ class SlackAgentBridge:
         *,
         attachment_ids: list[str] | None = None,
         conversation_id: str | None = None,
+        message_id_override: str | None = None,
+        regenerate_after_user_part_id: str | None = None,
     ) -> None:
         if not turn.text and not turn.file_ids:
             logger.info(
@@ -74,11 +83,14 @@ class SlackAgentBridge:
             )
             return
 
+        effective_message_id = message_id_override or turn.message_id
         request = build_runtime_request(
             turn,
             agent_ref=self._agent_ref,
             attachment_ids=attachment_ids,
             conversation_id=conversation_id,
+            message_id_override=effective_message_id,
+            regenerate_after_user_part_id=regenerate_after_user_part_id,
         )
         sink = SlackStreamSink(
             slack_client=self._slack_client,
@@ -101,18 +113,30 @@ class SlackAgentBridge:
                     if final_text:
                         await sink.append(final_text)
             await sink.finish()
-        except Exception:
+        except Exception as exc:
             logger.exception(
                 "Slack AgentFlow turn failed",
                 event="slack_turn_failed",
-                data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": turn.message_id},
+                data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": effective_message_id},
             )
-            await post_slack_message(
-                self._slack_client,
-                channel_id=turn.channel_id,
-                thread_ts=turn.thread_ts,
-                text="I hit an internal error while processing that request.",
-            )
+            if sink.started:
+                await _finalize_stream_best_effort(sink, turn, message_id=effective_message_id)
+            if regenerate_after_user_part_id is not None and _is_regenerate_conflict(exc):
+                await post_slack_message(
+                    self._slack_client,
+                    channel_id=turn.channel_id,
+                    thread_ts=turn.thread_ts,
+                    text=REGENERATE_ALREADY_UPDATED_TEXT,
+                )
+            elif sink.started:
+                await _post_interrupted_notice(self._slack_client, turn, message_id=effective_message_id)
+            else:
+                await post_slack_message(
+                    self._slack_client,
+                    channel_id=turn.channel_id,
+                    thread_ts=turn.thread_ts,
+                    text="I hit an internal error while processing that request.",
+                )
 
 
 def build_runtime_request(
@@ -121,6 +145,8 @@ def build_runtime_request(
     agent_ref: str = DEFAULT_SLACK_AGENT_REF,
     attachment_ids: list[str] | None = None,
     conversation_id: str | None = None,
+    message_id_override: str | None = None,
+    regenerate_after_user_part_id: str | None = None,
 ) -> SlackRuntimeRequest:
     """Build app-layer runtime metadata without importing FastAPI endpoint models."""
     message = turn.text
@@ -131,7 +157,7 @@ def build_runtime_request(
     return SlackRuntimeRequest(
         agent_ref=agent_ref,
         message=message,
-        message_id=turn.message_id,
+        message_id=message_id_override or turn.message_id,
         conversation_id=conversation_id,
         origin_type=SLACK_CONVERSATION_ORIGIN_TYPE,
         origin_id=turn.origin_id,
@@ -153,7 +179,72 @@ def build_runtime_request(
         },
         title=f"Slack {turn.channel_id}",
         stream=False,
+        regenerate_after_user_part_id=regenerate_after_user_part_id,
     )
+
+
+async def _post_interrupted_notice(slack_client: Any, turn: SlackTurn, *, message_id: str) -> None:
+    """Post the interrupted notice + Regenerate button after a mid-stream failure.
+
+    The Regenerate button targets the effective persisted user part (``message_id``),
+    which is the regenerate override on a re-run, so each retry chains to the live part
+    rather than the original part the cascade has already marked replaced.
+    """
+    target = SlackRegenerateRequest(
+        team_id=turn.team_id,
+        channel_id=turn.channel_id,
+        thread_ts=turn.thread_ts,
+        user_part_id=message_id,
+    )
+    try:
+        await post_slack_blocks_message(
+            slack_client,
+            channel_id=turn.channel_id,
+            thread_ts=turn.thread_ts,
+            text=INTERRUPTED_NOTICE_TEXT,
+            blocks=build_interrupted_notice_blocks(target),
+        )
+    except Exception:
+        logger.exception(
+            "Failed to post Slack interrupted notice after turn failure",
+            event="slack_interrupted_notice_failed",
+            data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": message_id},
+        )
+
+
+def _is_regenerate_conflict(exc: BaseException) -> bool:
+    """Return True when a turn failure is the 409 raised by a losing/stale regenerate cascade.
+
+    The regenerate cascade raises an HTTP 409 when the target user part was already
+    replaced (a concurrent winner or a click on a stale notice). Detecting it by the
+    duck-typed ``status_code`` avoids a framework-layer dependency on FastAPI.
+
+    Invariant: on a regenerate re-run, the only reachable 409s are the cascade's
+    "already replaced" / "concurrently replaced" conflicts (``app/endpoints/chat_preparation.py``).
+    The other 409 sources are not on this path — duplicate-replay and turn-serialization are
+    skipped for regenerate (``app/endpoints/execution.py``) and the request lock keys on the
+    unique ``regenerate_message_id`` uuid. So matching ``status_code == 409`` (gated on the caller
+    having a ``regenerate_after_user_part_id``) precisely identifies the cascade conflict without a
+    brittle ``detail`` substring. A future maintainer who adds a NEW 409 to the regenerate path must
+    revisit this mapping, or it will be silently masked as "already updated".
+    """
+    return getattr(exc, "status_code", None) == 409
+
+
+async def _finalize_stream_best_effort(sink: SlackStreamSink, turn: SlackTurn, *, message_id: str) -> None:
+    """Close an already-started Slack stream after a turn failure so the indicator stops.
+
+    Finalizing flushes buffered text and stops the stream; it never re-raises because the
+    originating turn failure has already been logged and reported.
+    """
+    try:
+        await sink.finish()
+    except Exception:
+        logger.exception(
+            "Failed to finalize Slack stream after turn failure",
+            event="slack_stream_finalize_failed",
+            data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": message_id},
+        )
 
 
 async def _resolve_stream(value: AsyncIterable[Any] | Awaitable[AsyncIterable[Any]]) -> AsyncIterable[Any]:

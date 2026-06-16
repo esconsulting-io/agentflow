@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import hashlib
 import re
 from typing import Any, Literal
+import uuid
 
 SlackRoute = Literal[
     "message.im",
@@ -141,6 +142,19 @@ def slack_message_id(*, team_id: str, channel_id: str, message_ts: str) -> str:
     return f"slack_msg_{digest}"
 
 
+def regenerate_message_id(*, team_id: str, channel_id: str, user_part_id: str) -> str:
+    """Return a fresh, unique AgentFlow message id in the Slack id space for a regenerate re-run.
+
+    The id is distinct from the target user part's id so dedup cannot collide with the
+    original turn; uniqueness is provided by a per-call uuid rather than a Slack timestamp.
+    """
+    return slack_message_id(
+        team_id=team_id,
+        channel_id=channel_id,
+        message_ts=f"regenerate:{user_part_id}:{uuid.uuid4().hex}",
+    )
+
+
 def slack_origin_id(*, team_id: str, channel_id: str, thread_ts: str) -> str:
     """Return a deterministic conversation origin id for a Slack thread."""
     value = f"slack:{team_id}:{channel_id}:{thread_ts}"
@@ -157,7 +171,20 @@ def _payload_from_envelope(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
     return envelope
 
 
+def _is_ignorable_event(event: Mapping[str, Any]) -> bool:
+    """Return True for bot-authored or ignorable-subtype events that must never be routed.
+
+    A bot-authored event carries ``bot_id``; routing it (including an ``app_mention``
+    from the app itself) would echo/self-trigger an agent loop.
+    """
+    if _first_string(event.get("bot_id")):
+        return True
+    return _first_string(event.get("subtype")) in _IGNORED_MESSAGE_SUBTYPES
+
+
 def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
+    if _is_ignorable_event(event):
+        return None
     event_type = _first_string(event.get("type"))
     if event_type == "app_mention":
         return "app_mention"
@@ -166,9 +193,6 @@ def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
     if event_type == "assistant_thread_context_changed":
         return "assistant_thread_context_changed"
     if event_type != "message":
-        return None
-    subtype = _first_string(event.get("subtype"))
-    if subtype in _IGNORED_MESSAGE_SUBTYPES or _first_string(event.get("bot_id")):
         return None
     channel_type = _first_string(event.get("channel_type"))
     channel_id = _first_string(event.get("channel"))
