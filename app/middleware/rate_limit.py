@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
-import os
 import re
 import time
 from typing import Any
@@ -15,7 +11,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, HEAVY_ROUTE_RATE_LIMIT_RPM
+from app.middleware.auth0_middleware import verified_tenant_from_token
+from config.settings import HEAVY_ROUTE_RATE_LIMIT_RPM
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.utils.redis_pool import get_shared_redis
@@ -23,17 +20,6 @@ from framework.utils.redis_pool import get_shared_redis
 logger = get_logger()
 
 _WINDOW_SECONDS = 60
-_LEGACY_AUTH0_CLAIM_KEY = "syncly"
-_LEGACY_AUTH0_CLAIM_NAMESPACE = "https://syncly.us/"
-
-
-def _namespace_prefixes() -> tuple[str, ...]:
-    normalized = AUTH0_CLAIM_NAMESPACE.strip()
-    prefixes = [normalized]
-    if normalized and not normalized.endswith("/"):
-        prefixes.append(f"{normalized}/")
-    prefixes.append(_LEGACY_AUTH0_CLAIM_NAMESPACE)
-    return tuple(dict.fromkeys(prefixes))
 
 
 _HEAVY_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
@@ -54,51 +40,34 @@ def _route_template(method: str, path: str) -> str | None:
     return None
 
 
-def _decode_jwt_payload(token: str) -> dict[str, Any]:
-    parts = token.split(".")
-    if len(parts) < 2:
-        return {}
-    payload = parts[1]
-    padded = payload + "=" * (-len(payload) % 4)
-    try:
-        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
-        value = json.loads(decoded)
-    except (ValueError, UnicodeDecodeError, binascii.Error):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
-def _claim_tenant(claims: dict[str, Any]) -> str | None:
-    for key in ("tenant",):
-        value = claims.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    for claim_key in (AUTH0_CLAIM_KEY, _LEGACY_AUTH0_CLAIM_KEY):
-        custom_claims = claims.get(claim_key)
-        if isinstance(custom_claims, dict):
-            value = custom_claims.get("tenant")
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    for prefix in _namespace_prefixes():
-        value = claims.get(f"{prefix}tenant")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+def _bearer_token(request: Request) -> str | None:
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    if scheme.lower() == "bearer" and token.strip():
+        return token.strip()
     return None
 
 
-def _tenant_from_request(request: Request) -> str:
-    authorization = request.headers.get("authorization") or ""
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() == "bearer" and token:
-        tenant = _claim_tenant(_decode_jwt_payload(token))
+def _client_ip_key(request: Request) -> str:
+    client = request.client
+    host = client.host if client is not None else None
+    return f"ip:{host}" if host else "anonymous"
+
+
+async def _bucket_identity(request: Request) -> str:
+    """Resolve the per-request rate-limit bucket key from a trusted identity.
+
+    A tenant is only honored when it comes from a cryptographically verified
+    bearer token (signature + expiry checked against the shared auth0 JWKS
+    verifier). Requests without a valid token bucket on the connection peer IP,
+    and IP-less connections share a single anonymous bucket. No request-supplied
+    header or unverified token claim can mint a fresh bucket.
+    """
+    token = _bearer_token(request)
+    if token is not None:
+        tenant = await verified_tenant_from_token(request, token)
         if tenant:
-            return tenant
-
-    header_tenant = request.headers.get("snc-tenant") or request.headers.get("x-tenant-name")
-    if header_tenant and header_tenant.strip():
-        return header_tenant.strip()
-
-    return os.getenv("DEV_TENANT_NAME") or "anonymous"
+            return f"tenant:{tenant}"
+    return _client_ip_key(request)
 
 
 def _key_segment(value: str) -> str:
@@ -142,14 +111,14 @@ class HeavyRouteRateLimitMiddleware:
             return
 
         request = Request(scope, receive)
-        tenant = _key_segment(_tenant_from_request(request))
+        identity = _key_segment(await _bucket_identity(request))
         route = _key_segment(template)
 
         redis = await get_shared_redis()
         if redis is None:
             safe_increment(
                 "request_rate_limit.fail_open",
-                tags=[f"route:{route}", f"tenant:{tenant}", "reason:redis_unavailable"],
+                tags=[f"route:{route}", f"identity:{identity}", "reason:redis_unavailable"],
             )
             await self.app(scope, receive, send)
             return
@@ -157,7 +126,7 @@ class HeavyRouteRateLimitMiddleware:
         now = int(time.time())
         window = now // _WINDOW_SECONDS
         retry_after_seconds = max(((window + 1) * _WINDOW_SECONDS) - now, 1)
-        key = f"agentflow:ratelimit:{tenant}:{route}:{window}"
+        key = f"agentflow:ratelimit:{identity}:{route}:{window}"
 
         try:
             count = int(await redis.incr(key))
@@ -167,7 +136,7 @@ class HeavyRouteRateLimitMiddleware:
             logger.warning(f"Heavy-route rate-limit Redis check failed, allowing request: {exc}")
             safe_increment(
                 "request_rate_limit.fail_open",
-                tags=[f"route:{route}", f"tenant:{tenant}", "reason:redis_error"],
+                tags=[f"route:{route}", f"identity:{identity}", "reason:redis_error"],
             )
             await self.app(scope, receive, send)
             return

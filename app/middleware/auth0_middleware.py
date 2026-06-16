@@ -423,6 +423,79 @@ async def _verify_user_token(token: str) -> dict:
     return claims
 
 
+TokenKind = Literal["auth_service", "machine", "user"]
+
+_VERIFIED_TOKEN_STATE = "_verified_token"
+_VERIFIED_TOKEN_KIND_STATE = "_verified_token_kind"
+_VERIFIED_TOKEN_CLAIMS_STATE = "_verified_token_claims"
+
+
+def _cached_verified_token(request: Request | None, token: str) -> tuple[TokenKind, dict] | None:
+    """Return the request-scoped verified ``(kind, claims)`` for this exact token.
+
+    The cache lives on ``request.state`` (Starlette wraps the shared
+    ``scope["state"]`` dict, so a value written by the pure-ASGI rate-limit
+    middleware is visible to the FastAPI auth dependency downstream). A cache
+    entry is reused ONLY when the stored token string is byte-for-byte the
+    token being resolved now; any mismatch (or absent request) verifies fresh.
+    """
+    if request is None:
+        return None
+    state = request.state
+    cached_token = getattr(state, _VERIFIED_TOKEN_STATE, None)
+    if cached_token != token:
+        return None
+    kind = getattr(state, _VERIFIED_TOKEN_KIND_STATE, None)
+    claims = getattr(state, _VERIFIED_TOKEN_CLAIMS_STATE, None)
+    if kind is None or not isinstance(claims, dict):
+        return None
+    return kind, claims
+
+
+def _store_verified_token(request: Request | None, token: str, kind: TokenKind, claims: dict) -> None:
+    """Record a SUCCESSFUL verification on ``request.state`` for later reuse.
+
+    Only ever called after a signed verification succeeds, so a cache hit is
+    indistinguishable from a fresh verify. Never records failures.
+    """
+    if request is None:
+        return
+    state = request.state
+    setattr(state, _VERIFIED_TOKEN_STATE, token)
+    setattr(state, _VERIFIED_TOKEN_KIND_STATE, kind)
+    setattr(state, _VERIFIED_TOKEN_CLAIMS_STATE, claims)
+
+
+async def verify_token_for_request(request: Request | None, token: str) -> tuple[TokenKind, dict]:
+    """Verify+classify ``token`` once per request, reusing the cached result.
+
+    Routes the token to the same signed verifier ``get_current_principal`` uses
+    (auth-service / machine / user) and returns ``(kind, verified_claims)``. On a
+    request-scoped cache hit for the identical token it returns the stored result
+    WITHOUT re-running any ``_verify_*`` JWKS signature check; on a miss it
+    verifies fresh and records the success on ``request.state``. Raises the same
+    ``HTTPException`` as the underlying verifiers on any failure (failures are
+    never cached).
+    """
+    cached = _cached_verified_token(request, token)
+    if cached is not None:
+        return cached
+
+    unverified_claims = _unverified_token_claims(token)
+    if _matches_configured_auth_service_issuer(unverified_claims):
+        claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
+        kind: TokenKind = "auth_service"
+    elif isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
+        claims = await _verify_machine_token(token)
+        kind = "machine"
+    else:
+        claims = await _verify_user_token(token)
+        kind = "user"
+
+    _store_verified_token(request, token, kind, claims)
+    return kind, claims
+
+
 def _extract_token_scopes(claims: dict) -> list[str]:
     scopes: list[str] = []
     raw_scope = claims.get("scope")
@@ -449,6 +522,15 @@ def _extract_machine_token_tenant(claims: dict) -> str | None:
             return tenant_value.strip()
 
     return None
+
+
+def _extract_user_token_tenant(claims: dict) -> str | None:
+    parsed = parse_special_keys(dict(claims))
+    claim_data = parsed.get(AUTH0_CLAIM_KEY, {})
+    if not isinstance(claim_data, dict):
+        return None
+    tenant_value = claim_data.get("tenant")
+    return tenant_value.strip() if isinstance(tenant_value, str) and tenant_value.strip() else None
 
 
 def _syncly_claims(claims: dict) -> dict:
@@ -706,7 +788,7 @@ async def _build_user_principal(
 
     # Extract tenant from custom claims (matches core API)
     claim_data = user_info.get(AUTH0_CLAIM_KEY, {})
-    tenant_name = claim_data.get("tenant")
+    tenant_name = claim_data.get("tenant") if isinstance(claim_data, dict) else None
     if not tenant_name:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -801,7 +883,10 @@ def _get_dev_user() -> Auth0User:
     )
 
 
-async def get_current_user(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> Auth0User:
+async def get_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> Auth0User:
     """
     FastAPI dependency to get current authenticated user.
 
@@ -815,6 +900,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
     integration testing.
 
     Args:
+        request: Incoming request, used to reuse a request-scoped verified token.
         credentials: HTTP Bearer token credentials
 
     Returns:
@@ -846,9 +932,30 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         )
 
     token = credentials.credentials
+
+    # Reuse a request-scoped verification only for the kinds this user-only
+    # dependency itself routes to (auth-service / user). A cached ``machine``
+    # result is ignored here so the user path keeps its exact original
+    # contract: a machine token is rejected by re-running ``_verify_user_token``
+    # against the user trust entries, not short-circuited to a different status.
+    cached = _cached_verified_token(request, token)
+    if cached is not None and cached[0] in ("auth_service", "user"):
+        kind, verified_claims = cached
+        if kind == "auth_service":
+            return await _build_auth_service_principal(
+                verified_claims,
+                raw_token=token,
+                allow_machine=False,
+            )
+        return await _build_user_principal(
+            verified_claims,
+            raw_token=token,
+        )
+
     unverified_claims = _unverified_token_claims(token)
     if _matches_configured_auth_service_issuer(unverified_claims):
         verified_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
+        _store_verified_token(request, token, "auth_service", verified_claims)
         return await _build_auth_service_principal(
             verified_claims,
             raw_token=token,
@@ -856,6 +963,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials | None = De
         )
 
     verified_claims = await _verify_user_token(token)
+    _store_verified_token(request, token, "user", verified_claims)
     return await _build_user_principal(
         verified_claims,
         raw_token=token,
@@ -895,6 +1003,15 @@ async def get_current_principal(
 
     token = credentials.credentials
 
+    # Reuse a request-scoped verification (populated by the heavy-route rate
+    # limiter) when it covers this exact token, so the JWKS signature check is
+    # not repeated. The principal is rebuilt from the cached verified claims via
+    # the same build paths and post-verify checks as a fresh verification, so a
+    # cache hit and a cache miss yield an identical principal/rejection.
+    cached = _cached_verified_token(request, token)
+    if cached is not None:
+        return await _principal_from_verified(request, token, cached[0], cached[1])
+
     # Read the (unverified) claims once to pick the correct verifier instead of
     # always verifying as a user and re-verifying as a machine on failure. The
     # ``gty``/``sub`` fields that classify a token are signature-independent, so
@@ -905,15 +1022,13 @@ async def get_current_principal(
 
     if _matches_configured_auth_service_issuer(unverified_claims):
         auth_service_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
-        return await _build_auth_service_principal(
-            auth_service_claims,
-            raw_token=token,
-            allow_machine=True,
-        )
+        _store_verified_token(request, token, "auth_service", auth_service_claims)
+        return await _principal_from_verified(request, token, "auth_service", auth_service_claims)
 
     if isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
         machine_claims = await _verify_machine_token(token)
-        return await _get_machine_principal(request, token, claims=machine_claims)
+        _store_verified_token(request, token, "machine", machine_claims)
+        return await _principal_from_verified(request, token, "machine", machine_claims)
 
     try:
         user_claims = await _verify_user_token(token)
@@ -927,18 +1042,74 @@ async def get_current_principal(
             ):
                 raise user_exc from machine_exc
             raise machine_exc from user_exc
-        return await _get_machine_principal(request, token, claims=machine_claims)
+        _store_verified_token(request, token, "machine", machine_claims)
+        return await _principal_from_verified(request, token, "machine", machine_claims)
 
-    auth0_user_id = str(user_claims.get("sub") or "").strip()
+    _store_verified_token(request, token, "user", user_claims)
+    return await _principal_from_verified(request, token, "user", user_claims)
+
+
+async def _principal_from_verified(
+    request: Request,
+    token: str,
+    kind: TokenKind,
+    claims: dict,
+) -> Auth0User:
+    """Build a ``get_current_principal`` Auth0User from verified ``(kind, claims)``.
+
+    Single source of truth for the principal-build + post-verify checks shared by
+    the fresh-verify and cached-verify paths. Runs the same per-kind checks
+    (auth-service ``allow_machine=True`` build, machine header/tenant binding, the
+    user missing-``sub`` 401) so a cache hit is indistinguishable from a fresh
+    verification.
+    """
+    if kind == "auth_service":
+        return await _build_auth_service_principal(claims, raw_token=token, allow_machine=True)
+    if kind == "machine":
+        return await _get_machine_principal(request, token, claims=claims)
+
+    auth0_user_id = str(claims.get("sub") or "").strip()
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
-    return await _build_user_principal(
-        user_claims,
-        raw_token=token,
-    )
+    return await _build_user_principal(claims, raw_token=token)
 
 
-async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = Depends(security)) -> Auth0User | None:
+def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
+    if kind == "auth_service":
+        return _extract_auth_service_claim(claims, "tenant")
+    if kind == "machine":
+        return _extract_machine_token_tenant(claims)
+    return _extract_user_token_tenant(claims)
+
+
+async def verified_tenant_from_token(request: Request | None, token: str) -> str | None:
+    """Return the tenant from a cryptographically verified bearer token, or None.
+
+    Best-effort identity resolution for pre-auth middleware (e.g. the heavy-route
+    rate limiter) that must run before the FastAPI auth dependency. It routes the
+    token to the same signed verifier used by ``get_current_principal``
+    (auth-service / machine / user) via ``verify_token_for_request``, which also
+    records the verified result on ``request.state`` so the downstream auth
+    dependency can reuse it instead of re-verifying the identical token. Only
+    returns a tenant when signature and expiry verification succeed; verification
+    failures and missing tenant claims return None so callers fall back to a
+    non-spoofable identity instead of trusting attacker-controlled input. It
+    performs no tenant-context binding and raises nothing.
+    """
+    if not isinstance(token, str) or not token.strip():
+        return None
+
+    try:
+        kind, verified = await verify_token_for_request(request, token)
+    except HTTPException:
+        return None
+    return _tenant_from_verified_claims(kind, verified)
+
+
+async def get_optional_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> Auth0User | None:
     """
     FastAPI dependency to get current user, or None if not authenticated.
 
@@ -947,6 +1118,7 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     credentials are provided; real credentials are preferred when present.
 
     Args:
+        request: Incoming request, used to reuse a request-scoped verified token.
         credentials: HTTP Bearer token credentials
 
     Returns:
@@ -967,4 +1139,4 @@ async def get_optional_user(credentials: HTTPAuthorizationCredentials | None = D
     if not credentials:
         return None
 
-    return await get_current_user(credentials)
+    return await get_current_user(request, credentials)

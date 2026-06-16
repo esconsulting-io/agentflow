@@ -293,7 +293,8 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
 
     try:
         principal = await auth0_middleware.get_current_user(
-            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+            _request(),
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
         )
         tenant_context = get_tenant_context()
     finally:
@@ -378,7 +379,9 @@ async def test_get_current_user_rejects_auth_service_machine_token_on_user_path(
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        await auth0_middleware.get_current_user(
+            _request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        )
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == auth0_middleware.MACHINE_TOKEN_ON_USER_PATH_DETAIL
@@ -403,7 +406,9 @@ async def test_invalid_auth_service_token_does_not_fallback_to_auth0(monkeypatch
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fail_auth0_user_verification)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+        await auth0_middleware.get_current_user(
+            _request(), HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        )
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid auth-service token"
@@ -432,7 +437,8 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     principal = await auth0_middleware.get_current_user(
-        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+        _request(),
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
     )
 
     assert principal.principal_type == "user"
@@ -457,7 +463,7 @@ async def test_get_current_user_rejects_invalid_tenant_claim(monkeypatch):
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", fail_if_set_tenant_called)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_credentials())
+        await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "User account has an invalid tenant mapping. Contact your administrator."
@@ -480,7 +486,7 @@ async def test_get_current_user_fails_closed_when_tenant_context_set_fails(monke
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", failing_set_current_tenant)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_credentials())
+        await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Unable to initialize tenant context for this request."
@@ -504,7 +510,7 @@ async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(mon
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(_credentials())
+    user = await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert user.auth0_user_id == "auth0|user-1"
     assert user.email == "user@example.com"
@@ -528,7 +534,7 @@ async def test_get_current_user_accepts_optional_profile_claims(monkeypatch):
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(_credentials())
+    user = await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert user.auth0_user_id == "auth0|user-1"
     assert user.email is None
@@ -545,7 +551,7 @@ async def test_get_current_user_rejects_when_user_verification_fails(monkeypatch
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware.get_current_user(_credentials())
+        await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Invalid user token"
@@ -868,7 +874,7 @@ async def test_get_current_principal_non_machine_failure_surfaces_user_exception
 @pytest.mark.asyncio
 async def test_get_optional_user_returns_none_without_credentials(monkeypatch):
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
-    assert await auth0_middleware.get_optional_user(None) is None
+    assert await auth0_middleware.get_optional_user(_request(), None) is None
 
 
 @pytest.mark.asyncio
@@ -883,7 +889,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_optional_user(None)
+    user = await auth0_middleware.get_optional_user(_request(), None)
 
     assert user == expected_dev_user
     assert seen == ["dev-tenant"]
@@ -905,7 +911,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
 
     try:
-        user = await auth0_middleware.get_optional_user(None)
+        user = await auth0_middleware.get_optional_user(_request(), None)
     finally:
         clear_tenant_service_tier()
 
@@ -916,13 +922,16 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
 async def test_get_optional_user_uses_get_current_user_when_credentials_present(monkeypatch):
     expected_user = _auth0_user()
 
-    async def fake_get_current_user(_credentials: HTTPAuthorizationCredentials | None) -> auth0_middleware.Auth0User:
+    async def fake_get_current_user(
+        _request: Request,
+        _credentials: HTTPAuthorizationCredentials | None,
+    ) -> auth0_middleware.Auth0User:
         return expected_user
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setattr(auth0_middleware, "get_current_user", fake_get_current_user)
 
-    user = await auth0_middleware.get_optional_user(_credentials())
+    user = await auth0_middleware.get_optional_user(_request(), _credentials())
     assert user == expected_user
 
 
@@ -938,7 +947,7 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
-    user = await auth0_middleware.get_current_user(None)
+    user = await auth0_middleware.get_current_user(_request(), None)
 
     assert user == expected_dev_user
     assert seen == ["dev-tenant"]
@@ -1103,7 +1112,7 @@ async def test_user_token_sets_usage_context_to_human(monkeypatch, _reset_usage_
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    await auth0_middleware.get_current_user(_credentials())
+    await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert request_user_id.get() == "auth0|user-1"
     assert request_principal_type.get() == "human"
@@ -1164,7 +1173,7 @@ async def test_get_current_user_sets_tenant_service_tier(monkeypatch, _reset_ser
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
 
-    await auth0_middleware.get_current_user(_credentials())
+    await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert get_chat_service_tier() == "priority"
 
@@ -1214,7 +1223,7 @@ async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_u
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    await auth0_middleware.get_current_user(None)
+    await auth0_middleware.get_current_user(_request(), None)
 
     assert request_user_id.get() == "dev|local-user"
     assert request_principal_type.get() == "human"
@@ -1287,7 +1296,7 @@ async def test_user_token_binds_tool_context_tenant(monkeypatch):
     monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    await auth0_middleware.get_current_user(_credentials())
+    await auth0_middleware.get_current_user(_request(), _credentials())
 
     assert get_tenant_id() == "tenant-good"
     # User id is bound too — the tenant binding must not clobber it to None.
@@ -1339,7 +1348,7 @@ async def test_dev_bypass_binds_tool_context_tenant(monkeypatch):
     monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
-    await auth0_middleware.get_current_user(None)
+    await auth0_middleware.get_current_user(_request(), None)
 
     assert get_tenant_id() == "dev-tenant"
 
