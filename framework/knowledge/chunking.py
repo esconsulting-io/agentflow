@@ -69,8 +69,10 @@ def extract_chunk_provenance(
         "page_number": None,
     }
 
-    # Extract page information if available
-    if document_metadata and hasattr(document_metadata, "page_count") and document_metadata.page_count:
+    # Extract page information if available. Requires non-empty text to map
+    # character positions onto pages — an empty document has no characters to
+    # distribute across pages, so leave page_number unset instead of dividing by zero.
+    if document_metadata and hasattr(document_metadata, "page_count") and document_metadata.page_count and len(text):
         # Estimate page number based on position (rough approximation)
         chars_per_page = len(text) / document_metadata.page_count
         estimated_page = int(chunk_start / chars_per_page) + 1

@@ -12,10 +12,12 @@ from framework.knowledge.chunking import (
     DocumentSplitter,
     EnhancedDocument,
     RecursiveChunker,
+    extract_chunk_provenance,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.metadata_extractor import DocumentMetadata
 
 pytestmark = pytest.mark.unit
 
@@ -101,6 +103,78 @@ def test_supported_strategy_metadata_matches_parser() -> None:
 
     with pytest.raises(ValueError):
         parse_chunking_strategy("made-up")
+
+
+def _document_metadata(page_count: int | None) -> DocumentMetadata:
+    return DocumentMetadata(
+        file_name="doc.pdf",
+        file_path="/tmp/doc.pdf",
+        file_type="pdf",
+        file_size=0,
+        file_extension=".pdf",
+        page_count=page_count,
+    )
+
+
+def test_extract_chunk_provenance_skips_page_for_empty_text() -> None:
+    metadata = _document_metadata(page_count=3)
+
+    provenance = extract_chunk_provenance("", chunk_start=0, chunk_end=0, document_metadata=metadata)
+
+    assert provenance["page_number"] is None
+
+
+@pytest.mark.parametrize(
+    ("page_count", "text_length", "chunk_start"),
+    [
+        (2, 100, 0),  # first page
+        (2, 100, 49),  # last char of page 1
+        (2, 100, 50),  # first char of page 2
+        (2, 100, 60),  # mid page 2
+        (4, 200, 130),  # interior page in a longer doc
+        (3, 90, 1000),  # position past EOF clamps to last page
+    ],
+)
+def test_extract_chunk_provenance_estimates_page_for_non_empty_text(
+    page_count: int, text_length: int, chunk_start: int
+) -> None:
+    metadata = _document_metadata(page_count=page_count)
+    text = "a" * text_length
+
+    provenance = extract_chunk_provenance(
+        text, chunk_start=chunk_start, chunk_end=chunk_start, document_metadata=metadata
+    )
+
+    # Page estimate must follow the documented derivation, capped at page_count,
+    # so the test catches a changed formula (off-by-one, wrong divisor, missing
+    # cap) — not merely a changed constant.
+    chars_per_page = text_length / page_count
+    expected_page = min(int(chunk_start / chars_per_page) + 1, page_count)
+    assert provenance["page_number"] == expected_page
+
+
+@pytest.mark.asyncio
+async def test_chunk_text_with_metadata_ingests_empty_text_with_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty extracted text with a known page_count must not raise ZeroDivisionError."""
+    metadata = _document_metadata(page_count=5)
+
+    async def _fake_extract(*_args, **_kwargs) -> DocumentMetadata:
+        return metadata
+
+    monkeypatch.setattr(
+        "framework.knowledge.chunking.metadata_extractor.extract_metadata",
+        _fake_extract,
+    )
+
+    class _SingleChunkChunker(BaseChunker):
+        def chunk_text(self, text: str, metadata: dict | None = None) -> list[EnhancedDocument]:
+            return [EnhancedDocument(id="chunk-0", content="", metadata={"chunk_position": 0})]
+
+    chunker = _SingleChunkChunker()
+
+    chunks = await chunker.chunk_text_with_metadata("", file_path="/tmp/empty.pdf")
+
+    assert chunks[0].metadata["page_number"] is None
 
 
 @pytest.mark.asyncio
