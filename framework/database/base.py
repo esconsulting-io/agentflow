@@ -593,7 +593,7 @@ class ExecutionMetricData(BaseModel):
 
     id: str
     call_id: str
-    conversation_id: str
+    conversation_id: str | None  # Null once the owning conversation is deleted; the audit row survives.
     execution_type: ExecutionType
     total_tokens: int = 0
     input_tokens: int = 0

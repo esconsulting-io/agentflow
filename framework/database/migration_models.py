@@ -150,7 +150,11 @@ class Conversation(Base):
         back_populates="conversation",
         cascade="all, delete-orphan",
     )
-    execution_metrics = orm_relationship("ExecutionMetric", back_populates="conversation", cascade="all, delete-orphan")
+    # Cost / token-spend audit rows outlive the conversation: deleting a
+    # conversation nulls ``execution_metrics.conversation_id`` (FK
+    # ``ondelete=SET NULL``) instead of cascading the rows away, matching the
+    # ``execution_metrics`` audit-survival invariant.
+    execution_metrics = orm_relationship("ExecutionMetric", back_populates="conversation", passive_deletes=True)
     attachments = orm_relationship("Attachment", back_populates="conversation", cascade="all, delete-orphan")
 
     # Indexes
@@ -556,10 +560,12 @@ class ExecutionMetric(Base):
         String(255),
         nullable=False,  # Logical join to conversation_parts.call_id (FK dropped in migration 005)
     )
+    # Nulled (not deleted) when the owning conversation is deleted so cost /
+    # token-spend audit rows survive — see the FK ``ondelete=SET NULL``.
     conversation_id = Column(
         String(255),
-        ForeignKey("conversations.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
     )
     execution_type = Column(String(50), nullable=False)
 

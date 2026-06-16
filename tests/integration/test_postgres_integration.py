@@ -271,6 +271,51 @@ class TestPostgreSQLIntegration:
         await ConversationService.delete_conversation(conversation_id)
 
     @pytest.mark.asyncio
+    async def test_execution_metrics_survive_conversation_delete(self):
+        """Deleting a conversation preserves its cost / token-spend audit rows."""
+        call_id = f"call-{uuid.uuid4().hex[:8]}"
+
+        conversation = await ConversationService.create_conversation()
+        conversation_id = conversation.id
+        await ExecutionService.start_execution_part(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            tool_name="test_tool",
+            part_type="tool_request",
+            input_data={},
+            parent_call_id=None,
+            root_call_id=call_id,
+            seq=0,
+        )
+
+        from framework.models.executable import ExecutionMetrics
+
+        await ExecutionService.log_execution_metrics(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            execution_type=ExecutionType.TOOL,
+            metrics=ExecutionMetrics(
+                total_tokens=100,
+                input_tokens=50,
+                output_tokens=50,
+                total_cost=0.01,
+                llm_calls=1,
+                models_used=["gpt-4o-mini"],
+            ),
+        )
+
+        deleted = await ConversationService.delete_conversation(conversation_id)
+        assert deleted is True
+
+        # The conversation is gone, but the audit row survives with a nulled link.
+        assert await ConversationService.get_conversation(conversation_id) is None
+        surviving = await ExecutionService.get_execution_metrics(call_id)
+        assert len(surviving) == 1
+        assert surviving[0].conversation_id is None
+        assert surviving[0].total_tokens == 100
+        assert surviving[0].total_cost == 0.01
+
+    @pytest.mark.asyncio
     async def test_list_and_search(self):
         """Test listing and searching conversations."""
         db = await get_database()

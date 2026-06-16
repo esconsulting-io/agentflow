@@ -278,17 +278,24 @@ async def _insert_legacy_metric(
     total_cost_usd: float = 0.5,
     success: bool = True,
     timestamp: datetime | None = None,
+    orphaned: bool = False,
 ) -> None:
-    """Insert pre-``llm_usage_events`` usage as a legacy execution metric."""
+    """Insert pre-``llm_usage_events`` usage as a legacy execution metric.
+
+    ``orphaned=True`` leaves ``conversation_id`` NULL — the state after the
+    owning conversation is deleted (FK ``ondelete=SET NULL``) — so the rollup's
+    left join to ``conversations`` must still count the spend.
+    """
     db = await get_database()
     created_at = (timestamp or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
-    conversation_id = f"usage_conv_{uuid.uuid4().hex[:12]}"
-    await _insert_agent_conversation(
-        agent_id=agent_id,
-        agent_name=agent_name,
-        conversation_id=conversation_id,
-        user_id=user_id,
-    )
+    conversation_id = None if orphaned else f"usage_conv_{uuid.uuid4().hex[:12]}"
+    if conversation_id is not None:
+        await _insert_agent_conversation(
+            agent_id=agent_id,
+            agent_name=agent_name,
+            conversation_id=conversation_id,
+            user_id=user_id,
+        )
     metric_sql = sa.text(
         """
         INSERT INTO execution_metrics (
@@ -853,6 +860,34 @@ async def test_legacy_execution_metrics_feed_summary_when_usage_events_are_empty
     ]
     assert [a["agent_name"] for a in body["by_agent"]] == ["Usage Test MainAgent", "Usage Test SubAgent"]
     assert body["budget"]["current_spend_usd"] == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+async def test_orphaned_legacy_metric_still_counts_after_conversation_delete(authed_client):
+    """A metric whose conversation was deleted (conversation_id NULL) still rolls into totals.
+
+    Deleting a conversation nulls ``execution_metrics.conversation_id`` instead
+    of cascading the row away; the rollup left-joins conversations so the
+    surviving spend keeps counting (an inner join would have dropped it).
+    """
+    await _insert_legacy_metric(
+        orphaned=True,
+        input_tokens=100,
+        output_tokens=200,
+        total_cost_usd=1.25,
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["totals"]["cost_usd"] == pytest.approx(1.25)
+    assert body["totals"]["input_tokens"] == 100
+    assert body["totals"]["output_tokens"] == 200
+    assert body["totals"]["requests"] == 1
+    # No owning conversation → unattributed agent, but the cost still counts.
+    assert body["by_agent"] == [{"agent_id": None, "agent_name": None, "cost_usd": pytest.approx(1.25), "requests": 1}]
 
 
 @pytest.mark.asyncio

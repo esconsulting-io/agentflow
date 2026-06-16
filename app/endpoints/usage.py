@@ -125,7 +125,7 @@ usage_rows AS (
         COALESCE(em.success, TRUE) AS success,
         FALSE AS is_embedding
     FROM execution_metrics em
-    JOIN conversations c ON c.id = em.conversation_id
+    LEFT JOIN conversations c ON c.id = em.conversation_id
     LEFT JOIN agents a ON a.id = c.agent_id
     CROSS JOIN tenant_first_event tfe
     CROSS JOIN LATERAL (

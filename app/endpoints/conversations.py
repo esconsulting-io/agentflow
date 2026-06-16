@@ -2471,8 +2471,10 @@ async def delete_conversation(
     - Conversation metadata
     - All messages
     - All tool calls
-    - All execution metrics
     - All attachments
+
+    Execution metrics (token-spend / cost audit) are preserved with their
+    conversation link nulled.
 
     Args:
         conversation_id: The unique conversation identifier
