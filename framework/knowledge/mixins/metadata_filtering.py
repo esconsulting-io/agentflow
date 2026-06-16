@@ -1,7 +1,12 @@
 """
 Metadata filtering for vector search results.
 
-Semantics:
+Semantics (kept identical to the SQL push-down path in
+``framework/knowledge/vectordb/pgvector_db.py`` so results are the same
+regardless of which engine runs the filter):
+- Scalar conditions are exact-equality (`{field: "x"}` matches iff the value
+  equals `"x"` exactly), matching the SQL `->>'field' = $n` semantics.
+- A list condition is membership (`{field: [a, b]}` ≙ SQL `IN (a, b)`).
 - Top-level fields are AND-joined ({a: 1, b: 2} requires both to match).
 - A field with a list of candidate keys (e.g. `date` → [`created_date`,
   `modified_date`]) is OR-joined across the candidates.
@@ -83,8 +88,9 @@ def _value_matches(value: Any, condition: Any) -> bool:
             return not (membership_cond and not _match_membership(value, membership_cond))
     if isinstance(condition, list):
         return value in condition
-    if isinstance(condition, str) and isinstance(value, str):
-        return condition.lower() in value.lower() or value == condition
+    # Scalar conditions are exact-equality, matching the authoritative SQL
+    # path (``(chunk_metadata->>'field') = $n``). Both engines must select the
+    # same chunks for a given filter dict regardless of which path runs.
     return value == condition
 
 

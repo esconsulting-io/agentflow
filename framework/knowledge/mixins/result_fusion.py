@@ -65,27 +65,26 @@ async def apply_maximal_marginal_relevance(
         best_idx = None
 
         for idx in remaining_indices:
+            # Docs without an embedding cannot be scored. A 0.0 sentinel would
+            # outrank genuinely-scored docs whose MMR score goes negative under
+            # low lambda, so exclude them from selection entirely; they are
+            # appended after all scored docs below (original order preserved).
             if doc_embeddings[idx] is None:
-                mmr_score = 0.0
-                if mmr_score > best_score:
-                    best_score = mmr_score
-                    best_idx = idx
                 continue
             doc_emb = np.array(doc_embeddings[idx])
             doc_norm = np.linalg.norm(doc_emb)
             relevance = 0.0 if doc_norm == 0 else float(np.dot(query_emb, doc_emb) / (query_norm * doc_norm))
 
+            # ``selected_docs`` only ever holds embedded docs (un-embeddable
+            # ones are never selected), so every entry has an embedding here.
             max_similarity = 0.0
-            if selected_docs:
-                for s in selected_docs:
-                    if doc_embeddings[s] is None:
-                        continue
-                    s_emb = np.array(doc_embeddings[s])
-                    s_norm = np.linalg.norm(s_emb)
-                    if doc_norm > 0 and s_norm > 0:
-                        sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
-                        if sim > max_similarity:
-                            max_similarity = sim
+            for s in selected_docs:
+                s_emb = np.array(doc_embeddings[s])
+                s_norm = np.linalg.norm(s_emb)
+                if doc_norm > 0 and s_norm > 0:
+                    sim = float(np.dot(doc_emb, s_emb) / (doc_norm * s_norm))
+                    if sim > max_similarity:
+                        max_similarity = sim
 
             mmr_score = lambda_param * relevance - (1 - lambda_param) * max_similarity
 
@@ -93,10 +92,13 @@ async def apply_maximal_marginal_relevance(
                 best_score = mmr_score
                 best_idx = idx
 
-        if best_idx is not None:
-            selected_docs.append(best_idx)
-            remaining_indices.remove(best_idx)
-            mmr_scores.append(best_score)
+        if best_idx is None:
+            # Only un-embeddable docs remain; stop scoring and let them fall
+            # through to the tail-append below.
+            break
+        selected_docs.append(best_idx)
+        remaining_indices.remove(best_idx)
+        mmr_scores.append(best_score)
 
     mmr_results = []
     for i, doc_idx in enumerate(selected_docs):
@@ -109,6 +111,20 @@ async def apply_maximal_marginal_relevance(
             "original_score": original_score,
         }
         mmr_results.append((doc, mmr_scores[i]))
+
+    # Append un-embeddable docs (in original order) after all genuinely-scored
+    # docs, up to top_k. They carry no MMR score, so they rank last by their
+    # original relevance score.
+    if top_k is None or len(mmr_results) < top_k:
+        for idx in remaining_indices:
+            if doc_embeddings[idx] is not None:
+                continue
+            doc, original_score = results[idx]
+            doc.metadata.pop("embedding", None)
+            doc.metadata = {**doc.metadata, "mmr_lambda": lambda_param, "original_score": original_score}
+            mmr_results.append((doc, original_score))
+            if top_k is not None and len(mmr_results) >= top_k:
+                break
 
     return mmr_results
 

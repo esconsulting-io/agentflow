@@ -74,17 +74,6 @@ def _vec_to_literal(vec: list[float] | Any) -> str:
     return "[" + ", ".join(str(float(x)) for x in vec) + "]"
 
 
-def _parse_vector_value(value: Any) -> list[float]:
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            stripped = stripped[1:-1]
-        if not stripped.strip():
-            return []
-        return [float(part.strip()) for part in stripped.split(",")]
-    return [float(part) for part in value]
-
-
 def _canonical_document_uuid_source(source_file: str | None, document_id: str) -> str:
     canonical_source = source_file or document_id
     parsed = urlparse(canonical_source)
@@ -1227,10 +1216,6 @@ class PGVectorDB(HybridSearchMixin):
                 for row in rows:
                     similarity = float(row["similarity"]) if row["similarity"] is not None else 0.0
                     md = self._parse_row_metadata(row, extra={"source": "semantic", "semantic_score": similarity})
-                    # Include the embedding for downstream MMR (avoids re-embedding via API)
-                    raw_emb = row.get("embedding")
-                    if raw_emb is not None:
-                        md["embedding"] = _parse_vector_value(raw_emb)
                     doc = Document(id=row["id"], content=row["content"], metadata=md)
                     results.append((doc, similarity))
             except Exception as e:
