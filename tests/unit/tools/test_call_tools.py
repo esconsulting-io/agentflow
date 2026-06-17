@@ -62,6 +62,130 @@ async def test_poll_call_status_retries_after_transient_http_error(monkeypatch: 
     assert fake_client.request_count == 2
 
 
+def test_extract_result_includes_structured_transcript_messages() -> None:
+    call_data = {
+        "id": "call_abc",
+        "endedReason": "customer-ended-call",
+        "transcript": "assistant: Hi there\nuser: Hello",
+        "summary": "Caller said hello.",
+        "recordingUrl": "https://recordings.example/call_abc.mp3",
+        "startedAt": "2026-05-01T12:00:00Z",
+        "endedAt": "2026-05-01T12:00:42Z",
+        "messages": [
+            {"role": "system", "content": "You are an assistant."},
+            {"role": "assistant", "content": "Hi there"},
+            {"role": "user", "content": "Hello"},
+        ],
+    }
+
+    result = call_tools._extract_result(call_data)
+
+    assert result["status"] == "completed"
+    assert result["recording_url"] == "https://recordings.example/call_abc.mp3"
+    assert result["summary"] == "Caller said hello."
+    assert result["duration_seconds"] == 42
+    # Structured, chronological, role-labeled, no embedded "role:" prefix; system dropped.
+    assert result["transcript_messages"] == [
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": "Hello"},
+    ]
+    # Joined string transcript preserved for the LLM consumer.
+    assert result["transcript"] == "assistant: Hi there\nuser: Hello"
+
+
+def test_fill_result_from_state_backfills_structured_transcript() -> None:
+    state = call_state.VapiCallState(
+        vapi_call_id="call_state_1",
+        status="ended",
+        phone_number="+14155551234",
+        tenant_id="tenant-1",
+        user_id="user-1",
+        contact_name="Alex",
+        objective="Confirm renewal",
+        transcript_messages=[
+            {"role": "assistant", "content": "Hi Alex"},
+            {"role": "user", "content": "Hi"},
+        ],
+        summary="Short chat.",
+        recording_url="https://recordings.example/call_state_1.mp3",
+        duration_seconds=12,
+    )
+    # REST call_data carried no messages, so the result starts without structure.
+    result = call_tools._extract_result({"id": "call_state_1", "endedReason": "customer-ended-call"})
+    assert result["transcript_messages"] == []
+
+    filled = call_tools._fill_result_from_state(result, state)
+
+    assert filled["transcript_messages"] == [
+        {"role": "assistant", "content": "Hi Alex"},
+        {"role": "user", "content": "Hi"},
+    ]
+    assert filled["recording_url"] == "https://recordings.example/call_state_1.mp3"
+    assert filled["summary"] == "Short chat."
+    assert filled["duration_seconds"] == 12
+
+
+def test_join_transcript_skips_empty_content() -> None:
+    messages = [
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": "   "},
+        {"role": "user", "content": "Hello"},
+    ]
+    assert call_state.join_transcript(messages) == "assistant: Hi there\nuser: Hello"
+
+
+def test_normalized_messages_drops_empty_content_turns() -> None:
+    messages = [
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": "   "},
+        {"role": "user", "content": "Hello"},
+    ]
+    assert call_state.normalized_messages(messages) == [
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": "Hello"},
+    ]
+
+
+def test_extract_result_string_and_structured_transcript_agree() -> None:
+    call_data = {
+        "id": "call_agree",
+        "endedReason": "customer-ended-call",
+        "messages": [
+            {"role": "system", "content": "You are an assistant."},
+            {"role": "assistant", "content": "Hi there"},
+            {"role": "user", "content": ""},
+            {"role": "assistant", "content": "   "},
+            {"role": "user", "content": "Hello"},
+        ],
+    }
+
+    result = call_tools._extract_result(call_data)
+    # Empty-content turns dropped from the structured list.
+    assert result["transcript_messages"] == [
+        {"role": "assistant", "content": "Hi there"},
+        {"role": "user", "content": "Hello"},
+    ]
+    # The joined string (backfilled from state) agrees turn-for-turn with the structured list.
+    state = call_state.VapiCallState(
+        vapi_call_id="call_agree",
+        status="ended",
+        phone_number="+14155551234",
+        tenant_id="tenant-1",
+        user_id="user-1",
+        contact_name=None,
+        objective="Agree",
+        transcript_messages=result["transcript_messages"],
+    )
+    filled = call_tools._fill_result_from_state({"transcript_messages": [], "transcript": ""}, state)
+    # (a) The structured list carries no empty-content turns...
+    assert all(str(m["content"]).strip() for m in result["transcript_messages"])
+    # (b) ...and the joined string renders exactly one line per structured turn.
+    assert filled["transcript"] == call_state.join_transcript(result["transcript_messages"])
+    assert filled["transcript"].count("\n") == len(result["transcript_messages"]) - 1
+
+
 async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pytest.MonkeyPatch) -> None:
     update_progress = AsyncMock(return_value=object())
     monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
@@ -92,6 +216,26 @@ async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pyt
     assert output_data["call_id"] == "vapi_live_123"
     assert output_data["status_path"] == "/api/v1/calls/vapi_live_123"
     assert output_data["transcript_messages"] == [{"role": "assistant", "content": "Hi Alex, this is Syncly."}]
+
+
+async def test_append_transcript_skips_empty_final_turn() -> None:
+    await call_state.register_call(
+        "vapi_empty_final_123",
+        phone_number="+14155551234",
+        tenant_id="tenant-123",
+        user_id="user-123",
+        contact_name="Alex",
+        objective="Confirm renewal timing",
+    )
+    await call_state.append_transcript("vapi_empty_final_123", role="assistant", text="Hi Alex", is_final=True)
+    await call_state.append_transcript("vapi_empty_final_123", role="user", text="   ", is_final=True)
+    await call_state.append_transcript("vapi_empty_final_123", role="assistant", text="", is_final=True)
+
+    refreshed = await call_state.get_call("vapi_empty_final_123")
+    assert refreshed is not None
+    assert refreshed.transcript_messages == [{"role": "assistant", "content": "Hi Alex"}]
+    # Structured turns and the joined string must agree: empties are dropped from both.
+    assert call_state.join_transcript(refreshed.transcript_messages) == "assistant: Hi Alex"
 
 
 async def test_call_state_ignores_non_terminal_status_after_terminal() -> None:

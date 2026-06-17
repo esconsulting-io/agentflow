@@ -11,7 +11,7 @@ from framework.context.tool_context import get_tenant_context
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
-from tools.calls.call_state import duration_seconds_from_vapi_data
+from tools.calls.call_state import duration_seconds_from_vapi_data, join_transcript, normalized_messages
 from tools.calls.phone import normalize_phone_number
 
 logger = get_logger()
@@ -206,7 +206,7 @@ def _call_state_to_vapi_data(state: Any) -> dict[str, Any]:
         "id": state.vapi_call_id,
         "status": state.status,
         "endedReason": state.ended_reason,
-        "transcript": "\n".join(f"{m['role']}: {m['content']}" for m in (state.transcript_messages or [])),
+        "transcript": join_transcript(state.transcript_messages or []),
         "summary": state.summary,
         "recordingUrl": state.recording_url,
         "cost": state.cost,
@@ -216,10 +216,11 @@ def _call_state_to_vapi_data(state: Any) -> dict[str, Any]:
 def _fill_result_from_state(result: dict[str, Any], state: Any | None) -> dict[str, Any]:
     if state is None:
         return result
-    if not result.get("transcript") and getattr(state, "transcript_messages", None):
-        result["transcript"] = "\n".join(
-            f"{m.get('role', 'unknown')}: {m.get('content', '')}" for m in state.transcript_messages if m.get("content")
-        )
+    state_messages = getattr(state, "transcript_messages", None)
+    if not result.get("transcript_messages") and state_messages:
+        result["transcript_messages"] = list(state_messages)
+    if not result.get("transcript") and state_messages:
+        result["transcript"] = join_transcript(state_messages)
     if not result.get("summary") and getattr(state, "summary", None):
         result["summary"] = state.summary
     if not result.get("recording_url") and getattr(state, "recording_url", None):
@@ -264,12 +265,16 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     else:
         resolved_status = "completed"
 
+    messages = call_data.get("messages")
+    transcript_messages = normalized_messages(messages) if isinstance(messages, list) else []
+
     return {
         "call_id": call_data.get("id"),
         "status": resolved_status,
         "ended_reason": ended_reason,
         "duration_seconds": duration_seconds_from_vapi_data(call_data),
         "transcript": transcript,
+        "transcript_messages": transcript_messages,
         "summary": call_data.get("summary", ""),
         "recording_url": call_data.get("recordingUrl"),
         "cost": call_data.get("cost"),
@@ -347,6 +352,8 @@ async def make_call(
 
     completed = await _poll_call_status(call_id)
     state = await get_call(call_id)
+    # REST data takes precedence: _extract_result builds the result from the Vapi REST
+    # response, and _fill_result_from_state only backfills fields the REST response left empty.
     result = _fill_result_from_state(_extract_result(completed), state)
     logger.info(f"Call {call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
     return result

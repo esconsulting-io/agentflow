@@ -161,7 +161,7 @@ class VapiCallState:
         transcript_messages = data.get("transcript_messages")
         if not isinstance(transcript_messages, list):
             transcript_messages = []
-        transcript_messages = _normalized_messages(transcript_messages)
+        transcript_messages = normalized_messages(transcript_messages)
 
         duration_seconds = data.get("duration_seconds")
         if duration_seconds is not None:
@@ -208,11 +208,10 @@ class VapiCallState:
         return state
 
     def to_live_output(self) -> dict[str, Any]:
-        transcript_lines = [
-            f"{m.get('role', 'unknown')}: {m.get('content', '')}" for m in self.transcript_messages if m.get("content")
-        ]
+        transcript = join_transcript(self.transcript_messages)
         if self.partial_transcript:
-            transcript_lines.append(f"partial: {self.partial_transcript}")
+            partial_line = f"partial: {self.partial_transcript}"
+            transcript = f"{transcript}\n{partial_line}" if transcript else partial_line
         return {
             "type": "tool_result_delta",
             "result_type": "vapi_call_transcript",
@@ -226,7 +225,7 @@ class VapiCallState:
             "objective": self.objective,
             "transcript_messages": list(self.transcript_messages),
             "partial_transcript": self.partial_transcript,
-            "transcript": "\n".join(transcript_lines),
+            "transcript": transcript,
             "summary": self.summary,
             "recording_url": self.recording_url,
             "ended_reason": self.ended_reason,
@@ -349,7 +348,7 @@ def _coerce_timestamp(value: Any, *, default: float) -> float:
         return default
 
 
-def _normalized_messages(messages: list[Any]) -> list[dict[str, str]]:
+def normalized_messages(messages: list[Any]) -> list[dict[str, str]]:
     normalized: list[dict[str, str]] = []
     for message in messages:
         if not isinstance(message, dict):
@@ -358,8 +357,22 @@ def _normalized_messages(messages: list[Any]) -> list[dict[str, str]]:
         if role not in ("assistant", "user"):
             continue
         content = message.get("content") or message.get("message") or ""
-        normalized.append({"role": role, "content": content if isinstance(content, str) else str(content)})
+        content = content if isinstance(content, str) else str(content)
+        if not content.strip():
+            continue
+        normalized.append({"role": role, "content": content})
     return normalized
+
+
+def join_transcript(messages: list[dict[str, Any]]) -> str:
+    """Join transcript turns into ``"role: content"`` lines, skipping empty content.
+
+    The empty-content skip keeps this string in agreement with the structured
+    ``transcript_messages`` list produced by :func:`normalized_messages`.
+    """
+    return "\n".join(
+        f"{m.get('role', 'unknown')}: {m.get('content', '')}" for m in messages if str(m.get("content") or "").strip()
+    )
 
 
 def _parse_vapi_datetime(value: Any) -> datetime:
@@ -452,7 +465,7 @@ async def update_from_rest_poll(vapi_call_id: str, vapi_data: dict[str, Any]) ->
 
     messages = vapi_data.get("messages")
     if messages and isinstance(messages, list):
-        filtered = _normalized_messages(messages)
+        filtered = normalized_messages(messages)
         if len(filtered) > len(state.transcript_messages):
             state.transcript_messages = filtered
 
@@ -482,7 +495,8 @@ async def append_transcript(vapi_call_id: str, *, role: str, text: str, is_final
     if not state:
         return
     if is_final:
-        state.transcript_messages.append({"role": role, "content": text})
+        if text.strip():
+            state.transcript_messages.append({"role": role, "content": text})
         state.partial_transcript = None
     else:
         state.partial_transcript = text
@@ -494,7 +508,7 @@ async def set_conversation(vapi_call_id: str, messages: list[dict[str, Any]]) ->
     state = await _load_state(vapi_call_id)
     if not state:
         return
-    state.transcript_messages = _normalized_messages(messages)
+    state.transcript_messages = normalized_messages(messages)
     state.updated_at = time.time()
     await _commit_state(state)
 
@@ -525,7 +539,7 @@ async def finalize_call(
     if cost is not None:
         state.cost = cost
     if messages:
-        state.transcript_messages = _normalized_messages(messages)
+        state.transcript_messages = normalized_messages(messages)
     state.partial_transcript = None
     state.updated_at = time.time()
     await _commit_state(state)
