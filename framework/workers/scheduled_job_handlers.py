@@ -112,7 +112,7 @@ async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) ->
 
 
 async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
-    from tools.research.account_research.account_recommendations import get_account_recommendations
+    from tools.research.account_research.account_recommendations import generate_recommendations_for_account
 
     logger.info(f"Running recommendation_generation for tenant {tenant_id}")
 
@@ -128,7 +128,7 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
     failed = 0
     for account_id in account_ids:
         try:
-            await get_account_recommendations(account_id=account_id)
+            await generate_recommendations_for_account(account_id)
             results.append({"account_id": account_id, "status": "ok"})
         except (ToolError, ValueError, TypeError, RuntimeError) as e:
             failed += 1

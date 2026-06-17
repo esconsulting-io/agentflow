@@ -39,6 +39,7 @@ from app.endpoints.meta import router as meta_router
 from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
+from app.endpoints.recommendations import router as recommendations_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
@@ -76,6 +77,7 @@ __all__ = [
     "emails_router",
     "prompts_router",
     "prompt_blocks_router",
+    "recommendations_router",
     "settings_router",
     "slack_admin_router",
     "subagents_router",

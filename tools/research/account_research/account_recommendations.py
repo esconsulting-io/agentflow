@@ -157,6 +157,27 @@ def get_account_recommendations(
     return AwaitableToolStream(lambda: _generate_recommendations_stream(account_id=account_id))
 
 
+async def generate_recommendations_for_account(account_id: str) -> dict[str, Any]:
+    """Generate and persist recommendations for one account in the current context.
+
+    Awaits the generator tool and returns its final payload
+    (``account_id`` / ``account_name`` / ``recommendations``). Tenant and auth
+    context (system context for headless runs, where the Core API assigns each
+    recommendation to the account owner) must already be established by the
+    caller. Shared by the scheduled ``recommendation_generation`` handler and
+    the on-demand generate endpoint so both run identical logic.
+    """
+    account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
+    result = await get_account_recommendations(account_id=account_id)
+    if not isinstance(result, dict):
+        raise ToolError(
+            f"Recommendation generation returned no result for account {account_id}.",
+            tool_name=_TOOL_NAME,
+            error_type="WRITE_FAILED",
+        )
+    return result
+
+
 async def _generate_recommendations_stream(
     *,
     account_id: str,

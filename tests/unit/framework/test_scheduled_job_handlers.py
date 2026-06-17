@@ -19,20 +19,21 @@ _TENANT_ID = "tenant-7"
 
 @pytest.fixture
 def patch_generator(monkeypatch):
-    """Patch the recommendation generator tool the handler imports lazily.
+    """Patch the recommendation generator the handler imports lazily.
 
     The handler does ``from tools.research.account_research.account_recommendations
-    import get_account_recommendations`` at call time, so patch it at the source.
+    import generate_recommendations_for_account`` at call time and invokes it with
+    a positional ``account_id``, so patch that exact symbol at the source module.
     """
     calls: list[str] = []
 
-    async def fake_generator(*, account_id: str) -> dict[str, Any]:
+    async def fake_generator(account_id: str) -> dict[str, Any]:
         calls.append(account_id)
         return {"account_id": account_id, "recommendations": []}
 
     import tools.research.account_research.account_recommendations as account_recommendations
 
-    monkeypatch.setattr(account_recommendations, "get_account_recommendations", fake_generator)
+    monkeypatch.setattr(account_recommendations, "generate_recommendations_for_account", fake_generator)
     return calls
 
 
@@ -95,17 +96,21 @@ async def test_per_account_tool_error_does_not_cascade(monkeypatch):
     raises ToolError for every failure path, so the loop must contain it."""
     from framework.exceptions import ToolError
 
-    async def flaky_generator(*, account_id: str) -> dict[str, Any]:
+    calls: list[str] = []
+
+    async def flaky_generator(account_id: str) -> dict[str, Any]:
+        calls.append(account_id)
         if account_id == "boom":
             raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
         return {"account_id": account_id, "recommendations": []}
 
     import tools.research.account_research.account_recommendations as account_recommendations
 
-    monkeypatch.setattr(account_recommendations, "get_account_recommendations", flaky_generator)
+    monkeypatch.setattr(account_recommendations, "generate_recommendations_for_account", flaky_generator)
 
     result = await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": ["ok1", "boom", "ok2"]})
 
+    assert calls == ["ok1", "boom", "ok2"]
     assert result["processed"] == 3
     assert result["failed"] == 1
     statuses = {r["account_id"]: r["status"] for r in result["results"]}
@@ -120,15 +125,20 @@ async def test_all_accounts_failed_raises(monkeypatch):
     records a failure instead of marking the run successful."""
     from framework.exceptions import ToolError
 
-    async def always_fails(*, account_id: str) -> dict[str, Any]:
+    calls: list[str] = []
+
+    async def always_fails(account_id: str) -> dict[str, Any]:
+        calls.append(account_id)
         raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
 
     import tools.research.account_research.account_recommendations as account_recommendations
 
-    monkeypatch.setattr(account_recommendations, "get_account_recommendations", always_fails)
+    monkeypatch.setattr(account_recommendations, "generate_recommendations_for_account", always_fails)
 
     with pytest.raises(RuntimeError, match="failed for all 2 accounts"):
         await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": ["x1", "x2"]})
+
+    assert calls == ["x1", "x2"]
 
 
 def test_recommendation_generation_handler_registered():

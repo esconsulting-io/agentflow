@@ -55,8 +55,10 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # PR #383 removed the dead ``/s3/*`` management router (7 routes: GET "/s3/status",
 # GET "/s3/files", GET "/s3/stats", POST "/s3/upload", DELETE "/s3/file/{file_key}",
 # GET "/s3/download/{file_key}", POST "/s3/cleanup-temp"), lowering the surface to 334.
+# PR #410 added POST /api/v1/recommendations/generate (on-demand recommendation
+# generation for the Core API), raising the surface to 335.
 # When you intentionally add or remove routes, bump this count to match.
-EXPECTED_TOTAL_ROUTE_COUNT = 334
+EXPECTED_TOTAL_ROUTE_COUNT = 335
 
 # Pseudo-methods that FastAPI/Starlette synthesize for every route and that are
 # not part of the declared API surface.
