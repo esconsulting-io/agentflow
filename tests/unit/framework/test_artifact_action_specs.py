@@ -339,25 +339,26 @@ def test_recommendation_artifacts_declare_task_created_event_schema():
 
     load_artifact_defaults()
 
-    for artifact_type in ("account_recommendations", "account_summary"):
-        schema = get_event_schema(artifact_type, "task_created")
+    schema = get_event_schema("account_recommendations", "task_created")
 
-        assert "task_created" in get_event_actions(artifact_type)
-        assert schema is not None
-        created = schema.model_validate(
-            {
-                "task_uuid": "task-1",
-                "task_name": "Follow up",
-                "recommendation_title": "Re-engage",
-                "recommendation_type": "follow_up",
-                "account_id": "acct-1",
-                "account_name": "Acme",
-            }
-        )
-        assert created.task_uuid == "task-1"
+    assert "task_created" in get_event_actions("account_recommendations")
+    assert schema is not None
+    created = schema.model_validate(
+        {
+            "task_uuid": "task-1",
+            "task_name": "Follow up",
+            "recommendation_title": "Re-engage",
+            "recommendation_type": "follow_up",
+            "account_id": "acct-1",
+            "account_name": "Acme",
+        }
+    )
+    assert created.task_uuid == "task-1"
 
-        with pytest.raises(ValidationError):
-            schema.model_validate({"task_name": "Missing uuid"})
+    with pytest.raises(ValidationError):
+        schema.model_validate({"task_name": "Missing uuid"})
+
+    assert "task_created" not in get_event_actions("account_summary")
 
 
 def test_requires_review_requires_resolving_action():

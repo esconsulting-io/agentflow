@@ -30,30 +30,15 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
-from tools.research.account_research._contracts import RECOMMENDATION_TYPES, AccountId, require_account_id
+from tools.research.account_research._contracts import AccountId, require_account_id
 from tools.research.account_research.sources._utils import is_cache_fresh
 
 _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
     "account_summary",
     properties={
         "summary": {"type": "string"},
-        "recommendations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "description": {"type": "string"},
-                    "type": {"type": "string", "enum": RECOMMENDATION_TYPES},
-                    "customType": {"type": ["string", "null"]},
-                    "proposedAction": {"type": ["string", "null"]},
-                },
-                "required": ["title", "description", "type", "customType", "proposedAction"],
-                "additionalProperties": False,
-            },
-        },
     },
-    required=["summary", "recommendations"],
+    required=["summary"],
 )
 
 logger = get_logger()
@@ -73,7 +58,6 @@ Guidelines:
 - Be concise and direct (2-3 short paragraphs max for the summary)
 - Focus on engagement trends and relationship health
 - Highlight anything notable (positive or concerning)
-- Provide 2-3 specific, actionable recommendations
 - Use a professional but friendly tone
 - Do not make up information not provided in the data
 
@@ -81,33 +65,11 @@ Writing style:
 - Write naturally, as you would in a conversation with a colleague
 - Avoid technical jargon, system terminology, or internal configuration details
 - Never use terms like "compliant", "non-compliant", "threshold", "aggregation", or reference specific metric values
-- Frame recommendations around customer outcomes and relationship building, not system metrics
 - When discussing priorities/initiatives, describe what needs to happen in plain business terms
 
 Response Format:
 You must respond with a JSON object containing:
-- "summary": A brief 2-3 paragraph summary of the account's current status and engagement
-- "recommendations": An array of 2-3 actionable recommendations
-
-Each recommendation must include:
-- "title": A short, action-oriented name (e.g., "Schedule Executive Check-in")
-- "description": Why this matters and what to do (1-2 sentences)
-- "type": One of the following recommendation types:
-  - "get_wider": Target more contacts within the account to expand reach
-  - "get_higher": Engage more senior or executive-level contacts
-  - "increase_awareness": Share case study, recommend webinar, demo new features or product roadmap
-  - "increase_adoption": Drive product usage and feature adoption
-  - "escalate_issue": Escalate an issue to appropriate stakeholders
-  - "advocate_product_request": Advocate internally for a product feature request from this customer
-  - "schedule_qbr_ebr": Schedule or run a Quarterly/Executive Business Review
-  - "schedule_onboarding": Schedule an onboarding session for new users or features
-  - "plan_renewal": Plan for upcoming renewal conversation
-  - "other": Custom recommendation (provide customType field)
-- "customType": A descriptive name for the custom action when type is "other"; null otherwise
-- "proposedAction": A specific next step to take (e.g., "Send calendar invite for next Tuesday"); null if not applicable
-
-Choose the most appropriate recommendation type from the list. Use \
-"other" only when none of the predefined types fit."""
+- "summary": A brief 2-3 paragraph summary of the account's current status and engagement"""
 
 
 @depends_on_client("graphql")
@@ -123,7 +85,7 @@ def account_summary(
     force_refresh: bool = False,
 ) -> AwaitableToolStream:
     """
-    Generate a comprehensive account summary with actionable recommendations.
+    Generate a comprehensive account summary.
 
     Fetches a pre-built prompt containing CRM data (meetings, emails, Salesforce
     fields, initiatives) from the API, then passes it to the LLM for analysis.
@@ -233,8 +195,7 @@ async def _account_summary_stream(
                 error_type="PARSE_ERROR",
             )
         summary = parsed.get("summary")
-        recommendations = parsed.get("recommendations")
-        if not isinstance(summary, str) or not summary.strip() or not isinstance(recommendations, list):
+        if not isinstance(summary, str) or not summary.strip():
             raise ToolError(
                 f"LLM returned an incomplete account summary for account {account_id}.",
                 tool_name="account_summary",
@@ -260,7 +221,6 @@ async def _account_summary_stream(
                 "account_id": canonical_account_id,
                 "account_name": account_name,
                 "summary": summary,
-                "recommendations": recommendations,
                 "generated_at": generated_at,
             }
         )
@@ -279,7 +239,6 @@ async def _account_summary_stream(
         "account_id": canonical_account_id,
         "account_name": account_name,
         "summary": summary,
-        "recommendations": recommendations,
         "generated_at": generated_at,
         "cached_at": generated_at,
     }
@@ -298,8 +257,7 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         return None
 
     summary = parsed.get("summary")
-    recommendations = parsed.get("recommendations")
-    if not isinstance(summary, str) or not summary.strip() or not isinstance(recommendations, list):
+    if not isinstance(summary, str) or not summary.strip():
         return None
     cached_account_id = parsed.get("account_id")
     account_name = parsed.get("account_name")
@@ -328,7 +286,6 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         "account_id": cached_account_id,
         "account_name": account_name,
         "summary": summary,
-        "recommendations": recommendations,
         "generated_at": generated_at or "",
         "cached_at": generated_at or "",
         "cached": True,

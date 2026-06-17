@@ -432,18 +432,18 @@ class TestLLMRecommendSchema:
 # ---------------------------------------------------------------------------
 
 
-class TestAccountSummarySchemaShape:
+class TestAccountRecommendationsSchemaShape:
     """Regression guard: recommendations must be OBJECTS, not strings.
 
-    A previous pass emitted `items: {type: string}`, but the system prompt
-    + downstream UI both expect `{title, description, type, ...}` objects.
+    The generator's system prompt + downstream UI both expect
+    `{title, description, type, ...}` objects.
     """
 
     def test_recommendations_are_objects_with_typed_fields(self):
         from tools.research.account_research._contracts import RECOMMENDATION_TYPES
-        from tools.research.account_research.account_summary import _ACCOUNT_SUMMARY_SCHEMA
+        from tools.research.account_research.account_recommendations import _RECOMMENDATIONS_SCHEMA
 
-        schema = _ACCOUNT_SUMMARY_SCHEMA["json_schema"]["schema"]
+        schema = _RECOMMENDATIONS_SCHEMA["json_schema"]["schema"]
         recs = schema["properties"]["recommendations"]
         assert recs["type"] == "array"
         item = recs["items"]
@@ -499,7 +499,12 @@ class TestCompanyNewsSchemaShape:
         (
             "tools.research.account_research.account_summary",
             "_ACCOUNT_SUMMARY_SCHEMA",
-            {"summary", "recommendations"},
+            {"summary"},
+        ),
+        (
+            "tools.research.account_research.account_recommendations",
+            "_RECOMMENDATIONS_SCHEMA",
+            {"recommendations"},
         ),
         (
             "tools.research.account_research.company_news",

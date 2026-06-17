@@ -11,10 +11,10 @@ from framework.exceptions import ToolError
 MAX_ACCOUNT_ID_CHARS = 128
 ACCOUNT_ID_PATTERN = r"^\S+$"
 
-# Recommendation types shared by the account_summary tool and the
-# generate_account_recommendations generator. Must stay in sync with the Core
-# API ``GeneratedRecommendationInput.type`` enum and the frontend per-type card
-# renderer (snc-spa). ``other`` requires a ``customType`` description.
+# Recommendation types used by the generate_account_recommendations generator.
+# Must stay in sync with the Core API ``GeneratedRecommendationInput.type`` enum
+# and the frontend per-type card renderer (snc-spa). ``other`` requires a
+# ``customType`` description.
 RECOMMENDATION_TYPES = [
     "get_wider",
     "get_higher",

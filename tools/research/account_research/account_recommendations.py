@@ -6,9 +6,8 @@ Salesforce fields, initiatives) to produce relationship/customer-success
 recommendations, then persists them as first-class entities in the Core API via
 the ``upsertGeneratedRecommendations`` mutation.
 
-Unlike ``account_summary`` (which produces a summary plus inline recommendations
-cached in a custom field), this tool is the source of truth for persisted,
-assignable recommendations.
+Unlike ``account_summary`` (which produces a summary only), this tool is the
+source of truth for persisted, assignable recommendations.
 """
 
 from __future__ import annotations

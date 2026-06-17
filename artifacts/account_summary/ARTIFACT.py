@@ -1,6 +1,5 @@
 from typing import Any
 
-from artifacts._recommendation_task_actions import RECOMMENDATION_TASK_CREATED_ACTIONS
 from framework.artifacts import artifact
 from framework.tools.result_summarizers import register_cached_tool
 
@@ -16,12 +15,10 @@ from framework.tools.result_summarizers import register_cached_tool
     progress_updates=(
         ("context", "Loading account context..."),
         ("analysis", "Synthesizing account activity..."),
-        ("recommendations", "Drafting recommendations..."),
         ("polish", "Finalizing the briefing..."),
     ),
     display_mode="panel",
-    description="Structured account briefing with recommendations produced by the account_summary tool.",
-    actions=RECOMMENDATION_TASK_CREATED_ACTIONS,
+    description="Structured account briefing produced by the account_summary tool.",
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
@@ -29,7 +26,6 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     `<account_summary ref="CACHE_ID" />` — emit after `account_summary` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
     To revise: add `id="art_xxx"` attribute.
     """
-    recs = result.get("recommendations", [])
     summary_text = result.get("summary", "")
     raw_name = result.get("account_name")
     account_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
@@ -45,8 +41,6 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "account_id": result.get("account_id"),
         "account_name": account_name,
         "summary_preview": summary_preview,
-        "recommendation_count": len(recs),
-        "recommendation_types": [r.get("type") for r in recs if isinstance(r, dict) and r.get("type")],
     }
 
 

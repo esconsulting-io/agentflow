@@ -43,7 +43,6 @@ async def test_cached_account_summary_emits_cached_at_alias(monkeypatch):
                     "account_id": "acct-1",
                     "account_name": "Acme",
                     "summary": "Acme is healthy.",
-                    "recommendations": [],
                 }
             )
         if field_name == "account_summary_generated_at":
@@ -58,6 +57,8 @@ async def test_cached_account_summary_emits_cached_at_alias(monkeypatch):
     assert result["generated_at"]
     assert result["cached_at"] == result["generated_at"]
     assert result["account_name"] == "Acme"
+    assert result["summary"] == "Acme is healthy."
+    assert "recommendations" not in result
 
 
 async def test_account_summary_rejects_incomplete_llm_payload(monkeypatch):
@@ -67,7 +68,7 @@ async def test_account_summary_rejects_incomplete_llm_payload(monkeypatch):
     class FakeLLMService:
         async def create_chat_completion(self, **_kwargs):
             return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"summary": "Only summary"})))]
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"summary": "   "})))]
             )
 
     monkeypatch.setattr(account_summary, "execute_graphql", fake_execute_graphql)
@@ -91,13 +92,7 @@ async def test_account_summary_writeback_tool_error_is_best_effort(monkeypatch):
     class FakeLLMService:
         async def create_chat_completion(self, **_kwargs):
             return SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(
-                            content=json.dumps({"summary": "Acme is steady.", "recommendations": []})
-                        )
-                    )
-                ]
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"summary": "Acme is steady."})))]
             )
 
     async def fake_write_account_field(*_args, **_kwargs):
@@ -111,6 +106,7 @@ async def test_account_summary_writeback_tool_error_is_best_effort(monkeypatch):
 
     assert result["account_id"] == "acct-canonical"
     assert result["summary"] == "Acme is steady."
+    assert "recommendations" not in result
 
 
 async def test_account_summary_redacts_llm_errors(monkeypatch):
