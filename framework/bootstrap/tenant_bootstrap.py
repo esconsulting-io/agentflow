@@ -47,6 +47,7 @@ class BootstrapResult:
     artifacts_synced: int = 0
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
+    scheduled_jobs_seeded: int = 0
     # Errors mean the tenant is not ready; warnings are non-critical cleanup/default-sync failures.
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -371,6 +372,50 @@ async def _sync_prompt_defaults(db: Any) -> int:
     return seeded
 
 
+async def _seed_scheduled_jobs(db: Any) -> int:
+    """Seed the canonical per-tenant scheduled jobs when they do not yet exist.
+
+    Inserts one row per code-defined job type (``DEFAULT_SCHEDULED_JOBS``),
+    relying on the ``(tenant_id, job_type)`` unique constraint with
+    ``ON CONFLICT DO NOTHING`` for race-safe idempotency under concurrent
+    bootstraps. Existing rows — including operator edits to schedule/active/config
+    — are owned by tenant admin flows and left untouched. ``next_run_at`` is
+    seeded to the next cron occurrence so freshly bootstrapped tenants do not fire
+    every job at once on deploy.
+    """
+    from framework.database.connection import get_current_tenant
+    from framework.workers.scheduled_job_handlers import DEFAULT_SCHEDULED_JOBS
+    from framework.workers.scheduled_job_worker import _calculate_next_run
+
+    tenant_id = get_current_tenant()
+    if not tenant_id:
+        raise RuntimeError("Cannot seed scheduled jobs without a current tenant")
+
+    seeded = 0
+    async with db.async_session_factory() as session:
+        for spec in DEFAULT_SCHEDULED_JOBS:
+            next_run_at = _calculate_next_run(spec["schedule"], spec["timezone"])
+            result = await session.execute(
+                text(
+                    "INSERT INTO scheduled_jobs "
+                    "(id, tenant_id, job_type, schedule, timezone, active, next_run_at, created_at, updated_at) "
+                    "VALUES (gen_random_uuid(), :tenant_id, :job_type, :schedule, :timezone, true, :next_run_at, "
+                    "now(), now()) "
+                    "ON CONFLICT (tenant_id, job_type) DO NOTHING"
+                ),
+                {
+                    "tenant_id": tenant_id,
+                    "job_type": spec["job_type"],
+                    "schedule": spec["schedule"],
+                    "timezone": spec["timezone"],
+                    "next_run_at": next_run_at,
+                },
+            )
+            seeded += result.rowcount or 0
+        await session.commit()
+    return seeded
+
+
 async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     """Upsert framework-shipped skills + artifacts and connect them to default agents.
 
@@ -633,13 +678,26 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         result.warnings.append(f"Prompt default sync failed: {e}")
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 
+    try:
+        result.scheduled_jobs_seeded = await _seed_scheduled_jobs(db)
+    except (RuntimeError, ValueError) as e:
+        # Missing tenant context or other contract violations are hard failures
+        # that must block bootstrap rather than degrade to a silent warning.
+        result.errors.append(f"Scheduled job seed failed: {e}")
+        logger.warning(f"Tenant bootstrap: scheduled job seed failed: {e}")
+    except (OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        # Transient infra failures degrade to a warning; the next bootstrap retries.
+        result.warnings.append(f"Scheduled job seed failed: {e}")
+        logger.warning(f"Tenant bootstrap: scheduled job seed failed: {e}")
+
     logger.info(
         f"Tenant bootstrap: {result.agents_upserted} agents upserted, "
         f"{result.orphans_deleted} orphans deleted, "
         f"{result.relationships_synced} relationships, {result.tools_synced} tool sync changes, "
         f"{result.kbs_synced} KBs, "
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
-        f"{result.prompt_defaults_seeded} prompt defaults"
+        f"{result.prompt_defaults_seeded} prompt defaults, "
+        f"{result.scheduled_jobs_seeded} scheduled jobs"
     )
 
     if result.errors:

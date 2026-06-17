@@ -440,10 +440,8 @@ class TestAccountSummarySchemaShape:
     """
 
     def test_recommendations_are_objects_with_typed_fields(self):
-        from tools.research.account_research.account_summary import (
-            _ACCOUNT_SUMMARY_SCHEMA,
-            _RECOMMENDATION_TYPES,
-        )
+        from tools.research.account_research._contracts import RECOMMENDATION_TYPES
+        from tools.research.account_research.account_summary import _ACCOUNT_SUMMARY_SCHEMA
 
         schema = _ACCOUNT_SUMMARY_SCHEMA["json_schema"]["schema"]
         recs = schema["properties"]["recommendations"]
@@ -459,7 +457,7 @@ class TestAccountSummarySchemaShape:
             "customType",
             "proposedAction",
         }
-        assert item["properties"]["type"]["enum"] == _RECOMMENDATION_TYPES
+        assert item["properties"]["type"]["enum"] == RECOMMENDATION_TYPES
 
 
 class TestCompanyNewsSchemaShape:

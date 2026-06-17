@@ -1,0 +1,150 @@
+"""Offline tests for scheduled job handlers.
+
+Mocks the underlying tool and the account-iteration helper — no DB, no LLM,
+no real API calls.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from framework.workers import scheduled_job_handlers as handlers
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_TENANT_ID = "tenant-7"
+
+
+@pytest.fixture
+def patch_generator(monkeypatch):
+    """Patch the recommendation generator tool the handler imports lazily.
+
+    The handler does ``from tools.research.account_research.account_recommendations
+    import get_account_recommendations`` at call time, so patch it at the source.
+    """
+    calls: list[str] = []
+
+    async def fake_generator(*, account_id: str) -> dict[str, Any]:
+        calls.append(account_id)
+        return {"account_id": account_id, "recommendations": []}
+
+    import tools.research.account_research.account_recommendations as account_recommendations
+
+    monkeypatch.setattr(account_recommendations, "get_account_recommendations", fake_generator)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_processes_explicit_account_batch(patch_generator):
+    result = await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": ["a1", "a2", "a3"]})
+
+    # The mock generator must actually be invoked once per account — a wrong patch
+    # target would leave this empty and the test must fail loudly rather than pass.
+    assert len(patch_generator) == 3
+    assert patch_generator == ["a1", "a2", "a3"]
+    assert result == {
+        "processed": 3,
+        "failed": 0,
+        "results": [
+            {"account_id": "a1", "status": "ok"},
+            {"account_id": "a2", "status": "ok"},
+            {"account_id": "a3", "status": "ok"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_active_account_ids(monkeypatch, patch_generator):
+    async def fake_active_ids(limit: int) -> list[str]:
+        assert limit == 25
+        return ["b1", "b2"]
+
+    monkeypatch.setattr(handlers, "_get_active_account_ids", fake_active_ids)
+
+    result = await handlers.handle_recommendation_generation(_TENANT_ID, {"batch_size": 25})
+
+    assert len(patch_generator) == 2
+    assert patch_generator == ["b1", "b2"]
+    assert result == {
+        "processed": 2,
+        "failed": 0,
+        "results": [
+            {"account_id": "b1", "status": "ok"},
+            {"account_id": "b2", "status": "ok"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_no_accounts_returns_empty_result(monkeypatch):
+    async def fake_active_ids(limit: int) -> list[str]:
+        return []
+
+    monkeypatch.setattr(handlers, "_get_active_account_ids", fake_active_ids)
+
+    result = await handlers.handle_recommendation_generation(_TENANT_ID, {})
+
+    assert result == {"processed": 0, "results": []}
+
+
+@pytest.mark.asyncio
+async def test_per_account_tool_error_does_not_cascade(monkeypatch):
+    """A ToolError on one account is recorded, not propagated — the generator
+    raises ToolError for every failure path, so the loop must contain it."""
+    from framework.exceptions import ToolError
+
+    async def flaky_generator(*, account_id: str) -> dict[str, Any]:
+        if account_id == "boom":
+            raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
+        return {"account_id": account_id, "recommendations": []}
+
+    import tools.research.account_research.account_recommendations as account_recommendations
+
+    monkeypatch.setattr(account_recommendations, "get_account_recommendations", flaky_generator)
+
+    result = await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": ["ok1", "boom", "ok2"]})
+
+    assert result["processed"] == 3
+    assert result["failed"] == 1
+    statuses = {r["account_id"]: r["status"] for r in result["results"]}
+    assert statuses == {"ok1": "ok", "boom": "error", "ok2": "ok"}
+    boom = next(r for r in result["results"] if r["account_id"] == "boom")
+    assert "generator failed" in boom["error"]
+
+
+@pytest.mark.asyncio
+async def test_all_accounts_failed_raises(monkeypatch):
+    """When every account fails the handler raises so the scheduled-job runner
+    records a failure instead of marking the run successful."""
+    from framework.exceptions import ToolError
+
+    async def always_fails(*, account_id: str) -> dict[str, Any]:
+        raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
+
+    import tools.research.account_research.account_recommendations as account_recommendations
+
+    monkeypatch.setattr(account_recommendations, "get_account_recommendations", always_fails)
+
+    with pytest.raises(RuntimeError, match="failed for all 2 accounts"):
+        await handlers.handle_recommendation_generation(_TENANT_ID, {"account_ids": ["x1", "x2"]})
+
+
+def test_recommendation_generation_handler_registered():
+    from framework.workers import scheduled_job_worker
+
+    scheduled_job_worker._HANDLERS.clear()
+    handlers.register_all_handlers()
+    assert "recommendation_generation" in scheduled_job_worker._HANDLERS
+    assert scheduled_job_worker._HANDLERS["recommendation_generation"] is handlers.handle_recommendation_generation
+
+
+def test_default_scheduled_jobs_cover_all_registered_handlers():
+    from framework.workers import scheduled_job_worker
+
+    scheduled_job_worker._HANDLERS.clear()
+    handlers.register_all_handlers()
+
+    seeded_types = {spec["job_type"] for spec in handlers.DEFAULT_SCHEDULED_JOBS}
+    assert seeded_types == set(scheduled_job_worker._HANDLERS.keys())

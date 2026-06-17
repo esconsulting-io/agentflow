@@ -427,6 +427,7 @@ async def test_bootstrap_tenant_records_prompt_default_sync_errors_as_warnings()
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
+        patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
         # bootstrap_tenant now calls register_seed_kbs(get_current_tenant() or "")
         # before sync_system_kbs; without a tenant context that raises, so stub
         # the seed-registration to a no-op for this isolated unit test.
@@ -472,6 +473,7 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
@@ -484,6 +486,86 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
 
     result = excinfo.value.result
     assert any("Agent upsert failed: agent write failed" in err for err in result.errors)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_treats_scheduled_job_seed_runtime_error_as_hard_failure():
+    """A RuntimeError from scheduled-job seeding (e.g. missing tenant context) is a
+    contract failure that must block bootstrap, not degrade to a warning."""
+
+    class _FakeDb:
+        pass
+
+    async def _ok_int(*_args, **_kwargs):
+        return 1
+
+    async def _ok_pair(*_args, **_kwargs):
+        return 1, 1
+
+    async def _seed_boom(*_args, **_kwargs):
+        raise RuntimeError("Cannot seed scheduled jobs without a current tenant")
+
+    with (
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _seed_boom),
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
+        patch(
+            "framework.knowledge.system_kbs.sync_system_kbs",
+            new=AsyncMock(return_value={"kbs_upserted": 2}),
+        ),
+        pytest.raises(TenantBootstrapError) as excinfo,
+    ):
+        await bootstrap_tenant(_FakeDb())
+
+    result = excinfo.value.result
+    assert any("Scheduled job seed failed" in err for err in result.errors)
+    assert not any("Scheduled job seed failed" in warning for warning in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_tenant_treats_scheduled_job_seed_infra_error_as_warning():
+    """A transient infra error (OSError) from scheduled-job seeding degrades to a
+    warning so bootstrap still succeeds and the next run retries."""
+
+    class _FakeDb:
+        pass
+
+    async def _ok_int(*_args, **_kwargs):
+        return 1
+
+    async def _ok_pair(*_args, **_kwargs):
+        return 1, 1
+
+    async def _seed_infra_boom(*_args, **_kwargs):
+        raise OSError("connection reset")
+
+    with (
+        patch("framework.bootstrap.tenant_bootstrap._upsert_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._delete_orphaned_system_agents", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
+        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _seed_infra_boom),
+        patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
+        patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
+        patch(
+            "framework.knowledge.system_kbs.sync_system_kbs",
+            new=AsyncMock(return_value={"kbs_upserted": 2}),
+        ),
+    ):
+        result = await bootstrap_tenant(_FakeDb())
+
+    assert result.errors == []
+    assert any("Scheduled job seed failed: connection reset" in warning for warning in result.warnings)
 
 
 @pytest.mark.asyncio
@@ -512,6 +594,10 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", lambda *_a, **_k: _ok_int("counts", 1)),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", lambda *_a, **_k: _ok_int("prompts", 1)),
+        patch(
+            "framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs",
+            lambda *_a, **_k: _ok_int("scheduled", 1),
+        ),
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(

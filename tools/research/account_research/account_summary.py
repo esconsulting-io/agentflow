@@ -30,23 +30,8 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
-from tools.research.account_research._contracts import AccountId, require_account_id
+from tools.research.account_research._contracts import RECOMMENDATION_TYPES, AccountId, require_account_id
 from tools.research.account_research.sources._utils import is_cache_fresh
-
-# Recommendation types — must stay in sync with SUMMARY_SYSTEM_PROMPT and
-# the frontend recommendation renderer (snc-spa renders per-type cards).
-_RECOMMENDATION_TYPES = [
-    "get_wider",
-    "get_higher",
-    "increase_awareness",
-    "increase_adoption",
-    "escalate_issue",
-    "advocate_product_request",
-    "schedule_qbr_ebr",
-    "schedule_onboarding",
-    "plan_renewal",
-    "other",
-]
 
 _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
     "account_summary",
@@ -59,7 +44,7 @@ _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
                 "properties": {
                     "title": {"type": "string"},
                     "description": {"type": "string"},
-                    "type": {"type": "string", "enum": _RECOMMENDATION_TYPES},
+                    "type": {"type": "string", "enum": RECOMMENDATION_TYPES},
                     "customType": {"type": ["string", "null"]},
                     "proposedAction": {"type": ["string", "null"]},
                 },

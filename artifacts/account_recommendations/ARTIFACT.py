@@ -13,7 +13,7 @@ from framework.tools.result_summarizers import register_cached_tool
     in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
-    description="Cached account recommendations produced by the get_account_recommendations tool.",
+    description="Persisted account recommendations produced by the get_account_recommendations generator tool.",
     actions=RECOMMENDATION_TASK_CREATED_ACTIONS,
     agent=["MainAgent"],
 )
@@ -35,9 +35,6 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
             if isinstance(r, dict)
         ],
     }
-    hint = result.get("hint")
-    if hint:
-        summary["hint"] = hint
     return summary
 
 
