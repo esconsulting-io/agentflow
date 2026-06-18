@@ -15,8 +15,10 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below mirror the parity evidence on PR #349 (335 total
-routes; the agent-execution routes spread across the split modules).
+The expected sets below freeze the current surface: 330 non-doc mounted routes
+(see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
+four documentation routes when ``public_docs_enabled()`` is true), with the
+agent-execution routes spread across the split modules.
 """
 
 from __future__ import annotations
@@ -45,20 +47,28 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
     }
 )
 
-# Total number of distinct ``(method, path, name, operation_id)`` routes mounted
-# on the ASGI app. The pure mechanical split preserved this exactly (335 routes,
-# per PR #349's byte-identical parity diff against clean es/main). PR #368 added
-# the ``/api/v1/integrations`` router (5 routes: GET "", GET/PUT/DELETE
-# "/{integration_id}", POST "/{integration_id}/test"), raising the surface to 340.
-# PR #379 added ``PUT /api/v1/agent/tools/catalog/{tool_identifier}/approval``,
-# raising the surface to 341.
-# PR #383 removed the dead ``/s3/*`` management router (7 routes: GET "/s3/status",
-# GET "/s3/files", GET "/s3/stats", POST "/s3/upload", DELETE "/s3/file/{file_key}",
-# GET "/s3/download/{file_key}", POST "/s3/cleanup-temp"), lowering the surface to 334.
-# PR #410 added POST /api/v1/recommendations/generate (on-demand recommendation
-# generation for the Core API), raising the surface to 335.
-# When you intentionally add or remove routes, bump this count to match.
-EXPECTED_TOTAL_ROUTE_COUNT = 335
+# Number of distinct ``(method, path, name, operation_id)`` routes mounted on the
+# ASGI app excluding the documentation routes. ``app/asgi.py`` only mounts the
+# four doc routes (GET "/docs", GET "/docs/oauth2-redirect", GET "/redoc", GET
+# "/openapi.json") when ``public_docs_enabled()`` is true, which depends on the
+# ambient ``ENVIRONMENT`` — so the total surface is environment-dependent. Pin the
+# stable, docs-independent base count here; the expected total adds the doc routes
+# only when docs are enabled (see ``_expected_total_route_count``). main mounts
+# 331 non-doc routes; this branch deletes the bespoke meetings router
+# (POST .../meetings/summarize-transcript), leaving 330. When you intentionally add
+# or remove a non-doc route, bump this count to match.
+EXPECTED_NON_DOC_ROUTE_COUNT = 330
+
+# The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
+_DOC_ROUTE_COUNT = 4
+
+
+def _expected_total_route_count() -> int:
+    """Expected total route surface for the current docs-enabled state."""
+    from app.middleware.public_routes import public_docs_enabled
+
+    return EXPECTED_NON_DOC_ROUTE_COUNT + (_DOC_ROUTE_COUNT if public_docs_enabled() else 0)
+
 
 # Pseudo-methods that FastAPI/Starlette synthesize for every route and that are
 # not part of the declared API surface.
@@ -137,7 +147,8 @@ def test_agent_execution_routes_match_frozen_set():
 
 def test_total_mounted_route_count_unchanged(route_tuples):
     """The mechanical split must not change the total mounted route surface."""
-    assert len(route_tuples) == EXPECTED_TOTAL_ROUTE_COUNT, (
-        f"expected {EXPECTED_TOTAL_ROUTE_COUNT} routes, found {len(route_tuples)}; "
+    expected = _expected_total_route_count()
+    assert len(route_tuples) == expected, (
+        f"expected {expected} routes, found {len(route_tuples)}; "
         "the endpoint split must preserve the full route surface"
     )

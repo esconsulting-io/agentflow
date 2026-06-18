@@ -294,11 +294,3 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `AUTH0_M2M_REQUIRED_SCOPE`, falling back to the user issuer/audience where configured.
 - `DEV_AUTH_BYPASS` is guarded in `config/settings.py` and cannot be enabled in production-like environments.
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)
-
-## Meetings Transcript Summary API
-- `/api/v1/meetings/summarize-transcript` requires a user principal (`require_user_principal` guard).
-- Endpoint request model supports `force` to regenerate summaries.
-- Error semantics:
-  - missing meeting -> `404` "Meeting not found."
-  - no transcript or transcript pending -> `404` "No transcript available for this meeting."
-  - upstream summarization failure -> `502` "Transcript summarization failed."

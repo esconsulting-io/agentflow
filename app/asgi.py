@@ -60,7 +60,6 @@ from app.endpoints.approval import router as approval_router
 from app.endpoints.artifacts import router as artifacts_router
 from app.endpoints.conversations import router as conversations_router
 from app.endpoints.knowledge_bases import router as knowledge_bases_router
-from app.endpoints.meetings import router as meetings_router
 from app.endpoints.questions import router as questions_router
 from app.lifespan import lifespan
 from app.middleware.compression_middleware import SelectiveGZipMiddleware
@@ -556,7 +555,6 @@ _V1_ROUTERS = (
     management_router,
     manifests_router,
     mcp_router,
-    meetings_router,
     memory_router,
     mention_types_router,
     meta_router,
