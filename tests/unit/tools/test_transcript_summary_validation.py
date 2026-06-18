@@ -297,6 +297,64 @@ def test_summary_risks_drops_invalid_severity(ts, monkeypatch):
     assert any("dropped_invalid_severity=1" in warning for warning in warnings)
 
 
+def test_schema_requires_risk_category(ts):
+    risk_schema = ts._TRANSCRIPT_SUMMARY_SCHEMA["json_schema"]["schema"]["properties"]["risks"]["items"]
+    assert risk_schema["properties"]["category"]["enum"] == ["churn", "blocker", "timeline", "budget"]
+    assert "category" in risk_schema["required"]
+
+
+def test_summary_risks_accepts_valid_category(ts):
+    result = ts._summary_risks(
+        [{"description": "Acme is evaluating a competitor.", "severity": "high", "category": "churn"}],
+        "meeting-risk-ok",
+    )
+
+    assert result == [
+        {
+            "description": "Acme is evaluating a competitor.",
+            "severity": "high",
+            "category": "churn",
+        }
+    ]
+
+
+def test_summary_risks_keeps_missing_category_as_null(ts):
+    """Persisted risks (cached read path) carry no category; keep them with category=None."""
+    result = ts._summary_risks(
+        [{"description": "Deadline slipping", "severity": "medium"}],
+        "meeting-risk-no-category",
+    )
+
+    assert result == [
+        {
+            "description": "Deadline slipping",
+            "severity": "medium",
+            "category": None,
+        }
+    ]
+
+
+def test_summary_risks_drops_invalid_category(ts, monkeypatch):
+    warnings: list[str] = []
+    monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
+
+    result = ts._summary_risks(
+        [{"description": "Deadline slipping", "severity": "medium", "category": "scope"}],
+        "meeting-risk-bad-category",
+    )
+
+    assert result == []
+    assert any("dropped_invalid_category=1" in warning for warning in warnings)
+
+
+def test_build_summary_prompt_content_includes_risk_category_few_shot(ts):
+    content = ts._build_summary_prompt_content("Speaker: Update was shipped.")
+
+    assert "Example transcript:" in content
+    assert "Example JSON output:" in content
+    assert '"category":"churn"' in content
+
+
 def test_summary_action_items_drops_invalid_priority(ts, monkeypatch):
     warnings: list[str] = []
     monkeypatch.setattr(ts.logger, "warning", lambda message: warnings.append(message))
