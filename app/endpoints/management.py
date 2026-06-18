@@ -175,6 +175,20 @@ def _validate_assignment_approval_config(config: dict[str, Any], *, tool_name: s
     return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
 
 
+def _validated_parameter_type_hints(tool: Any) -> dict[str, str]:
+    parameter_type_hints = getattr(tool, "parameter_type_hints", None)
+    if parameter_type_hints is None:
+        return {}
+    if not isinstance(parameter_type_hints, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) for key, value in parameter_type_hints.items()
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail=f"tool.parameter_type_hints for tool '{tool.name}' must be a string map",
+        )
+    return dict(parameter_type_hints)
+
+
 def _catalog_approval_config_from_persisted(
     persisted_tool: ToolData | None,
     *,
@@ -466,6 +480,7 @@ async def _build_tool_info(
     # Deepcopy at the API boundary so a downstream mutation of ``parameters``
     # cannot corrupt the tool's cached schema.
     raw_parameters = getattr(tool, "input_schema_openai", None) or {}
+    parameter_type_hints = _validated_parameter_type_hints(tool)
     display_name = resolve_tool_display_name(
         name=tool.name,
         decorator_label=getattr(tool, "label", None),
@@ -501,6 +516,7 @@ async def _build_tool_info(
         display_name=display_name,
         description=getattr(tool, "description", None) or "",
         parameters=copy.deepcopy(raw_parameters),
+        parameter_type_hints=parameter_type_hints,
         group=getattr(tool, "group", None),
         tags=getattr(tool, "tags", None) or [],
         icon=getattr(tool, "icon", None),

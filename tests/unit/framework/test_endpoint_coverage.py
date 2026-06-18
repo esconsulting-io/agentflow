@@ -7,8 +7,10 @@ validation, and required field enforcement.
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
@@ -890,6 +892,49 @@ class TestToolInfoSerialization:
         assert info.display_name == "Sample Tool"
         assert info.examples == []
         assert info.agent_id == "agent-123"
+
+    @pytest.mark.asyncio
+    async def test_build_tool_info_exposes_parameter_type_hints(self):
+        def sample_tool(account_id: str, filters: dict[str, Any]) -> dict[str, Any]:
+            return {"account_id": account_id, "filters": filters}
+
+        tool = Tool(name="sample_tool", description="Sample tool", func=sample_tool)
+
+        class _DummyToolManager:
+            @staticmethod
+            def get_effective_approval_config(_name: str):
+                return None
+
+        class _DummyAgent:
+            name = "DummyAgent"
+            tool_manager = _DummyToolManager()
+
+        info = await _build_tool_info(tool, _DummyAgent(), "agent-123")
+
+        assert info.parameter_type_hints == {
+            "account_id": "str",
+            "filters": "dict[str, Any]",
+        }
+
+    @pytest.mark.asyncio
+    async def test_build_tool_info_rejects_malformed_parameter_type_hints(self):
+        tool = Tool(name="sample_tool", description="Sample tool", func=lambda account_id: {"ok": account_id})
+        tool.__dict__["parameter_type_hints"] = {"account_id": object()}
+
+        class _DummyToolManager:
+            @staticmethod
+            def get_effective_approval_config(_name: str):
+                return None
+
+        class _DummyAgent:
+            name = "DummyAgent"
+            tool_manager = _DummyToolManager()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _build_tool_info(tool, _DummyAgent(), "agent-123")
+
+        assert exc_info.value.status_code == 500
+        assert "tool.parameter_type_hints" in exc_info.value.detail
 
     @pytest.mark.asyncio
     async def test_build_tool_info_handles_subagent_like_tool_with_tool_only_metadata_missing(self):

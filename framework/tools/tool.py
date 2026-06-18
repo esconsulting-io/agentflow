@@ -65,6 +65,7 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_parameters_clean,
 )
+from framework.tools.parameter_type_hints import build_parameter_type_hints
 from framework.tools.progress import (
     DeclarativeProgressEmitter,
     ToolProgress,
@@ -514,7 +515,7 @@ class Tool(Executable):
 
     def _invalidate_openai_schema_cache(self) -> None:
         cache = cast(dict[str, Any], self.__dict__)
-        for attr in ("_openai_parameters_schema", "_tool_definition", "input_schema_openai"):
+        for attr in ("_openai_parameters_schema", "_tool_definition", "input_schema_openai", "parameter_type_hints"):
             cache.pop(attr, None)
 
     def configure_execution_policy(self, *, auth: str | None, supports_async: bool) -> None:
@@ -712,6 +713,11 @@ class Tool(Executable):
                 "supports_async": self.supports_async,
             },
         }
+
+    @cached_property
+    def parameter_type_hints(self) -> dict[str, str]:
+        """Path-keyed, display-oriented labels for public parameter annotations."""
+        return build_parameter_type_hints(self.args_schema)
 
     @cached_property
     def _openai_parameters_schema(self) -> dict[str, Any]:

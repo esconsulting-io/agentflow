@@ -525,6 +525,7 @@ class ToolInfo(BaseModel):
     display_name: str
     description: str | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
+    parameter_type_hints: dict[str, str] = Field(default_factory=dict)
     group: str | None = None
     tags: list[str] = Field(default_factory=list)
     icon: str | None = None

@@ -664,6 +664,18 @@ def test_ask_question_schema_allows_freeform_questions_without_options():
     assert "options" not in question_schema["required"]
 
 
+def test_ask_question_exposes_nested_parameter_type_hints():
+    from tools.internal import ask_question as ask_question_module
+
+    type_hints = ask_question_module.ask_question.get().parameter_type_hints
+
+    assert type_hints["questions"] == "QuestionPayload[]"
+    assert type_hints["questions.id"] == "str"
+    assert type_hints["questions.options"] == "QuestionOptionPayload[]"
+    assert type_hints["questions.options.label"] == "str"
+    assert type_hints["questions.allow_freeform"] == "bool"
+
+
 @pytest.mark.asyncio
 async def test_ask_question_tool_accepts_freeform_without_options(monkeypatch: pytest.MonkeyPatch):
     from tools.internal import ask_question as ask_question_module
