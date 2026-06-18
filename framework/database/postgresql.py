@@ -194,12 +194,14 @@ class PostgreSQLDatabase(
         *,
         skip_keys: set[str] | None = None,
         skip_none: bool = False,
+        allow_none_keys: set[str] | None = None,
     ) -> None:
         """Apply a dict of updates to a SQLAlchemy model, mapping field names to column names."""
+        allowed_none = allow_none_keys or set()
         for key, value in updates.items():
             if skip_keys and key in skip_keys:
                 continue
-            if skip_none and value is None:
+            if skip_none and value is None and key not in allowed_none:
                 continue
             column = self._FIELD_TO_COLUMN.get(key, key)
             if not hasattr(db_obj, column):

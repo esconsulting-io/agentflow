@@ -18,6 +18,7 @@ from framework.bootstrap.tenant_bootstrap import (
     bootstrap_tenant,
 )
 from framework.database.connection import set_current_tenant
+from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 @dataclass
@@ -50,6 +51,9 @@ class _FakeRowsResult:
         if isinstance(row, tuple):
             return row[0]
         return row
+
+    def scalar_one_or_none(self):
+        return self.one_or_none()
 
 
 class _FakePromptSyncSession:
@@ -151,17 +155,37 @@ class _FakeAgentLookupSession:
         return _FakeRowsResult(self.rows)
 
 
+class _FakeExistingAgentSession:
+    def __init__(self, row: SimpleNamespace) -> None:
+        self.row = row
+        self.commit_count = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, _stmt):
+        return _FakeRowsResult([self.row])
+
+    async def commit(self):
+        self.commit_count += 1
+
+
 class _FakeAgentUpsertDb:
     def __init__(self, rows: list[object]) -> None:
         self.lookup_session = _FakeAgentLookupSession(rows)
         self.async_session_factory = _FakeSessionFactory(self.lookup_session)
         self.upserts: list[dict[str, object]] = []
+        self.clear_none_key_sets: list[set[str] | None] = []
 
     async def get_agent_by_name(self, _name: str):
         raise AssertionError("bootstrap should not hydrate AgentConfig via get_agent_by_name before upsert")
 
-    async def upsert_agent(self, agent_data: dict[str, object]):
+    async def upsert_agent(self, agent_data: dict[str, object], *, clear_none_keys: set[str] | None = None):
         self.upserts.append(agent_data)
+        self.clear_none_key_sets.append(clear_none_keys)
         return SimpleNamespace(**agent_data)
 
 
@@ -290,6 +314,68 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
         "max_tokens": 20480,
     }
     assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
+    assert fake_db.clear_none_key_sets == [{"system_prompt"}]
+
+
+@pytest.mark.asyncio
+async def test_upsert_system_agents_marks_system_prompt_none_as_clearable(monkeypatch):
+    class _ConfiguredAgent:
+        _agent_config = _ModelDumpConfig(
+            id="314c9222-262c-4110-822f-f81e34b7859f",
+            description="Primary assistant",
+            system_prompt=None,
+            llm_config={"model": "openai/gpt-5.4-mini"},
+        )
+
+    fake_db = _FakeAgentUpsertDb([SimpleNamespace(is_system_agent=True, metadata={})])
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        lambda: {"MainAgent": _ConfiguredAgent},
+    )
+
+    upserted = await _upsert_system_agents(fake_db)
+
+    assert upserted == 1
+    assert fake_db.upserts[0]["name"] == "MainAgent"
+    assert fake_db.upserts[0]["system_prompt"] is None
+    assert fake_db.clear_none_key_sets == [{"system_prompt"}]
+
+
+@pytest.mark.asyncio
+async def test_upsert_agent_clear_none_keys_reaches_real_apply_updates():
+    existing = SimpleNamespace(
+        id="314c9222-262c-4110-822f-f81e34b7859f",
+        name="MainAgent",
+        system_prompt="legacy prompt",
+        custom_instructions="tenant note",
+        updated_at=None,
+    )
+    session = _FakeExistingAgentSession(existing)
+    db = make_postgresql_db()
+    db._async_session_factory = _FakeSessionFactory(session)
+    db._agent_to_data = lambda row: row  # type: ignore[method-assign]
+
+    result = await db.upsert_agent(
+        {
+            "name": "MainAgent",
+            "system_prompt": None,
+            "custom_instructions": None,
+        },
+        clear_none_keys={"system_prompt"},
+    )
+
+    assert result is existing
+    assert existing.system_prompt is None
+    assert existing.custom_instructions == "tenant note"
+    assert session.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_upsert_agent_rejects_non_set_clear_none_keys():
+    db = make_postgresql_db()
+
+    with pytest.raises(TypeError, match=r"clear_none_keys must be a set\[str\]"):
+        await db.upsert_agent({"name": "MainAgent"}, clear_none_keys="true")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio

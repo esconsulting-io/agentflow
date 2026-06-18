@@ -183,7 +183,7 @@ async def _upsert_system_agents(db: Any) -> int:
 
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
-        await db.upsert_agent(agent_data)
+        await db.upsert_agent(agent_data, clear_none_keys={"system_prompt"})
         upserted += 1
 
     return upserted

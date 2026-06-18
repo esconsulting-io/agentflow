@@ -288,6 +288,16 @@ does not post inline comments, and uploads `.review` output as the `code-reviewe
 keep repo-local changes limited to trigger policy, permissions, and documented inputs rather than reintroducing
 repo-local review scripts.
 
+## PR Babysitting Review Gate
+When babysitting an AgentFlow PR, do not claim that comments are clean from `reviewDecision` alone or from an
+empty inline-thread list. Inspect every current GitHub review surface after each push: `gh pr view` for
+`statusCheckRollup`, `latestReviews`, and top-level `comments`, plus GraphQL `reviewThreads(first:100)` for inline
+thread resolution/outdated state. Treat Bugbot, Copilot, Code Reviewer, Synclinator, `github-actions`, and human
+reviewer comments as active feedback until each actionable item is fixed or explicitly replied to. Sticky bot summary
+comments count as reviewer comments even when inline comments are disabled. A PR is babysat only when required checks
+are green, unresolved review threads are zero, and current top-level reviewer/bot comments contain no unaddressed
+actionable findings.
+
 ## Debugging
 ```python
 # Logging

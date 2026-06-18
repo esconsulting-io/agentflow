@@ -166,7 +166,12 @@ class _AgentCatalogMixin:
         """Delete an agent."""
         return await self._delete_by_id(Agent, agent_id, "agent")
 
-    async def upsert_agent(self, agent_data: dict[str, Any]) -> AgentConfig:
+    async def upsert_agent(
+        self,
+        agent_data: dict[str, Any],
+        *,
+        clear_none_keys: set[str] | None = None,
+    ) -> AgentConfig:
         """
         Insert or update an agent based on agent_id or name.
 
@@ -176,10 +181,16 @@ class _AgentCatalogMixin:
 
         Args:
             agent_data: Dictionary with agent fields. Must include either 'agent_id' or 'name'.
+            clear_none_keys: Field keys whose explicit ``None`` values should clear existing DB values.
 
         Returns:
             The created or updated AgentConfig.
         """
+        if clear_none_keys is not None and (
+            not isinstance(clear_none_keys, set) or any(not isinstance(key, str) for key in clear_none_keys)
+        ):
+            raise TypeError("clear_none_keys must be a set[str] when provided")
+
         try:
             async with self.async_session_factory() as session:
                 db_agent = None
@@ -214,6 +225,7 @@ class _AgentCatalogMixin:
                         agent_data,
                         skip_keys={"agent_id", "created_at"},
                         skip_none=True,
+                        allow_none_keys=clear_none_keys,
                     )
                     db_agent.updated_at = now
                     logger.debug(f"Updated agent '{db_agent.name}' (ID: {db_agent.id})")
