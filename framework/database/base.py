@@ -1968,6 +1968,20 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_artifacts_by_creator_part_ids(
+        self,
+        conversation_id: str,
+        part_ids: Sequence[str],
+        *,
+        exclude_artifact_types: Sequence[str] = (),
+    ) -> list["ArtifactData"]:
+        """Get a conversation's artifacts created or updated by one of ``part_ids``.
+
+        Ordered by ``(created_at, id)`` ascending.
+        """
+        pass
+
+    @abstractmethod
     async def list_artifacts_for_user(
         self,
         user_id: str,

@@ -47,6 +47,7 @@ from framework.prompts.block_registry import normalize_prompt_mode, normalize_pr
 from framework.prompts.configuration import normalize_prompt_custom_instructions
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 
@@ -1772,6 +1773,41 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
     }
 
 
+async def _produced_artifacts_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
+    """Top-level ``artifacts`` for the chat response: artifacts this run produced.
+
+    Run-scoped, not conversation-scoped: an artifact counts when one of the
+    run's agent calls created or updated it, so a downstream node selecting "the
+    draft from step 1" gets that step's artifact rather than every artifact ever
+    in the conversation. The run's calls are its ``root_call_id`` plus the
+    distinct ``call_id`` of every part recorded under it (sub-agent turns
+    included). Omitted entirely when the run produced no non-internal artifact.
+    """
+    if not root_call_id:
+        return {}
+    # The produced-artifacts payload is supplementary enrichment on top of the
+    # assistant turn: a failure computing it logs and omits the artifacts key
+    # rather than failing the user's chat response. The guard stays narrow
+    # around the artifact fetch only — the assistant-text path is unaffected.
+    try:
+        parts = await ConversationService.get_conversation_parts(conversation_id, root_call_id=root_call_id)
+        run_call_ids = {root_call_id, *(part.call_id for part in parts if part.call_id)}
+        artifacts = await ArtifactService.produced_artifacts_for_run(conversation_id, sorted(run_call_ids))
+    except Exception as exc:  # noqa: BLE001 — supplementary artifact enrichment must not fail the chat turn
+        logger.warning(
+            "Produced-artifacts enrichment failed; omitting artifacts from chat response (non-fatal)",
+            data={
+                "conversation_id": conversation_id,
+                "root_call_id": root_call_id,
+                "error": repr(exc),
+            },
+        )
+        return {}
+    if not artifacts:
+        return {}
+    return {"artifacts": artifacts}
+
+
 # Grace window for a persisted user message that has no run row yet. The user
 # message is persisted before the run row is created, so a dedup replay can
 # momentarily observe a partless message for a turn that is genuinely still
@@ -1823,6 +1859,10 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         run_status, in_progress = _no_run_row_replay_status(existing_part)
         root_call_id = None
         error_info = None
+    assistant_payload, artifacts_payload = await asyncio.gather(
+        _agent_text_response_payload(conversation_id, root_call_id),
+        _produced_artifacts_payload(conversation_id, root_call_id),
+    )
     return {
         "success": True,
         "events": [],
@@ -1832,7 +1872,8 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         "in_progress": in_progress,
         "run_status": run_status,
         "error": error_info,
-        **(await _agent_text_response_payload(conversation_id, root_call_id)),
+        **assistant_payload,
+        **artifacts_payload,
     }
 
 

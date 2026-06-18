@@ -86,6 +86,7 @@ from framework.observability.llmobs import (
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
+from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import (
@@ -940,7 +941,7 @@ class Agent(PromptMixin, Executable):
             # cleanup once the stream ends.
             artifact_middleware_ref: ArtifactMiddleware | None = None
             if context.conversation_id:
-                msg_id_for_artifacts = f"msg_asst_{context.call_id}"
+                msg_id_for_artifacts = artifact_creator_part_id(context.call_id)
                 artifact_middleware = ArtifactMiddleware(
                     context.conversation_id,
                     msg_id_for_artifacts,

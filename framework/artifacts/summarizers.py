@@ -34,6 +34,23 @@ _STRICT_TYPES: set[str] = set()
 _MAX_FALLBACK_SUMMARY_CHARS = 2000
 _MAX_FALLBACK_FIELDS = 20
 
+# Keys an artifact's content may carry a human-facing title under, in priority order.
+_ARTIFACT_TITLE_CONTENT_KEYS = ("title", "name", "label", "subject")
+
+
+def artifact_title(content: dict[str, Any]) -> str | None:
+    """Return the first non-empty string title an artifact's content carries.
+
+    Scans ``_ARTIFACT_TITLE_CONTENT_KEYS`` in priority order, returning the
+    stripped value of the first key whose value is a non-empty string, or
+    ``None`` when no titled key is present.
+    """
+    for key in _ARTIFACT_TITLE_CONTENT_KEYS:
+        value = content.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
 
 def get_summarizer(name: str | None) -> Summarizer:
     """Look up a summarizer by name.
@@ -70,12 +87,7 @@ def is_registered(name: str) -> bool:
 
 
 def _passthrough(content: dict[str, Any]) -> dict[str, Any]:
-    title = None
-    for key in ("title", "name", "label", "subject"):
-        value = content.get(key)
-        if isinstance(value, str) and value.strip():
-            title = value.strip()
-            break
+    title = artifact_title(content)
     if title is None:
         title = "Artifact content"
 

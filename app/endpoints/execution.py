@@ -57,6 +57,7 @@ from app.endpoints.shared import (
     _existing_chat_response_payload,
     _existing_chat_stream_event,
     _persist_error_assistant_message,
+    _produced_artifacts_payload,
     _resolve_agent_db_id,
     conflict_error,
     conversation_access_policy_to_grants,
@@ -771,7 +772,10 @@ async def _chat_response_payload(
     error_info: dict[str, Any] | None,
     origin_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
+    assistant_payload, artifacts_payload = await asyncio.gather(
+        _agent_text_response_payload(conversation_id, root_call_id),
+        _produced_artifacts_payload(conversation_id, root_call_id),
+    )
     response = {
         "success": True,
         "events": events,
@@ -780,6 +784,7 @@ async def _chat_response_payload(
         "run_status": run_status,
         "error": error_info or None,
         **assistant_payload,
+        **artifacts_payload,
     }
     updated_context = _workflow_updated_context_from_events(
         events=events,
