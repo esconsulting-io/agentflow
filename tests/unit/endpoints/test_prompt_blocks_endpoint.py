@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -149,8 +150,9 @@ def _user(*, admin: bool = True):
 
     Admin path uses the local-dev bypass user ID so ``require_tenant_admin_principal``
     short-circuits without hitting the Syncly Core API. Non-admin path uses a
-    regular Auth0 ID with no ``raw_token``, which the guard rejects up front
-    (no JWT to forward).
+    regular Auth0 ID; the guard resolves its ``permissionType`` through the Core
+    API (the caller JWT is never forwarded — the lookup uses Syncly internal
+    auth), so tests exercising the non-admin path must stub that lookup.
     """
     return SimpleNamespace(
         auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
@@ -163,7 +165,13 @@ def _user(*, admin: bool = True):
 
 @pytest.mark.asyncio
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    with pytest.raises(HTTPException) as exc:
+    with (
+        patch(
+            "app.endpoints.principal_guards.get_user_permission_type",
+            new=AsyncMock(return_value="default"),
+        ),
+        pytest.raises(HTTPException) as exc,
+    ):
         await _require_prompt_block_admin(_user(admin=False))
 
     assert exc.value.status_code == 403

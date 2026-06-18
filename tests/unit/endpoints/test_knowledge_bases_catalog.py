@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -7,6 +8,23 @@ from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge_bases import KnowledgeBase
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _stub_core_permission_lookup():
+    """Resolve non-admin principals deterministically.
+
+    The non-admin ``_user()`` reaches ``require_tenant_admin_principal``, which
+    resolves ``permissionType`` through the Syncly Core API. Stubbing the lookup
+    to ``default`` keeps these tests hermetic and order-independent instead of
+    relying on an unset ``GRAPHQL_DEFAULT_URL`` plus a clean cross-test cache.
+    The dev-bypass admin ``_user(admin=True)`` short-circuits before the lookup.
+    """
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="default"),
+    ):
+        yield
 
 
 def _user(*, admin: bool = False) -> Auth0User:

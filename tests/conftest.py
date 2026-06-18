@@ -212,6 +212,7 @@ def clean_test_environment():
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
+    _reset_syncly_user_service_state()
     yield
 
     # Clean up after test
@@ -245,6 +246,30 @@ def clean_test_environment():
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
+    _reset_syncly_user_service_state()
+
+
+def _reset_syncly_user_service_state() -> None:
+    """Drop the tenant-admin permission cache and any mocked Core-API client.
+
+    ``syncly_user_service`` memoizes ``permissionType`` lookups in a
+    module-level cache and reuses a module-level ``httpx.AsyncClient``. A test
+    that resolves a principal as ``admin`` (or installs a mock client that
+    returns ``admin``) otherwise leaks that into a later test that builds a
+    same-keyed non-admin principal, so the admin guard order-dependently grants
+    access. Resetting both per test makes the guard tests deterministic without
+    relying on collection order. The client is dropped (not awaited) — it's
+    rebuilt lazily, and tests install in-memory ``MockTransport`` clients with
+    no sockets to drain.
+
+    Imported lazily so loading this conftest doesn't pull the service (and its
+    transitive ``httpx`` / graphql-client imports) into the process before the
+    first test runs, which would perturb artifact-discovery import ordering.
+    """
+    from framework.services import syncly_user_service
+
+    syncly_user_service.invalidate_permission_cache()
+    syncly_user_service._http_client = None
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:
