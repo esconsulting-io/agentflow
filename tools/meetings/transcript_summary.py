@@ -57,9 +57,8 @@ _TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
                 "properties": {
                     "description": {"type": "string"},
                     "severity": {"type": "string", "enum": ["high", "medium", "low"]},
-                    "category": {"type": "string", "enum": ["churn", "blocker", "timeline", "budget"]},
                 },
-                "required": ["description", "severity", "category"],
+                "required": ["description", "severity"],
                 "additionalProperties": False,
             },
         },
@@ -77,7 +76,6 @@ LINKED_CONTACT_NAME_MAX_CHARS = 160
 LINKED_CONTACT_EMAIL_MAX_CHARS = 254
 LINKED_CONTACT_TITLE_MAX_CHARS = 160
 ALLOWED_RISK_SEVERITIES = {"low", "medium", "high"}
-ALLOWED_RISK_CATEGORIES = {"churn", "blocker", "timeline", "budget"}
 ALLOWED_TASK_PRIORITIES = {"high", "medium", "low"}
 
 GET_MEETING_WITH_TRANSCRIPT_QUERY = """
@@ -129,12 +127,7 @@ SYSTEM_PROMPT = (
     "- FYI: context, status, or background with no decision and no assigned owner. Notable FYI belongs "
     "in the prose summary; minor FYI may be omitted. FYI never becomes an action_item.\n"
     "\n"
-    "Classify every risk into exactly one category and keep a severity of high, medium, or low:\n"
-    "- churn: dissatisfaction, competitor mentions, non-renewal or cancellation signals.\n"
-    "- blocker: something actively preventing progress.\n"
-    "- timeline: slipping dates, missed deadlines, or schedule pressure.\n"
-    "- budget: cost, funding, or pricing concerns.\n"
-    "Drop any risk that does not fit one of these four categories.\n"
+    "Capture every risk raised with a severity of high, medium, or low.\n"
     "\n"
     "Speaker attribution: transcripts may arrive as `Speaker: turn` lines. Use the speaker label "
     "preceding a commitment as the action_item owner. When one speaker assigns work to another by name "
@@ -162,9 +155,8 @@ Return valid JSON with these keys:
   to one listed account, use that exact accountId and accountName; otherwise
   set both linked account fields to null.
 - "risks": array of {{"description": "concern or blocker",
-  "severity": "high|medium|low",
-  "category": "churn|blocker|timeline|budget"}}. Concerns, blockers, or
-  unresolved issues raised, each classified into exactly one category."""
+  "severity": "high|medium|low"}}. Concerns, blockers, or
+  unresolved issues raised."""
 
 _FEW_SHOT_BLOCK = """Example transcript:
 Sam: We've decided to go with the annual plan instead of monthly.
@@ -178,8 +170,7 @@ sending Acme the renewal plan, and the group flagged that Acme is evaluating a \
 competitor.","action_items":[{"title":"Send Acme renewal plan","owner":"Sam",\
 "description":"Send the annual renewal plan to Acme.","due":"2026-04-24",\
 "priority":"high","linked_account_id":null,"linked_account_name":null}],\
-"risks":[{"description":"Acme is evaluating a competitor.","severity":"high",\
-"category":"churn"}]}"""
+"risks":[{"description":"Acme is evaluating a competitor.","severity":"high"}]}"""
 
 
 class TranscriptSummaryValidationError(RuntimeError):
@@ -451,7 +442,6 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
     dropped_non_object = 0
     dropped_missing_description = 0
     dropped_invalid_severity = 0
-    dropped_invalid_category = 0
     for risk in parsed_risks:
         if not isinstance(risk, dict):
             dropped_count += 1
@@ -470,17 +460,10 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
             dropped_invalid_severity += 1
             continue
 
-        category = _non_empty_text(risk.get("category"))
-        if category is not None and category not in ALLOWED_RISK_CATEGORIES:
-            dropped_count += 1
-            dropped_invalid_category += 1
-            continue
-
         risks.append(
             {
                 "description": description,
                 "severity": severity,
-                "category": category,
             }
         )
 
@@ -491,8 +474,7 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
             f"kept={len(risks)}, dropped={dropped_count}, "
             f"dropped_non_object={dropped_non_object}, "
             f"dropped_missing_description={dropped_missing_description}, "
-            f"dropped_invalid_severity={dropped_invalid_severity}, "
-            f"dropped_invalid_category={dropped_invalid_category})"
+            f"dropped_invalid_severity={dropped_invalid_severity})"
         )
 
     return risks
