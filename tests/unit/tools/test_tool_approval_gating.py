@@ -81,6 +81,7 @@ def test_side_effecting_product_tools_require_approval():
         "list_slack_channels",
         "list_tasks",
         "meeting_purposes",
+        "review_meeting",
         "search_meetings",
         "search_slack_messages",
         "search_transcripts",

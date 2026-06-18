@@ -579,6 +579,7 @@ async def test_summarize_transcript_logs_unsuccessful_writeback(ts, monkeypatch)
     result = await ts.summarize_transcript("meeting-writeback-false", force=True)
 
     assert result["summary"] == "The plan was discussed."
+    assert result["persisted"] is False
     assert any("writeback reported unsuccessful" in message for message in warnings)
 
 
@@ -759,6 +760,7 @@ async def test_summarize_transcript_persists_linked_accounts_in_agentflow_writeb
     )
 
     assert result["action_items"][0]["linked_account_id"] == "acct-1"
+    assert result["persisted"] is True
     assert saved_inputs == [
         {
             "meetingUuid": "meeting-generated-linked-account",

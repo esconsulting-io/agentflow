@@ -738,6 +738,64 @@ mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
 }
 """
 
+
+async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool) -> dict[str, Any]:
+    """Run transcript summarization and map its failures to reason-shaped dicts.
+
+    Shared by ``get_transcript_summary`` and ``review_meeting`` so both tools
+    return the same reason contract (meeting_not_found, no_transcript,
+    transcript_pending, generation_failed) without duplicating the mapping.
+    """
+    from tools.meetings.transcript_summary import (
+        NoTranscriptError,
+        TranscriptNotFoundError,
+        TranscriptPendingError,
+        TranscriptSummaryExecutionError,
+        TranscriptSummaryValidationError,
+        summarize_transcript,
+    )
+
+    try:
+        return await summarize_transcript(meeting_id, force=force)
+    except TranscriptNotFoundError:
+        return {
+            "meeting_id": meeting_id,
+            "has_transcript": False,
+            "reason": "meeting_not_found",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except NoTranscriptError:
+        return {
+            "meeting_id": meeting_id,
+            "has_transcript": False,
+            "reason": "no_transcript",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except TranscriptPendingError:
+        return {
+            "meeting_id": meeting_id,
+            "has_transcript": False,
+            "reason": "transcript_pending",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+    except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
+        logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {redact_text(str(exc))}")
+        return {
+            "meeting_id": meeting_id,
+            "has_transcript": True,
+            "reason": "generation_failed",
+            "summary": None,
+            "action_items": [],
+            "risks": [],
+        }
+
+
 # ---------- Tools ----------
 
 
@@ -1627,56 +1685,49 @@ async def get_transcript_summary(meetingId: str, force: bool = False) -> dict[st
     """
     tool_name = "get_transcript_summary"
     meeting_id = require_unpadded_str_tool(meetingId, field_name="meetingId", tool_name=tool_name)
+    return await _summarize_transcript_result_or_reason(meeting_id, force=force)
 
-    from tools.meetings.transcript_summary import (
-        NoTranscriptError,
-        TranscriptNotFoundError,
-        TranscriptPendingError,
-        TranscriptSummaryExecutionError,
-        TranscriptSummaryValidationError,
-        summarize_transcript,
-    )
 
-    try:
-        result = await summarize_transcript(meeting_id, force=force)
-    except TranscriptNotFoundError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "meeting_not_found",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
-    except NoTranscriptError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "no_transcript",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
-    except TranscriptPendingError:
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": False,
-            "reason": "transcript_pending",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
-    except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
-        logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {redact_text(str(exc))}")
-        return {
-            "meeting_id": meeting_id,
-            "has_transcript": True,
-            "reason": "generation_failed",
-            "summary": None,
-            "action_items": [],
-            "risks": [],
-        }
-    return result
+@depends_on_client("graphql")
+@tool(
+    agent="MeetingsAgent",
+    name="review_meeting",
+    label="Review Meeting",
+    description=(
+        "Review a meeting transcript and produce a summary, assigned action items, and categorized risks. "
+        "Distinguishes decisions (commitments already made — captured in the summary), action items "
+        "(future work assigned to a named owner — turned into tasks), and FYI (context with no owner — "
+        "summary only). Risks are classified as churn, blocker, timeline, or budget. "
+        "Persists the action items as deduplicated meeting tasks and the risks server-side via the proven "
+        "idempotent upsert and reports persisted=true; do NOT separately create tasks for these items. "
+        "If persisted=false the summary was produced but could not be saved. "
+        "Runs the review now by default (force=true); set force=false to reuse a cached summary. "
+        "Returns a reason field when the review cannot be produced: meeting_not_found, "
+        "no_transcript (no recording bot), transcript_pending (still processing), or generation_failed."
+    ),
+    tags=["meetings", "transcript", "review", "tasks", "risks", "graphql"],
+    group="Meetings",
+    icon="calendar_days",
+    source_type="meetings",
+)
+async def review_meeting(meetingId: str, force: bool = True) -> dict[str, Any]:
+    """
+    Review a meeting transcript and persist the resulting tasks and risks.
+
+    Generates the summary, action items (with resolved owners), and categorized
+    risks, then writes them back through the proven idempotent meeting-task upsert
+    (content-hash dedup, owner→assignee resolution, user-modified protection). The
+    result carries ``persisted``: True when the writeback succeeded (the agent
+    should not call create_task for these items), False when the summary was
+    produced but could not be saved.
+
+    Args:
+        meetingId: UUID of the meeting to review.
+        force: Run the review now even if a cached summary exists (default true).
+    """
+    tool_name = "review_meeting"
+    meeting_id = require_unpadded_str_tool(meetingId, field_name="meetingId", tool_name=tool_name)
+    return await _summarize_transcript_result_or_reason(meeting_id, force=force)
 
 
 @depends_on_client("graphql")

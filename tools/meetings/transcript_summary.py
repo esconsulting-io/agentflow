@@ -57,8 +57,9 @@ _TRANSCRIPT_SUMMARY_SCHEMA = strict_json_schema(
                 "properties": {
                     "description": {"type": "string"},
                     "severity": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "category": {"type": "string", "enum": ["churn", "blocker", "timeline", "budget"]},
                 },
-                "required": ["description", "severity"],
+                "required": ["description", "severity", "category"],
                 "additionalProperties": False,
             },
         },
@@ -76,6 +77,7 @@ LINKED_CONTACT_NAME_MAX_CHARS = 160
 LINKED_CONTACT_EMAIL_MAX_CHARS = 254
 LINKED_CONTACT_TITLE_MAX_CHARS = 160
 ALLOWED_RISK_SEVERITIES = {"low", "medium", "high"}
+ALLOWED_RISK_CATEGORIES = {"churn", "blocker", "timeline", "budget"}
 ALLOWED_TASK_PRIORITIES = {"high", "medium", "low"}
 
 GET_MEETING_WITH_TRANSCRIPT_QUERY = """
@@ -117,27 +119,67 @@ mutation SaveTranscriptSummary($input: SaveTranscriptSummaryInput!) {
 """
 
 SYSTEM_PROMPT = (
-    "You are a meeting transcript analyst. Produce a structured JSON summary of the transcript. "
-    "Be specific about names, commitments, and dates mentioned. Only include items explicitly stated "
-    "in the transcript — never infer or fabricate."
+    "You are a meeting-review analyst. Produce a structured JSON review of the transcript: a prose "
+    "summary, the action items that must become tasks, and the risks raised.\n"
+    "\n"
+    "Classify every notable statement into one of three kinds and route it accordingly:\n"
+    "- decision: a commitment or choice already made by the group. Decisions belong in the prose "
+    "summary, NOT in action_items.\n"
+    "- action_item: future work explicitly assigned to a named owner. Only action_items become tasks.\n"
+    "- FYI: context, status, or background with no decision and no assigned owner. Notable FYI belongs "
+    "in the prose summary; minor FYI may be omitted. FYI never becomes an action_item.\n"
+    "\n"
+    "Classify every risk into exactly one category and keep a severity of high, medium, or low:\n"
+    "- churn: dissatisfaction, competitor mentions, non-renewal or cancellation signals.\n"
+    "- blocker: something actively preventing progress.\n"
+    "- timeline: slipping dates, missed deadlines, or schedule pressure.\n"
+    "- budget: cost, funding, or pricing concerns.\n"
+    "Drop any risk that does not fit one of these four categories.\n"
+    "\n"
+    "Speaker attribution: transcripts may arrive as `Speaker: turn` lines. Use the speaker label "
+    "preceding a commitment as the action_item owner. When one speaker assigns work to another by name "
+    '("Sam, can you send the plan?" → "Sure"), attribute the action_item to the named owner, not the '
+    "speaker who accepted. If no owner is identifiable, leave owner empty — never guess.\n"
+    "\n"
+    "Only include items explicitly stated in the transcript — never infer or fabricate. Be specific "
+    "about names, commitments, and dates. Return output strictly matching the requested JSON schema."
 )
 
 USER_PROMPT_TEMPLATE = """{content}
 
 Return valid JSON with these keys:
-- "summary": 3-5 sentence overview of key topics, decisions, and outcomes.
+- "summary": 3-5 sentence overview of key topics, decisions made, and outcomes.
+  Capture decisions and notable FYI context here; do not list them as action_items.
 - "action_items": array of {{"title": "short task name", "owner": "name",
   "description": "task details", "due": "YYYY-MM-DD or null",
   "priority": "high|medium|low", "linked_account_id": "accountId or null",
   "linked_account_name": "accountName or null"}}.
   "title" must be concise (3-8 words) and distinct from "description".
-  Only items explicitly assigned.
+  Only future work explicitly assigned to a named owner. Attribute the owner using
+  the speaker who must do the work (see attribution rule). Decisions and FYI are not
+  action_items.
   If linked account context is provided and the action item clearly belongs
   to one listed account, use that exact accountId and accountName; otherwise
   set both linked account fields to null.
 - "risks": array of {{"description": "concern or blocker",
-  "severity": "high|medium|low"}}. Concerns, blockers, or
-  unresolved issues raised."""
+  "severity": "high|medium|low",
+  "category": "churn|blocker|timeline|budget"}}. Concerns, blockers, or
+  unresolved issues raised, each classified into exactly one category."""
+
+_FEW_SHOT_BLOCK = """Example transcript:
+Sam: We've decided to go with the annual plan instead of monthly.
+Priya: Great. Sam, can you send Acme the renewal plan by Friday?
+Sam: Sure, I'll get it over.
+Priya: One concern — they mentioned they're evaluating a competitor.
+
+Example JSON output:
+{"summary":"The team decided on the annual plan over monthly. Sam committed to \
+sending Acme the renewal plan, and the group flagged that Acme is evaluating a \
+competitor.","action_items":[{"title":"Send Acme renewal plan","owner":"Sam",\
+"description":"Send the annual renewal plan to Acme.","due":"2026-04-24",\
+"priority":"high","linked_account_id":null,"linked_account_name":null}],\
+"risks":[{"description":"Acme is evaluating a competitor.","severity":"high",\
+"category":"churn"}]}"""
 
 
 class TranscriptSummaryValidationError(RuntimeError):
@@ -275,7 +317,7 @@ def _build_due_date_context(now_utc: datetime | None = None) -> str:
 def _build_summary_prompt_content(transcript_text: str, linked_accounts_context: Any | None = None) -> str:
     date_context = _build_due_date_context()
     account_context = _build_linked_accounts_context_prompt(linked_accounts_context)
-    sections = [date_context]
+    sections = [date_context, _FEW_SHOT_BLOCK]
     if account_context:
         sections.append(account_context)
     sections.append(f"Transcript:\n{transcript_text}")
@@ -409,6 +451,7 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
     dropped_non_object = 0
     dropped_missing_description = 0
     dropped_invalid_severity = 0
+    dropped_invalid_category = 0
     for risk in parsed_risks:
         if not isinstance(risk, dict):
             dropped_count += 1
@@ -427,10 +470,17 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
             dropped_invalid_severity += 1
             continue
 
+        category = _non_empty_text(risk.get("category"))
+        if category is not None and category not in ALLOWED_RISK_CATEGORIES:
+            dropped_count += 1
+            dropped_invalid_category += 1
+            continue
+
         risks.append(
             {
                 "description": description,
                 "severity": severity,
+                "category": category,
             }
         )
 
@@ -441,7 +491,8 @@ def _summary_risks(raw_risks: Any, meeting_id: str) -> list[dict[str, Any]]:
             f"kept={len(risks)}, dropped={dropped_count}, "
             f"dropped_non_object={dropped_non_object}, "
             f"dropped_missing_description={dropped_missing_description}, "
-            f"dropped_invalid_severity={dropped_invalid_severity})"
+            f"dropped_invalid_severity={dropped_invalid_severity}, "
+            f"dropped_invalid_category={dropped_invalid_category})"
         )
 
     return risks
@@ -538,8 +589,13 @@ async def summarize_transcript(
     linked_accounts_context: Any | None = None,
 ) -> dict[str, Any]:
     """
-    Summarize a meeting transcript. Returns persisted summary if already
+    Summarize a meeting transcript. Returns the persisted summary if already
     summarized (and force=False); otherwise generates via LLM and writes back.
+
+    The returned ``persisted`` flag reports whether the summary is durable: True
+    for a cached read and for a fresh generation whose writeback succeeded, False
+    when the writeback failed (the summary is returned but not saved, so a later
+    forced run will re-bill the LLM).
 
     Raises:
         TranscriptNotFoundError: Meeting UUID does not exist.
@@ -575,6 +631,7 @@ async def summarize_transcript(
                 "action_items": action_items,
                 "risks": risks,
                 "has_transcript": True,
+                "persisted": True,
             }
 
     data = await execute_graphql(
@@ -663,6 +720,7 @@ async def summarize_transcript(
         logger.warning(f"Transcript summary payload validation failed for meeting {meeting_id}: {message}")
         raise TranscriptSummaryValidationError(message) from exc
 
+    persisted = False
     try:
         writeback_data = await execute_graphql(
             "SaveTranscriptSummary",
@@ -679,7 +737,9 @@ async def summarize_transcript(
             tool_name="get_transcript_summary",
         )
         writeback = writeback_data.get("saveTranscriptSummary") if isinstance(writeback_data, dict) else None
-        if isinstance(writeback, dict) and writeback.get("success") is False:
+        if isinstance(writeback, dict) and writeback.get("success") is True:
+            persisted = True
+        else:
             logger.warning(f"Transcript summary writeback reported unsuccessful for meeting {meeting_id}")
     except (RuntimeError, ValueError, KeyError) as exc:
         logger.warning(
@@ -694,4 +754,5 @@ async def summarize_transcript(
         "action_items": action_items,
         "risks": risks,
         "has_transcript": True,
+        "persisted": persisted,
     }
