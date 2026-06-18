@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 
 from framework.context.entity_resolvers import entity_resolver
@@ -35,6 +36,26 @@ AGENTFLOW_OUTPUT_RESOLVER_MAX_CONCURRENCY = 8
 ARTIFACT_REF_TYPE = "agentflow_artifact"
 CONVERSATION_REF_TYPE = "agentflow_conversation"
 ARTIFACT_CONTENT_HARD_CAP = 100_000
+CONTEXT_TAG = "agentflow_output_context"
+
+# Matches a literal opening or closing ``agentflow_output_context`` delimiter
+# anywhere in body content. The body is wrapped between these delimiters as
+# prompt content the LLM reads, so a stray copy of the delimiter would close the
+# block early and corrupt the pseudo-XML the model sees. We defuse only the tag
+# name itself; surrounding markdown/JSON angle brackets are left untouched so
+# reports stay readable.
+_CONTEXT_DELIMITER_RE = re.compile(rf"<(/?){re.escape(CONTEXT_TAG)}\b")
+
+
+def _neutralize_context_delimiters(body: str) -> str:
+    """Break any literal ``<agentflow_output_context``/``</agentflow_output_context>``
+    in the body so it cannot terminate the wrapping context block.
+
+    Inserts an underscore right after the ``<``/``</`` so the token is no longer
+    recognizable as the delimiter while staying human/LLM-legible. Normal angle
+    brackets in markdown/JSON are not delimiters and are left intact.
+    """
+    return _CONTEXT_DELIMITER_RE.sub(rf"<\g<1>_{CONTEXT_TAG}", body)
 
 
 def _clean(value: Any) -> str:
@@ -54,8 +75,8 @@ def _render_body(artifact: ArtifactData) -> str:
     else:
         rendered = json.dumps(content, ensure_ascii=False, indent=2, default=str, sort_keys=True)
     if len(rendered) > ARTIFACT_CONTENT_HARD_CAP:
-        return rendered[:ARTIFACT_CONTENT_HARD_CAP].rstrip() + "..."
-    return rendered
+        rendered = rendered[:ARTIFACT_CONTENT_HARD_CAP].rstrip() + "..."
+    return _neutralize_context_delimiters(rendered)
 
 
 def _build_entity(artifact: ArtifactData, *, label: str = "") -> dict[str, Any]:
