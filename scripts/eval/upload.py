@@ -24,14 +24,27 @@ from dotenv import load_dotenv
 import httpx
 
 from scripts.eval.utils import (
+    base_eval_scenario_id,
     build_dashboard_headers,
     dashboard_api_base,
     normalize_dataset_id,
     parse_run_log,
     parse_scored_tsv,
+    split_eval_turn_suffix,
 )
 
 load_dotenv(override=True)
+
+
+def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
+    """Return the dashboard scenario id and turn index for a scored eval id."""
+    _scenario, turn_index = split_eval_turn_suffix(eval_id)
+    return base_eval_scenario_id(eval_id), turn_index if turn_index is not None else 0
+
+
+def _logged_call_list(log_entry: dict[str, str], key: str) -> list[str]:
+    raw = log_entry.get(key, "none")
+    return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
 
 
 def build_run_payload(
@@ -48,14 +61,7 @@ def build_run_payload(
     scores = []
     for row in rows:
         eval_id = row.get("eval_id", "")
-        # eval_id format: scenario_id_tN
-        if "_t" in eval_id:
-            last_t = eval_id.rfind("_t")
-            scenario_id = eval_id[:last_t]
-            turn_index = int(eval_id[last_t + 2 :])
-        else:
-            scenario_id = eval_id
-            turn_index = 0
+        scenario_id, turn_index = _eval_id_scenario_and_turn(eval_id)
 
         log_entry = log_entries.get(eval_id, {})
 
@@ -72,13 +78,10 @@ def build_run_payload(
                 "tool_f1": float(row.get("tool_f1", 0)),
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
-                "actual_tool_calls": json.dumps(
-                    [
-                        t.strip()
-                        for t in log_entry.get("tools_called", "none").split(",")
-                        if t.strip() and t.strip() != "none"
-                    ]
-                ),
+                "actual_tool_calls": json.dumps(_logged_call_list(log_entry, "tools_called")),
+                "actual_direct_tool_calls": json.dumps(_logged_call_list(log_entry, "direct_tool_calls")),
+                "actual_sub_agent_calls": json.dumps(_logged_call_list(log_entry, "sub_agent_calls")),
+                "actual_task_calls": json.dumps(_logged_call_list(log_entry, "task_calls")),
                 "actual_response": log_entry.get("response", "")[:5000],
                 "reasoning": row.get("reasoning", "")[:2000],
             }

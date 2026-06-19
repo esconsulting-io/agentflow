@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from scripts.eval import utils as eval_utils
 from scripts.eval.models import EvalDataset
 from scripts.eval.utils import filter_eval_scenarios, load_eval_scenarios, normalize_dataset_id, parse_run_log
 
@@ -96,6 +97,47 @@ def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
     assert isinstance(datasets[0], EvalDataset)
     assert datasets[0].turns[0].reference_tool_calls == ["planning"]
     assert datasets[1].agent == "RecordsAgent"
+
+
+def test_normalize_eval_dataset_normalizes_all_reference_call_fields() -> None:
+    dataset = eval_utils._normalize_eval_dataset(
+        {
+            "id": "scenario_calls",
+            "dataset_id": "meta_benchmark",
+            "source_conversation_id": "conv_calls",
+            "agent": "MainAgent",
+            "turns": [
+                {
+                    "user_message": "route this",
+                    "reference_response": "done",
+                    "reference_tool_calls": '["RecordsAgent", "search_records"]',
+                    "reference_sub_agent_calls": "RecordsAgent, TasksAgent",
+                    "reference_direct_tool_calls": ["search_records", "", 123],
+                    "reference_task_calls": None,
+                },
+                {
+                    "user_message": "no calls",
+                    "reference_response": "done",
+                    "reference_tool_calls": "",
+                    "reference_sub_agent_calls": "null",
+                    "reference_direct_tool_calls": "[]",
+                    "reference_task_calls": '["agent.task", " "]',
+                },
+            ],
+        }
+    )
+
+    first_turn = dataset.turns[0]
+    assert first_turn.reference_tool_calls == ["RecordsAgent", "search_records"]
+    assert first_turn.reference_sub_agent_calls == ["RecordsAgent", "TasksAgent"]
+    assert first_turn.reference_direct_tool_calls == ["search_records", "123"]
+    assert first_turn.reference_task_calls == []
+
+    second_turn = dataset.turns[1]
+    assert second_turn.reference_tool_calls == []
+    assert second_turn.reference_sub_agent_calls == []
+    assert second_turn.reference_direct_tool_calls == []
+    assert second_turn.reference_task_calls == ["agent.task"]
 
 
 def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypatch) -> None:

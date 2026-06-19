@@ -47,6 +47,23 @@ def test_base_scenario_id_strips_root_suffix_and_turn_index():
     assert scenario_id == "automated_latest_news_nvidia"
 
 
+def test_base_scenario_id_preserves_double_underscores_in_scenario_id():
+    scenario_id = judge_module._base_scenario_id("customer__retention_t2")
+    assert scenario_id == "customer__retention"
+
+
+def test_base_scenario_id_preserves_t_in_single_turn_scenario_id():
+    scenario_id = judge_module._base_scenario_id("customer_tier")
+    assert scenario_id == "customer_tier"
+
+
+def test_resolve_reference_defaults_single_turn_eval_id_to_turn_zero():
+    reference = {"user_message": "hello"}
+    resolved = judge_module._resolve_reference_for_eval_id("customer_tier", {"customer_tier_t0": reference})
+
+    assert resolved is reference
+
+
 def test_requested_scenario_ids_deduplicates_namespaced_eval_ids():
     rows = [
         {"eval_id": "automated_latest_news_nvidia__root_mainagent_t0"},

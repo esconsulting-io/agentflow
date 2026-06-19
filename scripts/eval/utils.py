@@ -41,6 +41,34 @@ _RUN_LOG_FIELDS = {
     "response",
 }
 
+_REFERENCE_CALL_FIELDS = (
+    "reference_tool_calls",
+    "reference_sub_agent_calls",
+    "reference_direct_tool_calls",
+    "reference_task_calls",
+)
+_EVAL_ROOT_SUFFIX_RE = re.compile(r"__root_[a-zA-Z0-9-]+$")
+_EVAL_TURN_SUFFIX_RE = re.compile(r"_t(?P<turn_index>\d+)$")
+
+
+def strip_eval_root_suffix(scenario_id: str) -> str:
+    """Strip the all-agent replay root suffix without altering scenario ids."""
+    return _EVAL_ROOT_SUFFIX_RE.sub("", scenario_id)
+
+
+def split_eval_turn_suffix(eval_id: str) -> tuple[str, int | None]:
+    """Split a scored eval id into its scenario portion and optional turn index."""
+    match = _EVAL_TURN_SUFFIX_RE.search(eval_id)
+    if match is None:
+        return eval_id, None
+    return eval_id[: match.start()], int(match.group("turn_index"))
+
+
+def base_eval_scenario_id(eval_id: str) -> str:
+    """Return the dashboard scenario id for a scored eval id."""
+    scenario, _turn_index = split_eval_turn_suffix(eval_id)
+    return strip_eval_root_suffix(scenario)
+
 
 def default_eval_artifact_dir() -> str:
     """Return the default directory for local eval artifacts."""
@@ -125,8 +153,8 @@ def _dashboard_get(
         raise ValueError(f"Dashboard returned invalid JSON for {path}") from exc
 
 
-def _normalize_reference_tool_calls(value: Any) -> list[str]:
-    """Normalize reference tool calls from either JSON strings or already-parsed lists."""
+def _normalize_reference_call_list(value: Any, field_name: str) -> list[str]:
+    """Normalize reference call lists from dashboard payloads."""
     if value in (None, "", "null"):
         return []
     if isinstance(value, list):
@@ -142,7 +170,12 @@ def _normalize_reference_tool_calls(value: Any) -> list[str]:
         if isinstance(decoded, list):
             return [str(item) for item in decoded if str(item).strip()]
         return []
-    raise ValueError(f"Unsupported reference_tool_calls payload: {value!r}")
+    raise ValueError(f"Unsupported {field_name} payload: {value!r}")
+
+
+def _normalize_reference_tool_calls(value: Any) -> list[str]:
+    """Normalize reference tool calls from either JSON strings or already-parsed lists."""
+    return _normalize_reference_call_list(value, "reference_tool_calls")
 
 
 def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
@@ -150,7 +183,8 @@ def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
     turns = []
     for raw_turn in payload.get("turns", []):
         turn_payload = dict(raw_turn)
-        turn_payload["reference_tool_calls"] = _normalize_reference_tool_calls(turn_payload.get("reference_tool_calls"))
+        for field_name in _REFERENCE_CALL_FIELDS:
+            turn_payload[field_name] = _normalize_reference_call_list(turn_payload.get(field_name), field_name)
         turns.append(turn_payload)
 
     return EvalDataset(

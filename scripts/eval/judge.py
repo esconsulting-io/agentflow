@@ -17,7 +17,13 @@ import sys
 from scripts.eval.judge_client import EvalJudgeLLMClient
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores, EvalDataset
-from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_tsv
+from scripts.eval.utils import (
+    base_eval_scenario_id,
+    load_eval_scenarios,
+    parse_run_log,
+    parse_scored_tsv,
+    split_eval_turn_suffix,
+)
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
 
@@ -98,8 +104,7 @@ def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
 
 def _base_scenario_id(eval_id: str) -> str:
     """Strip turn indices and replay suffixes from a scored eval id."""
-    scenario = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
-    return scenario.split("__", 1)[0] if "__" in scenario else scenario
+    return base_eval_scenario_id(eval_id)
 
 
 def _requested_scenario_ids(result_rows: list[dict[str, str]], explicit_ids: list[str]) -> list[str]:
@@ -128,9 +133,9 @@ def _resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) -
     if eval_id in turn_lookup:
         return turn_lookup[eval_id]
 
-    if "_t" not in eval_id:
-        return {}
-    _, turn_idx = eval_id.rsplit("_t", 1)
+    _scenario, turn_idx = split_eval_turn_suffix(eval_id)
+    if turn_idx is None:
+        turn_idx = 0
     return turn_lookup.get(f"{_base_scenario_id(eval_id)}_t{turn_idx}", {})
 
 
