@@ -5,9 +5,13 @@ not as a wall of GraphQL strings.
 """
 
 SLACK_CHANNELS_QUERY = """
-query SlackConversations($includeDirectMessages: Boolean) {
-  slackConversations(includeDirectMessages: $includeDirectMessages) {
+query SlackConversations($includeDirectMessages: Boolean, $integrationUuid: ID) {
+  slackConversations(includeDirectMessages: $includeDirectMessages, integrationUuid: $integrationUuid) {
     id
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     name
     is_private
     conversation_type
@@ -18,9 +22,13 @@ query SlackConversations($includeDirectMessages: Boolean) {
 """
 
 SLACK_USERS_QUERY = """
-query SlackUsers($query: String, $limit: Int) {
-  slackUsers(query: $query, limit: $limit) {
+query SlackUsers($query: String, $limit: Int, $integrationUuid: ID) {
+  slackUsers(query: $query, limit: $limit, integrationUuid: $integrationUuid) {
     id
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     name
     display_name
     real_name
@@ -38,15 +46,21 @@ query SlackChannelHistory(
   $cursor: String
   $oldest: String
   $latest: String
+  $integrationUuid: ID
 ) {
   slackChannelHistory(
     channel: $channel
+    integrationUuid: $integrationUuid
     limit: $limit
     cursor: $cursor
     oldest: $oldest
     latest: $latest
   ) {
     conversation_id
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     thread_ts
     has_more
     next_cursor
@@ -76,16 +90,22 @@ query SlackThreadReplies(
   $cursor: String
   $oldest: String
   $latest: String
+  $integrationUuid: ID
 ) {
   slackThreadReplies(
     channel: $channel
     thread_ts: $thread_ts
+    integrationUuid: $integrationUuid
     limit: $limit
     cursor: $cursor
     oldest: $oldest
     latest: $latest
   ) {
     conversation_id
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     thread_ts
     has_more
     next_cursor
@@ -124,6 +144,10 @@ mutation SendSlackMessage($input: SendSlackMessageInput!) {
     ok
     ts
     channel
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     user
     thread_ts
     scheduled
@@ -138,6 +162,10 @@ SLACK_ADD_REACTION_MUTATION = """
 mutation SlackAddReaction($input: SlackAddReactionInput!) {
   slackAddReaction(input: $input) {
     ok
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     error
   }
 }
@@ -147,6 +175,10 @@ SLACK_UPLOAD_FILE_MUTATION = """
 mutation SlackUploadFile($input: SlackUploadFileInput!) {
   slackUploadFile(input: $input) {
     ok
+    integrationUuid
+    teamId
+    workspaceName
+    workspaceDomain
     file {
       id
       name
@@ -158,13 +190,31 @@ mutation SlackUploadFile($input: SlackUploadFileInput!) {
 """
 
 SLACK_SEARCH_MESSAGES_QUERY = """
-query SlackSearchMessages($query: String!, $count: Int, $cursor: String, $sort: String, $sortDir: String) {
-  slackSearchMessages(query: $query, count: $count, cursor: $cursor, sort: $sort, sortDir: $sortDir) {
+query SlackSearchMessages(
+  $query: String!
+  $count: Int
+  $cursor: String
+  $sort: String
+  $sortDir: String
+  $integrationUuid: ID
+) {
+  slackSearchMessages(
+    query: $query
+    count: $count
+    cursor: $cursor
+    sort: $sort
+    sortDir: $sortDir
+    integrationUuid: $integrationUuid
+  ) {
     total
     messages {
       ts
       text
       user
+      integrationUuid
+      teamId
+      workspaceName
+      workspaceDomain
       channelId
       channelName
       permalink

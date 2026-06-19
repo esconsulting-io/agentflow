@@ -189,6 +189,77 @@ async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+        assert tool_name == "slack_context_service"
+        variables = variables or {}
+        calls.append((op_name, variables))
+        integration_uuid = variables.get("integrationUuid")
+        if op_name == "SlackUsers":
+            return {
+                "slackUsers": [
+                    {
+                        "id": "U123",
+                        "integrationUuid": integration_uuid,
+                        "teamId": "T123" if integration_uuid == "slack-int-a" else "T456",
+                        "workspaceName": "Acme" if integration_uuid == "slack-int-a" else "Beta",
+                        "workspaceDomain": "acme" if integration_uuid == "slack-int-a" else "beta",
+                        "name": "dana",
+                        "display_name": "Dana Acme" if integration_uuid == "slack-int-a" else "Dana Beta",
+                    }
+                ]
+            }
+        if op_name == "SlackChannelHistory":
+            assert variables["channel"] == "C123"
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": "C123",
+                    "integrationUuid": integration_uuid,
+                    "teamId": "T123" if integration_uuid == "slack-int-a" else "T456",
+                    "workspaceName": "Acme" if integration_uuid == "slack-int-a" else "Beta",
+                    "workspaceDomain": "acme" if integration_uuid == "slack-int-a" else "beta",
+                    "messages": [
+                        {
+                            "ts": "1710000000.000000",
+                            "text": f"Message from {integration_uuid}",
+                            "user": "U123",
+                        }
+                    ],
+                }
+            }
+        raise AssertionError(f"Unexpected GraphQL operation {op_name}")
+
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "channel",
+                "ref_id": "C123",
+                "label": "general",
+                "metadata": {"integration_uuid": "slack-int-a"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "channel",
+                "ref_id": "C123",
+                "label": "general",
+                "metadata": {"integration_uuid": "slack-int-b"},
+            },
+        ]
+    )
+
+    assert {entity["integration_uuid"] for entity in result} == {"slack-int-a", "slack-int-b"}
+    assert any("[Dana Acme]: Message from slack-int-a" in entity["content"] for entity in result)
+    assert any("[Dana Beta]: Message from slack-int-b" in entity["content"] for entity in result)
+    history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
+    assert {call[1]["integrationUuid"] for call in history_calls} == {"slack-int-a", "slack-int-b"}
+
+
+@pytest.mark.asyncio
 async def test_direct_slack_context_skips_failed_user_ref(monkeypatch):
     class FakeResponse:
         def __init__(self, payload):

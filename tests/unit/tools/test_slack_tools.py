@@ -32,6 +32,7 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
 async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> None:
     channels_schema = _schema_for(slack_tools.list_slack_channels)
     assert channels_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_CHANNEL_LIMIT
+    assert "integration_uuid" in channels_schema["properties"]
 
     history_schema = _schema_for(slack_tools.get_slack_channel_history)
     assert history_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_HISTORY_LIMIT
@@ -47,6 +48,7 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> No
     send_schema = _schema_for(slack_tools.send_slack_message)
     assert send_schema["properties"]["conversation_id"]["pattern"] == "^[CDG]"
     assert send_schema["properties"]["action"]["enum"] == ["message", "upload_files", "reaction"]
+    assert "integration_uuid" in send_schema["properties"]
     file_ids_schema = _schema_branch(send_schema, "file_ids", "array")
     assert file_ids_schema["minItems"] == 1
     assert file_ids_schema["maxItems"] == slack_tools.MAX_SLACK_FILE_IDS
@@ -99,6 +101,97 @@ async def test_list_slack_channels_rejects_unsupported_conversation_type(monkeyp
         await slack_tools.list_slack_channels()
 
 
+async def test_list_slack_channels_scopes_and_returns_workspace_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        return {
+            "slackConversations": [
+                {
+                    "id": "C123",
+                    "integrationUuid": "slack-int-1",
+                    "teamId": "T123",
+                    "workspaceName": "Acme",
+                    "workspaceDomain": "acme",
+                    "name": "general",
+                    "conversation_type": "public_channel",
+                    "is_private": False,
+                    "is_member": True,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.list_slack_channels(query="acme", integration_uuid="slack-int-1")
+
+    assert captured["operation_name"] == "SlackConversations"
+    assert captured["variables"]["integrationUuid"] == "slack-int-1"
+    assert result == [
+        {
+            "id": "C123",
+            "integration_uuid": "slack-int-1",
+            "team_id": "T123",
+            "workspace_name": "Acme",
+            "workspace_domain": "acme",
+            "name": "general",
+            "conversation_type": "public_channel",
+            "dm_user_id": None,
+            "is_private": False,
+            "is_member": True,
+        }
+    ]
+
+
+async def test_find_slack_users_scopes_and_returns_workspace_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["operation_name"] = operation_name
+        captured["variables"] = variables
+        return {
+            "slackUsers": [
+                {
+                    "id": "U123",
+                    "integrationUuid": "slack-int-1",
+                    "teamId": "T123",
+                    "workspaceName": "Acme",
+                    "workspaceDomain": "acme",
+                    "name": "jane",
+                    "display_name": "Jane",
+                    "real_name": "Jane Doe",
+                    "email": "jane@example.com",
+                    "is_bot": False,
+                    "is_deleted": False,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.find_slack_users(query="jane", integration_uuid="slack-int-1")
+
+    assert captured["operation_name"] == "SlackUsers"
+    assert captured["variables"]["integrationUuid"] == "slack-int-1"
+    assert result == [
+        {
+            "id": "U123",
+            "integration_uuid": "slack-int-1",
+            "team_id": "T123",
+            "workspace_name": "Acme",
+            "workspace_domain": "acme",
+            "display_name": "Jane",
+            "real_name": "Jane Doe",
+            "name": "jane",
+            "email": "jane@example.com",
+            "is_bot": False,
+            "is_deleted": False,
+        }
+    ]
+
+
 async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -119,6 +212,10 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
                 "ok": True,
                 "ts": None,
                 "channel": "C123",
+                "integrationUuid": "slack-int-1",
+                "teamId": "T123",
+                "workspaceName": "Acme",
+                "workspaceDomain": "acme",
                 "scheduled": True,
                 "scheduled_message_id": "Q123",
                 "scheduledAt": "2026-03-07T19:22:14Z",
@@ -133,6 +230,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
         text="Schedule this follow-up",
         thread_ts="1737678000.123456",
         scheduled_at="2026-03-07T14:22:14-05:00",
+        integration_uuid="slack-int-1",
     )
 
     assert captured["operation_name"] == "SendSlackMessage"
@@ -142,8 +240,13 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     assert variables["text"] == "Schedule this follow-up"
     assert variables["thread_ts"] == "1737678000.123456"
     assert variables["scheduledAt"] == "2026-03-07T19:22:14Z"
+    assert variables["integrationUuid"] == "slack-int-1"
     assert result["success"] is True
     assert result["conversation_id"] == "C123"
+    assert result["integration_uuid"] == "slack-int-1"
+    assert result["team_id"] == "T123"
+    assert result["workspace_name"] == "Acme"
+    assert result["workspace_domain"] == "acme"
     assert result["scheduled"] is True
     assert result["scheduled_message_id"] == "Q123"
     assert result["scheduled_at"] == "2026-03-07T19:22:14Z"
@@ -347,12 +450,17 @@ async def test_send_slack_message_upload_failure_reports_partial_uploads(monkeyp
         calls += 1
         if calls == 1:
             return {"slackUploadFile": {"ok": True, "file": {"id": "F1", "name": "one.txt"}}}
-        return {"slackUploadFile": {"ok": False, "error": "quota_exceeded"}}
+        return {
+            "slackUploadFile": {
+                "ok": False,
+                "error": "quota_exceeded authorization: Bearer abcdefghijklmnopqrst",
+            }
+        }
 
     monkeypatch.setattr(slack_tools, "resolve_file_attachments", fake_resolve_file_attachments)
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="after 1 successful upload") as exc_info:
+    with pytest.raises(ToolError, match="after 1 successful upload.*authorization: \\[REDACTED\\]") as exc_info:
         await slack_tools.send_slack_message(
             conversation_id="C123",
             action="upload_files",
