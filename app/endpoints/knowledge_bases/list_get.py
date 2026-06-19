@@ -113,6 +113,9 @@ def _serialize_catalog_row(row: Any) -> dict:
     source_type = config.get("source_type")
     chunk_count = int(row["chunk_count"] or 0)
     document_count = int(row["document_count"] or 0)
+    website_cfg = (config.get("source_config") or {}).get("website") or {}
+    processing_status = website_cfg.get("processing_status") if source_type == "website" else "completed"
+    processing_error = website_cfg.get("processing_error")
     return {
         "id": row["id"],
         "name": row["name"],
@@ -141,6 +144,8 @@ def _serialize_catalog_row(row: Any) -> dict:
         "reranker_top_n": config.get("reranker_top_n"),
         "query_processor_config": config.get("query_processor_config"),
         "source_config": config.get("source_config"),
+        "processing_status": processing_status,
+        "processing_error": processing_error,
         "file_count": document_count,
         "document_count": document_count,
         "chunk_count": chunk_count,

@@ -1542,6 +1542,9 @@ class KnowledgeBase:
             multi_backend_supported = isinstance(vector_db, PGVectorDB)
 
         multi_vector_effective = bool(self.multi_vector_fields and multi_backend_supported)
+        website_cfg = self.source_config.get("website") or {}
+        processing_status = website_cfg.get("processing_status") if self.source_type == "website" else "completed"
+        processing_error = website_cfg.get("processing_error")
         enrichment_schema = (
             self.enrichment_schema.model_dump()
             if self.enrichment_schema and hasattr(self.enrichment_schema, "model_dump")
@@ -1574,6 +1577,8 @@ class KnowledgeBase:
             "reranker_top_n": self.reranker_top_n,
             "query_processor_config": self.query_processor_config,
             "source_config": self.source_config,
+            "processing_status": processing_status,
+            "processing_error": processing_error,
             "enrichment_completed_at": (
                 self.enrichment_completed_at.isoformat() if self.enrichment_completed_at else None
             ),
