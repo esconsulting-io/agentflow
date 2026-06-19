@@ -45,49 +45,6 @@ def test_create_from_url_rejects_private_network_targets_before_database(client:
     assert "non-public" in response.text
 
 
-def test_create_from_url_cleans_up_when_seed_redirect_is_rejected_after_save(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    deleted_kb_ids = []
-
-    class _FakeKb:
-        id = "00000000-0000-0000-0000-000000000001"
-        name = "unsafe-redirect"
-
-        async def save_to_database(self) -> None:
-            return None
-
-        async def initialize(self) -> None:
-            raise UnsafeUrlError("URL host resolves to a non-public address")
-
-    async def _allow_url(url: str) -> str:
-        return url
-
-    async def _validate_config(**_kwargs) -> None:
-        return None
-
-    async def _delete_failed_kb_record(kb_id: str, *, kb_name: str | None, tenant_name: str | None) -> None:
-        deleted_kb_ids.append((kb_id, kb_name, tenant_name))
-
-    monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr(create_from_url_module, "validate_kb_config", _validate_config)
-    monkeypatch.setattr(create_from_url_module, "create_kb_instance", lambda **_kwargs: _FakeKb())
-    monkeypatch.setattr(create_from_url_module, "_delete_failed_kb_record", _delete_failed_kb_record)
-
-    response = client.post(
-        "/api/v1/knowledge-bases/create-from-url",
-        data={
-            "name": "unsafe-redirect",
-            "website_url": "https://example.test",
-        },
-    )
-
-    assert response.status_code == 400
-    assert "non-public" in response.text
-    assert deleted_kb_ids == [("00000000-0000-0000-0000-000000000001", "unsafe-redirect", "test")]
-
-
 @pytest.mark.asyncio
 async def test_background_url_safety_failure_cleans_up_queued_kb(
     monkeypatch: pytest.MonkeyPatch,
@@ -261,15 +218,10 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     class _FakeKb:
         id = "11111111-1111-1111-1111-111111111111"
         name = "docs-kb"
+        source_config: dict[str, object] = {}
 
         async def save_to_database(self) -> None:
             return None
-
-        async def initialize(self) -> None:
-            return None
-
-        async def get_stats(self) -> dict[str, int]:
-            return {"total_documents": 2}
 
         def to_dict(self) -> dict[str, object]:
             return {"name": self.name, "source_type": "website"}
@@ -310,11 +262,12 @@ def test_create_from_url_persists_crawl_config_and_overlap(
         },
     )
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
     payload = response.json()
     assert payload["id"] == "11111111-1111-1111-1111-111111111111"
     assert payload["website_url"] == "https://docs.example.test"
-    assert payload["pages_crawled"] == 2
+    assert payload["status"] == "processing"
+    assert payload["pages_crawled"] == 0
 
     validated = captured["validated"]
     assert isinstance(validated, dict)
@@ -378,15 +331,10 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     class _FakeKb:
         id = "22222222-2222-2222-2222-222222222222"
         name = "single-page-kb"
+        source_config: dict[str, object] = {}
 
         async def save_to_database(self) -> None:
             return None
-
-        async def initialize(self) -> None:
-            return None
-
-        async def get_stats(self) -> dict[str, int]:
-            return {"total_documents": 1}
 
         def to_dict(self) -> dict[str, object]:
             return {"name": self.name, "source_type": "website"}
@@ -420,7 +368,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
         },
     )
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 202, response.text
     created = captured["created"]
     assert isinstance(created, dict)
     assert created["source_config"]["website"]["max_crawl_depth"] == 0

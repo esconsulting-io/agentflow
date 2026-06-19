@@ -65,7 +65,7 @@ async def test_openapi_documents_batch_output_formats_and_kb_response_shapes(cli
     kb_create = schema["paths"]["/api/v1/knowledge-bases"]["post"]["responses"]["201"]["content"]
     assert kb_create["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseCreateResponse")
 
-    kb_url_create = schema["paths"]["/api/v1/knowledge-bases/create-from-url"]["post"]["responses"]["201"]["content"]
+    kb_url_create = schema["paths"]["/api/v1/knowledge-bases/create-from-url"]["post"]["responses"]["202"]["content"]
     assert kb_url_create["application/json"]["schema"]["$ref"].endswith("/KnowledgeBaseUrlCreateResponse")
 
     kb_upload = schema["paths"]["/api/v1/knowledge-bases/{id}/documents"]["post"]["responses"]["202"]["content"]

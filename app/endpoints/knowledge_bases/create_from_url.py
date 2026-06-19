@@ -8,7 +8,7 @@ Crawls websites and extracts content for indexing.
 import asyncio
 import contextlib
 
-from fastapi import BackgroundTasks, Depends, Form, HTTPException, Response
+from fastapi import BackgroundTasks, Depends, Form, HTTPException
 import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases import logger, router
@@ -39,7 +39,7 @@ async def _delete_failed_kb_record(
     kb_name: str | None = None,
     tenant_name: str | None = None,
 ) -> None:
-    """Remove KB artifacts created before synchronous URL ingestion failed safety validation."""
+    """Remove KB artifacts created before background URL ingestion failed safety validation."""
     from framework.database.connection import get_async_session
     from framework.database.migration_models import KnowledgeBaseModel
 
@@ -158,10 +158,9 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
             logger.info(f"Background URL KB '{kb.name}' completed")
 
 
-@router.post("/create-from-url", status_code=201, response_model=KnowledgeBaseUrlCreateResponse)
+@router.post("/create-from-url", status_code=202, response_model=KnowledgeBaseUrlCreateResponse)
 async def create_kb_from_url(
     background_tasks: BackgroundTasks,
-    response: Response,
     # Basic configuration
     name: str = Form(...),
     description: str = Form(""),
@@ -185,7 +184,6 @@ async def create_kb_from_url(
     crawl_delay: float = Form(1.0),
     exclude_patterns: str | None = Form(None),
     include_patterns: str | None = Form(None),
-    async_processing: bool = Form(False),
     # Advanced features
     enable_llm_enrichment: bool = Form(True),
     enrichment_schema: str | None = Form(None),
@@ -210,7 +208,9 @@ async def create_kb_from_url(
     - Respectful delays between requests
     - Automatic HTML structure extraction
 
-    Returns KB immediately with crawling happening synchronously (websites are typically fast).
+    Crawling and indexing always run in a background task; the KB is saved with a
+    "queued" processing status and the endpoint returns 202 immediately so the
+    caller never blocks on the crawl.
     """
     # Validate URL format
     if not website_url or not website_url.strip():
@@ -291,60 +291,23 @@ async def create_kb_from_url(
         },
     )
 
-    if async_processing:
-        kb.source_config = {
-            **(kb.source_config or {}),
-            "website": {
-                **((kb.source_config or {}).get("website") or {}),
-                "processing_status": "queued",
-            },
-        }
-        await kb.save_to_database()
-        background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
-        response.status_code = 202
-        logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
-        return {
-            "message": f"Knowledge base '{name}' queued for website crawling",
-            "id": kb.id,
-            "name": name,
-            "website_url": website_url,
-            "pages_crawled": 0,
-            "status": "processing",
-            "configuration": kb.to_dict(),
-            "source_type": "website",
-        }
-
-    # Process synchronously by default so the caller gets a fully indexed KB.
-    try:
-        await kb.save_to_database()
-        await kb.initialize()
-    except UnsafeUrlError as e:
-        await _delete_failed_kb_record(
-            kb.id,
-            kb_name=kb.name,
-            tenant_name=current_user.tenant_name,
-        )
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    # Register in runtime registry and assign to MainAgent
-    await register_kb_in_registry(kb)
-    await assign_kb_to_main_agent(kb.id)
-    from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-
-    logger.info(f"Created KB '{name}' from website: {website_url}")
-
-    # Get stats for response
-    stats = await kb.get_stats()
-
+    kb.source_config = {
+        **(kb.source_config or {}),
+        "website": {
+            **((kb.source_config or {}).get("website") or {}),
+            "processing_status": "queued",
+        },
+    }
+    await kb.save_to_database()
+    background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
+    logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
     return {
-        "message": f"Knowledge base '{name}' created from website",
+        "message": f"Knowledge base '{name}' queued for website crawling",
         "id": kb.id,
         "name": name,
         "website_url": website_url,
-        "pages_crawled": stats.get("total_documents", 0),
-        "status": "completed",
+        "pages_crawled": 0,
+        "status": "processing",
         "configuration": kb.to_dict(),
         "source_type": "website",
     }
