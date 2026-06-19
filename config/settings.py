@@ -243,6 +243,11 @@ MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
+# Website KB ingestion runs as an in-process FastAPI BackgroundTasks job; a
+# worker restart mid-crawl strands a KB at processing_status "queued"/"processing"
+# forever. The kb_processing_reaper scheduled job marks such KBs "failed" once
+# their last status write is older than this threshold.
+KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 DEFAULT_CHUNK_CONTEXT_MODEL = None
 DEFAULT_ENABLE_SEMANTIC_CACHE = True

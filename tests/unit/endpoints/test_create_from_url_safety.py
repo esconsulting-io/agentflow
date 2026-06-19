@@ -7,6 +7,7 @@ from app.asgi import app
 from app.endpoints.knowledge_bases import create_from_url as create_from_url_module, preview as preview_module
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.database.connection import set_current_tenant
+from framework.knowledge import kb_persistence as kb_persistence_module
 from framework.knowledge.base import Document
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 
@@ -200,7 +201,7 @@ async def test_background_url_completed_status_retry_handles_transient_failure(
     monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
     monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
-    monkeypatch.setattr(create_from_url_module.asyncio, "sleep", _skip_sleep)
+    monkeypatch.setattr(kb_persistence_module.asyncio, "sleep", _skip_sleep)
 
     kb = _FakeKb()
     await create_from_url_module._process_url_kb_in_background(kb, "test")

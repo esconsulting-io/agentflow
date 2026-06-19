@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from config.settings import KB_PROCESSING_STALE_THRESHOLD_SECONDS
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -29,6 +30,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "account_summary_refresh", "schedule": "0 6 * * *", "timezone": "UTC"},
     {"job_type": "account_news_refresh", "schedule": "0 7 * * *", "timezone": "UTC"},
     {"job_type": "recommendation_generation", "schedule": "0 8 * * *", "timezone": "UTC"},
+    {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
 )
 
 
@@ -45,6 +47,21 @@ def _resolve_batch_size(config: dict[str, Any]) -> int:
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size <= 0:
         raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
     return batch_size
+
+
+def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
+    """Resolve the KB processing staleness threshold (seconds) from job config.
+
+    Honors a configured ``stale_threshold_seconds`` whenever it is a positive int;
+    falls back to ``KB_PROCESSING_STALE_THRESHOLD_SECONDS`` only when the key is
+    genuinely unset. A non-positive or non-int value is invalid config, so reject it.
+    """
+    threshold = config.get("stale_threshold_seconds")
+    if threshold is None:
+        return KB_PROCESSING_STALE_THRESHOLD_SECONDS
+    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
+        raise ValueError(f"stale_threshold_seconds must be a positive integer, got {threshold!r}")
+    return threshold
 
 
 async def _get_active_account_ids(limit: int = ACCOUNT_BATCH_SIZE) -> list[str]:
@@ -152,7 +169,59 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
     return {"processed": processed, "failed": failed, "results": results}
 
 
+async def _get_stranded_website_kb_ids(threshold_seconds: int) -> list[str]:
+    """Fetch website KB ids stuck in queued/processing past the staleness threshold.
+
+    ``updated_at`` auto-bumps on every status write, so it is a reliable clock for
+    "no progress since". No ``tenant_id`` filter is needed: AgentFlow is
+    database-per-tenant, ``get_async_session`` resolves the current tenant's own
+    database from the tenant context the worker enters in ``poll_tenant``, and the
+    ``knowledge_bases`` table has no ``tenant_id`` column. This matches the
+    established KB-load pattern (``load_knowledge_base`` filters only id/is_active).
+    """
+    async with get_async_session() as session:
+        result = await session.execute(
+            text(
+                "SELECT id FROM knowledge_bases "
+                "WHERE is_active = true "
+                "AND config->'source_config'->'website'->>'processing_status' IN ('queued', 'processing') "
+                "AND updated_at < now() - (:threshold * interval '1 second')"
+            ),
+            {"threshold": threshold_seconds},
+        )
+        return [str(row[0]) for row in result.fetchall()]
+
+
+async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
+    """Fail website KBs stranded in queued/processing after a worker restart mid-crawl."""
+    from framework.knowledge.kb_lookup import load_knowledge_base
+    from framework.knowledge.kb_persistence import save_website_processing_status_best_effort
+
+    threshold_seconds = _resolve_kb_stale_threshold_seconds(config)
+    logger.info(f"Running kb_processing_reaper for tenant {tenant_id} (threshold {threshold_seconds}s)")
+
+    stranded_kb_ids = await _get_stranded_website_kb_ids(threshold_seconds)
+    if not stranded_kb_ids:
+        return {"reaped": 0, "results": []}
+
+    fail_message = f"ingestion did not complete; marked failed by reaper after stale threshold ({threshold_seconds}s)"
+    results = []
+    for kb_id in stranded_kb_ids:
+        kb = await load_knowledge_base(kb_id)
+        if kb is None:
+            logger.warning(f"kb_processing_reaper could not load stranded KB {kb_id} (tenant {tenant_id})")
+            results.append({"kb_id": kb_id, "status": "not_found"})
+            continue
+        saved = await save_website_processing_status_best_effort(kb, "failed", fail_message)
+        results.append({"kb_id": kb_id, "status": "failed" if saved else "save_failed"})
+
+    reaped = sum(1 for r in results if r["status"] == "failed")
+    logger.info(f"kb_processing_reaper marked {reaped} stranded website KB(s) failed for tenant {tenant_id}")
+    return {"reaped": reaped, "results": results}
+
+
 def register_all_handlers() -> None:
     register_job_handler("account_summary_refresh", handle_account_summary_refresh)
     register_job_handler("account_news_refresh", handle_account_news_refresh)
     register_job_handler("recommendation_generation", handle_recommendation_generation)
+    register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)

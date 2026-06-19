@@ -141,6 +141,74 @@ async def test_all_accounts_failed_raises(monkeypatch):
     assert calls == ["x1", "x2"]
 
 
+@pytest.mark.asyncio
+async def test_kb_processing_reaper_fails_stranded_kbs(monkeypatch):
+    """Each stranded KB id is loaded and marked failed via the single-source helper."""
+    stranded_ids = ["kb-1", "kb-2"]
+
+    async def fake_get_stranded(threshold_seconds: int) -> list[str]:
+        assert threshold_seconds == 1800
+        return list(stranded_ids)
+
+    loaded: list[str] = []
+
+    async def fake_load(kb_id: str):
+        loaded.append(kb_id)
+        return object()
+
+    saved: list[tuple[Any, str, str]] = []
+
+    async def fake_save_best_effort(kb, status, error):  # noqa: ANN001
+        saved.append((kb, status, error))
+        return True
+
+    monkeypatch.setattr(handlers, "_get_stranded_website_kb_ids", fake_get_stranded)
+
+    import framework.knowledge.kb_lookup as kb_lookup
+    import framework.knowledge.kb_persistence as kb_persistence
+
+    monkeypatch.setattr(kb_lookup, "load_knowledge_base", fake_load)
+    monkeypatch.setattr(kb_persistence, "save_website_processing_status_best_effort", fake_save_best_effort)
+
+    result = await handlers.handle_kb_processing_reaper(_TENANT_ID, {})
+
+    assert loaded == stranded_ids
+    assert [s[1] for s in saved] == ["failed", "failed"]
+    assert all("marked failed by reaper" in s[2] for s in saved)
+    assert result == {
+        "reaped": 2,
+        "results": [
+            {"kb_id": "kb-1", "status": "failed"},
+            {"kb_id": "kb-2", "status": "failed"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_kb_processing_reaper_no_stranded_returns_empty(monkeypatch):
+    async def fake_get_stranded(threshold_seconds: int) -> list[str]:
+        return []
+
+    monkeypatch.setattr(handlers, "_get_stranded_website_kb_ids", fake_get_stranded)
+
+    result = await handlers.handle_kb_processing_reaper(_TENANT_ID, {})
+
+    assert result == {"reaped": 0, "results": []}
+
+
+@pytest.mark.asyncio
+async def test_kb_processing_reaper_honors_config_threshold_override(monkeypatch):
+    async def fake_get_stranded(threshold_seconds: int) -> list[str]:
+        assert threshold_seconds == 60
+        return []
+
+    monkeypatch.setattr(handlers, "_get_stranded_website_kb_ids", fake_get_stranded)
+
+    result = await handlers.handle_kb_processing_reaper(_TENANT_ID, {"stale_threshold_seconds": 60})
+
+    assert result == {"reaped": 0, "results": []}
+
+
 def test_recommendation_generation_handler_registered():
     from framework.workers import scheduled_job_worker
 

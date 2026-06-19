@@ -5,6 +5,7 @@ This module contains helper functions for KB persistence operations.
 The main save/load methods are on KnowledgeBase class directly.
 """
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
 
 logger = get_logger()
+
+_WEBSITE_STATUS_SAVE_ATTEMPTS = 3
 
 
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
@@ -120,6 +123,58 @@ async def update_kb_description(kb_id: str, description: str) -> None:
             sa.update(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_id).values(description=description)
         )
         await session.commit()
+
+
+async def mark_website_processing_status(kb: "KnowledgeBase", status: str, error: str | None = None) -> None:
+    """Merge a website ingestion ``processing_status`` (and optional error) into source_config.
+
+    Writes through ``source_config["website"]`` and persists via the KB's own
+    ``save_to_database``. On a save failure the in-memory ``source_config`` is
+    rolled back to its previous value so the object stays consistent with the row.
+    """
+    previous_source_config = getattr(kb, "source_config", None)
+    source_config = dict(previous_source_config or {})
+    website_config = dict(source_config.get("website") or {})
+    website_config["processing_status"] = status
+    if error:
+        website_config["processing_error"] = error
+    else:
+        website_config.pop("processing_error", None)
+    source_config["website"] = website_config
+    kb.source_config = source_config
+    try:
+        await kb.save_to_database()
+    except Exception:
+        kb.source_config = previous_source_config
+        raise
+
+
+async def save_website_processing_status_best_effort(
+    kb: "KnowledgeBase", status: str, error: str | None = None
+) -> bool:
+    """Persist a website ingestion status with bounded retries; never raise.
+
+    Background ingestion and the stranded-KB reaper both need the failure/completion
+    state recorded without letting a transient save error abort their work, so this
+    retries a few times and reports success as a bool instead of propagating.
+    """
+    attempt = 1
+    while True:
+        try:
+            await mark_website_processing_status(kb, status, error)
+            return True
+        except Exception as e:  # noqa: BLE001 — best-effort status write must not abort the caller
+            if attempt == _WEBSITE_STATUS_SAVE_ATTEMPTS:
+                logger.error(
+                    f"Could not mark website URL KB '{kb.name}' as {status} after "
+                    f"{_WEBSITE_STATUS_SAVE_ATTEMPTS} attempts: {e}",
+                    exc_info=True,
+                )
+                return False
+
+            logger.warning(f"Retrying website URL KB '{kb.name}' status update to {status} after error: {e}")
+            await asyncio.sleep(0.2 * attempt)
+            attempt += 1
 
 
 async def mark_enrichment_completed(kb_id: str, completed_at: Any) -> None:

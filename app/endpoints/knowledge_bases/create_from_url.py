@@ -5,7 +5,6 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
-import asyncio
 import contextlib
 
 from fastapi import BackgroundTasks, Depends, Form, HTTPException
@@ -28,9 +27,11 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUrlCreate
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
+from framework.knowledge.kb_persistence import (
+    mark_website_processing_status,
+    save_website_processing_status_best_effort,
+)
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-
-_BACKGROUND_STATUS_SAVE_ATTEMPTS = 3
 
 
 async def _delete_failed_kb_record(
@@ -82,50 +83,12 @@ async def _delete_failed_kb_record(
         invalidate_tenant_prompt_block_cache(tenant_name)
 
 
-async def _mark_website_processing_status(kb, status: str, error: str | None = None) -> None:  # noqa: ANN001
-    previous_source_config = getattr(kb, "source_config", None)
-    source_config = dict(previous_source_config or {})
-    website_config = dict(source_config.get("website") or {})
-    website_config["processing_status"] = status
-    if error:
-        website_config["processing_error"] = error
-    else:
-        website_config.pop("processing_error", None)
-    source_config["website"] = website_config
-    kb.source_config = source_config
-    try:
-        await kb.save_to_database()
-    except Exception:
-        kb.source_config = previous_source_config
-        raise
-
-
-async def _save_website_processing_status_best_effort(kb, status: str, error: str | None = None) -> bool:  # noqa: ANN001
-    attempt = 1
-    while True:
-        try:
-            await _mark_website_processing_status(kb, status, error)
-            return True
-        except Exception as e:  # noqa: BLE001 — background task should keep post-processing moving
-            if attempt == _BACKGROUND_STATUS_SAVE_ATTEMPTS:
-                logger.error(
-                    f"Could not mark background URL KB '{kb.name}' as {status} after "
-                    f"{_BACKGROUND_STATUS_SAVE_ATTEMPTS} attempts: {e}",
-                    exc_info=True,
-                )
-                return False
-
-            logger.warning(f"Retrying background URL KB '{kb.name}' status update to {status} after error: {e}")
-            await asyncio.sleep(0.2 * attempt)
-            attempt += 1
-
-
 async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: ANN001
     from framework.database.connection import tenant_context
 
     async with tenant_context(tenant_name):
         try:
-            await _mark_website_processing_status(kb, "processing")
+            await mark_website_processing_status(kb, "processing")
             await kb.initialize()
         except UnsafeUrlError as e:
             logger.warning(f"Background URL KB '{kb.name}' rejected during crawl: {e}")
@@ -136,12 +99,12 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
                     f"Could not clean up rejected background URL KB '{kb.name}': {cleanup_error}",
                     exc_info=True,
                 )
-                await _save_website_processing_status_best_effort(kb, "failed", str(e))
+                await save_website_processing_status_best_effort(kb, "failed", str(e))
         except Exception as e:  # noqa: BLE001 — background task must persist failure state
             logger.error(f"Background URL KB '{kb.name}' failed: {e}", exc_info=True)
-            await _save_website_processing_status_best_effort(kb, "failed", str(e))
+            await save_website_processing_status_best_effort(kb, "failed", str(e))
         else:
-            if not await _save_website_processing_status_best_effort(kb, "completed"):
+            if not await save_website_processing_status_best_effort(kb, "completed"):
                 logger.error(
                     f"Background URL KB '{kb.name}' indexed successfully but could not persist completed status"
                 )
