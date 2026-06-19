@@ -450,10 +450,16 @@ company-owned links when page text is sparse. Prefer official website
 evidence when sources conflict. Do not invent unsupported values.
 
 - company_name: the company's name as displayed on the site.
-- overview: 2-3 paragraphs (~150-300 words) describing what the company
-  does, who they serve, what makes them distinctive, and the value they
-  deliver. Third-person profile suitable for agent context; no marketing
-  filler or rhetorical questions.
+- overview: 2-3 paragraphs (~150-300 words) of durable model context that
+  will be saved into the tenant brand profile and used in future agent
+  prompts. Explain what the company does, who they serve, what makes them
+  distinctive, how they create value, and useful positioning/operating details
+  an agent should know before speaking or reasoning on the tenant's behalf.
+  Write declarative third-person context, not a research summary. Do not
+  describe the research process, cite source limitations, or hedge around
+  unsupported details. If evidence is thin, state only high-confidence facts
+  and leave uncertain details out. No marketing filler or rhetorical
+  questions.
 - colors: 3-8 brand colors drawn from the supplied hex sample (which
   includes hexes parsed from inline styles and linked stylesheet
   ``rgb(...)`` / ``rgba(...)`` declarations). Each entry tagged with a role:
@@ -554,17 +560,36 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
 
     typography_hints = _extract_typography_hints(html, stylesheet_texts)
     design_tokens = _extract_design_tokens(html, stylesheet_texts)
-    profile = await _extract_profile_with_llm(
-        text,
-        color_hexes,
-        company_name_hint=company_name_hint,
-        typography_hints=typography_hints,
-        web_context=web_context,
-        social_links=social_links,
-        company_links=company_links,
-        hero_image_url=hero_image_url,
-        design_tokens=design_tokens,
+    logger.info(
+        f"Extracting brand profile with LLM for {final_url}",
+        event="website_to_brand.llm_extract.started",
+        data={
+            "url": final_url,
+            "text_char_count": len(text),
+            "color_sample_count": len(color_hexes),
+            "typography_hint_count": len(typography_hints),
+            "has_web_context": web_context is not None,
+        },
     )
+    try:
+        profile = await _extract_profile_with_llm(
+            text,
+            color_hexes,
+            company_name_hint=company_name_hint,
+            typography_hints=typography_hints,
+            web_context=web_context,
+            social_links=social_links,
+            company_links=company_links,
+            hero_image_url=hero_image_url,
+            design_tokens=design_tokens,
+        )
+    except Exception as exc:  # noqa: BLE001 - log provider/parsing failures, then preserve caller behavior
+        logger.warning(
+            f"Brand profile LLM extraction failed for {final_url}: {exc}",
+            event="website_to_brand.llm_extract.failed",
+            data={"url": final_url, "error_type": type(exc).__name__},
+        )
+        raise
 
     suggestion = WebsiteSuggestion(profile=profile, assets=assets, source_url=final_url)
     logger.info(

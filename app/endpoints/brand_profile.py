@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
@@ -34,7 +34,13 @@ router = APIRouter(tags=["brand"])
 # the hash; rejecting unprefixed input keeps direct API callers honest.
 _HEX_PATTERN = r"^#[0-9A-Fa-f]{6}$"
 DesignTokenPixel = Annotated[int, Field(ge=0, le=256)]
+ColorUsageRule = Annotated[str, Field(min_length=1, max_length=240, pattern=r"\S")]
 ShadowToken = Annotated[str, Field(min_length=1, max_length=240)]
+TypographyWeight = Annotated[str, Field(min_length=1, max_length=20, pattern=r"\S")]
+
+
+class StrictBrandModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 def _validate_http_url(value: str | None) -> str | None:
@@ -46,31 +52,31 @@ def _validate_http_url(value: str | None) -> str | None:
     return value.strip()
 
 
-class ColorRole(BaseModel):
+class ColorRole(StrictBrandModel):
     role: Literal["key", "base", "accent"]
     name: str = Field(min_length=1, max_length=60)
     hex: str = Field(pattern=_HEX_PATTERN)
     description: str | None = Field(default=None, max_length=500)
 
 
-class ColorBlendStop(BaseModel):
+class ColorBlendStop(StrictBrandModel):
     name: str = Field(min_length=1, max_length=60)
     hex: str = Field(pattern=_HEX_PATTERN)
 
 
-class ColorBlend(BaseModel):
+class ColorBlend(StrictBrandModel):
     name: str = Field(min_length=1, max_length=60)
     stops: list[ColorBlendStop] = Field(min_length=2, max_length=6)
 
 
-class TypographyStyle(BaseModel):
+class TypographyStyle(StrictBrandModel):
     role: Literal["primary", "label"]
     family: str = Field(min_length=1, max_length=120)
-    weights: list[str] = Field(min_length=1, max_length=12)
+    weights: list[TypographyWeight] = Field(min_length=1, max_length=12)
     casing: Literal["normal", "uppercase", "lowercase", "title"] | None = None
 
 
-class HierarchyLevel(BaseModel):
+class HierarchyLevel(StrictBrandModel):
     level: Literal["h1", "h2", "h3", "body", "caption"]
     family: str = Field(min_length=1, max_length=120)
     weight: str = Field(min_length=1, max_length=20)
@@ -78,7 +84,7 @@ class HierarchyLevel(BaseModel):
     casing: Literal["normal", "uppercase", "lowercase"] | None = None
 
 
-class BrandLink(BaseModel):
+class BrandLink(StrictBrandModel):
     label: str = Field(min_length=1, max_length=80)
     url: str = Field(min_length=1, max_length=2048)
 
@@ -91,20 +97,20 @@ class BrandLink(BaseModel):
         return validated
 
 
-class DesignTokens(BaseModel):
+class DesignTokens(StrictBrandModel):
     radius_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=8)
     spacing_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=12)
     shadow_tokens: list[ShadowToken] = Field(default_factory=list, max_length=8)
 
 
-class BrandProfileBase(BaseModel):
+class BrandProfileBase(StrictBrandModel):
     """Editable BrandProfile fields. All optional; partial updates honour omitted keys."""
 
     company_name: str | None = Field(default=None, max_length=255)
     overview: str | None = Field(default=None, max_length=8000)
     colors: list[ColorRole] | None = Field(default=None, max_length=16)
     color_blends: list[ColorBlend] | None = Field(default=None, max_length=4)
-    color_usage_rules: list[str] | None = Field(default=None, max_length=8)
+    color_usage_rules: list[ColorUsageRule] | None = Field(default=None, max_length=8)
     typography: list[TypographyStyle] | None = Field(default=None, max_length=4)
     hierarchy: list[HierarchyLevel] | None = Field(default=None, max_length=8)
     social_links: list[BrandLink] | None = Field(default=None, max_length=12)

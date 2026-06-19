@@ -198,13 +198,10 @@ async def test_reset_clears_profile(admin_client):
     assert reset_resp.json()["company_name"] is None
 
 
-async def test_unknown_field_silently_dropped(admin_client):
-    """Pydantic ignores extras by default; the dropped legacy fields don't 422."""
+async def test_unknown_brand_profile_field_rejected(admin_client):
     async with admin_client as client:
         resp = await client.put("/api/v1/brand-profile", json={"tagline": "We make things"})
-    assert resp.status_code == 200, resp.text
-    # Legacy ``tagline`` no longer exists on the schema and should not appear in the response.
-    assert "tagline" not in resp.json()
+    assert resp.status_code == 422
 
 
 async def test_put_rejects_non_http_web_signal_urls(admin_client):

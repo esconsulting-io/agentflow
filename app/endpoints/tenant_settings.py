@@ -36,6 +36,8 @@ router = APIRouter(tags=["tenant"])
 class TenantBrandAssets(BaseModel):
     """Partial update payload. Bare hostnames are auto-https'd before SSRF check."""
 
+    model_config = ConfigDict(extra="forbid")
+
     website_url: str | None = None
     favicon_url: str | None = None
     logo_url: str | None = None
@@ -50,6 +52,8 @@ class TenantBrandAssets(BaseModel):
 
 
 class TenantBrandAssetsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     website_url: str | None = None
     favicon_url: str | None = None
     logo_url: str | None = None
