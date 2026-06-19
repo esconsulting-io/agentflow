@@ -113,6 +113,7 @@ include = [
     "migrations*",
     "prompts*",
     "skills*",
+    "toolkits*",
     "tools*",
 ]
 exclude = ["tests*", "scripts*"]

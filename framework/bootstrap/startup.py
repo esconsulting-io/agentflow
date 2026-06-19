@@ -338,6 +338,16 @@ class Application:
             if discovery.failed_count:
                 logger.warning(f"Failed to load {discovery.failed_count} tool modules: {discovery.failed_modules}")
 
+            from framework.toolkits.discovery import import_toolkit_modules
+
+            toolkit_discovery = import_toolkit_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
+            logger.info(f"Loaded {toolkit_discovery.loaded_count} ToolKit modules")
+            if toolkit_discovery.failed_count:
+                logger.warning(
+                    f"Failed to load {toolkit_discovery.failed_count} ToolKit modules: "
+                    f"{toolkit_discovery.failed_modules}"
+                )
+
             # Discover context blocks and entity resolvers.
             from framework.context.discovery import import_context_modules
 

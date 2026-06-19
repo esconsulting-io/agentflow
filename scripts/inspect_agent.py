@@ -53,10 +53,14 @@ async def _gather(agent_name: str) -> dict:
     from app.endpoints.shared import get_agent_registry
     from framework.database.connection import get_database
 
+    agent = None
     try:
         registry = get_agent_registry()
         agent = await registry.get_agent_by_name(agent_name)
     except RuntimeError:
+        pass
+
+    if agent is None:
         from framework.agents.agent_factory import AgentFactory
 
         AgentFactory.ensure_implementations_registered()
@@ -85,9 +89,11 @@ def main() -> int:
     # Trigger content + tool discovery so local inspection matches startup.
     import framework.prompts  # noqa: F401
     import framework.skills  # noqa: F401
+    from framework.toolkits.discovery import import_toolkit_modules
     from framework.tools.discovery import import_tool_modules
 
     import_tool_modules("tools")
+    import_toolkit_modules()
 
     data = asyncio.run(_gather(args.agent))
 
