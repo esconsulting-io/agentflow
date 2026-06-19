@@ -49,6 +49,7 @@ from framework.knowledge.sources.url_safety import (
 from framework.llm.litellm_service import LiteLLMService, get_tenant_id
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
 logger = get_logger()
 
@@ -1734,6 +1735,7 @@ async def _extract_profile_with_llm(
         ),
         tenant_id=get_tenant_id(),
         model_use_case="brand_autofill",
+        context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
     )
 
     raw = _extract_response_text(response)

@@ -534,6 +534,7 @@ async def generate_kb_description_if_missing(
     try:
         from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
         from framework.llm.litellm_service import LiteLLMService
+        from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
         llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
@@ -555,6 +556,7 @@ async def generate_kb_description_if_missing(
             stream=False,
             tenant_id=tenant_id,
             model_use_case="enrichment",
+            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
 
         if completion and hasattr(completion, "choices") and completion.choices:

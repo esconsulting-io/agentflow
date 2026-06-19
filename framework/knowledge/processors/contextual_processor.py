@@ -16,6 +16,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
 from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import system_usage_attribution
 from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
@@ -85,10 +86,14 @@ class ContxtProcessor:
         if not chunks:
             return chunks
 
-        # Summarize long documents ONCE, then share with all chunks
-        prepared_doc_text = await self._prepare_document_text(document_content)
+        # The CM (not an inline LLMUsageContext) is required here: the inner
+        # per-chunk LLM calls fan out concurrently and pass no ``context=``, so
+        # the contextvar binding is the only way to attribute them to System.
+        with system_usage_attribution():
+            # Summarize long documents ONCE, then share with all chunks
+            prepared_doc_text = await self._prepare_document_text(document_content)
 
-        return await self._process_all_chunks_concurrent(prepared_doc_text, chunks, document_id)
+            return await self._process_all_chunks_concurrent(prepared_doc_text, chunks, document_id)
 
     async def _prepare_document_text(self, document_content: str) -> str:
         """Prepare document text for context generation.
@@ -223,10 +228,14 @@ document for search retrieval. Be specific and concise."""
         Returns:
             Tuple of (contextualized_content, context)
         """
-        prepared_text = await self._prepare_document_text(document_content)
-        chunk = Document(id="temp_chunk", content=chunk_content, metadata=chunk_metadata or {})
+        # The CM (not an inline LLMUsageContext) is required here: the inner
+        # prepare/context-generation LLM calls pass no ``context=``, so the
+        # contextvar binding is the only way to attribute them to System.
+        with system_usage_attribution():
+            prepared_text = await self._prepare_document_text(document_content)
+            chunk = Document(id="temp_chunk", content=chunk_content, metadata=chunk_metadata or {})
 
-        processed_chunk = await self._generate_context_for_chunk(prepared_text, chunk)
+            processed_chunk = await self._generate_context_for_chunk(prepared_text, chunk)
 
         context = processed_chunk.metadata.get("context", "")
         return processed_chunk.content, context

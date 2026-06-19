@@ -15,6 +15,7 @@ from sqlalchemy import text
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import main_agent_usage_attribution
 from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
@@ -75,13 +76,14 @@ async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any])
         return {"processed": 0, "results": []}
 
     results = []
-    for account_id in account_ids:
-        try:
-            await account_summary(account_id=account_id, force_refresh=True)
-            results.append({"account_id": account_id, "status": "ok"})
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"account_summary_refresh failed for {account_id}: {e}")
-            results.append({"account_id": account_id, "status": "error", "error": str(e)})
+    with main_agent_usage_attribution():
+        for account_id in account_ids:
+            try:
+                await account_summary(account_id=account_id, force_refresh=True)
+                results.append({"account_id": account_id, "status": "ok"})
+            except (ValueError, TypeError, RuntimeError) as e:
+                logger.warning(f"account_summary_refresh failed for {account_id}: {e}")
+                results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
     return {"processed": len(results), "results": results}
 
@@ -100,13 +102,14 @@ async def handle_account_news_refresh(tenant_id: str, config: dict[str, Any]) ->
         return {"processed": 0, "results": []}
 
     results = []
-    for account_id in account_ids:
-        try:
-            await company_news(account_id=account_id)
-            results.append({"account_id": account_id, "status": "ok"})
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"account_news_refresh failed for {account_id}: {e}")
-            results.append({"account_id": account_id, "status": "error", "error": str(e)})
+    with main_agent_usage_attribution():
+        for account_id in account_ids:
+            try:
+                await company_news(account_id=account_id)
+                results.append({"account_id": account_id, "status": "ok"})
+            except (ValueError, TypeError, RuntimeError) as e:
+                logger.warning(f"account_news_refresh failed for {account_id}: {e}")
+                results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
     return {"processed": len(results), "results": results}
 
@@ -126,14 +129,15 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
 
     results = []
     failed = 0
-    for account_id in account_ids:
-        try:
-            await generate_recommendations_for_account(account_id)
-            results.append({"account_id": account_id, "status": "ok"})
-        except (ToolError, ValueError, TypeError, RuntimeError) as e:
-            failed += 1
-            logger.warning(f"recommendation_generation failed for {account_id}: {e}")
-            results.append({"account_id": account_id, "status": "error", "error": str(e)})
+    with main_agent_usage_attribution():
+        for account_id in account_ids:
+            try:
+                await generate_recommendations_for_account(account_id)
+                results.append({"account_id": account_id, "status": "ok"})
+            except (ToolError, ValueError, TypeError, RuntimeError) as e:
+                failed += 1
+                logger.warning(f"recommendation_generation failed for {account_id}: {e}")
+                results.append({"account_id": account_id, "status": "error", "error": str(e)})
 
     if failed and failed == len(results):
         # Every account failed — surface as a job failure so the scheduled-job

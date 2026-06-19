@@ -14,6 +14,7 @@ from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -44,6 +45,13 @@ class _AgentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 agent_name = _validate_agent_name(agent.name)
+                if agent_name.strip().lower() == SYSTEM_USAGE_AGENT_NAME.lower():
+                    # "System" is the reserved by-agent usage rollup bucket for
+                    # platform work. A tenant agent with that name would absorb
+                    # that platform cost into its own bar via the case-insensitive
+                    # name join, so reject it. System bootstrap creates real
+                    # system agents through ``upsert_agent``, not this path.
+                    raise ValueError(f"Agent name '{agent_name}' is reserved")
                 await self._assert_agent_name_available(session, name=agent_name)
                 db_agent = Agent(
                     id=agent.id,

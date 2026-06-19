@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import litellm
+
 
 def usage_field(usage: Any, key: str) -> Any:
     """Read a raw usage field across dict/object shapes."""
@@ -28,3 +30,19 @@ def model_cost_candidates(model: str) -> list[str]:
         suffix = model.rsplit("/", 1)[1]
         candidates.extend([suffix, suffix.lower()])
     return list(dict.fromkeys(candidates))
+
+
+def embedding_input_cost_per_token(model: str) -> float | None:
+    """Return the per-token input rate for an embedding model from LiteLLM's
+    pricing table, or ``None`` when no rate is published.
+
+    Embeddings are billed on input tokens only, so the batch and non-batch
+    input rates are the only candidates.
+    """
+    for candidate in model_cost_candidates(model):
+        data = litellm.model_cost.get(candidate, {})
+        for rate_key in ("input_cost_per_token", "input_cost_per_token_batches"):
+            rate = data.get(rate_key)
+            if isinstance(rate, (int, float)) and rate >= 0:
+                return float(rate)
+    return None

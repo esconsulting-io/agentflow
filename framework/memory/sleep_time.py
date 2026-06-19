@@ -17,6 +17,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -484,16 +485,24 @@ async def _run_sleep_time_creation(
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
-    response = await llm_service.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
-        model=DEFAULT_TOOL_LLM_MODEL,
-        temperature=0.0,
-        stream=False,
-        max_tokens=3000,
-        response_format=schema,
-        tenant_id=get_tenant_id(),
-        model_use_case="tool",
-    )
+    # The agent-scope path passes a real ``active_agent_id``; the user-scope path
+    # passes ``None`` because ``_create`` has already cleared the agent
+    # contextvars, so ``LLMUsageContext(agent_id=None)`` would record the row as
+    # "Unattributed". User-scope memory creation is MainAgent's work, so bind it
+    # to the MainAgent bar; the agent-scope path keeps its id-based attribution.
+    attribution = main_agent_usage_attribution() if active_agent_id is None else contextlib.nullcontext()
+    with attribution:
+        response = await llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            model=DEFAULT_TOOL_LLM_MODEL,
+            temperature=0.0,
+            stream=False,
+            max_tokens=3000,
+            response_format=schema,
+            tenant_id=get_tenant_id(),
+            model_use_case="tool",
+            context=LLMUsageContext(agent_id=active_agent_id),
+        )
 
     raw_content = response.choices[0].message.content
     if not raw_content:

@@ -38,7 +38,7 @@ from framework.llm.litellm_service import (
     resolve_usage_user_id,
     suppress_budget_reservation_settlement,
 )
-from framework.llm.usage_helpers import model_cost_candidates, usage_int
+from framework.llm.usage_helpers import embedding_input_cost_per_token, model_cost_candidates, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
 
@@ -132,18 +132,8 @@ class LiteLLMEmbedder(BaseEmbedder):
         return bool("cohere" in model_lower or "voyage" in model_lower)
 
     @classmethod
-    def _embedding_input_cost_per_token(cls, model: str) -> float | None:
-        for candidate in model_cost_candidates(model):
-            data = litellm.model_cost.get(candidate, {})
-            for rate_key in ("input_cost_per_token", "input_cost_per_token_batches"):
-                rate = data.get(rate_key)
-                if isinstance(rate, (int, float)) and rate >= 0:
-                    return float(rate)
-        return None
-
-    @classmethod
     def _require_embedding_pricing(cls, model: str) -> None:
-        if cls._embedding_input_cost_per_token(model) is None:
+        if embedding_input_cost_per_token(model) is None:
             raise ModelPricingMissingError(model)
 
     async def _record_embedding_usage(
@@ -167,7 +157,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         actually served, not the one the caller requested."""
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
-        rate = self._embedding_input_cost_per_token(resolved_model)
+        rate = embedding_input_cost_per_token(resolved_model)
         cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
 
         if input_tokens > 0 and rate is None:
@@ -243,12 +233,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         mappings as providers add new embedding model variants.
         """
         # Prefer LiteLLM metadata first (works for provider-prefixed model ids too).
-        candidates = [model, model.lower()]
-        if "/" in model:
-            suffix = model.split("/", 1)[1]
-            candidates.extend([suffix, suffix.lower()])
-
-        for candidate in candidates:
+        for candidate in model_cost_candidates(model):
             data = litellm.model_cost.get(candidate, {})
             output_vector_size = data.get("output_vector_size")
             if isinstance(output_vector_size, int) and output_vector_size > 0:

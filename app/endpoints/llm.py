@@ -32,12 +32,17 @@ from config.settings import (
 )
 from framework.billing.pricing import has_model_pricing
 from framework.llm.http_client import install_shared_http_client
+from framework.llm.litellm_service import (
+    ModelPricingMissingError,
+    record_raw_chat_completion_usage,
+    record_raw_embedding_usage,
+)
 from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display, supports_vision
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.observability.usage_context import LLMUsageContext
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
 from framework.services.bedrock_llm import (
@@ -177,6 +182,19 @@ def _request_agent_id_or_422(value: str | None) -> str | None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
+    """Attribution context for a ``/llm/*`` utility call.
+
+    Attributes to the requesting agent when the client supplies ``agent_id``;
+    otherwise (autocomplete, KB-creation helpers that omit it) the call is
+    platform utility work, so it lands in the reserved "System" bucket rather
+    than "Unattributed".
+    """
+    if agent_id:
+        return LLMUsageContext(agent_id=agent_id)
+    return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+
+
 class LLMChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -268,7 +286,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         model=model,
         requested_model=request.model,
     )
-    usage_context = LLMUsageContext(agent_id=agent_id)
+    usage_context = _utility_usage_context(agent_id)
 
     # Non-streaming path
     if not request.stream:
@@ -550,7 +568,7 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             tenant_id=current_user.tenant_name,
             model_use_case="recommendation",
             allow_model_policy_fallback=False,
-            context=LLMUsageContext(agent_id=agent_id),
+            context=_utility_usage_context(agent_id),
         )
     except _LLM_ENDPOINT_ERRORS as e:
         logger.warning(
@@ -652,7 +670,7 @@ Rules:
             tenant_id=current_user.tenant_name,
             model_use_case="autocomplete",
             allow_model_policy_fallback=False,
-            context=LLMUsageContext(agent_id=agent_id),
+            context=_utility_usage_context(agent_id),
         )
     except _LLM_ENDPOINT_ERRORS as e:
         logger.warning(
@@ -1024,16 +1042,32 @@ def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestA
         raise ValueError("Bedrock auth fields are only valid for provider 'bedrock'.")
 
 
-async def _test_litellm_api_key_model(*, model: str, params: dict[str, str]) -> None:
+async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, params: dict[str, str]) -> None:
+    """Probe a candidate provider credential against ``model``.
+
+    Runs a minimal billable provider call (``max_tokens=5`` chat, or a one-item
+    embedding). The call bypasses ``LiteLLMService`` because the credential is
+    not yet saved as tenant config, so it records the resulting usage directly,
+    attributed to the ``System`` bucket — this is platform/admin connectivity
+    work, not an agent run. A failed/raising call records nothing."""
+    context = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+    started = time.perf_counter()
     if is_byo_embedding_model(model):
-        await litellm.aembedding(
+        response = await litellm.aembedding(
             model=model,
             input=["test"],
             timeout=10,
             **params,
         )
+        await record_raw_embedding_usage(
+            tenant_id=tenant_id,
+            context=context,
+            model=model,
+            response=response,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
         return
-    await litellm.acompletion(
+    response = await litellm.acompletion(
         model=model,
         messages=[{"role": "user", "content": "test"}],
         max_tokens=5,
@@ -1041,6 +1075,19 @@ async def _test_litellm_api_key_model(*, model: str, params: dict[str, str]) -> 
         drop_params=True,
         **params,
     )
+    try:
+        await record_raw_chat_completion_usage(
+            tenant_id=tenant_id,
+            context=context,
+            model=model,
+            response=response,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+    except ModelPricingMissingError:
+        # A connectivity probe is about reachability, not billing. The model
+        # answered, so the credential is valid; an unpriced model simply has no
+        # usage row to record. Don't surface this as a probe failure.
+        logger.debug(f"Skipping usage recording for unpriced probe model '{model}'")
 
 
 async def _resolve_request_model(
@@ -1279,14 +1326,17 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
         return {"valid": False, "error": f"Provider '{provider}' not supported"}
 
     try:
-        # Heal a stale shared httpx — this endpoint bypasses
-        # ``LiteLLMService.create_chat_completion`` (which has its own
-        # heal) and goes straight to ``litellm.acompletion``, so we
-        # need to install/refresh the shared client here too.
+        # Heal a stale shared httpx — probing not-yet-saved credentials calls
+        # ``litellm`` directly rather than ``LiteLLMService.create_chat_completion``
+        # (which has its own heal), so we install/refresh the shared client here
+        # too. ``_test_litellm_api_key_model`` records the probe's usage to the
+        # ``System`` bucket since it skips the service's own recording path.
         install_shared_http_client(litellm)
         tested_models: list[str] = []
         for test_model in test_models:
-            await _test_litellm_api_key_model(model=test_model, params=credential_params)
+            await _test_litellm_api_key_model(
+                tenant_id=current_user.tenant_name, model=test_model, params=credential_params
+            )
             tested_models.append(test_model)
         return {"valid": True, "error": None, "tested_models": tested_models}
     except (ConnectionError, TimeoutError, ValueError, litellm.exceptions.OpenAIError) as e:

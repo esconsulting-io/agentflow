@@ -311,6 +311,57 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
+    """The user-scope memory creation runs after ``_create`` cleared the agent
+    contextvars, so its memory LLM call would record agent_id/agent_name NULL
+    ("Unattributed") without explicit attribution. It is MainAgent's user-scope
+    work, so the call must run under the MainAgent attribution binding (name =
+    MAIN_AGENT_NAME, id cleared so a name-only row merges via the rollup)."""
+    from config.settings import MAIN_AGENT_NAME
+    from framework.context.tool_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    observed: dict[str, object] = {}
+
+    async def _llm(**kwargs):  # noqa: ARG001
+        # Capture attribution exactly as the usage recorder reads it at call time.
+        observed["agent_name"] = get_agent_name()
+        observed["agent_id"] = get_agent_id()
+        observed["context_agent_id"] = getattr(kwargs.get("context"), "agent_id", "MISSING")
+        return _llm_response({"operations": []})
+
+    list_mock = AsyncMock(return_value=[])
+
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.list_memories", new=list_mock),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
+        # A stale binding from prior work must not survive into the memory row.
+        set_agent_id("leaked-id")
+        set_agent_name("LeakedAgent")
+        schedule_memory_creation("conv-user-attr", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    assert observed["agent_name"] == MAIN_AGENT_NAME
+    assert observed["agent_id"] is None
+    # The user-scope call carries no agent id on its context (resolution is via
+    # the MainAgent name binding, not a context id).
+    assert observed["context_agent_id"] is None
+    # The pre-existing binding is restored after the off-turn block exits.
+    assert get_agent_name() == "LeakedAgent"
+    assert get_agent_id() == "leaked-id"
+
+
+@pytest.mark.asyncio
 async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypatch):
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)

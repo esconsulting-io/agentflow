@@ -19,6 +19,7 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import main_agent_usage_attribution
 from tools.research.account_research.account_recommendations import generate_recommendations_for_account
 
 logger = get_logger()
@@ -49,7 +50,8 @@ async def generate_recommendations(
     await set_request_tool_context(current_user=current_principal, credentials=credentials)
 
     try:
-        result = await generate_recommendations_for_account(request.account_id)
+        with main_agent_usage_attribution():
+            result = await generate_recommendations_for_account(request.account_id)
     except ToolError as exc:
         logger.warning(
             f"On-demand recommendation generation failed for account {request.account_id}: {exc}",

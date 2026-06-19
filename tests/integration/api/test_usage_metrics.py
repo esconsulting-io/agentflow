@@ -837,6 +837,57 @@ async def test_usage_metrics_by_agent_merges_name_rows_and_excludes_embeddings(a
 
 
 @pytest.mark.asyncio
+async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(authed_client):
+    """End-to-end pin for the off-turn/platform attribution contract.
+
+    The serving-agent helper stamps ``MAIN_AGENT_NAME`` on its rows (no
+    agent_id), so they must merge into the real MainAgent bar via the rollup's
+    case-insensitive name join. The platform helper stamps the reserved
+    ``SYSTEM_USAGE_AGENT_NAME``; no ``agents`` row carries that name, so those
+    rows form their own distinct "System" bar — never "Unattributed" and never
+    folded into MainAgent.
+    """
+    from config.settings import MAIN_AGENT_NAME
+    from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+
+    main_agent_id = "usage_metrics_agent_main"
+    await _insert_agent(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME)
+
+    # A real MainAgent turn row plus a name-only row from a scheduled refresh.
+    await _insert_event(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME, input_tokens=100, output_tokens=200)
+    await _insert_event(agent_id=None, agent_name=MAIN_AGENT_NAME, input_tokens=10, output_tokens=20)
+    # Two platform rows attributed to the reserved System bucket.
+    await _insert_event(agent_id=None, agent_name=SYSTEM_USAGE_AGENT_NAME, input_tokens=5, output_tokens=7)
+    await _insert_event(agent_id=None, agent_name=SYSTEM_USAGE_AGENT_NAME, input_tokens=3, output_tokens=4)
+
+    async with authed_client as client:
+        resp = await client.get("/api/v1/admin/usage/metrics?range=7d")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    by_name = {row["agent_name"]: row for row in body["by_agent"]}
+
+    assert MAIN_AGENT_NAME in by_name
+    main_row = by_name[MAIN_AGENT_NAME]
+    assert main_row["agent_id"] == main_agent_id
+    assert main_row["requests"] == 2
+    assert main_row["input_tokens"] == 110
+    assert main_row["output_tokens"] == 220
+
+    assert SYSTEM_USAGE_AGENT_NAME in by_name
+    system_row = by_name[SYSTEM_USAGE_AGENT_NAME]
+    assert system_row["agent_id"] is None
+    assert system_row["requests"] == 2
+    assert system_row["input_tokens"] == 8
+    assert system_row["output_tokens"] == 11
+
+    # System never merges into MainAgent and is never "Unattributed".
+    assert "Unattributed" not in by_name
+    assert "unattributed" not in by_name
+    assert len(body["by_agent"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     recent = now - timedelta(days=3)

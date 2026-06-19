@@ -9,6 +9,7 @@ from typing import Any
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services.service_registry import ServiceRegistry
 from framework.vision.message_formatter import create_vision_message, is_vision_file
 
@@ -100,6 +101,7 @@ class VisionAnalyzer:
                 tenant_id=get_tenant_id(),
                 model_use_case="vision",
                 require_vision_model=True,
+                context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
             )
 
             if response.choices and response.choices[0].message.content:
@@ -150,6 +152,7 @@ class VisionAnalyzer:
             tenant_id=get_tenant_id(),
             model_use_case="vision",
             require_vision_model=True,
+            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
 
         if not (response.choices and response.choices[0].message.content):

@@ -19,6 +19,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
 logger = get_logger()
 
@@ -183,6 +184,7 @@ class MetadataExtractor:
                 response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
                 model_use_case="enrichment",
+                context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
             )
 
             if completion and getattr(completion, "choices", None):

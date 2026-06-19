@@ -33,6 +33,7 @@ from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.services import ServiceRegistry
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
 
@@ -517,6 +518,7 @@ async def preview_knowledge_base(
                     response_format=_KB_PREVIEW_SCHEMA,
                     tenant_id=current_user.tenant_name,
                     model_use_case="enrichment",
+                    context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
                 )
                 content = completion.choices[0].message.content if completion and completion.choices else None
                 if content:

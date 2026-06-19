@@ -12,6 +12,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import main_agent_usage_attribution
 from framework.prompts.system_context import system_event_block
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
@@ -111,16 +112,17 @@ async def _call_json_llm(prompt: str, schema: dict, *, max_tokens: int) -> dict 
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
-    response = await llm_service.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
-        model=DEFAULT_TOOL_LLM_MODEL,
-        temperature=0.0,
-        stream=False,
-        max_tokens=max_tokens,
-        response_format=schema,
-        tenant_id=get_tenant_id(),
-        model_use_case="tool",
-    )
+    with main_agent_usage_attribution():
+        response = await llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            model=DEFAULT_TOOL_LLM_MODEL,
+            temperature=0.0,
+            stream=False,
+            max_tokens=max_tokens,
+            response_format=schema,
+            tenant_id=get_tenant_id(),
+            model_use_case="tool",
+        )
     raw_content = response.choices[0].message.content
     if not raw_content:
         return None

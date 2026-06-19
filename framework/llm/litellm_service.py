@@ -99,7 +99,7 @@ from framework.llm.model_registry import (
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
-from framework.llm.usage_helpers import usage_field
+from framework.llm.usage_helpers import embedding_input_cost_per_token, usage_field, usage_int
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -2453,6 +2453,141 @@ async def _record_spend_after_usage(
         )
 
 
+async def record_raw_chat_completion_usage(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    response: Any,
+    duration_ms: int,
+) -> None:
+    """Record a usage event for a non-streaming chat completion obtained from a
+    raw ``litellm.acompletion`` call that bypasses ``create_chat_completion``.
+
+    Reuses the same token/cost extraction as the service's non-streaming
+    recording path (``_extract_cache_tokens`` / ``_extract_reasoning_tokens`` /
+    ``_cost_breakdown_with_requested_floor``) so probe calls bill identically to
+    served traffic. ``context`` carries attribution (e.g. the ``System`` bucket
+    for admin connectivity tests)."""
+    # Keep this token/cost/record/spend sequence in sync with the service's
+    # non-streaming recording path (``create_chat_completion``, search for
+    # "Extract token/cost metrics"). It is intentionally NOT extracted into a
+    # shared helper: the service copy interleaves these steps with
+    # ``_record_context_metrics``, LLMObs span annotation, ``effective_service_tier``
+    # and ``enable_cost_tracking`` gating that this probe path has no use for.
+    usage = getattr(response, "usage", None)
+    input_tokens = usage_int(usage, "prompt_tokens", "input_tokens")
+    output_tokens = usage_int(usage, "completion_tokens", "output_tokens")
+    cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
+    reasoning_tokens = _extract_reasoning_tokens(usage)
+    total_tokens = input_tokens + output_tokens
+
+    usage_input_cost = 0.0
+    output_cost = 0.0
+    cached_cost = 0.0
+    cache_write_cost = 0.0
+    total_cost = 0.0
+    pricing_version = get_pricing_version()
+    pricing_basis: dict[str, Any] = {}
+    if total_tokens > 0:
+        non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
+        cost_model = _response_model_name(response, model)
+        breakdown, _ = _cost_breakdown_with_requested_floor(
+            model_name=cost_model,
+            requested_model_name=model,
+            input_tokens=non_cached_input,
+            output_tokens=output_tokens,
+            cached_tokens=cache_read_tokens,
+            cache_write_tokens=cache_creation_tokens,
+            service_tier=None,
+        )
+        if breakdown is None:
+            raise ModelPricingMissingError(cost_model)
+        usage_input_cost = breakdown["input_cost_usd"]
+        output_cost = breakdown["output_cost_usd"]
+        cached_cost = breakdown["cached_cost_usd"]
+        cache_write_cost = breakdown["cache_write_cost_usd"]
+        total_cost = breakdown["total_cost_usd"]
+        pricing_version = breakdown["pricing_version"]
+        pricing_basis = breakdown["pricing_basis"]
+
+    await record_llm_usage_event(
+        tenant_id=tenant_id,
+        context=context,
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_tokens=cache_read_tokens,
+        cache_write_tokens=cache_creation_tokens,
+        reasoning_tokens=reasoning_tokens,
+        input_cost_usd=usage_input_cost,
+        output_cost_usd=output_cost,
+        cached_cost_usd=cached_cost,
+        cache_write_cost_usd=cache_write_cost,
+        total_cost_usd=total_cost,
+        pricing_version=pricing_version,
+        pricing_basis=pricing_basis,
+        duration_ms=duration_ms,
+        success=True,
+        metadata={"operation": "chat_completion", "stream": False},
+    )
+    await _record_spend_after_usage(
+        tenant_id=tenant_id,
+        user_id=_resolve_usage_user_id(context),
+        cost=total_cost,
+        model=model,
+        operation="chat_completion",
+    )
+
+
+async def record_raw_embedding_usage(
+    *,
+    tenant_id: str | None,
+    context: Any | None,
+    model: str,
+    response: Any,
+    duration_ms: int,
+) -> None:
+    """Record a usage event for an embedding obtained from a raw
+    ``litellm.aembedding`` call that bypasses the embedder pipeline.
+
+    Like ``LiteLLMEmbedder._record_embedding_usage``, bills input tokens only at
+    ``embedding_input_cost_per_token`` and stamps the ``operation='embedding'``
+    marker so the by-agent usage rollup keeps excluding embeddings (they stay in
+    totals/by-model only). It differs deliberately in how spend is recorded:
+    this function routes spend through the guarded ``_record_spend_after_usage``
+    (which swallows/logs budget-counter failures), whereas
+    ``_record_embedding_usage`` calls ``record_tenant_spend`` /
+    ``record_user_spend`` unguarded, relying on an outer wrapper to handle
+    failures. Raw probe calls have no such wrapper, so they guard here."""
+    usage = getattr(response, "usage", None)
+    input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens")
+    rate = embedding_input_cost_per_token(model)
+    cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
+
+    await record_llm_usage_event(
+        tenant_id=tenant_id,
+        context=context,
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=0,
+        cached_tokens=0,
+        cache_write_tokens=0,
+        input_cost_usd=cost,
+        total_cost_usd=cost,
+        duration_ms=duration_ms,
+        success=True,
+        metadata={"operation": "embedding", "pricing_source": "litellm.model_cost"},
+    )
+    await _record_spend_after_usage(
+        tenant_id=tenant_id,
+        user_id=_resolve_usage_user_id(context),
+        cost=cost,
+        model=model,
+        operation="embedding",
+    )
+
+
 async def get_tenant_spend(tenant_id: str | None) -> float:
     """Return the tenant's current-month LLM spend in USD.
 
@@ -4669,6 +4804,11 @@ class LiteLLMService:
                     request_duration = request_end - request_start
 
                     # Extract token/cost metrics — used for both context tracking and LLMObs annotation.
+                    # Keep the token/cost/record/spend sequence below in sync with the
+                    # module-level ``record_raw_chat_completion_usage`` probe path (which
+                    # mirrors it for raw ``litellm.acompletion`` calls). Not shared via a
+                    # helper because this copy interleaves the steps with context-metric,
+                    # LLMObs, and service-tier/cost-tracking logic the probe path lacks.
                     usage = getattr(result, "usage", None)
                     input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
                     output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0

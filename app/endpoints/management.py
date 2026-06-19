@@ -54,6 +54,7 @@ from framework.mcp.service import McpService
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
@@ -1491,6 +1492,7 @@ async def generate_tool_code(
             tenant_id=current_user.tenant_name,
             model_use_case="code_generation",
             allow_model_policy_fallback=request.model is None,
+            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
         content = response.choices[0].message.content if response.choices else None
         if not content:
