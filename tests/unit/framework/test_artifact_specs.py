@@ -63,6 +63,14 @@ def test_model_election_is_tool_driven_not_xml_streamed():
     assert default.auto_open == "on_output"
 
 
+def test_draft_plan_is_tool_streamed_not_global_xml_streamed():
+    default = get_artifact_default("draft_plan")
+
+    assert default is not None
+    assert default.supports_streaming is False
+    assert default.auto_open == "on_output"
+
+
 def test_model_council_summary_reports_real_round_count_only():
     preview = _summarize_model_council(
         {
@@ -622,6 +630,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {},
         "default_agents": ["MainAgent"],
         "supports_streaming": False,
+        "auto_open": "on_output",
     },
     "report": {
         "label": "Report",

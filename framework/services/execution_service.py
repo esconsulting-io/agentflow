@@ -244,7 +244,7 @@ class ExecutionService:
         """Update only the lifecycle status for an existing execution part."""
         validate_execution_status(status)
         db = await get_database()
-        return await db.update_conversation_part(part_id, {"status": status}, touch_conversation=True)
+        return await db.update_conversation_part(part_id, {"status": status}, bump_conversation_activity=True)
 
     @staticmethod
     async def update_execution_part_progress(
@@ -261,7 +261,7 @@ class ExecutionService:
         return await db.update_conversation_part(
             part_id,
             {"output_data": output_data},
-            touch_conversation=True,
+            bump_conversation_activity=True,
         )
 
     @staticmethod
@@ -470,7 +470,7 @@ class ExecutionService:
         return await db.update_conversation_part(
             part_id,
             updates,
-            touch_conversation=True,
+            bump_conversation_activity=True,
             bump_replay_version=stream_state != "streaming",
         )
 
@@ -504,7 +504,7 @@ class ExecutionService:
             merged = dict(existing.extra_metadata)
             merged.update(reflection_rejection)
             updates["metadata"] = merged
-        return await db.update_conversation_part(part_id, updates, touch_conversation=True)
+        return await db.update_conversation_part(part_id, updates, bump_conversation_activity=True)
 
     @staticmethod
     async def record_interaction_event(

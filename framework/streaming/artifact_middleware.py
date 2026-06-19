@@ -29,6 +29,8 @@ import re
 import time
 from typing import Any
 
+import jiter
+
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.progress import (
     artifact_progress_payload,
@@ -348,6 +350,7 @@ class ArtifactMiddleware:
         message_id: str,
         *,
         expand_cache_refs: bool = True,
+        force_streaming_artifact_types: set[str] | frozenset[str] | None = None,
     ):
         """Initialize the middleware.
 
@@ -358,10 +361,16 @@ class ArtifactMiddleware:
                 Set to False for sub-agent streams so cache refs pass through
                 intact to the parent agent and are only expanded in the
                 client-facing stream.
+            force_streaming_artifact_types: Artifact types this middleware
+                instance should stream even when the global artifact catalog does
+                not expose them as LLM-authored streaming XML artifacts. This is
+                for private tool/sub-agent streams that still want the shared
+                artifact lifecycle and live-delta plumbing.
         """
         self.conversation_id = conversation_id
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
+        self.force_streaming_artifact_types = frozenset(force_streaming_artifact_types or ())
         self.buffer = ""
         self.in_tag = False  # True when buffering inside a tag
         self.tag_type: str | None = None  # The current tag type being buffered
@@ -1670,6 +1679,13 @@ class ArtifactMiddleware:
         if not trimmed.startswith("{"):
             return {}
 
+        try:
+            parsed = jiter.from_json(trimmed.encode("utf-8"), partial_mode="trailing-strings")
+            if isinstance(parsed, dict):
+                return parsed
+        except (ValueError, TypeError):
+            pass
+
         candidate_positions: list[tuple[int, bool]] = []
         depth = 0
         in_string = False
@@ -1799,9 +1815,14 @@ class ArtifactMiddleware:
             return ""
 
         body_size = self._current_tag_body_size()
+        partial_update_interval_bytes = (
+            artifact_default.progress_update_interval_bytes
+            if artifact_default is not None
+            else PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+        )
         if (
             self.last_partial_parsed_body_size > 0
-            and body_size - self.last_partial_parsed_body_size < PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+            and body_size - self.last_partial_parsed_body_size < partial_update_interval_bytes
         ):
             return ""
 
@@ -1841,7 +1862,7 @@ class ArtifactMiddleware:
         now = time.monotonic()
         if (
             self.last_partial_persisted_at > 0
-            and body_size - self.last_partial_persisted_body_size >= PARTIAL_CONTENT_UPDATE_INTERVAL_BYTES
+            and body_size - self.last_partial_persisted_body_size >= partial_update_interval_bytes
             and now - self.last_partial_persisted_at < PARTIAL_CONTENT_UPDATE_INTERVAL_SECONDS
         ):
             should_persist_partial = False
@@ -1921,7 +1942,7 @@ class ArtifactMiddleware:
                 content=content,
                 updated_by_part_id=self.message_id,
                 validate_content=False,
-                touch_conversation=False,
+                bump_conversation_activity=False,
             )
         except (asyncio.CancelledError, ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to persist partial {artifact_type} payload: {e}")
@@ -2032,7 +2053,12 @@ class ArtifactMiddleware:
         )
 
     def _is_streaming_artifact(self) -> bool:
-        return bool(self.tag_type and self.tag_type in get_streaming_artifact_types())
+        return bool(
+            self.tag_type
+            and (
+                self.tag_type in get_streaming_artifact_types() or self.tag_type in self.force_streaming_artifact_types
+            )
+        )
 
     async def _mark_incomplete_streaming_artifact_as_error(
         self,
@@ -2131,6 +2157,7 @@ class ArtifactMiddleware:
                 content=partial_content,
                 updated_by_part_id=self.message_id,
                 validate_content=False,
+                bump_conversation_activity=False,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(
@@ -2303,6 +2330,12 @@ class ArtifactMiddleware:
         raw_artifact_content = getattr(artifact, "content", {})
         artifact_content = raw_artifact_content if isinstance(raw_artifact_content, dict) else {}
         has_renderable_payload, renderable_unit_count = self._compute_artifact_render_meta(artifact_content)
+        if self._artifact_streams_result(artifact_type):
+            self._queue_artifact_result_delta(
+                artifact,
+                content=artifact_content,
+                state=initial_state,
+            )
         self.last_partial_renderable_unit_count = renderable_unit_count
         self.last_partial_content_signature = (
             json.dumps(artifact_content, sort_keys=True, ensure_ascii=False) if artifact_content else None

@@ -1090,10 +1090,15 @@ class DatabaseInterface(ABC):
         part_id: str,
         updates: dict[str, Any],
         *,
-        touch_conversation: bool = False,
+        bump_conversation_activity: bool = False,
         bump_replay_version: bool = True,
     ) -> ConversationPartData | None:
-        """Update an existing conversation part record."""
+        """Update an existing conversation part record.
+
+        ``bump_conversation_activity`` refreshes the parent conversation's
+        activity/replay metadata. For visible root messages this also bumps
+        ``last_message_at`` for unread calculations.
+        """
         pass
 
     @abstractmethod
@@ -2061,7 +2066,7 @@ class DatabaseInterface(ABC):
         expected_version: int | None = None,
         merge_content: bool = False,
         merge_content_base: dict[str, Any] | None = None,
-        touch_conversation: bool = True,
+        bump_conversation_activity: bool = True,
     ) -> "ArtifactData | None":
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -2074,6 +2079,9 @@ class DatabaseInterface(ABC):
                 with ``merge_content``, each key is updated only if the locked
                 current value still matches the starting value. Missing keys are
                 distinguished from explicit null values.
+            bump_conversation_activity: If true, refresh the parent
+                conversation's activity/replay metadata after the artifact write.
+                Partial streaming checkpoints should pass false.
         """
         pass
 

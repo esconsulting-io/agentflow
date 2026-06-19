@@ -647,7 +647,7 @@ async def test_update_conversation_part_can_bump_parent_updated_at():
     await db.update_conversation_part(
         "part_1",
         {"content": "new checkpoint", "status": "completed"},
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
     bumps = _bump_executes(captured)
@@ -720,7 +720,7 @@ async def test_update_conversation_part_visible_part_bumps_last_message_at():
     await db.update_conversation_part(
         "seg_visible",
         {"content": "final reply", "status": "completed"},
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
     bumps = _bump_executes(captured)
@@ -740,7 +740,7 @@ async def test_update_tool_request_part_does_not_bump_last_message_at():
     await db.update_conversation_part(
         "call_tool",
         {"output_data": {"progress": 0.5}},
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
     bumps = _bump_executes(captured)
@@ -758,7 +758,7 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
     await db.update_conversation_part(
         "part_1",
         {"content": "stream checkpoint", "status": "streaming"},
-        touch_conversation=False,
+        bump_conversation_activity=False,
     )
 
     assert _bump_executes(captured) == []
@@ -783,7 +783,7 @@ async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_
             "status": "streaming",
             "extra_metadata": {"stream_state": "streaming", "partial": True},
         },
-        touch_conversation=True,
+        bump_conversation_activity=True,
         bump_replay_version=False,
     )
 
@@ -876,7 +876,7 @@ async def test_update_conversation_part_hide_post_bump_does_not_rollback_last_me
     await db.update_conversation_part(
         "seg_moderated",
         {"extra_metadata": {"ui_hidden": True}},
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
     bumps = _bump_executes(captured)
@@ -922,7 +922,7 @@ async def test_update_conversation_part_unhide_post_bump_bumps_last_message_at(
     await db.update_conversation_part(
         "seg_unhidden",
         unhide_update,
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
     bumps = _bump_executes(captured)
@@ -949,5 +949,5 @@ async def test_update_conversation_part_rejects_none_extra_metadata():
         await db.update_conversation_part(
             "seg_none_meta",
             {"extra_metadata": None},
-            touch_conversation=True,
+            bump_conversation_activity=True,
         )

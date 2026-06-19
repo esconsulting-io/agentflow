@@ -286,7 +286,7 @@ async def test_update_execution_part_status_touches_parent_conversation(mock_db)
     mock_db.update_conversation_part.assert_awaited_once_with(
         "call_1",
         {"status": "running"},
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
 
 

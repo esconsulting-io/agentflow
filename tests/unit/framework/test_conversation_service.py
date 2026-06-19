@@ -279,12 +279,12 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
 
 
 @pytest.mark.asyncio
-async def test_touch_run_uses_empty_update_to_refresh_updated_at():
+async def test_refresh_run_activity_uses_empty_update_to_refresh_updated_at():
     db = AsyncMock()
     db.update_conversation_run.return_value = SimpleNamespace(id="run_123")
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
-        result = await ConversationService.touch_run("run_123")
+        result = await ConversationService.refresh_run_activity("run_123")
 
     assert result.id == "run_123"
     db.update_conversation_run.assert_awaited_once_with("run_123", {})
@@ -411,7 +411,7 @@ async def test_project_marker_and_run_status_resolve_is_scoped_to_conversation_a
 
 
 @pytest.mark.asyncio
-async def test_add_system_event_part_touches_parent_when_updating_existing_part():
+async def test_add_system_event_part_bumps_conversation_activity_when_updating_existing_part():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
 
@@ -431,7 +431,7 @@ async def test_add_system_event_part_touches_parent_when_updating_existing_part(
             "extra_metadata": {"source": "artifact"},
             "completed_at": ANY,
         },
-        touch_conversation=True,
+        bump_conversation_activity=True,
     )
     db.create_conversation_part.assert_not_awaited()
 

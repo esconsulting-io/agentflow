@@ -2028,7 +2028,7 @@ async def update_conversation_part_feedback(
 
     feedback_updated_at = utc_now_naive() if payload.feedback is not None else None
     db = await get_database()
-    # ``touch_conversation=False`` so a thumbs-up on an already-read
+    # ``bump_conversation_activity=False`` so a thumbs-up on an already-read
     # assistant message does not bump ``last_message_at`` and re-flag the
     # conversation as unread. ``replay_version`` still ticks under the
     # ``else`` branch in ``update_conversation_part`` so SSE clients pick

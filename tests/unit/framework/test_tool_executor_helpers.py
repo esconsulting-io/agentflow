@@ -690,7 +690,7 @@ class TestLLMFacingResult:
         assert "artifact_type" in raw
 
     def test_strips_for_planning_and_update_plan_too(self):
-        raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "plan_steps": []}
+        raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "steps": []}
         for name in ("planning", "update_plan"):
             trimmed = llm_facing_result(raw, name)
             assert "artifact_id" not in trimmed

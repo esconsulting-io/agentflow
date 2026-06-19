@@ -2426,7 +2426,7 @@ def test_update_conversation_part_feedback_sets_assistant_feedback():
     assert body["part_id"] == "p_agent"
     assert body["feedback"] == "thumbs_down"
     assert body["feedback_updated_at"] == updated_part.feedback_updated_at.isoformat()
-    # Feedback writes intentionally skip ``touch_conversation`` so a
+    # Feedback writes intentionally skip ``bump_conversation_activity`` so a
     # thumbs-up on an already-read assistant message doesn't bump
     # ``last_message_at`` and re-flag the conversation as unread.
     mock_db.update_conversation_part.assert_awaited_once_with(
@@ -2584,9 +2584,9 @@ def test_update_conversation_part_feedback_clears_assistant_feedback():
     )
 
 
-def test_update_conversation_part_feedback_does_not_touch_conversation_timestamp():
+def test_update_conversation_part_feedback_does_not_bump_conversation_activity_timestamp():
     """Regression: thumbs-up on an already-read assistant message must NOT
-    pass ``touch_conversation=True`` — that would bump ``last_message_at``
+    pass ``bump_conversation_activity=True`` — that would bump ``last_message_at``
     and re-flag the conversation as unread for the very user who just rated
     it. The DB layer still ticks ``replay_version`` for the SSE refresh.
     """
@@ -2621,7 +2621,7 @@ def test_update_conversation_part_feedback_does_not_touch_conversation_timestamp
 
     assert response.status_code == 200
     call_kwargs = mock_db.update_conversation_part.await_args.kwargs
-    assert "touch_conversation" not in call_kwargs or call_kwargs["touch_conversation"] is False
+    assert "bump_conversation_activity" not in call_kwargs or call_kwargs["bump_conversation_activity"] is False
 
 
 def test_update_conversation_part_feedback_requires_feedback_field():

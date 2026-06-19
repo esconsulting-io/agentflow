@@ -14,18 +14,22 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from framework import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import PlanOperation
+from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
+from tools.internal.plan_contract import (
+    MAX_PLAN_STEP_CONTENT_CHARS,
+    MAX_PLAN_STEP_ID_CHARS,
+    PLAN_ARTIFACT_TYPE,
+    PLAN_STEP_ID_PATTERN,
+    is_plan_steps_payload,
+    is_plan_version,
+)
 
 logger = get_logger()
 
-_PLAN_ARTIFACT_TYPE = "draft_plan"
 MAX_PLAN_UUID_CHARS = 64
 MAX_PLAN_UPDATES = 20
-MAX_PLAN_STEP_ID_CHARS = 64
-MAX_PLAN_STEP_CONTENT_CHARS = 1000
 PLAN_UUID_PATTERN = r"^\S+$"
-PLAN_STEP_ID_PATTERN = r"^step_\d+$"
 
 PlanUuid = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_UUID_CHARS, pattern=PLAN_UUID_PATTERN)]
 
@@ -115,7 +119,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
             {
                 "id": f"step_{max_id + 1}",
                 "content": content,
-                "status": "pending",
+                "status": StepStatus.PENDING.value,
                 "order": len(steps),
             }
         )
@@ -138,12 +142,12 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
     elif op == PlanOperation.START_STEP:
         if not step_id:
             raise ToolError(tool_name="update_plan", message="step_id is required for start_step operation")
-        _find_step(steps, step_id)["status"] = "in_progress"
+        _find_step(steps, step_id)["status"] = StepStatus.IN_PROGRESS.value
 
     elif op == PlanOperation.COMPLETE_STEP:
         if not step_id:
             raise ToolError(tool_name="update_plan", message="step_id is required for complete_step operation")
-        _find_step(steps, step_id)["status"] = "completed"
+        _find_step(steps, step_id)["status"] = StepStatus.COMPLETED.value
 
     else:
         raise ToolError(tool_name="update_plan", message=f"Unknown operation: {op}")
@@ -221,7 +225,7 @@ async def update_plan(
         (
             artifact
             for artifact in reversed(artifacts)
-            if artifact.artifact_type == _PLAN_ARTIFACT_TYPE
+            if artifact.artifact_type == PLAN_ARTIFACT_TYPE
             and isinstance(artifact.content, dict)
             and artifact.content.get("plan_uuid") == plan_uuid
         ),
@@ -253,36 +257,29 @@ async def update_plan(
             )
         content = plan_artifact.content
         version = content.get("version")
-        if isinstance(version, bool) or not isinstance(version, int):
+        if not is_plan_version(version):
             raise ToolError(
                 tool_name="update_plan",
                 message=f"Plan artifact {artifact_id} has invalid version payload",
             )
         steps = content.get("steps", [])
-        if not isinstance(steps, list) or not all(
-            isinstance(step, dict)
-            and isinstance(step.get("id"), str)
-            and step.get("id")
-            and isinstance(step.get("content"), str)
-            and isinstance(step.get("status"), str)
-            for step in steps
-        ):
+        if not is_plan_steps_payload(steps):
             raise ToolError(
                 tool_name="update_plan",
                 message=f"Plan artifact {artifact_id} has invalid steps payload",
             )
 
-        plan_steps = [dict(step) for step in steps]
+        next_steps = [dict(step) for step in steps]
 
         for update in validated_updates:
-            plan_steps = _apply_update(plan_steps, update)
+            next_steps = _apply_update(next_steps, update)
 
         next_version = version + 1
         updated_content = {
             **content,
             "plan_uuid": plan_uuid,
             "version": next_version,
-            "steps": plan_steps,
+            "steps": next_steps,
         }
 
         try:
@@ -306,7 +303,8 @@ async def update_plan(
 
     yield {
         "artifact_id": artifact_id,
+        "artifact_type": PLAN_ARTIFACT_TYPE,
         "plan_uuid": plan_uuid,
         "version": next_version,
-        "plan_steps": plan_steps,
+        "steps": next_steps,
     }

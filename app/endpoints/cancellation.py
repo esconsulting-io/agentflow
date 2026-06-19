@@ -329,7 +329,11 @@ async def _mark_active_execution_children_cancelled(
                     f"{job_prefix}_{child_call_id}",
                     reason="Root execution was cancelled by user request",
                 )
-            updated = await db.update_conversation_part(part.id, {"status": "cancelled"}, touch_conversation=True)
+            updated = await db.update_conversation_part(
+                part.id,
+                {"status": "cancelled"},
+                bump_conversation_activity=True,
+            )
         except Exception as exc:  # noqa: BLE001 — per-child best-effort; raising would strand sibling cancels
             logger.warning(
                 f"Failed to cancel child execution part {part.id} under root {root_call_id}: {redact_value(str(exc))}"

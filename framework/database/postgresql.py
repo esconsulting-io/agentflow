@@ -1635,7 +1635,7 @@ class PostgreSQLDatabase(
                     updated_by_part_id=artifact.updated_by_part_id,
                 )
                 session.add(db_artifact)
-                await self._touch_conversation_for_artifact(session, artifact.conversation_id)
+                await self._bump_conversation_activity_for_artifact(session, artifact.conversation_id)
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
 
@@ -1661,7 +1661,7 @@ class PostgreSQLDatabase(
                     updated_by_part_id=artifact.updated_by_part_id,
                 )
                 session.add(db_artifact)
-                await self._upsert_system_events_or_touch(
+                await self._upsert_system_events_or_bump_conversation_activity(
                     session,
                     conversation_id=artifact.conversation_id,
                     system_events=system_events,
@@ -1903,7 +1903,7 @@ class PostgreSQLDatabase(
 
                 db_artifact.state = next_state
                 db_artifact.updated_at = utc_now_aware()
-                await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
+                await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact), previous_state, True
@@ -1938,7 +1938,7 @@ class PostgreSQLDatabase(
 
             db_artifact.state = next_state
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
-            await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
+            await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
 
             await session.commit()
             return self._artifact_to_data(db_artifact), previous_state
@@ -1984,7 +1984,7 @@ class PostgreSQLDatabase(
                 resolved_system_events = [*resolved_system_events, *system_events]
 
                 if state_changed:
-                    await self._upsert_system_events_or_touch(
+                    await self._upsert_system_events_or_bump_conversation_activity(
                         session,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -2049,7 +2049,7 @@ class PostgreSQLDatabase(
                 resolved_system_events = [*resolved_system_events, *system_events]
 
                 if state_changed:
-                    await self._upsert_system_events_or_touch(
+                    await self._upsert_system_events_or_bump_conversation_activity(
                         session,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -2084,6 +2084,7 @@ class PostgreSQLDatabase(
         expected_version: int | None = None,
         merge_content: bool = False,
         merge_content_base: dict[str, Any] | None = None,
+        bump_conversation_activity: bool = True,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
@@ -2113,7 +2114,8 @@ class PostgreSQLDatabase(
                 db_artifact.content = content
                 db_artifact.updated_by_part_id = updated_by_part_id
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
-                await self._touch_conversation_for_artifact(session, db_artifact.conversation_id)
+                if bump_conversation_activity:
+                    await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
 
                 await session.commit()
                 return self._artifact_to_data(db_artifact)
@@ -2165,7 +2167,7 @@ class PostgreSQLDatabase(
                 resolved_system_events = [*resolved_system_events, *system_events]
 
                 if content_changed:
-                    await self._upsert_system_events_or_touch(
+                    await self._upsert_system_events_or_bump_conversation_activity(
                         session,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -2228,7 +2230,7 @@ class PostgreSQLDatabase(
                 resolved_system_events = [*resolved_system_events, *system_events]
 
                 if content_changed or state_changed:
-                    await self._upsert_system_events_or_touch(
+                    await self._upsert_system_events_or_bump_conversation_activity(
                         session,
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
@@ -2284,7 +2286,7 @@ class PostgreSQLDatabase(
                 db_part.content = content
                 db_part.extra_metadata = extra_metadata
                 db_part.completed_at = now
-                await self._touch_conversation_for_artifact(session, conversation_id)
+                await self._bump_conversation_activity_for_artifact(session, conversation_id)
                 continue
 
             reserved_seq_result = await session.execute(

@@ -1107,7 +1107,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,  # noqa: ARG001
+            bump_conversation_activity: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(
                 {
@@ -1292,7 +1292,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,  # noqa: ARG001
+            bump_conversation_activity: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(
                 {
@@ -1382,7 +1382,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,  # noqa: ARG001
+            bump_conversation_activity: bool = True,  # noqa: ARG001
         ):
             return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1618,7 +1618,7 @@ class TestStreamingArtifacts:
             content: dict,
             updated_by_part_id: str,
             validate_content: bool = True,
-            touch_conversation: bool = True,  # noqa: ARG001
+            bump_conversation_activity: bool = True,  # noqa: ARG001
         ):
             updated_contents.append(content)
             return SimpleNamespace(id=artifact_id, content=content, state={})
@@ -1784,10 +1784,11 @@ class TestChunkBoundaryInvariants:
     async def test_random_chunk_boundaries_preserve_final_plan_marker(self, monkeypatch):
         content = (
             "Before "
-            "<draft_plan><title>Pipeline plan</title><steps>"
-            "<step><content>Step 1</content></step>"
-            "<step><content>Step 2</content></step>"
-            "</steps></draft_plan> "
+            '<draft_plan>{"plan_uuid":"plan-boundary","version":1,'
+            '"original_query":"Pipeline plan","steps":['
+            '{"id":"step_1","content":"Step 1","status":"pending","order":0},'
+            '{"id":"step_2","content":"Step 2","status":"pending","order":1}'
+            "]}</draft_plan> "
             "after <table data='[]' />."
         )
 
@@ -1795,6 +1796,7 @@ class TestChunkBoundaryInvariants:
             middleware = ArtifactMiddleware(
                 conversation_id="conv_test_123",
                 message_id="msg_test_456",
+                force_streaming_artifact_types={"draft_plan"},
             )
 
             create_count = {"value": 0}
@@ -1822,7 +1824,7 @@ class TestChunkBoundaryInvariants:
                 content: dict,
                 updated_by_part_id: str,
                 validate_content: bool = True,
-                touch_conversation: bool = True,  # noqa: ARG001
+                bump_conversation_activity: bool = True,  # noqa: ARG001
             ):
                 return SimpleNamespace(id=artifact_id, content=content, state={})
 
@@ -1951,7 +1953,7 @@ def _streaming_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
         content: dict,
         updated_by_part_id: str,
         validate_content: bool = True,
-        touch_conversation: bool = True,  # noqa: ARG001
+        bump_conversation_activity: bool = True,  # noqa: ARG001
     ):
         captured["content_updates"].append({"artifact_id": artifact_id, "content": content})
         captured["final_content"] = content

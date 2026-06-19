@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from framework.exceptions import ToolError
@@ -101,6 +103,85 @@ async def test_planning_rejects_oversized_query_before_llm(monkeypatch: pytest.M
             message_id="msg-1",
         ):
             pass
+
+
+def test_planning_reference_context_ignores_failed_or_empty_plan_shells() -> None:
+    plan_step = {"id": "step_1", "content": "Do the thing", "status": "pending", "order": 0}
+    valid_plan = SimpleNamespace(
+        artifact_type="draft_plan",
+        content={"steps": [plan_step]},
+        state={"stream_status": "complete"},
+    )
+    empty_shell = SimpleNamespace(
+        artifact_type="draft_plan",
+        content={"steps": []},
+        state={"stream_status": "in_progress"},
+    )
+    failed_shell = SimpleNamespace(
+        artifact_type="draft_plan",
+        content={"steps": [{"id": "step_1", "content": "Partial"}]},
+        state={"stream_status": "error"},
+    )
+    cancelled_shell = SimpleNamespace(
+        artifact_type="draft_plan",
+        content={"steps": [{"id": "step_1", "content": "Partial"}]},
+        state={"stream_status": "cancelled"},
+    )
+    malformed_plan = SimpleNamespace(
+        artifact_type="draft_plan",
+        content={"steps": [{"content": "Missing structured fields"}]},
+        state={"stream_status": "complete"},
+    )
+
+    assert planning._is_reference_plan_artifact(valid_plan) is True
+    assert planning._is_reference_plan_artifact(empty_shell) is False
+    assert planning._is_reference_plan_artifact(failed_shell) is False
+    assert planning._is_reference_plan_artifact(cancelled_shell) is False
+    assert planning._is_reference_plan_artifact(malformed_plan) is False
+
+
+def test_planning_response_schema_is_strict_step_contract() -> None:
+    response_format = planning._planning_response_format("plan-1", "Do the thing")
+    schema = response_format["json_schema"]["schema"]
+    steps = schema["properties"]["steps"]
+    step = steps["items"]
+
+    assert schema["additionalProperties"] is False
+    assert steps["minItems"] == 1
+    assert step["additionalProperties"] is False
+    assert step["required"] == ["id", "content", "status", "order"]
+    assert step["properties"]["id"]["pattern"] == r"^step_\d+$"
+    assert step["properties"]["content"]["minLength"] == 1
+    assert step["properties"]["status"]["enum"] == ["pending"]
+    assert step["properties"]["order"]["minimum"] == 0
+
+
+def test_planning_response_validator_rejects_unexpected_fields() -> None:
+    valid_step = {"id": "step_1", "content": "Review current UI", "status": "pending", "order": 0}
+    with pytest.raises(ToolError, match="unexpected fields"):
+        planning._validate_final_plan_payload(
+            {
+                "plan_uuid": "plan-1",
+                "version": 1,
+                "original_query": "Do the thing",
+                "steps": [valid_step],
+                "summary": "extra",
+            },
+            plan_uuid="plan-1",
+            query="Do the thing",
+        )
+
+    with pytest.raises(ToolError, match="unexpected fields"):
+        planning._validate_final_plan_payload(
+            {
+                "plan_uuid": "plan-1",
+                "version": 1,
+                "original_query": "Do the thing",
+                "steps": [{**valid_step, "notes": "extra"}],
+            },
+            plan_uuid="plan-1",
+            query="Do the thing",
+        )
 
 
 @pytest.mark.asyncio

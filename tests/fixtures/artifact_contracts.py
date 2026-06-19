@@ -17,7 +17,12 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "status": "ACTIVE",
         "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
     },
-    "draft_plan": {"title": "My plan", "steps": [{"content": "step 1"}]},
+    "draft_plan": {
+        "plan_uuid": "plan_fixture",
+        "version": 1,
+        "original_query": "My plan",
+        "steps": [{"id": "step_1", "content": "step 1", "status": "pending", "order": 0}],
+    },
     "report": {"title": "Report title", "content": "# heading"},
     "account_summary": {"account_name": "Acme", "summary": "..."},
     "account_health": {"risk_level": "low", "health_score": 80},

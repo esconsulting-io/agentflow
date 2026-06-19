@@ -1736,10 +1736,10 @@ class Agent(PromptMixin, Executable):
             # ``max_turns=0`` is an explicit no-LLM budget used by dry-run and
             # test callers; planning is also an LLM turn and must obey it.
             if run_state.max_turns > 0 and run_state.effective_capabilities["planning"]:
-                # Planning yields progress/result events only — it never sets
-                # turn_state.completed. The planner schema is plan_steps-only
-                # (tools/internal/planning.py) and raises on an empty plan, so
-                # the turn loop is always the path that completes the run.
+                # Planning emits live artifact deltas plus a terminal tool result;
+                # it never sets turn_state.completed. The planner raises on an
+                # empty plan, so the turn loop remains the path that completes
+                # the user-visible response.
                 async for event in self._run_planning_capability(
                     context=context,
                     run_state=run_state,
@@ -2023,10 +2023,10 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Run the planning capability and yield its events.
 
-        The planning tool always produces a structured ``plan_steps``
-        artifact (it raises on an empty plan), so planning never
-        short-circuits the turn loop — it only emits progress/result
-        events that flow through to the client before the turn loop runs.
+        The planning tool streams a structured ``draft_plan`` artifact and
+        returns compact ``steps`` in the tool result for LLM continuity. It
+        raises on an empty plan, so planning never short-circuits the turn loop:
+        it only emits live artifact/result events before the turn loop runs.
         """
         planning_call_id = build_call_id("planning")
         async for event in self.plan(

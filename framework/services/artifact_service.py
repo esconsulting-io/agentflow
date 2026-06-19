@@ -649,7 +649,7 @@ class ArtifactService:
         updated_by_part_id: str,
         expected_version: int | None = None,
         validate_content: bool = True,
-        touch_conversation: bool = True,
+        bump_conversation_activity: bool = True,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact).
 
@@ -666,6 +666,10 @@ class ArtifactService:
                 the artifact type's declared schema before persistence. Streaming
                 callers pass False because partial content is not yet
                 schema-complete.
+            bump_conversation_activity: When True, refresh the parent
+                conversation's activity/replay metadata. Streaming callers pass
+                False for partial checkpoints so draft chunks do not reorder the
+                conversation list or repeatedly wake replay consumers.
 
         Returns:
             Updated ArtifactData or None if artifact not found
@@ -684,7 +688,7 @@ class ArtifactService:
             content,
             updated_by_part_id,
             expected_version,
-            touch_conversation=touch_conversation,
+            bump_conversation_activity=bump_conversation_activity,
         )
         await ArtifactService._sync_review_marker(artifact)
         return artifact

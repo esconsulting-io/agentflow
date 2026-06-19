@@ -64,7 +64,7 @@ def test_plan_update_scenario():
                     parsed = json.loads(result_content)
                     plan_uuid = parsed.get("plan_uuid")
                     print(f"✅ Extracted plan UUID: {plan_uuid}")
-                    print(f"✅ Plan has {len(parsed.get('plan_steps', []))} steps")
+                    print(f"✅ Plan has {len(parsed.get('steps', []))} steps")
                     break
                 except (json.JSONDecodeError, ValueError) as e:
                     print(f"❌ JSON parsing failed: {e}")

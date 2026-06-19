@@ -9,11 +9,13 @@ from framework.artifacts import artifact
     icon="checklist",
     in_progress_status="Planning",
     description="A multi-step plan the agent has produced for review.",
+    auto_open="on_output",
     supports_streaming=False,
+    progress_update_interval_bytes=24,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    # No LLM-emitted teaching — this artifact is produced by the planning
-    # capability, not via an XML tag the LLM writes.
+    # The planning capability privately streams strict JSON through the shared
+    # artifact middleware. The main agent is not taught to author this tag.
     steps = content.get("steps", [])
     title = content.get("title") or content.get("original_query") or "Plan"
     step_count = len(steps)

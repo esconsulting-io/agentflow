@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
@@ -571,6 +572,11 @@ class _FakeSession:
         self.committed = True
 
 
+class _BumpFailingSession:
+    async def execute(self, _stmt: object, *_args: object, **_kwargs: object) -> None:
+        raise SQLAlchemyError("conversation bump failed")
+
+
 def _db_artifact(
     *,
     artifact_type: str = "draft_plan",
@@ -683,6 +689,40 @@ async def test_postgres_content_merge_preserves_keys_changed_since_base() -> Non
     assert session.committed is True
 
 
+async def test_postgres_content_update_can_skip_parent_conversation_touch(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(content={"title": "Draft"})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    touch_calls: list[str] = []
+
+    async def _bump_conversation_activity_for_artifact(_session: Any, conversation_id: str) -> None:
+        touch_calls.append(conversation_id)
+
+    monkeypatch.setattr(database, "_bump_conversation_activity_for_artifact", _bump_conversation_activity_for_artifact)
+
+    await database.update_artifact_content(
+        "art_1",
+        {"title": "Streaming draft"},
+        "part_2",
+        bump_conversation_activity=False,
+    )
+
+    assert db_artifact.content == {"title": "Streaming draft"}
+    assert session.committed is True
+    assert touch_calls == []
+
+
+async def test_artifact_conversation_activity_bump_is_best_effort() -> None:
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+
+    await database._bump_conversation_activity_for_artifact(_BumpFailingSession(), "conv_1")
+
+
 async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_current_null() -> None:
     db_artifact = _db_artifact(
         content={
@@ -783,7 +823,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
         assert updated_artifact.content == {"version": 2}
         return [builder_event]
 
-    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await database.update_artifact_content_with_system_events(
         "art_1",
@@ -814,7 +854,7 @@ async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatc
         assert conversation_id == "conv_1"
         assert list(system_events) == []
 
-    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await database.update_artifact_content_with_system_events(
         "art_1",
@@ -855,7 +895,7 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
         return [builder_event]
 
     monkeypatch.setattr(postgresql_module, "normalize_artifact_state", lambda _type_name, state: state)
-    monkeypatch.setattr(database, "_upsert_system_events_or_touch", _record_events)
+    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
 
     await database.update_artifact_content_state_with_system_events(
         "art_1",

@@ -78,7 +78,7 @@ def _install_artifact_fakes(
         content: dict,
         updated_by_part_id: str,
         validate_content: bool = True,
-        touch_conversation: bool = True,
+        bump_conversation_activity: bool = True,
     ):
         captured["content_updates"].append(
             {"artifact_id": artifact_id, "content": content, "updated_by_part_id": updated_by_part_id}

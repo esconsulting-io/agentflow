@@ -84,10 +84,10 @@ class _FakeDb:
         part_id: str,
         updates: dict[str, str],
         *,
-        touch_conversation: bool = False,
+        bump_conversation_activity: bool = False,
     ):
         assert updates == {"status": "cancelled"}
-        assert touch_conversation is True
+        assert bump_conversation_activity is True
         self.updated_parts.append(part_id)
         return SimpleNamespace(id=part_id, status="cancelled")
 

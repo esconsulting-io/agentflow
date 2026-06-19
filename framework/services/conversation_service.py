@@ -677,7 +677,7 @@ class ConversationService:
         return await db.update_conversation_run(run_id, updates)
 
     @staticmethod
-    async def touch_run(run_id: str) -> ConversationRunData | None:
+    async def refresh_run_activity(run_id: str) -> ConversationRunData | None:
         """Refresh a run's ``updated_at`` freshness signal."""
         db = await get_database()
         return await db.update_conversation_run(run_id, {})
@@ -1159,7 +1159,7 @@ class ConversationService:
                 "extra_metadata": metadata,
                 "completed_at": utc_now_naive(),
             },
-            touch_conversation=True,
+            bump_conversation_activity=True,
         )
         if existing:
             return existing
@@ -1186,7 +1186,7 @@ class ConversationService:
                     "extra_metadata": metadata,
                     "completed_at": utc_now_naive(),
                 },
-                touch_conversation=True,
+                bump_conversation_activity=True,
             )
             if replayed is not None:
                 return replayed

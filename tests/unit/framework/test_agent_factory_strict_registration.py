@@ -177,10 +177,10 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_create_from_db_filters_capability_tools_disabled_by_tenant_assignment(
+async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_assignment(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Tenant assignment enablement is the runtime ceiling, even for enabled capabilities."""
+    """Capability flags, not tenant tool assignments, gate built-in capability tools."""
 
     planning_tool = Tool(name="planning", description="Plan work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
@@ -231,7 +231,7 @@ async def test_create_from_db_filters_capability_tools_disabled_by_tenant_assign
         agent = await AgentFactory.create_from_db("agent_123")
 
         assert agent.tool_manager.get_tool("normal_tool") is normal_tool
-        assert agent.tool_manager.get_tool("planning") is None
+        assert agent.tool_manager.get_tool("planning") is planning_tool
     finally:
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():

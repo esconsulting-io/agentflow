@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from inspect import isawaitable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -66,7 +66,7 @@ class _ConversationPartsMixin:
             reflection_rejected_count=part.reflection_rejected_count,
         )
 
-    async def _touch_conversation_for_part(self, session: AsyncSession, part: ConversationPartData) -> None:
+    async def _bump_conversation_activity_for_part(self, session: AsyncSession, part: ConversationPartData) -> None:
         is_visible = is_user_visible_part(
             part.part_type,
             parent_call_id=part.parent_call_id,
@@ -96,8 +96,24 @@ class _ConversationPartsMixin:
             },
         )
 
-    async def _touch_conversation_for_artifact(self, session: AsyncSession, conversation_id: str) -> None:
+    async def _bump_conversation_activity_for_artifact(self, session: AsyncSession, conversation_id: str) -> None:
         """Bump durable stream/replay cursors after an artifact row changes."""
+        try:
+            get_connection = getattr(session, "connection", None)
+            if callable(get_connection):
+                connection = await cast(Callable[[], Awaitable[Any]], get_connection)()
+                async with connection.begin_nested():
+                    await self._execute_artifact_conversation_activity_bump(connection, conversation_id)
+            else:
+                await self._execute_artifact_conversation_activity_bump(session, conversation_id)
+        except SQLAlchemyError as exc:
+            logger.warning(
+                f"Failed to bump conversation activity for artifact conversation {conversation_id}: {exc}",
+                exc_info=True,
+            )
+
+    @staticmethod
+    async def _execute_artifact_conversation_activity_bump(session: Any, conversation_id: str) -> None:
         await session.execute(
             text(
                 "UPDATE conversations "
@@ -108,7 +124,7 @@ class _ConversationPartsMixin:
             {"now": utc_now_naive(), "conversation_id": conversation_id},
         )
 
-    async def _upsert_system_events_or_touch(
+    async def _upsert_system_events_or_bump_conversation_activity(
         self,
         session: AsyncSession,
         *,
@@ -122,7 +138,7 @@ class _ConversationPartsMixin:
                 system_events=system_events,
             )
         else:
-            await self._touch_conversation_for_artifact(session, conversation_id)
+            await self._bump_conversation_activity_for_artifact(session, conversation_id)
 
     @staticmethod
     async def _build_system_events(
@@ -161,7 +177,7 @@ class _ConversationPartsMixin:
     ) -> ConversationPartData:
         db_part = self._conversation_part_model_from_data(part)
         session.add(db_part)
-        await self._touch_conversation_for_part(session, part)
+        await self._bump_conversation_activity_for_part(session, part)
         if commit:
             await session.commit()
         else:
@@ -227,7 +243,7 @@ class _ConversationPartsMixin:
 
                 db_part = self._conversation_part_model_from_data(part)
                 session.add(db_part)
-                await self._touch_conversation_for_part(session, part)
+                await self._bump_conversation_activity_for_part(session, part)
                 # The attachment FK targets this row; flush before mutating attachments
                 # so SQLAlchemy cannot emit attachment UPDATEs before the part INSERT.
                 await session.flush()
@@ -254,10 +270,15 @@ class _ConversationPartsMixin:
         part_id: str,
         updates: dict[str, Any],
         *,
-        touch_conversation: bool = False,
+        bump_conversation_activity: bool = False,
         bump_replay_version: bool = True,
     ) -> ConversationPartData | None:
-        """Update an existing conversation part record."""
+        """Update an existing conversation part record.
+
+        ``bump_conversation_activity`` refreshes the parent conversation's
+        activity/replay metadata. For visible root messages this also bumps
+        ``last_message_at`` for unread calculations.
+        """
         try:
             async with self.async_session_factory() as session:
                 db_part = await session.get(ConversationPart, part_id)
@@ -277,7 +298,7 @@ class _ConversationPartsMixin:
 
                 if updates.get("status") in ["completed", "failed", "cancelled"] and not db_part.completed_at:
                     db_part.completed_at = utc_now_naive()
-                if touch_conversation:
+                if bump_conversation_activity:
                     # Visibility is computed against the POST-setattr ORM
                     # state, so this answers "does the part look visible
                     # AFTER this write?" — the semantics are: a write that

@@ -27,7 +27,7 @@ _patch_update = lambda **kw: patch.object(  # noqa: E731
 )
 
 
-def _make_plan(version: int, steps: list[dict] | None = None) -> ArtifactData:
+def _make_plan(version: object, steps: list[dict] | None = None) -> ArtifactData:
     if steps is None:
         steps = [
             {"id": "step_1", "content": "First", "status": "pending", "order": 0},
@@ -66,8 +66,9 @@ async def test_complete_step():
         )
 
     assert len(results) == 1
+    assert results[0]["artifact_type"] == "draft_plan"
     assert results[0]["version"] == 4
-    step_2 = next(s for s in results[0]["plan_steps"] if s["id"] == "step_2")
+    step_2 = next(s for s in results[0]["steps"] if s["id"] == "step_2")
     assert step_2["status"] == "completed"
 
     written_content = mock_update.call_args.kwargs["content"]
@@ -245,12 +246,44 @@ async def test_update_plan_rejects_too_many_updates_before_loading_artifacts():
     mock_list.assert_not_awaited()
 
 
-async def test_update_plan_rejects_invalid_plan_artifact_payload():
-    plan = _make_plan(version=1, steps=[{"id": "step_1", "status": "pending"}])
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"id": "step_1", "content": "First", "status": "blocked", "order": 0}],
+        [{"id": "step_1", "content": "First", "status": "pending"}],
+        [{"id": "step_1", "content": "First", "status": "pending", "order": True}],
+        [{"id": "step_1", "content": "First", "status": "pending", "order": -1}],
+        [{"id": "step-1", "content": "First", "status": "pending", "order": 0}],
+        [{"id": "step_1", "content": "   ", "status": "pending", "order": 0}],
+        [{"id": "step_1", "content": "First", "status": "pending", "order": 0, "extra": "field"}],
+        [
+            {"id": "step_1", "content": "First", "status": "pending", "order": 0},
+            {"id": "step_1", "content": "Second", "status": "pending", "order": 1},
+        ],
+        [{"id": "step_1", "content": "First", "status": "pending", "order": 1}],
+    ],
+)
+async def test_update_plan_rejects_invalid_plan_artifact_payload(steps):
+    plan = _make_plan(version=1, steps=steps)
 
     with (
         _patch_list([plan]),
         pytest.raises(ToolError, match="invalid steps payload"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
+
+
+@pytest.mark.parametrize("version", [0, -1, True, "1"])
+async def test_update_plan_rejects_invalid_plan_version_payload(version):
+    plan = _make_plan(version=version)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="invalid version payload"),
     ):
         await _run_update(
             plan_uuid=_PLAN_UUID,

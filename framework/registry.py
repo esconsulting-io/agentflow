@@ -472,7 +472,7 @@ class GlobalToolRegistry:
 
     Features:
     - Shared tool instances prevent memory waste and duplication logs
-    - Built-in capability tools are requested by enable_* flags and gated by tenant assignments
+    - Built-in capability tools are gated by enable_* flags on agent config
     - Thread-safe registration and retrieval
     - Support for agent-specific tool targeting via TenantToolState
     """

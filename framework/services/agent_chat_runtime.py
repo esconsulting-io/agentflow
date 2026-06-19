@@ -330,12 +330,12 @@ async def finish_conversation_run_best_effort(
         logger.warning(f"Failed to update conversation run {run_id} to {status}: {e}")
 
 
-async def touch_conversation_run_best_effort(run_id: str | None) -> None:
+async def refresh_conversation_run_activity_best_effort(run_id: str | None) -> None:
     """Refresh an active root run without blocking chat on lifecycle bookkeeping failures."""
     if run_id is None:
         return
     try:
-        await ConversationService.touch_run(run_id)
+        await ConversationService.refresh_run_activity(run_id)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Failed to refresh conversation run {run_id}: {e}")
 
@@ -353,7 +353,7 @@ async def _refresh_conversation_run_until_stopped(
             return
         except asyncio.TimeoutError:
             pass
-        await touch_conversation_run_best_effort(run_id)
+        await refresh_conversation_run_activity_best_effort(run_id)
 
 
 def _discard_run_freshness_task_result(task: asyncio.Task[None]) -> None:

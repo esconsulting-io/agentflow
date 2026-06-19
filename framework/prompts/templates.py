@@ -22,19 +22,36 @@ Create a plan with clean, actionable steps:
 </instructions>
 
 <format>
-You MUST respond with valid JSON in exactly this format:
+You MUST respond with valid JSON matching the strict schema supplied by the tool.
+Use exactly the plan_uuid, version, and original_query values provided in the request.
+Each step object must have a deterministic id, content, status, and order:
 
 {
-  "plan_steps": [
-    "First specific action to take",
-    "Next specific action to take",
-    "Continue with specific actions"
+  "plan_uuid": "the exact provided plan UUID",
+  "version": 1,
+  "original_query": "the exact provided original query",
+  "steps": [
+    {
+      "id": "step_1",
+      "content": "First specific action to take",
+      "status": "pending",
+      "order": 0
+    },
+    {
+      "id": "step_2",
+      "content": "Next specific action to take",
+      "status": "pending",
+      "order": 1
+    }
   ]
 }
 
 CRITICAL:
-- plan_steps must be an array of strings
+- steps must be a non-empty array of objects
 - Each step should be a clear, actionable statement
+- Step ids must be sequential: step_1, step_2, step_3, ...
+- Step orders must start at 0 and increase by 1
+- Every step status must be "pending"
 - Do not include any other fields
 - Do not include summaries, ingredients, timing, or explanatory content
 """

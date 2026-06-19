@@ -73,13 +73,13 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_touch_conversation_run_refreshes_run_timestamp(monkeypatch) -> None:
-    touch_run = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "touch_run", touch_run)
+async def test_refresh_conversation_run_activity_refreshes_run_timestamp(monkeypatch) -> None:
+    refresh_run_activity = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
 
-    await agent_chat_runtime.touch_conversation_run_best_effort("run_123")
+    await agent_chat_runtime.refresh_conversation_run_activity_best_effort("run_123")
 
-    touch_run.assert_awaited_once_with("run_123")
+    refresh_run_activity.assert_awaited_once_with("run_123")
 
 
 @pytest.mark.asyncio
@@ -568,8 +568,8 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
-    touch_run = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime.ConversationService, "touch_run", touch_run)
+    refresh_run_activity = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "refresh_run_activity", refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", lambda *_args, **_kwargs: None)
@@ -587,28 +587,28 @@ async def test_consume_agent_chat_stream_refreshes_active_run_during_long_gap(mo
         conversation_run_id="run_123",
     )
 
-    assert touch_run.await_count >= 1
-    touch_run.assert_awaited_with("run_123")
+    assert refresh_run_activity.await_count >= 1
+    refresh_run_activity.assert_awaited_with("run_123")
 
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(monkeypatch) -> None:
-    touch_started = asyncio.Event()
-    touch_cancelled = asyncio.Event()
-    release_touch = asyncio.Event()
+    refresh_started = asyncio.Event()
+    refresh_cancelled = asyncio.Event()
+    release_refresh = asyncio.Event()
     finalized: dict[str, Any] = {}
 
     async def delayed_terminal_event():
-        await asyncio.wait_for(touch_started.wait(), timeout=0.2)
+        await asyncio.wait_for(refresh_started.wait(), timeout=0.2)
         yield Event(EventType.END, call_id="root", content={"result": "ok"})
 
-    async def hung_touch_run(_run_id: str | None) -> None:
-        touch_started.set()
+    async def hung_refresh_run_activity(_run_id: str | None) -> None:
+        refresh_started.set()
         try:
-            await release_touch.wait()
+            await release_refresh.wait()
         except asyncio.CancelledError:
-            touch_cancelled.set()
-            await release_touch.wait()
+            refresh_cancelled.set()
+            await release_refresh.wait()
 
     async def finish_run(**kwargs: Any) -> None:
         finalized.update(kwargs)
@@ -616,7 +616,7 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
     async def record_marker(**_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", hung_touch_run)
+    monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", hung_refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS", 0.001)
     monkeypatch.setattr(agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
@@ -637,13 +637,13 @@ async def test_consume_agent_chat_stream_does_not_wait_on_stuck_run_freshness(mo
         ),
         timeout=0.3,
     )
-    release_touch.set()
+    release_refresh.set()
     await asyncio.sleep(0)
 
     assert result.status == "completed"
     assert finalized["status"] == "completed"
-    assert touch_started.is_set()
-    assert touch_cancelled.is_set()
+    assert refresh_started.is_set()
+    assert refresh_cancelled.is_set()
 
 
 @pytest.mark.asyncio
@@ -687,33 +687,33 @@ async def test_consume_agent_chat_stream_finalizes_when_sink_fails(monkeypatch) 
 
 @pytest.mark.asyncio
 async def test_conversation_run_freshness_heartbeats_and_stops(monkeypatch) -> None:
-    touch_run = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", touch_run)
+    refresh_run_activity = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
 
     async def _wait_for_first_heartbeat() -> None:
-        while touch_run.await_count == 0:
+        while refresh_run_activity.await_count == 0:
             await asyncio.sleep(0.005)
 
     async with agent_chat_runtime.conversation_run_freshness("run_123"):
         await asyncio.wait_for(_wait_for_first_heartbeat(), timeout=2)
 
-    touch_run.assert_awaited_with("run_123")
-    count_after_exit = touch_run.await_count
+    refresh_run_activity.assert_awaited_with("run_123")
+    count_after_exit = refresh_run_activity.await_count
     await asyncio.sleep(0.02)
-    assert touch_run.await_count == count_after_exit
+    assert refresh_run_activity.await_count == count_after_exit
 
 
 @pytest.mark.asyncio
 async def test_conversation_run_freshness_noop_without_run_id(monkeypatch) -> None:
-    touch_run = AsyncMock(return_value=None)
-    monkeypatch.setattr(agent_chat_runtime, "touch_conversation_run_best_effort", touch_run)
+    refresh_run_activity = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime, "refresh_conversation_run_activity_best_effort", refresh_run_activity)
     monkeypatch.setattr(agent_chat_runtime, "CONVERSATION_RUN_FRESHNESS_INTERVAL", timedelta(milliseconds=1))
 
     async with agent_chat_runtime.conversation_run_freshness(None):
         await asyncio.sleep(0.01)
 
-    touch_run.assert_not_awaited()
+    refresh_run_activity.assert_not_awaited()
 
 
 @pytest.mark.asyncio

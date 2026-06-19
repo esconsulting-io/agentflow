@@ -255,15 +255,15 @@ class AgentFactory:
         agent._ensure_initialized()
 
         # Apply tenant-scoped tool configuration:
-        # 1. Remove code-registered tools the tenant has deactivated (is_active=false),
-        #    including capability tools requested by the agent config.
-        # 2. Add tenant-specific tools (DB assignments, user-created tools).
+        # 1. Remove code-registered user-callable tools the tenant has deactivated (is_active=false).
+        # 2. Preserve built-in capability tools requested by the agent config; capability flags are their gate.
+        # 3. Add tenant-specific tools (DB assignments, user-created tools).
         scoped_tools = [
             tool
             for tool in await tool_registry.get_tools_for_agent_scoped(agent.name)
             if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
         ]
-        scope = {t.name for t in scoped_tools}
+        scope = {t.name for t in scoped_tools} | set(agent._capability_tool_names)
 
         for name in list(agent.tool_manager.tools.keys()):
             if name not in scope:
