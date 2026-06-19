@@ -6,13 +6,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, Path
+from fastapi import APIRouter, Body, Depends, Path, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints import (
     _artifact_automation as _automation,
     _artifact_podcast_episode as _podcast,
+    _podcast_voice_catalog as _voice_catalog,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.artifacts.action_metadata import backend_action_route_metadata_for
@@ -181,6 +182,21 @@ async def regenerate_podcast_episode_audio_from_artifact(
     )
 
 
+async def list_podcast_voices_route(
+    current_user: Auth0User = Depends(get_current_user),
+) -> _voice_catalog.PodcastVoiceCatalogResponse:
+    """List the built-in xAI podcast voices."""
+    return _voice_catalog.list_podcast_voices()
+
+
+async def preview_podcast_voice_route(
+    voice_id: str = Path(..., description="Built-in xAI voice id"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> Response:
+    """Stream a short audio preview for a built-in xAI podcast voice."""
+    return await _voice_catalog.preview_podcast_voice(voice_id=voice_id, current_user=current_user)
+
+
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
     _route_from_metadata(
         artifact_type="automation",
@@ -244,6 +260,20 @@ def register_artifact_action_routes(router: APIRouter) -> None:
             response_model=route.response_model,
             summary=route.summary,
         )
+    router.add_api_route(
+        "/podcast-episode/voices",
+        list_podcast_voices_route,
+        methods=["GET"],
+        response_model=_voice_catalog.PodcastVoiceCatalogResponse,
+        summary="List the built-in xAI podcast voices.",
+    )
+    router.add_api_route(
+        "/podcast-episode/voices/{voice_id}/preview",
+        preview_podcast_voice_route,
+        methods=["GET"],
+        response_class=Response,
+        summary="Stream a short audio preview for a built-in xAI podcast voice.",
+    )
 
 
 __all__ = [

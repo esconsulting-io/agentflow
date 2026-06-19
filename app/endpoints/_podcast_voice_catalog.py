@@ -1,0 +1,93 @@
+"""Read-only catalog and audio previews for the built-in xAI podcast voices."""
+
+from __future__ import annotations
+
+from fastapi import HTTPException, Response
+import httpx
+from pydantic import BaseModel
+
+from app.endpoints._artifact_podcast_episode import _tool_error_message, _tool_error_status
+from app.middleware.auth0_middleware import Auth0User
+from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+from tools.internal import podcast_episode as podcast_tool
+
+logger = get_logger()
+
+_preview_cache: dict[tuple[str, str], bytes] = {}
+
+
+class PodcastVoice(BaseModel):
+    """A single built-in xAI TTS voice in the catalog response."""
+
+    id: str
+    label: str
+    description: str
+
+
+class PodcastVoiceCatalogResponse(BaseModel):
+    """The full set of built-in podcast voices the SPA can offer."""
+
+    voices: list[PodcastVoice]
+
+
+def _builtin_voice(voice_id: str) -> podcast_tool.XAITTSVoice:
+    for voice in podcast_tool._XAI_TTS_VOICES:
+        if voice.id == voice_id:
+            return voice
+    raise HTTPException(
+        status_code=400,
+        detail=f"Voice previews are available only for built-in voices: {', '.join(podcast_tool._XAI_TTS_VOICE_IDS)}.",
+    )
+
+
+def list_podcast_voices() -> PodcastVoiceCatalogResponse:
+    """Return the static catalog of built-in xAI podcast voices."""
+    return PodcastVoiceCatalogResponse(
+        voices=[
+            PodcastVoice(id=voice.id, label=voice.label, description=voice.description)
+            for voice in podcast_tool._XAI_TTS_VOICES
+        ]
+    )
+
+
+async def preview_podcast_voice(*, voice_id: str, current_user: Auth0User) -> Response:
+    """Synthesize and stream a short audio preview for a built-in podcast voice."""
+    voice = _builtin_voice(voice_id)
+    language = podcast_tool._DEFAULT_LANGUAGE
+    cache_key = (voice.id, language)
+
+    cached = _preview_cache.get(cache_key)
+    if cached is not None:
+        return Response(content=cached, media_type=podcast_tool._MP3_CONTENT_TYPE)
+
+    try:
+        api_key = await podcast_tool._resolve_xai_api_key(current_user.tenant_name)
+        async with httpx.AsyncClient(timeout=podcast_tool._TTS_HTTP_TIMEOUT) as client:
+            audio = await podcast_tool._synthesize_segment(
+                client,
+                api_key=api_key,
+                text=f"Hi, I'm {voice.label}. This is how I'll sound on your podcast.",
+                voice_id=voice.id,
+                language=language,
+            )
+    except ToolError as exc:
+        message = _tool_error_message(exc)
+        logger.warning(
+            f"Podcast voice preview failed voice_id={voice.id}",
+            event="podcast_voice_preview.failed",
+            data={"voice_id": voice.id, "error": redact_text(str(exc))},
+        )
+        raise HTTPException(status_code=_tool_error_status(exc), detail=message) from exc
+
+    _preview_cache[cache_key] = audio
+    return Response(content=audio, media_type=podcast_tool._MP3_CONTENT_TYPE)
+
+
+__all__ = [
+    "PodcastVoice",
+    "PodcastVoiceCatalogResponse",
+    "list_podcast_voices",
+    "preview_podcast_voice",
+]

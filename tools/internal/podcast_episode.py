@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 import io
 import math
 import os
@@ -40,14 +41,26 @@ _DEFAULT_SCRIPT_MODEL = "xai/grok-4.3"
 _DEFAULT_VOICE_A = "ara"
 _DEFAULT_VOICE_B = "rex"
 _DEFAULT_LANGUAGE = "en"
-_XAI_TTS_VOICE_IDS = ("eve", "ara", "rex", "sal", "leo")
-_XAI_TTS_VOICE_LABELS = {
-    "eve": "Eve - energetic and upbeat",
-    "ara": "Ara - warm and friendly",
-    "rex": "Rex - confident and clear",
-    "sal": "Sal - smooth and balanced",
-    "leo": "Leo - authoritative and strong",
-}
+
+
+@dataclass(frozen=True, slots=True)
+class XAITTSVoice:
+    """A built-in xAI TTS voice: its id, proper-case name, and short description."""
+
+    id: str
+    label: str
+    description: str
+
+
+_XAI_TTS_VOICES: tuple[XAITTSVoice, ...] = (
+    XAITTSVoice("eve", "Eve", "energetic and upbeat"),
+    XAITTSVoice("ara", "Ara", "warm and friendly"),
+    XAITTSVoice("rex", "Rex", "confident and clear"),
+    XAITTSVoice("sal", "Sal", "smooth and balanced"),
+    XAITTSVoice("leo", "Leo", "authoritative and strong"),
+)
+_XAI_TTS_VOICE_IDS = tuple(voice.id for voice in _XAI_TTS_VOICES)
+_XAI_TTS_VOICE_LABELS = {voice.id: f"{voice.label} - {voice.description}" for voice in _XAI_TTS_VOICES}
 _SOURCE_CONTEXT_LIMIT = 12000
 _BRIEF_CHAR_LIMIT = 4000
 _STYLE_INSTRUCTION_CHAR_LIMIT = 1000
@@ -58,6 +71,7 @@ _MAX_TTS_SEGMENT_CHARS = 1200
 _MAX_TTS_CONCURRENCY = 4
 _tts_semaphore = asyncio.Semaphore(_MAX_TTS_CONCURRENCY)
 _TTS_TOTAL_TIMEOUT_SECONDS = 420.0
+_TTS_HTTP_TIMEOUT = httpx.Timeout(90.0, connect=10.0)
 _MAX_PODCAST_BYTES = 25 * 1024 * 1024
 _XAI_TTS_URL = "https://api.x.ai/v1/tts"
 _MP3_CONTENT_TYPE = "audio/mpeg"
@@ -511,9 +525,7 @@ async def _synthesize_segments(content: dict[str, Any], *, api_key: str, languag
             tool_name=_TOOL_NAME,
         )
 
-    timeout = httpx.Timeout(90.0, connect=10.0)
-
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=_TTS_HTTP_TIMEOUT) as client:
 
         async def _run_segment(segment: dict[str, Any]) -> bytes:
             async with _tts_semaphore:
