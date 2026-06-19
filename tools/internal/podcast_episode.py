@@ -289,9 +289,12 @@ Return strict JSON with:
 Script requirements:
 - Target about {target_words} spoken words for a {duration_minutes:g}-minute episode.
 - Return no more than {_MAX_SCRIPT_SEGMENTS} speaker turns and {_MAX_SCRIPT_TOTAL_CHARS:,} total script characters.
-- Make it conversational, specific, and useful. Avoid generic intro filler.
+- Lead with the point: state what the listener should take away within the first two turns, not after a warm-up.
+- Keep turns short and spoken: write what a person would say aloud, not a paragraph read from a page.
+- Ground every claim in the source context. Cite specific facts and say why each one matters.
+- Do not invent data, manufacture certainty the source does not support, or pad with filler banter.
 - Keep each turn under {_MAX_TTS_SEGMENT_CHARS} characters.
-- Use only occasional xAI speech tags such as [pause], [laugh], <soft>...</soft>, or <slow>...</slow>.
+- Use xAI speech tags sparingly: [pause], [laugh], <soft>...</soft>, <slow>...</slow>.
 - Do not include stage directions, markdown, music cues, timestamps, citations, or sound effects.
 - End with a useful wrap-up rather than a promo.
 

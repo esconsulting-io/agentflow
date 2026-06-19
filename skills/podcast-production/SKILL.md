@@ -29,22 +29,23 @@ Before calling the tool, gather only the context needed for a focused episode.
 - `duration_minutes`: 2-10 minutes. Prefer 2-4 minutes unless the user asks for depth.
 - `style_instruction`: optional tone, e.g. executive briefing, customer-friendly recap, analytical explainer.
 - `script_model`: optional supported model id. Leave blank unless the user asks for a specific model.
-- `voice_a_id` / `voice_b_id`: optional xAI voices for each host. Built-ins are `eve`, `ara`, `rex`, `sal`, and `leo`.
+- `voice_a_id` / `voice_b_id`: optional xAI voices for each host (see Choosing Voices).
 
 Default script model is `xai/grok-4.3`, but the tool can use any supported tenant-available text model for script generation. Audio generation is always xAI TTS in v1.
-Default voices are `ara` for host A and `rex` for host B. xAI built-ins: `eve` is energetic/upbeat, `ara` is warm/friendly, `rex` is confident/clear, `sal` is smooth/balanced, and `leo` is authoritative/strong. Valid 8-character xAI custom voice ids also work when provided directly.
 
-## Script Quality Bar
+## Choosing Voices
 
-Make the script sound spoken, not like an article read aloud.
+Set `voice_a_id`/`voice_b_id` deliberately from the episode style. The five xAI built-ins are `eve` (energetic/upbeat), `ara` (warm/friendly), `rex` (confident/clear), `sal` (smooth/balanced), and `leo` (authoritative/strong); valid 8-character xAI custom voice ids also work. Pick two contrasting timbres so the hosts stay distinguishable.
 
-- Start with the point of the episode within the first two turns.
-- Keep turns short and natural.
-- Use specific facts from the source context.
-- Explain why the facts matter.
-- Avoid fake certainty, invented data, filler banter, timestamps, markdown, and music cues.
-- Use xAI speech tags sparingly: `[pause]`, `[laugh]`, `<soft>...</soft>`, `<slow>...</slow>`.
-- Include an AI-generated audio disclosure through the tool output.
+- Executive or analytical briefing: authoritative + clear, e.g. `leo` + `rex`.
+- Warm customer-friendly recap: warm + balanced, e.g. `ara` + `sal`.
+- Energetic explainer: energetic + confident, e.g. `eve` + `rex`.
+
+When no style signal exists, use the sensible default of `ara` (host A) + `rex` (host B).
+
+## Script Quality
+
+The tool enforces the script-quality bar (lead with the point, short spoken turns, source-grounded facts with their stakes, no invented data or filler, sparing speech tags, AI-generated disclosure). Your job is to hand it tight inputs: a focused `brief`, compact `source_context`, and a clear `style_instruction` so it has a real point to lead with.
 
 ## Recommended Call Pattern
 
