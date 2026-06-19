@@ -100,6 +100,7 @@ def import_internal_capability_modules(*, raise_on_failure: bool = True) -> Tool
         "tools.internal.planning",
         "tools.internal.reflection",
         "tools.internal.plan_update",
+        "tools.internal.goal_progress",
         "tools.internal.ask_question",
         "tools.internal.load_skill",
         "tools.internal.cached_result",

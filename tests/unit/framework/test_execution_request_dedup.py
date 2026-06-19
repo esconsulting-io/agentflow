@@ -568,6 +568,71 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_chat_rejects_empty_goal_command_before_side_effects(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, message="/goal   "),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Goal command requires a non-empty objective."
+    try_lock_mock.assert_not_awaited()
+    release_lock_mock.assert_not_awaited()
+    assert fake_agent.run_kwargs == []
+
+
+@pytest.mark.asyncio
+async def test_chat_goal_command_preserves_visible_message_and_normalizes_model_input(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+    persisted_user_parts: list[dict[str, Any]] = []
+    title_requests: list[tuple[str, str]] = []
+
+    async def _capture_user_message(**kwargs):
+        persisted_user_parts.append(kwargs)
+        return 0
+
+    def _capture_title_request(conversation_id: str, message: str):
+        title_requests.append((conversation_id, message))
+
+        async def _noop_title():
+            return None
+
+        return _noop_title()
+
+    monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _capture_user_message)
+    monkeypatch.setattr(exec_mod, "_generate_title_background", _capture_title_request)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, message="/goal Ship the onboarding flow"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    assert persisted_user_parts[0]["content"] == "/goal Ship the onboarding flow"
+    assert fake_agent.run_kwargs[0]["capability_query"] == "Ship the onboarding flow"
+
+    request_context = fake_agent.run_kwargs[0]["request_context"]
+    assert any("Ship the onboarding flow" in block for block in request_context.user_prompt_reminder_blocks)
+    turn_input = persisted_user_parts[0]["turn_input"]["content"]
+    assert "/goal Ship the onboarding flow" not in turn_input
+    assert "Ship the onboarding flow" in turn_input
+    assert title_requests == [("conv-lock", "Ship the onboarding flow")]
+
+
+@pytest.mark.asyncio
 async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.context.tool_context import clear_context, get_tool_approval_policy
@@ -3611,12 +3676,14 @@ def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_erro
             raise prepare_error
         return prep_mod.ChatRunPreparation(
             agent_input="hi",
+            capability_query="hi",
             request_context=RuntimeContext(),
             conversation_history=[],
             preloaded_last_response=None,
             should_auto_title=False,
             schedule_memory=False,
             initial_seq=0,
+            goal_telemetry={},
         )
 
     release_lock_mock = AsyncMock(return_value=None)

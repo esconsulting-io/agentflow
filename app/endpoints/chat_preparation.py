@@ -32,6 +32,14 @@ from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import USER_VISIBLE_CHAT_ORIGIN_TYPES, AttachmentLinkingError, ConversationData
 from framework.execution.attachments import build_user_content
+from framework.execution.goal_mode import (
+    ActiveGoal,
+    GoalCommand,
+    goal_telemetry_from_state,
+    render_active_goal_block,
+    render_active_goal_turn_reminder,
+    render_goal_operating_loop,
+)
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
@@ -574,6 +582,7 @@ async def _search_knowledge_bases_best_effort(
     request: BaseAgentRequest,
     allowed_kb_ids: list[str] | None,
     *,
+    message: str | None = None,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
     image_contents: list[dict[str, Any]] | None = None,
@@ -581,8 +590,9 @@ async def _search_knowledge_bases_best_effort(
     if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
     try:
+        message_text = message if message is not None else request.message
         query_text = await build_retrieval_query_text(
-            request.message,
+            message_text,
             image_contents or [],
             model=request.model,
         )
@@ -661,6 +671,7 @@ def _context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str
 def _prepare_enriched_llm_input(
     request: BaseAgentRequest,
     *,
+    message: str | None = None,
     kb_results: dict[str, Any] | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[dict[str, Any]],
@@ -670,7 +681,7 @@ def _prepare_enriched_llm_input(
     if has_images and (not request.model or not supports_vision_model(request.model)):
         request.model = get_default_vision_model()
 
-    llm_input = request.message
+    llm_input = message if message is not None else request.message
     enrichment_data: dict[str, Any] | None = None
     if kb_results or file_contents or all_entities:
         packed = build_llm_input_with_context_tags(
@@ -747,12 +758,14 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
 
 class ChatRunPreparation(NamedTuple):
     agent_input: Any
+    capability_query: str
     request_context: RuntimeContext
     conversation_history: Any
     preloaded_last_response: tuple[str, str] | None
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
+    goal_telemetry: dict[str, Any]
 
 
 def _resolve_checkpoint_window(
@@ -921,6 +934,8 @@ async def _rebuild_chat_history_for_request(
 async def _prepare_agent_chat_run(
     *,
     request: BaseAgentRequest,
+    goal_command: GoalCommand | None = None,
+    active_goal: ActiveGoal | None = None,
     current_user: Auth0User,
     agent: Any,
     request_agent_id: str,
@@ -938,6 +953,10 @@ async def _prepare_agent_chat_run(
     log_label: str = "agent",
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
+
+    model_message = (
+        goal_command.model_message if goal_command is not None and goal_command.action == "set" else request.message
+    )
 
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
@@ -1012,6 +1031,7 @@ async def _prepare_agent_chat_run(
             _search_knowledge_bases_best_effort(
                 request,
                 allowed_kb_ids,
+                message=model_message,
                 conversation_history_for_rewrite=conversation_history_for_rewrite,
                 image_contents=image_contents,
                 failure_label=kb_failure_label,
@@ -1055,7 +1075,7 @@ async def _prepare_agent_chat_run(
         recall_archival_for_memory_policy(
             memory_policy=request.memory_policy,
             user_id=current_user.auth0_user_id,
-            message=request.message,
+            message=model_message,
             agent_id=agent_db_id,
             timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
             label=f"{gather_label} archival_recall",
@@ -1066,7 +1086,7 @@ async def _prepare_agent_chat_run(
             memory_policy=request.memory_policy,
             user_id=current_user.auth0_user_id,
             agent_id=agent_db_id,
-            query=request.message,
+            query=model_message,
             timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
             label=f"{gather_label} conversation_recall",
         )
@@ -1183,6 +1203,7 @@ async def _prepare_agent_chat_run(
 
     llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
         request,
+        message=model_message,
         kb_results=kb_results,
         file_contents=file_contents,
         all_entities=all_entities,
@@ -1243,6 +1264,24 @@ async def _prepare_agent_chat_run(
     prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
+    goal_reminder_blocks: list[str] = []
+    if active_goal is not None:
+        request_context.add_runtime_prompt_block(
+            "active_goal",
+            render_active_goal_block(
+                active_goal.objective,
+                active_goal.acceptance_criteria,
+                active_goal.progress,
+            ),
+        )
+        request_context.add_runtime_prompt_block("goal_operating_loop", render_goal_operating_loop())
+        goal_reminder_blocks.append(
+            render_active_goal_turn_reminder(
+                active_goal.objective,
+                active_goal.acceptance_criteria,
+                active_goal.progress,
+            )
+        )
 
     prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
     if request.prompt_blocks:
@@ -1260,14 +1299,14 @@ async def _prepare_agent_chat_run(
     add_user_blocks_to_request_context(
         request_context,
         prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
+        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks, *goal_reminder_blocks],
     )
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
         request_context=request_context,
         runtime_prompt_groups=runtime_prompt_groups,
         registered_prompt_groups=registered_prompt_groups,
-        reminder_blocks=memory_reminder_blocks,
+        reminder_blocks=[*memory_reminder_blocks, *goal_reminder_blocks],
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
@@ -1283,12 +1322,32 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
     )
+    if goal_command is not None and goal_command.action == "set":
+        goal_action: Literal["set", "continue", "none"] = "set"
+        goal_source: Literal["slash_command", "metadata", "none"] = "slash_command"
+    elif active_goal is not None:
+        goal_action = "continue"
+        goal_source = "metadata"
+    else:
+        goal_action = "none"
+        goal_source = "none"
+
     return ChatRunPreparation(
         agent_input=agent_input,
+        capability_query=model_message,
         request_context=request_context,
         conversation_history=conversation_history,
         preloaded_last_response=preloaded_last_response,
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
+        goal_telemetry=(
+            goal_telemetry_from_state(
+                active_goal,
+                action=goal_action,
+                source=goal_source,
+            ).as_dict()
+            if active_goal is not None
+            else {}
+        ),
     )
