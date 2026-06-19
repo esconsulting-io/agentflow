@@ -8,7 +8,8 @@ import re
 
 from framework.exceptions import ToolError
 
-_E164_PHONE_RE = re.compile(r"^\+[1-9]\d{7,14}$")
+E164_PHONE_PATTERN = r"^\+[1-9]\d{7,14}$"
+_E164_PHONE_RE = re.compile(E164_PHONE_PATTERN)
 _PHONE_ALLOWED_CHARS_RE = re.compile(r"^[+()\-.\s\d]+$")
 _PHONE_EXTENSION_RE = re.compile(r"(?:\bext\b|extension|[;,#]|(?:^|\s)x\s*\d)", re.IGNORECASE)
 

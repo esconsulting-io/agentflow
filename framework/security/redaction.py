@@ -83,6 +83,14 @@ def _is_sensitive_key(key: Any) -> bool:
     return any(normalized.endswith(f"_{suffix}") or compact.endswith(suffix) for suffix in _SENSITIVE_KEY_SUFFIXES)
 
 
+def mask_phone_number(phone_number: str) -> str:
+    """Mask a phone number for logs/results, keeping only the last 4 digits."""
+    digits = "".join(ch for ch in phone_number if ch.isdigit())
+    if len(digits) <= 4:
+        return "[redacted]"
+    return f"+***{digits[-4:]}"
+
+
 def redact_text(value: str, *, max_chars: int = 4096) -> str:
     """Redact obvious secret values and bound string size."""
     text = value

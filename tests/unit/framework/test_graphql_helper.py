@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from inspect import signature
 from unittest.mock import AsyncMock
 
 from graphql import GraphQLSyntaxError
 import pytest
 
+from framework.services.graphql_client import GraphQLClient
 from framework.utils import graphql_helper
 from framework.utils.graphql_helper import _is_idempotent_graphql_document, execute_graphql
 
@@ -59,6 +61,10 @@ def test_graphql_idempotency_detection_raises_on_invalid_document() -> None:
         _is_idempotent_graphql_document("query Broken {")
 
 
+def test_graphql_client_execute_accepts_internal_auth_flag() -> None:
+    assert "prefer_internal_auth" in signature(GraphQLClient.execute).parameters
+
+
 @pytest.mark.asyncio
 async def test_execute_graphql_passes_derived_idempotency_to_client(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Client:
@@ -74,3 +80,23 @@ async def test_execute_graphql_passes_derived_idempotency_to_client(monkeypatch:
 
     assert client.execute.await_args_list[0].kwargs["idempotent"] is False
     assert client.execute.await_args_list[1].kwargs["idempotent"] is True
+
+
+@pytest.mark.asyncio
+async def test_execute_graphql_forwards_internal_auth_preference(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Client:
+        def __init__(self) -> None:
+            self.execute = AsyncMock(return_value={"ok": True})
+
+    client = _Client()
+    monkeypatch.setattr(graphql_helper, "get_graphql_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(graphql_helper, "get_bearer_token", lambda: "token")
+
+    await execute_graphql(
+        "SendTextMessage",
+        "mutation SendTextMessage { sendTextMessage { success } }",
+        tool_name="send_text_message",
+        prefer_internal_auth=True,
+    )
+
+    assert client.execute.await_args.kwargs["prefer_internal_auth"] is True

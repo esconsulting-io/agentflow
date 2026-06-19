@@ -40,6 +40,7 @@ async def execute_graphql(
     *,
     tool_name: str = "",
     profile: str | None = None,
+    prefer_internal_auth: bool = False,
 ) -> dict[str, Any]:
     """
     Execute a GraphQL query/mutation with standard client setup.
@@ -68,6 +69,7 @@ async def execute_graphql(
         variables,
         profile=profile or DEFAULT_GRAPHQL_PROFILE,
         bearer_token_override=bearer_token,
+        prefer_internal_auth=prefer_internal_auth,
         idempotent=_is_idempotent_graphql_document(query),
     )
 
