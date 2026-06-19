@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 import pytest
 
 import app.endpoints.conversations as conversations_endpoint
@@ -225,6 +226,8 @@ async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> 
         context_ref_relationship=None,
         exclude_origin_type=None,
         attention_status=None,
+        access_level=None,
+        unread=None,
     )
 
     get_agent_by_id.assert_awaited_once_with("agent-db-id")
@@ -254,11 +257,254 @@ async def test_list_all_conversations_accepts_multiple_origin_type_filter(monkey
         context_ref_relationship=None,
         exclude_origin_type=None,
         attention_status=None,
+        access_level=None,
+        unread=None,
     )
 
     assert list_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
     assert count_conversations.await_args.kwargs["origin_type"] == "user_chat,workflow_chat"
     assert response.total == 0
+
+
+@pytest.mark.asyncio
+async def test_list_all_conversations_forwards_read_state_filters(monkeypatch) -> None:
+    list_conversations = AsyncMock(return_value=[])
+    count_conversations = AsyncMock(return_value=0)
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
+    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
+
+    await conversations_endpoint.list_all_conversations(
+        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        limit=50,
+        offset=0,
+        agent_id=None,
+        scope="visible",
+        origin_type="user_chat,workflow_chat",
+        context_ref_system=None,
+        context_ref_type=None,
+        context_ref_id=None,
+        context_ref_relationship=None,
+        exclude_origin_type=None,
+        attention_status=None,
+        access_level="viewer",
+        unread=True,
+    )
+
+    assert list_conversations.await_args.kwargs["access_level"] == "viewer"
+    assert list_conversations.await_args.kwargs["unread"] is True
+    assert list_conversations.await_args.kwargs["viewer_user_id"] == "auth0|alice"
+    assert count_conversations.await_args.kwargs["access_level"] == "viewer"
+    assert count_conversations.await_args.kwargs["unread"] is True
+    assert count_conversations.await_args.kwargs["viewer_user_id"] == "auth0|alice"
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -> None:
+    require_user_scope = Mock()
+    count_conversation_inbox = AsyncMock(
+        return_value={
+            "all": 12,
+            "read": 8,
+            "unread": 4,
+            "needs_approval": 1,
+            "needs_reply": 2,
+            "needs_review": 3,
+        }
+    )
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", require_user_scope)
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "count_conversation_inbox",
+        count_conversation_inbox,
+    )
+
+    response = await conversations_endpoint.count_conversation_inbox(
+        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        agent_id=None,
+        scope="visible",
+        origin_type="user_chat,workflow_chat",
+        context_ref_system=None,
+        context_ref_type=None,
+        context_ref_id=None,
+        context_ref_relationship=None,
+        exclude_origin_type="workflow_chat",
+        access_level="owner",
+        unread=None,
+    )
+
+    assert response.model_dump() == {
+        "all": 12,
+        "read": 8,
+        "unread": 4,
+        "needs_approval": 1,
+        "needs_reply": 2,
+        "needs_review": 3,
+    }
+    require_user_scope.assert_called_once()
+    count_conversation_inbox.assert_awaited_once_with(
+        user_id="auth0|alice",
+        agent_id=None,
+        origin_type="user_chat,workflow_chat",
+        context_ref_filter=None,
+        exclude_origin_type="workflow_chat",
+        attention_user_id="auth0|alice",
+        access_level="owner",
+        unread=None,
+        viewer_user_id="auth0|alice",
+    )
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> None:
+    count_conversation_inbox = AsyncMock()
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "count_conversation_inbox",
+        count_conversation_inbox,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await conversations_endpoint.count_conversation_inbox(
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            agent_id=None,
+            scope="visible",
+            origin_type=None,
+            context_ref_system=None,
+            context_ref_type=None,
+            context_ref_id=None,
+            context_ref_relationship=None,
+            exclude_origin_type=None,
+            access_level=None,
+            unread=True,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "unread filter is not supported for aggregate conversation counts"
+    count_conversation_inbox.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
+    count_conversation_inbox = AsyncMock()
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "count_conversation_inbox",
+        count_conversation_inbox,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await conversations_endpoint.count_conversation_inbox(
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            agent_id=None,
+            scope="visible",
+            origin_type="user_chat",
+            context_ref_system=None,
+            context_ref_type=None,
+            context_ref_id=None,
+            context_ref_relationship=None,
+            exclude_origin_type="workflow_chat, legacy",
+            access_level=None,
+            unread=None,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "'exclude_origin_type' cannot include leading or trailing whitespace"
+    count_conversation_inbox.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_service_validation_errors_return_400(monkeypatch) -> None:
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "count_conversation_inbox",
+        AsyncMock(side_effect=ValueError("Unsupported conversation access level: admin")),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await conversations_endpoint.count_conversation_inbox(
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            agent_id=None,
+            scope="visible",
+            origin_type=None,
+            context_ref_system=None,
+            context_ref_type=None,
+            context_ref_id=None,
+            context_ref_relationship=None,
+            exclude_origin_type=None,
+            access_level="admin",
+            unread=None,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Unsupported conversation access level: admin"
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monkeypatch) -> None:
+    require_tenant_scope = AsyncMock()
+    require_user_scope = Mock()
+    count_conversation_inbox = AsyncMock(
+        return_value={
+            "all": 0,
+            "read": 0,
+            "unread": 0,
+            "needs_approval": 0,
+            "needs_reply": 0,
+            "needs_review": 0,
+        }
+    )
+    monkeypatch.setattr(conversations_endpoint, "_require_tenant_scope_conversation_access", require_tenant_scope)
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", require_user_scope)
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService,
+        "count_conversation_inbox",
+        count_conversation_inbox,
+    )
+
+    await conversations_endpoint.count_conversation_inbox(
+        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        agent_id=None,
+        scope="tenant",
+        origin_type=None,
+        context_ref_system=None,
+        context_ref_type=None,
+        context_ref_id=None,
+        context_ref_relationship=None,
+        exclude_origin_type=None,
+        access_level=None,
+        unread=None,
+    )
+
+    require_tenant_scope.assert_awaited_once()
+    require_user_scope.assert_not_called()
+    count_conversation_inbox.assert_awaited_once_with(
+        user_id=None,
+        agent_id=None,
+        origin_type=None,
+        context_ref_filter=None,
+        exclude_origin_type=None,
+        attention_user_id="auth0|alice",
+        access_level=None,
+        unread=None,
+        viewer_user_id="auth0|alice",
+    )
+
+
+def test_conversation_counts_response_rejects_extra_fields() -> None:
+    with pytest.raises(ValidationError):
+        conversations_endpoint.ConversationCountsResponse(
+            all=1,
+            read=1,
+            unread=0,
+            needs_approval=0,
+            needs_reply=0,
+            needs_review=0,
+            stale=99,
+        )
 
 
 @pytest.mark.asyncio
@@ -279,10 +525,38 @@ async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeyp
             context_ref_relationship=None,
             exclude_origin_type=None,
             attention_status=None,
+            access_level=None,
+            unread=None,
         )
 
     assert exc_info.value.status_code == 400
     assert exc_info.value.detail == "Unsupported origin_type: legacy"
+
+
+@pytest.mark.asyncio
+async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monkeypatch) -> None:
+    monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await conversations_endpoint.list_all_conversations(
+            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            limit=50,
+            offset=0,
+            agent_id=None,
+            scope="visible",
+            origin_type="user_chat",
+            context_ref_system=None,
+            context_ref_type=None,
+            context_ref_id=None,
+            context_ref_relationship=None,
+            exclude_origin_type="workflow_chat, legacy",
+            attention_status=None,
+            access_level=None,
+            unread=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "'exclude_origin_type' cannot include leading or trailing whitespace"
 
 
 @pytest.mark.asyncio

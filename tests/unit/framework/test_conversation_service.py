@@ -198,6 +198,92 @@ def test_build_rows_reject_unsupported_mapping_keys():
 
 
 @pytest.mark.asyncio
+async def test_read_filter_services_default_viewer_to_user_id_for_access_level() -> None:
+    db = AsyncMock()
+    db.list_conversations.return_value = []
+    db.count_conversations.return_value = 0
+    db.count_conversation_inbox.return_value = {
+        "all": 0,
+        "read": 0,
+        "unread": 0,
+        "needs_approval": 0,
+        "needs_reply": 0,
+        "needs_review": 0,
+    }
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.list_conversations(user_id="auth0|alice", access_level="viewer")
+        await ConversationService.count_conversations(user_id="auth0|alice", access_level="viewer")
+        await ConversationService.count_conversation_inbox(user_id="auth0|alice", access_level="viewer", unread=True)
+
+    for method_name in ("list_conversations", "count_conversations", "count_conversation_inbox"):
+        call_kwargs = getattr(db, method_name).await_args.kwargs
+        assert call_kwargs["user_id"] == "auth0|alice"
+        assert call_kwargs["viewer_user_id"] == "auth0|alice"
+        assert call_kwargs["attention_user_id"] == "auth0|alice"
+        assert call_kwargs["access_level"] == "viewer"
+    assert db.count_conversation_inbox.await_args.kwargs["unread"] is True
+
+
+@pytest.mark.asyncio
+async def test_read_filter_services_reject_distinct_attention_and_viewer_users() -> None:
+    db = AsyncMock()
+    db.list_conversations.return_value = []
+    db.count_conversations.return_value = 0
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        for method in (ConversationService.list_conversations, ConversationService.count_conversations):
+            with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
+                await method(
+                    user_id="auth0|viewer",
+                    attention_status="needs_review",
+                    attention_user_id="auth0|reviewer",
+                    access_level="viewer",
+                    viewer_user_id="auth0|viewer",
+                )
+
+    db.list_conversations.assert_not_awaited()
+    db.count_conversations.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_users() -> None:
+    with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
+        await ConversationService.count_conversation_inbox(
+            user_id="auth0|viewer",
+            attention_user_id="auth0|reviewer",
+            viewer_user_id="auth0|viewer",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user_id", "expected_allow_tenant_scope"), [(None, True), ("auth0|alice", False)])
+async def test_count_conversation_inbox_passes_explicit_tenant_scope_flag(
+    user_id: str | None,
+    expected_allow_tenant_scope: bool,
+) -> None:
+    db = AsyncMock()
+    db.count_conversation_inbox.return_value = {
+        "all": 0,
+        "read": 0,
+        "unread": 0,
+        "needs_approval": 0,
+        "needs_reply": 0,
+        "needs_review": 0,
+    }
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        await ConversationService.count_conversation_inbox(
+            user_id=user_id,
+            viewer_user_id="auth0|alice",
+        )
+
+    db.count_conversation_inbox.assert_awaited_once()
+    assert db.count_conversation_inbox.await_args.kwargs["user_id"] == user_id
+    assert db.count_conversation_inbox.await_args.kwargs["allow_tenant_scope"] is expected_allow_tenant_scope
+
+
+@pytest.mark.asyncio
 async def test_sync_context_refs_replaces_with_deduped_refs():
     db = AsyncMock()
 

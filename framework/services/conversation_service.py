@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     CONVERSATION_ATTENTION_STATUSES,
+    CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
     CONVERSATION_MARKER_SEVERITIES,
@@ -29,6 +30,7 @@ from framework.database.base import (
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
+    ConversationInboxCountsData,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRecallMatch,
@@ -70,6 +72,29 @@ _CONTEXT_REF_INPUT_FIELDS = frozenset(
         "metadata",
     }
 )
+
+
+def _validate_conversation_list_read_filters(
+    *,
+    access_level: str | None,
+    unread: bool | None,
+    viewer_user_id: str | None,
+) -> None:
+    if access_level is not None and access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+        raise ValueError(f"Unsupported conversation access level: {access_level}")
+    if access_level is not None and viewer_user_id is None:
+        raise ValueError("access_level filter requires a viewer user id")
+    if unread is not None and viewer_user_id is None:
+        raise ValueError("unread filter requires a viewer user id")
+
+
+def _validate_conversation_attention_viewer_scope(
+    *,
+    attention_user_id: str | None,
+    viewer_user_id: str | None,
+) -> None:
+    if attention_user_id is not None and viewer_user_id is not None and attention_user_id != viewer_user_id:
+        raise ValueError("conversation filters require attention_user_id and viewer_user_id to match")
 
 
 def is_duplicate_conversation_part_error(exc: Exception) -> bool:
@@ -349,12 +374,26 @@ class ConversationService:
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
+        validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
+        resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
+        _validate_conversation_attention_viewer_scope(
+            attention_user_id=resolved_attention_user_id,
+            viewer_user_id=resolved_viewer_user_id,
+        )
+        _validate_conversation_list_read_filters(
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
+        )
         db = await get_database()
         return await db.list_conversations(
             user_id=user_id,
@@ -366,6 +405,9 @@ class ConversationService:
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=resolved_attention_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
         )
 
     @staticmethod
@@ -377,12 +419,26 @@ class ConversationService:
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
+        validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
+        resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
+        _validate_conversation_attention_viewer_scope(
+            attention_user_id=resolved_attention_user_id,
+            viewer_user_id=resolved_viewer_user_id,
+        )
+        _validate_conversation_list_read_filters(
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
+        )
         db = await get_database()
         return await db.count_conversations(
             user_id=user_id,
@@ -392,6 +448,51 @@ class ConversationService:
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=resolved_attention_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
+        )
+
+    @staticmethod
+    async def count_conversation_inbox(
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
+        attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
+    ) -> ConversationInboxCountsData:
+        """Count conversation inbox badge buckets in one database query."""
+        validate_conversation_origin_type_filter(origin_type)
+        validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
+        resolved_viewer_user_id = viewer_user_id if viewer_user_id is not None else user_id
+        if resolved_viewer_user_id is None:
+            raise ValueError("conversation inbox counts require a viewer user id")
+        _validate_conversation_attention_viewer_scope(
+            attention_user_id=resolved_attention_user_id,
+            viewer_user_id=resolved_viewer_user_id,
+        )
+        _validate_conversation_list_read_filters(
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
+        )
+        db = await get_database()
+        return await db.count_conversation_inbox(
+            user_id=user_id,
+            agent_id=agent_id,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
+            attention_user_id=resolved_attention_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=resolved_viewer_user_id,
+            allow_tenant_scope=user_id is None,
         )
 
     @staticmethod

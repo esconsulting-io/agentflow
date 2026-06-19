@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 import os
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -77,6 +77,17 @@ CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES = frozenset({"queued", "running"})
 CONVERSATION_ATTENTION_PRIORITIES = ("needs_approval", "needs_reply", "needs_review")
 CONVERSATION_ATTENTION_STATUSES = frozenset((*CONVERSATION_ATTENTION_PRIORITIES, "none"))
 ConversationAttentionStatus: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review", "none"]
+
+
+class ConversationInboxCountsData(TypedDict):
+    all: int
+    read: int
+    unread: int
+    needs_approval: int
+    needs_reply: int
+    needs_review: int
+
+
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
@@ -829,6 +840,9 @@ class DatabaseInterface(ABC):
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by user."""
         pass
@@ -843,8 +857,28 @@ class DatabaseInterface(ABC):
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> int:
         """Count conversations matching the same filters as list_conversations."""
+        pass
+
+    @abstractmethod
+    async def count_conversation_inbox(
+        self,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
+        attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
+        allow_tenant_scope: bool = False,
+    ) -> ConversationInboxCountsData:
+        """Count conversation inbox buckets in one consistent query."""
         pass
 
     @abstractmethod

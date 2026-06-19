@@ -15,7 +15,7 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 330 non-doc mounted routes
+The expected sets below freeze the current surface: 331 non-doc mounted routes
 (see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
 four documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
@@ -53,11 +53,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # "/openapi.json") when ``public_docs_enabled()`` is true, which depends on the
 # ambient ``ENVIRONMENT`` — so the total surface is environment-dependent. Pin the
 # stable, docs-independent base count here; the expected total adds the doc routes
-# only when docs are enabled (see ``_expected_total_route_count``). main mounts
-# 331 non-doc routes; this branch deletes the bespoke meetings router
-# (POST .../meetings/summarize-transcript), leaving 330. When you intentionally add
-# or remove a non-doc route, bump this count to match.
-EXPECTED_NON_DOC_ROUTE_COUNT = 330
+# only when docs are enabled (see ``_expected_total_route_count``). When you
+# intentionally add or remove a non-doc route, bump this count to match.
+EXPECTED_NON_DOC_ROUTE_COUNT = 331
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4
@@ -145,8 +143,8 @@ def test_agent_execution_routes_match_frozen_set():
     assert actual == EXPECTED_AGENT_EXECUTION_ROUTES
 
 
-def test_total_mounted_route_count_unchanged(route_tuples):
-    """The mechanical split must not change the total mounted route surface."""
+def test_total_mounted_route_count_matches_frozen_surface(route_tuples):
+    """The mounted app must match the frozen total route surface."""
     expected = _expected_total_route_count()
     assert len(route_tuples) == expected, (
         f"expected {expected} routes, found {len(route_tuples)}; "

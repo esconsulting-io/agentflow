@@ -106,6 +106,7 @@ def _strip_string(value: Any) -> Any:
 
 
 AttentionStatusQuery = Literal["needs_approval", "needs_reply", "needs_review", "none"]
+ConversationAccessLevelQuery = Literal["owner", "editor", "viewer"]
 ConversationTitle = Annotated[
     str,
     BeforeValidator(_strip_string),
@@ -659,6 +660,19 @@ class ConversationListResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool | None = None
+
+
+class ConversationCountsResponse(BaseModel):
+    """Aggregate counts for the conversation inbox badges."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    all: int
+    read: int
+    unread: int
+    needs_approval: int
+    needs_reply: int
+    needs_review: int
 
 
 class ConversationSearchResponse(BaseModel):
@@ -1675,6 +1689,14 @@ async def list_all_conversations(
         None,
         description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
     ),
+    access_level: ConversationAccessLevelQuery | None = Query(
+        None,
+        description="Filter by the caller's highest active conversation grant",
+    ),
+    unread: bool | None = Query(
+        None,
+        description="Filter by the caller's read state relative to the last user-visible message",
+    ),
 ) -> ConversationListResponse:
     """
     List all conversations with pagination (tenant-scoped).
@@ -1691,6 +1713,7 @@ async def list_all_conversations(
         _require_conversation_api_access(current_user)
     try:
         validate_conversation_origin_type_filter(origin_type)
+        validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if agent_id is not None:
@@ -1713,6 +1736,9 @@ async def list_all_conversations(
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=current_user.auth0_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=current_user.auth0_user_id,
         ),
         ConversationService.count_conversations(
             user_id=user_filter,
@@ -1722,6 +1748,9 @@ async def list_all_conversations(
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
             attention_user_id=current_user.auth0_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=current_user.auth0_user_id,
         ),
     )
 
@@ -1731,6 +1760,84 @@ async def list_all_conversations(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/counts", response_model=ConversationCountsResponse)
+async def count_conversation_inbox(
+    current_user: Auth0User = Depends(get_current_principal),
+    agent_id: str | None = Query(None, description="Filter by agent ID"),
+    scope: Literal["visible", "tenant"] = Query(
+        "visible",
+        description="visible counts conversations granted to the caller; tenant requires admin or tenant-scope access",
+    ),
+    origin_type: str | None = Query(
+        None,
+        description="Filter by conversation origin_type; comma-separate multiple origin types",
+    ),
+    context_ref_system: str | None = Query(
+        None,
+        description="Filter by a conversation context ref system; requires context_ref_type and context_ref_id",
+    ),
+    context_ref_type: str | None = Query(
+        None,
+        description="Filter by a conversation context ref type; requires context_ref_system and context_ref_id",
+    ),
+    context_ref_id: str | None = Query(
+        None,
+        description="Filter by a conversation context ref id; requires context_ref_system and context_ref_type",
+    ),
+    context_ref_relationship: str | None = Query(
+        None,
+        description="Optional context-ref relationship filter",
+    ),
+    exclude_origin_type: str | None = Query(
+        None,
+        description="Exclude conversations with this origin_type; comma-separate multiple origin types",
+    ),
+    access_level: ConversationAccessLevelQuery | None = Query(
+        None,
+        description="Filter by the caller's highest active conversation grant",
+    ),
+    unread: bool | None = Query(
+        None,
+        description="Unsupported for aggregate counts; use the read and unread buckets in the response",
+    ),
+) -> ConversationCountsResponse:
+    """Return aggregate inbox counts with one API request."""
+    if unread is not None:
+        raise HTTPException(status_code=400, detail="unread filter is not supported for aggregate conversation counts")
+    # Tenant-scope M2M callers may carry only the all-conversations scope, so branch before user-scope auth.
+    if scope == "tenant":
+        await _require_tenant_scope_conversation_access(current_user)
+    else:
+        _require_conversation_api_access(current_user)
+    try:
+        validate_conversation_origin_type_filter(origin_type)
+        validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        if agent_id is not None:
+            await get_agent_by_id(agent_id)
+        context_ref_filter = _conversation_context_ref_filter(
+            ref_system=context_ref_system,
+            ref_type=context_ref_type,
+            ref_id=context_ref_id,
+            relationship=context_ref_relationship,
+        )
+        user_filter = None if scope == "tenant" else current_user.auth0_user_id
+        counts = await ConversationService.count_conversation_inbox(
+            user_id=user_filter,
+            agent_id=agent_id,
+            origin_type=origin_type,
+            context_ref_filter=context_ref_filter,
+            exclude_origin_type=exclude_origin_type,
+            attention_user_id=current_user.auth0_user_id,
+            access_level=access_level,
+            unread=unread,
+            viewer_user_id=current_user.auth0_user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return ConversationCountsResponse(**counts)
 
 
 @router.get("/search", response_model=ConversationSearchResponse)

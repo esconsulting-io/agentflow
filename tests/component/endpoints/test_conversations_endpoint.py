@@ -394,6 +394,9 @@ def test_list_all_conversations_returns_paginated_results():
         exclude_origin_type=None,
         attention_status="needs_review",
         attention_user_id="auth0|user_test",
+        access_level=None,
+        unread=None,
+        viewer_user_id="auth0|user_test",
     )
     count_conversations.assert_awaited_once_with(
         user_id="auth0|user_test",
@@ -403,7 +406,103 @@ def test_list_all_conversations_returns_paginated_results():
         exclude_origin_type=None,
         attention_status="needs_review",
         attention_user_id="auth0|user_test",
+        access_level=None,
+        unread=None,
+        viewer_user_id="auth0|user_test",
     )
+
+
+def test_count_conversation_inbox_route_returns_aggregate_counts():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    count_conversation_inbox = AsyncMock(
+        return_value={
+            "all": 9,
+            "read": 6,
+            "unread": 3,
+            "needs_approval": 1,
+            "needs_reply": 1,
+            "needs_review": 1,
+        }
+    )
+    with patch.object(
+        conversations.ConversationService,
+        "count_conversation_inbox",
+        new=count_conversation_inbox,
+    ):
+        response = client.get(
+            "/conversations/counts",
+            params={
+                "origin_type": "user_chat,workflow_chat",
+                "exclude_origin_type": "workflow_chat",
+                "access_level": "viewer",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "all": 9,
+        "read": 6,
+        "unread": 3,
+        "needs_approval": 1,
+        "needs_reply": 1,
+        "needs_review": 1,
+    }
+    count_conversation_inbox.assert_awaited_once_with(
+        user_id="auth0|user_test",
+        agent_id=None,
+        origin_type="user_chat,workflow_chat",
+        context_ref_filter=None,
+        exclude_origin_type="workflow_chat",
+        attention_user_id="auth0|user_test",
+        access_level="viewer",
+        unread=None,
+        viewer_user_id="auth0|user_test",
+    )
+
+
+def test_count_tenant_scope_conversations_requires_admin_or_all_scope():
+    app = _build_test_app(_test_plain_user)
+    client = TestClient(app)
+
+    with patch.object(conversations.ConversationService, "count_conversation_inbox", new=AsyncMock()) as mock_count:
+        response = client.get(
+            "/conversations/counts",
+            params={"scope": "tenant", "origin_type": "workflow_chat"},
+        )
+
+    assert response.status_code == 403
+    assert "agentflow:conversations:all" in response.json()["detail"]
+    mock_count.assert_not_awaited()
+
+
+def test_count_tenant_scope_conversations_all_scope_removes_user_filter():
+    app = _build_test_app(_test_machine_with_all_conversations_scope)
+    client = TestClient(app)
+    count_conversation_inbox = AsyncMock(
+        return_value={
+            "all": 0,
+            "read": 0,
+            "unread": 0,
+            "needs_approval": 0,
+            "needs_reply": 0,
+            "needs_review": 0,
+        }
+    )
+
+    with patch.object(
+        conversations.ConversationService,
+        "count_conversation_inbox",
+        new=count_conversation_inbox,
+    ):
+        response = client.get(
+            "/conversations/counts",
+            params={"scope": "tenant", "origin_type": "workflow_chat"},
+        )
+
+    assert response.status_code == 200
+    assert count_conversation_inbox.await_args.kwargs["user_id"] is None
 
 
 def test_list_tenant_scope_conversations_requires_admin_or_all_scope():

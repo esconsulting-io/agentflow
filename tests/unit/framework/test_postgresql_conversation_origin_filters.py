@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from framework.database.migration_models import (
     Conversation,
@@ -15,6 +16,7 @@ from framework.database.migration_models import (
     Memory,
     visible_root_message_part_filter,
 )
+import framework.database.postgresql as postgresql_module
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 
@@ -27,6 +29,29 @@ class _EmptyMappingResult:
     def all(self) -> list[Any]:
         return []
 
+    def one_or_none(self) -> dict[str, int] | None:
+        return {
+            "all_count": 0,
+            "read_count": 0,
+            "unread_count": 0,
+            "needs_approval_count": 0,
+            "needs_reply_count": 0,
+            "needs_review_count": 0,
+        }
+
+
+class _NoAggregateRowMappingResult(_EmptyMappingResult):
+    def one_or_none(self) -> None:
+        return None
+
+
+class _MappingResult(_EmptyMappingResult):
+    def __init__(self, row: dict[str, int]) -> None:
+        self._row = row
+
+    def one_or_none(self) -> dict[str, int]:
+        return self._row
+
 
 class _EmptyExecuteResult:
     def scalars(self) -> _EmptyScalarResult:
@@ -34,6 +59,31 @@ class _EmptyExecuteResult:
 
     def mappings(self) -> _EmptyMappingResult:
         return _EmptyMappingResult()
+
+    def one(self):
+        return SimpleNamespace(
+            _mapping={
+                "all_count": 0,
+                "read_count": 0,
+                "unread_count": 0,
+                "needs_approval_count": 0,
+                "needs_reply_count": 0,
+                "needs_review_count": 0,
+            }
+        )
+
+
+class _NoAggregateRowExecuteResult(_EmptyExecuteResult):
+    def mappings(self) -> _NoAggregateRowMappingResult:
+        return _NoAggregateRowMappingResult()
+
+
+class _MappingExecuteResult(_EmptyExecuteResult):
+    def __init__(self, row: dict[str, int]) -> None:
+        self._row = row
+
+    def mappings(self) -> _MappingResult:
+        return _MappingResult(self._row)
 
 
 class _CapturingSession:
@@ -107,10 +157,265 @@ async def test_list_conversations_can_exclude_multiple_origin_types() -> None:
     session = _CapturingSession()
     db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
 
-    await db.list_conversations(exclude_origin_type="embedded_chat, system_chat")
+    await db.list_conversations(exclude_origin_type="embedded_chat,system_chat")
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type NOT IN ('embedded_chat', 'system_chat')" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_rejects_non_canonical_excluded_origin_types() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="exclude_origin_type"):
+        await db.list_conversations(exclude_origin_type="embedded_chat, system_chat")
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_filters_by_exact_viewer_access_level() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(user_id="auth0|alice", access_level="viewer")
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "max(CASE" in sql
+    assert "conversation_grants.access_level = 'viewer'" in sql
+    assert "conversation_grants.access_level = 'editor'" in sql
+    assert "conversation_grants.access_level = 'owner'" in sql
+    assert "conversation_grants.grantee_id = 'auth0|alice'" in sql
+    assert "= 0" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_rejects_distinct_attention_and_viewer_users() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
+        await db.list_conversations(
+            user_id="auth0|viewer",
+            attention_status="needs_review",
+            attention_user_id="auth0|reviewer",
+            access_level="viewer",
+            viewer_user_id="auth0|viewer",
+        )
+
+    assert session.statement is None
+
+
+def test_conversation_access_level_filter_rejects_unknown_levels() -> None:
+    db = make_postgresql_db()
+
+    with pytest.raises(ValueError, match="Unsupported conversation access level"):
+        db._conversation_access_level_filter_clause(user_id="auth0|alice", access_level="admin")
+
+
+def test_conversation_read_filter_helpers_compile_to_sql_clauses() -> None:
+    db = make_postgresql_db()
+
+    stmt = select(Conversation.id).where(
+        db._conversation_access_level_filter_clause(user_id="auth0|alice", access_level="viewer"),
+        db._conversation_unread_filter_clause(user_id="auth0|alice", unread=True),
+    )
+
+    sql = compile_postgresql_sql(stmt)
+    assert "conversation_grants.access_level = 'viewer'" in sql
+    assert "conversation_user_state.last_read_at" in sql
+    assert "NotImplemented" not in sql
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_filters_by_unread_state() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(user_id="auth0|alice", unread=True)
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "conversation_user_state.last_read_at" in sql
+    assert "conversation_user_state.user_id = 'auth0|alice'" in sql
+    assert ") IS NULL OR conversations.last_message_at IS NOT NULL" in sql
+    assert "conversations.last_message_at IS NOT NULL" in sql
+    assert "< conversations.last_message_at" in sql
+    assert "conversations.last_message_at IS NULL" in sql
+    assert "< conversations.updated_at" in sql
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_uses_single_conditional_aggregate() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.count_conversation_inbox(
+        user_id="auth0|alice",
+        origin_type="user_chat,workflow_chat",
+        exclude_origin_type="system_chat",
+        attention_user_id="auth0|alice",
+        access_level="viewer",
+        viewer_user_id="auth0|alice",
+    )
+
+    assert len(session.statements) == 1
+    sql = compile_postgresql_sql(session.statement)
+    assert "count(*) FILTER (WHERE" in sql
+    assert "conversation_user_state.last_read_at" in sql
+    assert "conversations.origin_type IN ('user_chat', 'workflow_chat')" in sql
+    assert "conversations.origin_type != 'system_chat'" in sql
+    assert "conversation_grants.access_level = 'viewer'" in sql
+    assert "conversation_grants.grantee_id = 'auth0|alice'" in sql
+    assert "conversation_markers.kind = 'needs_approval'" in sql
+    assert "conversation_markers.kind = 'needs_reply'" in sql
+    assert "conversation_markers.kind = 'needs_review'" in sql
+    assert "NOT (EXISTS" in sql
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_maps_every_conditional_aggregate_bucket() -> None:
+    class BucketSession(_CapturingSession):
+        async def execute(self, statement, params: Any | None = None):
+            self.statement = statement
+            self.statements.append((statement, params))
+            return _MappingExecuteResult(
+                {
+                    "all_count": 9,
+                    "read_count": 4,
+                    "unread_count": 5,
+                    "needs_approval_count": 2,
+                    "needs_reply_count": 3,
+                    "needs_review_count": 1,
+                }
+            )
+
+    db = make_postgresql_db()
+    session = BucketSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    result = await db.count_conversation_inbox(
+        user_id="auth0|alice",
+        attention_user_id="auth0|alice",
+        viewer_user_id="auth0|alice",
+    )
+
+    assert result == {
+        "all": 9,
+        "read": 4,
+        "unread": 5,
+        "needs_approval": 2,
+        "needs_reply": 3,
+        "needs_review": 1,
+    }
+    select_clause = compile_postgresql_sql(session.statement).split("FROM conversations", maxsplit=1)[0]
+    assert "count(*) AS all_count" in select_clause
+    assert select_clause.count("count(*) FILTER (WHERE") == 5
+    for alias in (
+        "read_count",
+        "unread_count",
+        "needs_approval_count",
+        "needs_reply_count",
+        "needs_review_count",
+    ):
+        assert f" AS {alias}" in select_clause
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_applies_unread_filter_to_base_scope() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.count_conversation_inbox(
+        user_id="auth0|alice",
+        viewer_user_id="auth0|alice",
+        unread=True,
+    )
+
+    sql = compile_postgresql_sql(session.statement)
+    where_clause = sql.rsplit("FROM conversations \nWHERE", 1)[1]
+    assert "conversation_user_state.last_read_at" in where_clause
+    assert "conversations.last_message_at" in where_clause
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_logs_when_aggregate_query_returns_no_row(monkeypatch) -> None:
+    class NoAggregateRowSession(_CapturingSession):
+        async def execute(self, statement, params: Any | None = None):
+            self.statement = statement
+            self.statements.append((statement, params))
+            return _NoAggregateRowExecuteResult()
+
+    db = make_postgresql_db()
+    session = NoAggregateRowSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+    log_error = Mock()
+    monkeypatch.setattr(postgresql_module.logger, "error", log_error)
+
+    with pytest.raises(InvalidRequestError, match="conversation inbox count query returned no row"):
+        await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
+
+    log_error.assert_called_once()
+    _, kwargs = log_error.call_args
+    assert kwargs["event"] == "conversation.count_inbox.failed"
+    assert kwargs["data"]["user_id"] == "auth0|alice"
+    assert kwargs["data"]["error"] == "conversation inbox count query returned no row"
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_users() -> None:
+    db = make_postgresql_db()
+
+    with pytest.raises(ValueError, match="attention_user_id and viewer_user_id to match"):
+        await db.count_conversation_inbox(
+            user_id="auth0|viewer",
+            attention_user_id="auth0|reviewer",
+            viewer_user_id="auth0|viewer",
+        )
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_requires_user_scope_or_explicit_tenant_scope() -> None:
+    db = make_postgresql_db()
+
+    with pytest.raises(ValueError, match="tenant scope is explicit"):
+        await db.count_conversation_inbox(viewer_user_id="auth0|alice")
+
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.count_conversation_inbox(viewer_user_id="auth0|alice", allow_tenant_scope=True)
+
+    assert len(session.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_count_conversation_inbox_logs_sqlalchemy_errors(monkeypatch) -> None:
+    class FailingSession(_CapturingSession):
+        async def execute(self, statement, params: Any | None = None):
+            self.statement = statement
+            self.statements.append((statement, params))
+            raise SQLAlchemyError("boom")
+
+    db = make_postgresql_db()
+    session = FailingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+    log_error = Mock()
+    monkeypatch.setattr(postgresql_module.logger, "error", log_error)
+
+    with pytest.raises(SQLAlchemyError):
+        await db.count_conversation_inbox(user_id="auth0|alice", viewer_user_id="auth0|alice")
+
+    log_error.assert_called_once()
+    _, kwargs = log_error.call_args
+    assert kwargs["event"] == "conversation.count_inbox.failed"
+    assert kwargs["data"]["user_id"] == "auth0|alice"
+    assert kwargs["data"]["viewer_user_id"] == "auth0|alice"
+    assert kwargs["data"]["error"] == "boom"
 
 
 @pytest.mark.asyncio

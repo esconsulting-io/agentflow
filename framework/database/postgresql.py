@@ -20,7 +20,7 @@ import uuid
 
 from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -42,16 +42,19 @@ from framework.database.agent_mapping import agent_model_to_config
 from framework.database.base import (
     CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_ATTENTION_STATUSES,
+    CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
+    CONVERSATION_TENANT_GRANTEE_ID,
     SYSTEM_EVENT_PART_TYPE,
     ArtifactData,
     AttachmentData,
     ConversationContextRefData,
     ConversationData,
     ConversationGrantData,
+    ConversationInboxCountsData,
     ConversationMarkerData,
     ConversationRunData,
     DatabaseConfig,
@@ -64,9 +67,9 @@ from framework.database.base import (
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
-    split_conversation_origin_type_filter,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
+    validate_conversation_origin_type_filter,
     with_pgbouncer_dialect_args,
 )
 from framework.database.migration_models import (
@@ -79,6 +82,7 @@ from framework.database.migration_models import (
     ConversationMarker,
     ConversationPart,
     ConversationRun,
+    ConversationUserState,
     ExecutionMetric,
     Memory,
     PromptBlock,
@@ -268,6 +272,61 @@ class PostgreSQLDatabase(
             return and_(has_review, ~has_approval, ~has_reply)
         return ~self._active_attention_marker_exists(user_id=user_id)
 
+    def _conversation_access_level_filter_clause(self, *, user_id: str, access_level: str) -> Any:
+        if access_level not in CONVERSATION_GRANT_ACCESS_LEVELS:
+            raise ValueError(f"Unsupported conversation access level: {access_level}")
+
+        grant_rank = case(
+            (ConversationGrant.access_level == "viewer", CONVERSATION_GRANT_ACCESS_ORDER["viewer"]),
+            (ConversationGrant.access_level == "editor", CONVERSATION_GRANT_ACCESS_ORDER["editor"]),
+            (ConversationGrant.access_level == "owner", CONVERSATION_GRANT_ACCESS_ORDER["owner"]),
+            else_=-1,
+        )
+        highest_grant_rank = (
+            select(func.max(grant_rank))
+            .where(
+                ConversationGrant.conversation_id == Conversation.id,
+                ConversationGrant.revoked_at.is_(None),
+                or_(
+                    and_(ConversationGrant.grantee_type == "user", ConversationGrant.grantee_id == user_id),
+                    and_(
+                        ConversationGrant.grantee_type == "tenant",
+                        ConversationGrant.grantee_id == CONVERSATION_TENANT_GRANTEE_ID,
+                    ),
+                ),
+            )
+            .correlate(Conversation)
+            .scalar_subquery()
+        )
+        return highest_grant_rank == CONVERSATION_GRANT_ACCESS_ORDER[access_level]
+
+    def _conversation_unread_filter_clause(self, *, user_id: str, unread: bool) -> Any:
+        last_read_at = (
+            select(ConversationUserState.last_read_at)
+            .where(
+                ConversationUserState.conversation_id == Conversation.id,
+                ConversationUserState.user_id == user_id,
+            )
+            .correlate(Conversation)
+            .scalar_subquery()
+        )
+        is_unread = and_(
+            or_(
+                last_read_at.is_(None),
+                and_(
+                    Conversation.last_message_at.is_not(None),
+                    last_read_at < Conversation.last_message_at,
+                ),
+                and_(
+                    Conversation.last_message_at.is_(None),
+                    # Legacy/system conversations can lack last_message_at; updated_at keeps unread badges aligned
+                    # with the sidebar ordering timestamp instead of hiding those rows from unread counts.
+                    last_read_at < Conversation.updated_at,
+                ),
+            )
+        )
+        return is_unread if unread else ~is_unread
+
     def _conversation_list_filters(
         self,
         *,
@@ -278,11 +337,24 @@ class PostgreSQLDatabase(
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> list[Any]:
         """Shared filters for list/count conversation queries."""
         filters: list[Any] = [Conversation.is_active]
-        included_origin_types = split_conversation_origin_type_filter(origin_type)
-        excluded_origin_types = [part.strip() for part in (exclude_origin_type or "").split(",") if part.strip()]
+        included_origin_types = validate_conversation_origin_type_filter(origin_type)
+        excluded_origin_types = validate_conversation_origin_type_filter(
+            exclude_origin_type,
+            field_name="exclude_origin_type",
+        )
+        resolved_viewer_user_id = viewer_user_id or user_id
+        if (
+            attention_user_id is not None
+            and resolved_viewer_user_id is not None
+            and attention_user_id != resolved_viewer_user_id
+        ):
+            raise ValueError("conversation filters require attention_user_id and viewer_user_id to match")
 
         if user_id:
             filters.append(self._conversation_grant_exists(user_id=user_id, required_access_level="viewer"))
@@ -326,6 +398,26 @@ class PostgreSQLDatabase(
                 self._attention_status_filter_clause(
                     attention_status=attention_status,
                     user_id=attention_user_id,
+                )
+            )
+
+        if access_level is not None:
+            if resolved_viewer_user_id is None:
+                raise ValueError("access_level filter requires a viewer user id")
+            filters.append(
+                self._conversation_access_level_filter_clause(
+                    user_id=resolved_viewer_user_id,
+                    access_level=access_level,
+                )
+            )
+
+        if unread is not None:
+            if resolved_viewer_user_id is None:
+                raise ValueError("unread filter requires a viewer user id")
+            filters.append(
+                self._conversation_unread_filter_clause(
+                    user_id=resolved_viewer_user_id,
+                    unread=unread,
                 )
             )
 
@@ -805,6 +897,9 @@ class PostgreSQLDatabase(
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> list[ConversationData]:
         """List conversations with pagination, optionally filtered by grant-visible user."""
         try:
@@ -818,6 +913,9 @@ class PostgreSQLDatabase(
                         exclude_origin_type=exclude_origin_type,
                         attention_status=attention_status,
                         attention_user_id=attention_user_id,
+                        access_level=access_level,
+                        unread=unread,
+                        viewer_user_id=viewer_user_id,
                     )
                 )
 
@@ -844,6 +942,9 @@ class PostgreSQLDatabase(
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
         attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
     ) -> int:
         """Count conversations matching list_conversations filters."""
         try:
@@ -860,13 +961,134 @@ class PostgreSQLDatabase(
                             exclude_origin_type=exclude_origin_type,
                             attention_status=attention_status,
                             attention_user_id=attention_user_id,
+                            access_level=access_level,
+                            unread=unread,
+                            viewer_user_id=viewer_user_id,
                         )
                     )
                 )
                 return int((await session.scalar(stmt)) or 0)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to count conversations: {e}")
+            logger.error(
+                "Failed to count conversations",
+                event="conversation.count.failed",
+                data={
+                    "user_id": user_id,
+                    "agent_id": agent_id,
+                    "origin_type": origin_type,
+                    "context_ref_filter": context_ref_filter,
+                    "exclude_origin_type": exclude_origin_type,
+                    "attention_status": attention_status,
+                    "attention_user_id": attention_user_id,
+                    "access_level": access_level,
+                    "unread": unread,
+                    "viewer_user_id": viewer_user_id,
+                    "error": str(e),
+                },
+            )
             raise
+
+    async def count_conversation_inbox(
+        self,
+        user_id: str | None = None,
+        agent_id: str | None = None,
+        origin_type: str | None = None,
+        context_ref_filter: dict[str, str] | None = None,
+        exclude_origin_type: str | None = None,
+        attention_user_id: str | None = None,
+        access_level: str | None = None,
+        unread: bool | None = None,
+        viewer_user_id: str | None = None,
+        allow_tenant_scope: bool = False,
+    ) -> ConversationInboxCountsData:
+        """Count every inbox badge bucket for a user-scoped or explicit tenant-scoped snapshot."""
+        if user_id is None and not allow_tenant_scope:
+            raise ValueError("count_conversation_inbox requires user_id unless tenant scope is explicit")
+        if viewer_user_id is None:
+            raise ValueError("conversation inbox counts require a viewer user id")
+        if attention_user_id is not None and attention_user_id != viewer_user_id:
+            raise ValueError("conversation inbox counts require attention_user_id and viewer_user_id to match")
+        async with self.async_session_factory() as session:
+            base_filters = self._conversation_list_filters(
+                user_id=user_id,
+                agent_id=agent_id,
+                origin_type=origin_type,
+                context_ref_filter=context_ref_filter,
+                exclude_origin_type=exclude_origin_type,
+                attention_user_id=attention_user_id,
+                access_level=None,
+                unread=None,
+                viewer_user_id=viewer_user_id,
+            )
+            if access_level is not None:
+                base_filters.append(
+                    self._conversation_access_level_filter_clause(
+                        user_id=viewer_user_id,
+                        access_level=access_level,
+                    )
+                )
+            if unread is not None:
+                base_filters.append(self._conversation_unread_filter_clause(user_id=viewer_user_id, unread=unread))
+            unread_clause = self._conversation_unread_filter_clause(user_id=viewer_user_id, unread=True)
+            read_clause = self._conversation_unread_filter_clause(user_id=viewer_user_id, unread=False)
+            # One SQL statement returns one conditional aggregate row; no badge bucket runs a separate query.
+            # A conversation can count in multiple buckets in the same snapshot, e.g. unread and needs_approval.
+            needs_approval_clause = self._attention_status_filter_clause(
+                attention_status="needs_approval",
+                user_id=attention_user_id,
+            )
+            needs_reply_clause = self._attention_status_filter_clause(
+                attention_status="needs_reply",
+                user_id=attention_user_id,
+            )
+            needs_review_clause = self._attention_status_filter_clause(
+                attention_status="needs_review",
+                user_id=attention_user_id,
+            )
+            stmt = (
+                select(
+                    func.count().label("all_count"),
+                    func.count().filter(read_clause).label("read_count"),
+                    func.count().filter(unread_clause).label("unread_count"),
+                    func.count().filter(needs_approval_clause).label("needs_approval_count"),
+                    func.count().filter(needs_reply_clause).label("needs_reply_count"),
+                    func.count().filter(needs_review_clause).label("needs_review_count"),
+                )
+                .select_from(Conversation)
+                .where(*base_filters)
+            )
+
+            try:
+                result = await session.execute(stmt)
+                row = result.mappings().one_or_none()
+                if row is None:
+                    raise InvalidRequestError("conversation inbox count query returned no row")
+            except SQLAlchemyError as e:
+                logger.error(
+                    "Failed to count conversation inbox",
+                    event="conversation.count_inbox.failed",
+                    data={
+                        "user_id": user_id,
+                        "agent_id": agent_id,
+                        "origin_type": origin_type,
+                        "context_ref_filter": context_ref_filter,
+                        "exclude_origin_type": exclude_origin_type,
+                        "attention_user_id": attention_user_id,
+                        "access_level": access_level,
+                        "viewer_user_id": viewer_user_id,
+                        "error": str(e),
+                    },
+                )
+                raise
+
+            return {
+                "all": int(row["all_count"] or 0),
+                "read": int(row["read_count"] or 0),
+                "unread": int(row["unread_count"] or 0),
+                "needs_approval": int(row["needs_approval_count"] or 0),
+                "needs_reply": int(row["needs_reply_count"] or 0),
+                "needs_review": int(row["needs_review_count"] or 0),
+            }
 
     async def conversation_attention_statuses(
         self,
