@@ -40,7 +40,6 @@ def _run_state() -> _RunState:
         max_turns=3,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "retrieval": False, "reflection": False},
-        normalized_user_input="original task",
         original_user_content="original task",
         reflection_history=[],
         turn_state=TurnState(),

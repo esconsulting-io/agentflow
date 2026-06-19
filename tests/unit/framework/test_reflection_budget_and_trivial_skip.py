@@ -45,7 +45,6 @@ def _run_state(*, max_turns: int, max_reflection_attempts: int) -> _RunState:
         max_turns=max_turns,
         max_reflection_attempts=max_reflection_attempts,
         effective_capabilities={"planning": False, "reflection": True},
-        normalized_user_input="hi",
         original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(),

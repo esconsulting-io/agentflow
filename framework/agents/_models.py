@@ -175,7 +175,6 @@ class _RunState:
     max_turns: int
     max_reflection_attempts: int
     effective_capabilities: dict[str, bool]
-    normalized_user_input: str
     # Raw user input for this turn: a plain string on text-only turns, or a
     # multimodal content-part list on vision turns. Reflection consumes this
     # so it can judge the answer against the original images.

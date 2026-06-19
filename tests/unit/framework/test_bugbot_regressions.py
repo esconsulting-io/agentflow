@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, Executable
 from framework.prompts.agent_blocks import get_agent_blocks
@@ -511,56 +510,6 @@ def test_extract_text_from_content_extracts_text_parts():
     normalized = extract_text_from_content(user_input)
 
     assert normalized == "Please summarize this image\n\nFocus on errors in the graph."
-
-
-@pytest.mark.asyncio
-async def test_agent_do_normalizes_multimodal_input_before_planning(monkeypatch: pytest.MonkeyPatch):
-    from framework.agents.agent import Agent
-    from framework.models.executable import ExecutionContext
-
-    captured_queries: list[str] = []
-
-    async def _fake_plan(self, query, *args, **kwargs):  # noqa: ANN001, ARG001
-        captured_queries.append(query)
-        if False:  # pragma: no cover - keeps this as an async generator
-            yield None
-
-    async def _fake_process_chat_turn(self, context, **kwargs):  # noqa: ANN001, ARG001
-        yield (
-            None,
-            ChatTurnResult(
-                content="ok",
-                tool_calls=[],
-                reasoning="",
-                content_start_seq=1,
-                reasoning_start_seq=None,
-            ),
-        )
-
-    agent = Agent(
-        name="PlanningVisionAgent",
-        llm_service=SimpleNamespace(),
-        enable_planning=True,
-    )
-
-    async def _passthrough_history(history, **kwargs):  # noqa: ANN001, ARG001
-        return history
-
-    agent.memory_manager.manage_conversation_history = _passthrough_history
-    monkeypatch.setattr(Agent, "plan", _fake_plan)
-    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
-
-    vision_input = [
-        {"type": "text", "text": "Analyze this screenshot"},
-        {"type": "image_url", "image_url": {"url": "https://example.com/image.png", "detail": "auto"}},
-        {"type": "text", "text": "Call out any anomalies"},
-    ]
-    context = ExecutionContext(call_id="test_vision_planning", conversation_history=[])
-
-    async for _ in agent._do(vision_input, context):
-        pass
-
-    assert captured_queries == ["Analyze this screenshot\n\nCall out any anomalies"]
 
 
 @pytest.mark.asyncio

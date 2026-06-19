@@ -1877,7 +1877,6 @@ async def _chat_with_agent_impl(
                         conversation_id=conversation_id,
                         message_id=message_id,
                         conversation_history=prepared_run.conversation_history,
-                        capability_query=prepared_run.capability_query,
                         request_context=prepared_run.request_context,
                         initial_seq=prepared_run.initial_seq,
                         history_preloaded=True,
@@ -2028,7 +2027,6 @@ async def _chat_with_agent_impl(
             # attribute artifact writes/updates to the originating request.
             message_id=message_id,
             conversation_history=prepared_run.conversation_history,
-            capability_query=prepared_run.capability_query,
             request_context=prepared_run.request_context,
             initial_seq=prepared_run.initial_seq,
             history_preloaded=True,

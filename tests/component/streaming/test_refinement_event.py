@@ -920,7 +920,6 @@ def _dispatch_run_state() -> _RunState:
         max_turns=5,
         max_reflection_attempts=3,
         effective_capabilities={"planning": False, "reflection": True, "retrieval": False},
-        normalized_user_input="hi",
         original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(),

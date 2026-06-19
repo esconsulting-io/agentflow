@@ -20,7 +20,6 @@ SLACK_ROLE = (
     description="Handles Slack thread interpretation, response drafting, and follow-up extraction.",
     role=SLACK_ROLE,
     enable_reflection=False,
-    enable_planning=True,
     icon="slack",
     icon_type="custom",
     label="Slack",

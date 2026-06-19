@@ -83,7 +83,7 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
+from framework.prompts.templates import PLANNING_DIRECTIVE, REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
@@ -386,8 +386,6 @@ class Agent(PromptMixin, Executable):
         recover from. Fail loud so initialization surfaces the root cause.
         """
         enabled: set[str] = set()
-        if self.config.enable_planning:
-            enabled.add("planning")
         if self.config.enable_reflection:
             enabled.add("reflection")
         capability_tools = tool_registry.get_capability_tools()
@@ -1636,7 +1634,6 @@ class Agent(PromptMixin, Executable):
         selected_tools: list[str] | None = None,
         mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
-        capability_query: str | None = None,
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
@@ -1645,10 +1642,10 @@ class Agent(PromptMixin, Executable):
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: thin wrapper that wires together the
-        per-stage helpers — request-context prep, optional planning, the
-        per-turn loop, the forced no-tools final turn, and final metric
-        emission. The per-turn lifecycle (chat → tools-or-reflect-or-done)
-        lives in ``_run_turn``; the loop in ``_run_turn_loop``.
+        per-stage helpers — request-context prep, the per-turn loop, the
+        forced no-tools final turn, and final metric emission. The per-turn
+        lifecycle (chat → tools-or-reflect-or-done) lives in ``_run_turn``;
+        the loop in ``_run_turn_loop``.
 
         Endpoint-fast-path flags (skip the work the endpoint already did):
           - ``history_preloaded`` skips the DB history rebuild when the
@@ -1684,10 +1681,6 @@ class Agent(PromptMixin, Executable):
             )
             return
 
-        normalized_capability_query = extract_text_from_content(
-            capability_query if capability_query is not None else input
-        )
-
         try:
             run_state = await self._prepare_run(
                 input=input,
@@ -1709,7 +1702,6 @@ class Agent(PromptMixin, Executable):
                 selected_tools=selected_tools,
                 mcp_use_user_credential=mcp_use_user_credential,
                 request_context=request_context,
-                capability_query=normalized_capability_query,
                 history_preloaded=history_preloaded,
                 preloaded_last_response=preloaded_last_response,
                 last_response_prechecked=last_response_prechecked,
@@ -1733,19 +1725,6 @@ class Agent(PromptMixin, Executable):
             raise
 
         try:
-            # ``max_turns=0`` is an explicit no-LLM budget used by dry-run and
-            # test callers; planning is also an LLM turn and must obey it.
-            if run_state.max_turns > 0 and run_state.effective_capabilities["planning"]:
-                # Planning emits live artifact deltas plus a terminal tool result;
-                # it never sets turn_state.completed. The planner raises on an
-                # empty plan, so the turn loop remains the path that completes
-                # the user-visible response.
-                async for event in self._run_planning_capability(
-                    context=context,
-                    run_state=run_state,
-                ):
-                    yield event
-
             if run_state.max_turns > 0 and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
@@ -1794,7 +1773,6 @@ class Agent(PromptMixin, Executable):
         selected_tools: list[str] | None,
         mcp_use_user_credential: bool,
         request_context: RuntimeContext | None,
-        capability_query: str | None,
         history_preloaded: bool,
         preloaded_last_response: tuple[str, str] | None,
         last_response_prechecked: bool,
@@ -1862,11 +1840,9 @@ class Agent(PromptMixin, Executable):
                 context.add_custom_metric("last_response_provider", preloaded_provider)
 
         history_has_interrupted = history_contains_interrupted_tool_turn(context.conversation_history)
-        # ``normalized_user_input`` is the text-only view consumed by planning.
         # ``original_user_content`` preserves the raw input (a multimodal
         # content-part list on vision turns) so reflection can judge the
         # answer against the actual images.
-        normalized_user_input = capability_query or extract_text_from_content(input)
         original_user_content = input
         # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
         # unchanged — ``or self.config.max_turns`` would silently swap it for
@@ -1938,6 +1914,16 @@ class Agent(PromptMixin, Executable):
             "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
         }
 
+        # ``enable_planning`` is instruction-only: the planning tool is a normal
+        # decorator-targeted tool. When enabled — and only when the tool is
+        # actually available (it is catalog-disablable independently of the
+        # flag) — bias the model toward it with a per-turn system reminder. It
+        # rides on the user message (after the prompt cache breakpoints, see
+        # ``_inject_runtime_context_into_messages``), so it honors the per-request
+        # toggle without invalidating the cached system/tools prefix.
+        if effective_capabilities["planning"] and self.tool_manager.get_tool("planning") is not None:
+            request_context.add_user_prompt_blocks(reminders=[PLANNING_DIRECTIVE])
+
         # System messages and tools are stable across turns; cache once.
         cached_system_messages = self._build_system_messages(request_context=request_context)
         cached_tools = self._resolve_selected_tool_definitions(selected_tools)
@@ -2003,7 +1989,6 @@ class Agent(PromptMixin, Executable):
                 max_reflection_attempts=max_reflection_attempts,
                 effective_capabilities=effective_capabilities,
                 mcp_use_user_credential=mcp_use_user_credential,
-                normalized_user_input=normalized_user_input,
                 original_user_content=original_user_content,
                 reflection_history=[],
                 turn_state=TurnState(),
@@ -2014,34 +1999,6 @@ class Agent(PromptMixin, Executable):
         except Exception:
             llmobs_handle.close()
             raise
-
-    async def _run_planning_capability(
-        self,
-        *,
-        context: ExecutionContext,
-        run_state: _RunState,
-    ) -> AsyncIterator[Event]:
-        """Run the planning capability and yield its events.
-
-        The planning tool streams a structured ``draft_plan`` artifact and
-        returns compact ``steps`` in the tool result for LLM continuity. It
-        raises on an empty plan, so planning never short-circuits the turn loop:
-        it only emits live artifact/result events before the turn loop runs.
-        """
-        planning_call_id = build_call_id("planning")
-        async for event in self.plan(
-            run_state.normalized_user_input,
-            context.conversation_history[-10:],
-            call_id=planning_call_id,
-            verbose=context.verbose,
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-            model=run_state.params.model,
-            temperature=run_state.params.temperature,
-        ):
-            yield event
 
     async def _run_turn_loop(
         self,

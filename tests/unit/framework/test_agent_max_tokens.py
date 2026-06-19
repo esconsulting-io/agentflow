@@ -212,7 +212,6 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
         max_turns=3,
         max_reflection_attempts=0,
         effective_capabilities={"reflection": False},
-        normalized_user_input="calculate",
         original_user_content="calculate",
         reflection_history=[],
         turn_state=TurnState(),

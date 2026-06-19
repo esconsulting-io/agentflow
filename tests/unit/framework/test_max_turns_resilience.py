@@ -60,7 +60,6 @@ def _run_state(*, max_turns: int) -> _RunState:
         max_turns=max_turns,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "reflection": False},
-        normalized_user_input="do the work",
         original_user_content="do the work",
         reflection_history=[],
         turn_state=TurnState(),
@@ -102,7 +101,7 @@ async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
+async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     agent = Agent(
         name="ResilientAgent",
         llm_service=SimpleNamespace(),
@@ -122,10 +121,6 @@ async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
     async def _unexpected_memory_management(*_args, **_kwargs):
         raise AssertionError("max_turns=0 must not run memory summarization")
 
-    async def _unexpected_planning(**_kwargs):
-        raise AssertionError("max_turns=0 must not run planning")
-        yield None, False
-
     async def _unexpected_turn_loop(**_kwargs):
         raise AssertionError("max_turns=0 must not run the turn loop")
         yield None
@@ -134,7 +129,6 @@ async def test_max_turns_zero_skips_memory_planning_and_turn_loop(monkeypatch):
         coro.close()
 
     agent.memory_manager.manage_conversation_history = _unexpected_memory_management
-    monkeypatch.setattr(agent, "_run_planning_capability", _unexpected_planning)
     monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_background_coro)
 

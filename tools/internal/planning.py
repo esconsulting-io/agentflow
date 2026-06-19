@@ -152,10 +152,10 @@ def _validate_final_plan_payload(result_data: dict[str, Any], *, plan_uuid: str,
 
 
 @tool(
-    agent=["MainAgent"],
+    agent=["MainAgent", "SlackAgent"],
     label="Create Plan",
-    tags=["planning", "capability"],
-    group="Agent Capabilities",
+    tags=["planning"],
+    group="Plan Management",
     icon="queue_list",
 )
 async def planning(

@@ -622,7 +622,6 @@ async def test_chat_goal_command_preserves_visible_message_and_normalizes_model_
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert persisted_user_parts[0]["content"] == "/goal Ship the onboarding flow"
-    assert fake_agent.run_kwargs[0]["capability_query"] == "Ship the onboarding flow"
 
     request_context = fake_agent.run_kwargs[0]["request_context"]
     assert any("Ship the onboarding flow" in block for block in request_context.user_prompt_reminder_blocks)

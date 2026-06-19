@@ -483,10 +483,10 @@ class GlobalToolRegistry:
         # Global code-based tool targets (from @tool(agent="X") decorators).
         # These are populated at import time and are the same for all tenants.
         self._tool_target_agents: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
-        self._capability_tools: set[str] = {
-            "planning",
-            "reflection",
-        }
+        # ``planning`` is a normal MainAgent/SlackAgent tool (decorator-targeted,
+        # catalog-disablable). ``reflection`` is the only true capability tool:
+        # it has no LLM-callable tool and is gated purely by ``enable_reflection``.
+        self._capability_tools: set[str] = {"reflection"}
         # Sub-agent name -> evictable flag, populated by @sub_agent at decoration time.
         # Held alongside _tools_by_name (not inside it) so the DB-sync to the
         # ``tools`` table doesn't accidentally treat sub-agents as system tools.
