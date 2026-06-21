@@ -1,12 +1,13 @@
 """Unit tests for ``framework.services.conversation_service.ConversationService``."""
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, call, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     ConversationContextRefData,
     ConversationGrantData,
@@ -698,6 +699,46 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
     assert was_created is True
     assert result.id.startswith("conv_")
     db.find_conversation_by_origin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_removes_agent_lab_lanes_before_parent():
+    result_cache = AsyncMock()
+    db = AsyncMock()
+    db.get_conversation.return_value = SimpleNamespace(
+        id="conv_lab",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={
+            "agent_lab": {
+                "lanes": [
+                    {"conversation_id": "conv_lane_a"},
+                    {"conversation_id": "conv_lane_b"},
+                    {"conversation_id": "conv_lane_a"},
+                    {"conversation_id": "conv_lab"},
+                    {"bad": "shape"},
+                ],
+            }
+        },
+    )
+    db.delete_conversation.return_value = True
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.tools.result_cache.get_result_cache", return_value=result_cache),
+    ):
+        deleted = await ConversationService.delete_conversation("conv_lab")
+
+    assert deleted is True
+    assert result_cache.clear_conversation.await_args_list == [
+        call("conv_lane_a"),
+        call("conv_lane_b"),
+        call("conv_lab"),
+    ]
+    assert db.delete_conversation.await_args_list == [
+        call("conv_lane_a"),
+        call("conv_lane_b"),
+        call("conv_lab"),
+    ]
 
 
 @pytest.mark.asyncio

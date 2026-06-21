@@ -10,6 +10,7 @@ from app.endpoints import (  # noqa: F401
 )
 from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
+from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
@@ -56,6 +57,7 @@ from app.endpoints.wiki import router as wiki_router
 __all__ = [
     "budget_router",
     "admin_router",
+    "agent_lab_router",
     "management_router",
     "manifests_router",
     "meta_router",

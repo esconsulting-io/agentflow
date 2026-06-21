@@ -168,7 +168,9 @@ class Conversation(Base):
             "'system_chat', "
             "'direct_tool_chat', "
             "'direct_sub_agent_chat', "
-            "'slack_thread'"
+            "'slack_thread', "
+            "'agent_lab', "
+            "'agent_lab_lane'"
             ")",
             name="check_conversation_origin_type",
         ),

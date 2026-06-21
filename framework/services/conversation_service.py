@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -496,12 +497,40 @@ class ConversationService:
         )
 
     @staticmethod
+    def _agent_lab_lane_conversation_ids(conversation: ConversationData | None) -> list[str]:
+        if conversation is None or conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
+            return []
+        metadata = conversation.metadata if isinstance(conversation.metadata, Mapping) else {}
+        payload = metadata.get("agent_lab")
+        if not isinstance(payload, Mapping):
+            return []
+        raw_lanes = payload.get("lanes")
+        if not isinstance(raw_lanes, Sequence) or isinstance(raw_lanes, (str, bytes)):
+            return []
+        lane_ids: list[str] = []
+        seen: set[str] = set()
+        for lane in raw_lanes:
+            if not isinstance(lane, Mapping):
+                continue
+            lane_id = lane.get("conversation_id")
+            if not isinstance(lane_id, str) or not lane_id or lane_id == conversation.id or lane_id in seen:
+                continue
+            seen.add(lane_id)
+            lane_ids.append(lane_id)
+        return lane_ids
+
+    @staticmethod
     async def delete_conversation(conversation_id: str) -> bool:
         """Delete a conversation and all related data."""
         from framework.tools.result_cache import get_result_cache
 
-        await get_result_cache().clear_conversation(conversation_id)
         db = await get_database()
+        conversation = await db.get_conversation(conversation_id)
+        result_cache = get_result_cache()
+        for lane_conversation_id in ConversationService._agent_lab_lane_conversation_ids(conversation):
+            await result_cache.clear_conversation(lane_conversation_id)
+            await db.delete_conversation(lane_conversation_id)
+        await result_cache.clear_conversation(conversation_id)
         return await db.delete_conversation(conversation_id)
 
     @staticmethod
