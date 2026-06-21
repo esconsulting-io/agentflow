@@ -16,8 +16,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
-from config.settings import MAIN_AGENT_NAME
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database.base import AGENT_LAB_LANE_ORIGIN_TYPE, AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
@@ -225,39 +226,78 @@ def _target_from_agent_config(
     )
 
 
-async def _main_agent_config() -> AgentConfig:
-    db = await get_database()
-    agent = await db.get_agent_by_name(MAIN_AGENT_NAME)
-    if agent is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="MainAgent not available")
-    return agent
+def _internal_system_sub_agent_names() -> set[str]:
+    AgentFactory.ensure_implementations_registered()
+    internal_names: set[str] = set()
+    for agent_name, implementation in AgentFactory.list_implementations().items():
+        try:
+            is_sub_agent = issubclass(implementation, SubAgentBase)
+        except TypeError:
+            continue
+        if is_sub_agent and not getattr(implementation, "_parent_agent_names", []):
+            internal_names.add(agent_name)
+    return internal_names
+
+
+async def _active_sub_agent_parent_ids_by_child(agents: list[AgentConfig]) -> dict[str, str]:
+    parent_ids = [agent.id for agent in agents if agent.id]
+    if not parent_ids:
+        return {}
+
+    relationship_batches = await asyncio.gather(
+        *(
+            SubAgentService.list_sub_agent_relationships(
+                parent_agent_id=parent_id,
+                include_system_agents=True,
+                include_disabled=False,
+            )
+            for parent_id in parent_ids
+        )
+    )
+
+    active_agent_ids = set(parent_ids)
+    parent_ids_by_child: dict[str, str] = {}
+    for parent_id, relationships in zip(parent_ids, relationship_batches, strict=True):
+        for child_agent, enabled in relationships:
+            if not enabled or not child_agent.id or child_agent.id not in active_agent_ids:
+                continue
+            parent_ids_by_child.setdefault(child_agent.id, parent_id)
+    return parent_ids_by_child
+
+
+def _is_hidden_unparented_agent(agent: AgentConfig, internal_system_sub_agent_names: set[str]) -> bool:
+    metadata = agent.metadata or {}
+    if isinstance(metadata, dict):
+        parent_agent_id = metadata.get("parent_agent_id")
+        if isinstance(parent_agent_id, str) and parent_agent_id:
+            return True
+    return agent.is_system_agent and agent.name in internal_system_sub_agent_names
 
 
 async def _agent_lab_targets() -> list[AgentLabTarget]:
-    main_agent = await _main_agent_config()
+    db = await get_database()
+    agents = await db.list_agents(limit=None, active_only=True)
     overrides = await get_agent_display_name_overrides()
-    relationships = await SubAgentService.list_sub_agent_relationships(
-        parent_agent_id=main_agent.id,
-        include_system_agents=False,
-        include_disabled=False,
-    )
-    targets = [
-        _target_from_agent_config(
-            main_agent,
-            kind="agent",
-            tenant_override=overrides.get(main_agent.name),
+    parent_ids_by_child = await _active_sub_agent_parent_ids_by_child(agents)
+    internal_system_sub_agent_names = _internal_system_sub_agent_names()
+
+    targets: list[AgentLabTarget] = []
+    seen_agent_ids: set[str] = set()
+    for agent in agents:
+        if not agent.id or agent.id in seen_agent_ids:
+            continue
+        parent_agent_id = parent_ids_by_child.get(agent.id)
+        if parent_agent_id is None and _is_hidden_unparented_agent(agent, internal_system_sub_agent_names):
+            continue
+        targets.append(
+            _target_from_agent_config(
+                agent,
+                kind="sub_agent" if parent_agent_id else "agent",
+                parent_agent_id=parent_agent_id,
+                tenant_override=overrides.get(agent.name),
+            )
         )
-    ]
-    targets.extend(
-        _target_from_agent_config(
-            sub_agent,
-            kind="sub_agent",
-            parent_agent_id=main_agent.id,
-            tenant_override=overrides.get(sub_agent.name),
-        )
-        for sub_agent, enabled in relationships
-        if enabled
-    )
+        seen_agent_ids.add(agent.id)
     return targets
 
 

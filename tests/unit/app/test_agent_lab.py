@@ -22,7 +22,6 @@ from app.endpoints.agent_lab import (
     list_agent_lab_sessions,
     list_agent_lab_targets,
 )
-from config.settings import MAIN_AGENT_NAME
 from framework.database.base import (
     AGENT_LAB_LANE_ORIGIN_TYPE,
     AGENT_LAB_ORIGIN_TYPE,
@@ -739,12 +738,19 @@ async def test_require_agent_lab_session_rejects_non_agent_lab_origin(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_agent_lab_targets_exclude_system_sub_agents(monkeypatch):
+async def test_agent_lab_targets_include_all_visible_agents_and_sub_agents(monkeypatch):
     main_agent = AgentConfig(
         id="agent-main",
-        name=MAIN_AGENT_NAME,
+        name="MainAgent",
         display_name="Main Agent",
         description="Main",
+        is_system_agent=True,
+    )
+    slack_agent = AgentConfig(
+        id="agent-slack",
+        name="SlackAgent",
+        display_name="Slack Agent",
+        description="Slack",
         is_system_agent=True,
     )
     research_agent = AgentConfig(
@@ -752,29 +758,90 @@ async def test_agent_lab_targets_exclude_system_sub_agents(monkeypatch):
         name="ResearchAgent",
         display_name="Research",
         description="Research",
+        is_system_agent=True,
+    )
+    custom_agent = AgentConfig(
+        id="agent-custom",
+        name="Fresh Customer Agent",
+        display_name="Fresh Customer Agent",
+        description="Created in the UI",
         is_system_agent=False,
     )
+    custom_sub_agent = AgentConfig(
+        id="agent-custom-sub",
+        name="Fresh Customer Sub Agent",
+        display_name="Fresh Customer Sub Agent",
+        description="Created as a child",
+        is_system_agent=False,
+        metadata={"parent_agent_id": "agent-main"},
+    )
+    disabled_sub_agent = AgentConfig(
+        id="agent-disabled-sub",
+        name="Disabled Sub Agent",
+        display_name="Disabled Sub Agent",
+        is_system_agent=False,
+        metadata={"parent_agent_id": "agent-main"},
+    )
+    council_agent = AgentConfig(
+        id="agent-council",
+        name="ModelCouncilAgent",
+        display_name="Council Member",
+        is_system_agent=True,
+    )
+    agents = [
+        main_agent,
+        slack_agent,
+        research_agent,
+        custom_agent,
+        custom_sub_agent,
+        disabled_sub_agent,
+        council_agent,
+    ]
 
-    async def fake_main_agent_config():
-        return main_agent
+    class FakeDatabase:
+        async def list_agents(self, *, limit, active_only):
+            assert limit is None
+            assert active_only is True
+            return agents
+
+    async def fake_get_database():
+        return FakeDatabase()
 
     async def fake_display_name_overrides():
-        return {}
+        return {"Fresh Customer Agent": "Fresh Customer Agent Override"}
 
     async def fake_relationships(*, parent_agent_id: str, include_system_agents: bool, include_disabled: bool):
-        assert parent_agent_id == "agent-main"
-        assert include_system_agents is False
+        assert include_system_agents is True
         assert include_disabled is False
-        return [(research_agent, True)]
+        return {
+            "agent-main": [(research_agent, True), (custom_sub_agent, True)],
+        }.get(parent_agent_id, [])
 
-    monkeypatch.setattr("app.endpoints.agent_lab._main_agent_config", fake_main_agent_config)
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
     monkeypatch.setattr("app.endpoints.agent_lab.get_agent_display_name_overrides", fake_display_name_overrides)
     monkeypatch.setattr("app.endpoints.agent_lab.SubAgentService.list_sub_agent_relationships", fake_relationships)
+    monkeypatch.setattr("app.endpoints.agent_lab._internal_system_sub_agent_names", lambda: {"ModelCouncilAgent"})
 
     targets = await _agent_lab_targets()
+    targets_by_id = {target.id: target for target in targets}
 
-    assert [target.id for target in targets] == ["agent-main", "agent-research"]
-    assert [target.kind for target in targets] == ["agent", "sub_agent"]
+    assert [target.id for target in targets] == [
+        "agent-main",
+        "agent-slack",
+        "agent-research",
+        "agent-custom",
+        "agent-custom-sub",
+    ]
+    assert targets_by_id["agent-main"].kind == "agent"
+    assert targets_by_id["agent-slack"].kind == "agent"
+    assert targets_by_id["agent-custom"].kind == "agent"
+    assert targets_by_id["agent-custom"].display_name == "Fresh Customer Agent Override"
+    assert targets_by_id["agent-research"].kind == "sub_agent"
+    assert targets_by_id["agent-research"].parent_agent_id == "agent-main"
+    assert targets_by_id["agent-custom-sub"].kind == "sub_agent"
+    assert targets_by_id["agent-custom-sub"].parent_agent_id == "agent-main"
+    assert "agent-disabled-sub" not in targets_by_id
+    assert "agent-council" not in targets_by_id
 
 
 @pytest.mark.asyncio
