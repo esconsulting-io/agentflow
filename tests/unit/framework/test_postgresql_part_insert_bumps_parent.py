@@ -253,10 +253,19 @@ def _seq_reservation_executes(captured: list[dict[str, Any]]) -> list[dict[str, 
 
 
 @pytest.mark.asyncio
-async def test_create_conversation_part_bumps_parent_updated_at():
+async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pytest.MonkeyPatch):
     captured: list[dict[str, Any]] = []
+    notifications: list[tuple[str, bool]] = []
     db = make_postgresql_db()
     db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    async def _notify(conversation_id: str) -> None:
+        notifications.append((conversation_id, any(entry.get("op") == "commit" for entry in captured)))
+
+    monkeypatch.setattr(
+        "framework.database._conversation_parts_mixin.notify_conversation_stream_changed",
+        _notify,
+    )
 
     part = ConversationPartData(
         id="part_1",
@@ -285,6 +294,7 @@ async def test_create_conversation_part_bumps_parent_updated_at():
     assert len(_replay_version_executes(captured)) == 1
     # Bump must commit alongside the part insert.
     assert any(e.get("op") == "commit" for e in captured)
+    assert notifications == [("conv_target", True)]
 
 
 @pytest.mark.asyncio

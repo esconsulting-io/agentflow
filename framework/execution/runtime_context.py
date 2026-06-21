@@ -38,6 +38,7 @@ class RuntimeContext:
     context_blocks_injected: list[str] = field(default_factory=list)
     user_prompt_prefix_blocks: list[str] = field(default_factory=list)
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
+    goal_mode_active: bool = False
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -76,6 +77,7 @@ class RuntimeContext:
             self.user_prompt_reminder_blocks,
             "user_prompt_reminder_blocks",
         )
+        self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.set_agent_response_preferences(self.agent_response_preferences)
 
     @classmethod
@@ -130,6 +132,8 @@ class RuntimeContext:
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))
+        if context.goal_mode_active:
+            payload["goal_mode_active"] = True
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
             value = getattr(context, key)
             if value is not None:

@@ -219,6 +219,7 @@ class TenantToolState:
                         "evictable": bool(getattr(tool, "evictable", False)),
                         "auth": tool.auth,
                         "supports_async": tool.supports_async,
+                        "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
                         "approval_timeout": getattr(approval_config, "timeout_seconds", 300),
                         "approval_config": approval_payload,

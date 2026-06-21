@@ -78,7 +78,7 @@ class _ResolvedTurnContext:
 
 
 class SlackAgentTurnHandler:
-    """Resolve Slack installation/user state, ingest files, and run SlackAgent."""
+    """Resolve Slack installation/user state, ingest files, and run an AgentFlow turn."""
 
     def __init__(
         self,

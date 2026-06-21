@@ -26,22 +26,19 @@ from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
+    GOAL_REMINDER_USER_TURN_INTERVAL,
 )
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import USER_VISIBLE_CHAT_ORIGIN_TYPES, AttachmentLinkingError, ConversationData
 from framework.execution.attachments import build_user_content
-from framework.execution.goal_mode import (
-    ActiveGoal,
-    GoalCommand,
-    goal_telemetry_from_state,
-    render_active_goal_block,
-    render_active_goal_turn_reminder,
-    render_goal_operating_loop,
-)
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
+from framework.goals.models import GoalSnapshot
+from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
@@ -60,7 +57,7 @@ from framework.prompts.runtime_blocks import (
     add_system_blocks_to_request_context,
     add_user_blocks_to_request_context,
     build_user_turn_input_with_runtime_context,
-    extract_runtime_user_context_blocks,
+    extract_persisted_runtime_user_context_blocks,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
@@ -71,6 +68,7 @@ from framework.services.conversation_service import (
     WORKFLOW_CHAT_ORIGIN_TYPE,
     ConversationService,
 )
+from framework.services.goal_service import GoalService
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -459,11 +457,12 @@ def _build_persisted_turn_input(
     registered_prompt_groups: Any | None = None,
     reminder_blocks: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build hidden replay input for the exact turn context added at runtime.
+    """Build hidden replay input for context that is safe to preserve.
 
-    The user-facing transcript remains the raw user message. Runtime prompt
-    blocks that are injected on the active user message are persisted here so
-    future history rebuilds can show the model the same per-turn context.
+    The user-facing transcript remains the raw user message. Replay-safe
+    runtime context, such as page and selection, is persisted so future history
+    rebuilds can show the model the same user-turn context. Controller-owned
+    state, such as active goals, stays out of replay and is reloaded fresh.
     """
     prefixes = list(runtime_prompt_groups.sorted_user_prefixes())
     reminders = list(runtime_prompt_groups.sorted_user_reminders())
@@ -475,7 +474,7 @@ def _build_persisted_turn_input(
     replay_content = build_user_turn_input_with_runtime_context(
         content,
         prefixes=prefixes,
-        context_blocks=extract_runtime_user_context_blocks(request_context),
+        context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
         reminders=reminders,
     )
     return build_turn_input_artifact(replay_content)
@@ -756,6 +755,61 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
+def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
+    metadata = getattr(conversation, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
+    status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
+    return bool(goal_id) and isinstance(goal_id, str) and bool(status) and isinstance(status, str)
+
+
+async def _add_active_goal_runtime_prompt_block(
+    request_context: RuntimeContext,
+    *,
+    conversation_id: str,
+) -> GoalSnapshot | None:
+    """Attach fresh active-goal state to this turn when the conversation has one."""
+    snapshot = await GoalService.get_active_goal(conversation_id)
+    if snapshot is None:
+        return None
+    assert snapshot.goal is not None
+
+    continuations, raw_marker = await asyncio.gather(
+        GoalService.list_continuations(snapshot.goal.id, limit=20),
+        ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
+    )
+    marker = visible_goal_attention_marker(
+        raw_marker,
+        conversation_id=conversation_id,
+        goal_id=snapshot.goal.id,
+    )
+    include_progress_reminder = await _mark_goal_reminder_if_due(
+        snapshot=snapshot,
+        conversation_id=conversation_id,
+    )
+    add_goal_prompt_blocks(
+        request_context,
+        snapshot=snapshot,
+        attention_marker=marker,
+        continuations=continuations,
+        include_progress_reminder=include_progress_reminder,
+    )
+    return snapshot
+
+
+async def _mark_goal_reminder_if_due(*, snapshot: GoalSnapshot, conversation_id: str) -> bool:
+    interval = GOAL_REMINDER_USER_TURN_INTERVAL
+    if interval <= 0:
+        return False
+    visible_message_count = await ConversationService.count_visible_root_message_parts(conversation_id)
+    return await GoalService.try_mark_goal_reminder_injected(
+        snapshot.goal.id,
+        message_count=visible_message_count + 1,
+        interval=interval,
+    )
+
+
 class ChatRunPreparation(NamedTuple):
     agent_input: Any
     capability_query: str
@@ -765,7 +819,8 @@ class ChatRunPreparation(NamedTuple):
     should_auto_title: bool
     schedule_memory: bool
     initial_seq: int
-    goal_telemetry: dict[str, Any]
+    active_goal_id: str | None = None
+    active_goal_version: int | None = None
 
 
 def _resolve_checkpoint_window(
@@ -934,8 +989,6 @@ async def _rebuild_chat_history_for_request(
 async def _prepare_agent_chat_run(
     *,
     request: BaseAgentRequest,
-    goal_command: GoalCommand | None = None,
-    active_goal: ActiveGoal | None = None,
     current_user: Auth0User,
     agent: Any,
     request_agent_id: str,
@@ -954,9 +1007,7 @@ async def _prepare_agent_chat_run(
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
-    model_message = (
-        goal_command.model_message if goal_command is not None and goal_command.action == "set" else request.message
-    )
+    model_message = request.message
 
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
@@ -1264,25 +1315,6 @@ async def _prepare_agent_chat_run(
     prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
     if prompt_block_overrides:
         request_context.set_prompt_block_overrides(prompt_block_overrides)
-    goal_reminder_blocks: list[str] = []
-    if active_goal is not None:
-        request_context.add_runtime_prompt_block(
-            "active_goal",
-            render_active_goal_block(
-                active_goal.objective,
-                active_goal.acceptance_criteria,
-                active_goal.progress,
-            ),
-        )
-        request_context.add_runtime_prompt_block("goal_operating_loop", render_goal_operating_loop())
-        goal_reminder_blocks.append(
-            render_active_goal_turn_reminder(
-                active_goal.objective,
-                active_goal.acceptance_criteria,
-                active_goal.progress,
-            )
-        )
-
     prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
     if request.prompt_blocks:
         prompt_block_payloads.extend(
@@ -1299,14 +1331,20 @@ async def _prepare_agent_chat_run(
     add_user_blocks_to_request_context(
         request_context,
         prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks, *goal_reminder_blocks],
+        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
     )
+    active_goal_snapshot = None
+    if _conversation_has_active_goal_projection(conversation):
+        active_goal_snapshot = await _add_active_goal_runtime_prompt_block(
+            request_context,
+            conversation_id=conversation_id,
+        )
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
         request_context=request_context,
         runtime_prompt_groups=runtime_prompt_groups,
         registered_prompt_groups=registered_prompt_groups,
-        reminder_blocks=[*memory_reminder_blocks, *goal_reminder_blocks],
+        reminder_blocks=memory_reminder_blocks,
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.
@@ -1322,16 +1360,6 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
     )
-    if goal_command is not None and goal_command.action == "set":
-        goal_action: Literal["set", "continue", "none"] = "set"
-        goal_source: Literal["slash_command", "metadata", "none"] = "slash_command"
-    elif active_goal is not None:
-        goal_action = "continue"
-        goal_source = "metadata"
-    else:
-        goal_action = "none"
-        goal_source = "none"
-
     return ChatRunPreparation(
         agent_input=agent_input,
         capability_query=model_message,
@@ -1341,13 +1369,6 @@ async def _prepare_agent_chat_run(
         should_auto_title=should_auto_title,
         schedule_memory=schedule_memory,
         initial_seq=initial_seq,
-        goal_telemetry=(
-            goal_telemetry_from_state(
-                active_goal,
-                action=goal_action,
-                source=goal_source,
-            ).as_dict()
-            if active_goal is not None
-            else {}
-        ),
+        active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
+        active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
     )

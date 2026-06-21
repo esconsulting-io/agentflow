@@ -251,7 +251,17 @@ def test_timeline_keeps_cancelled_root_assistant_turn_without_content():
 
 
 @pytest.mark.core
-def test_timeline_marks_rehydrated_root_error_assistant_message():
+def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
+    warnings: list[str] = []
+
+    def record_warning(message: str) -> None:
+        warnings.append(str(message))
+
+    monkeypatch.setattr(
+        "framework.services.timeline_service.logger.warning",
+        record_warning,
+    )
+
     parts = [
         _part("user", 0, content="Do the thing"),
         _part(
@@ -267,7 +277,7 @@ def test_timeline_marks_rehydrated_root_error_assistant_message():
         ),
     ]
 
-    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_error")], attachments=None)
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=None)
     assistant_messages = [m for m in messages if m.get("role") == "assistant"]
     assert len(assistant_messages) == 1
 
@@ -275,6 +285,7 @@ def test_timeline_marks_rehydrated_root_error_assistant_message():
     assert assistant_message.get("metadata", {}).get("is_error") is True
     assert assistant_message.get("metadata", {}).get("error_type") == "RuntimeError"
     assert assistant_message.get("metadata", {}).get("error_message") == "Raw backend failure details"
+    assert not any("Missing execution metric" in warning for warning in warnings)
 
 
 @pytest.mark.core

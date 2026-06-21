@@ -192,12 +192,19 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
         _RowcountResult(1),  # UPDATE conversations updated_at + replay_version
     ]
     session = _ScriptedSession(results)
+    notifications: list[tuple[str, str | None, bool]] = []
+
+    async def _notify(conversation_id: str, *, tenant_id: str | None = None) -> None:
+        notifications.append((conversation_id, tenant_id, session.committed))
+
     monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store, "notify_conversation_stream_changed", _notify)
 
     recovered = await job_store.recover_stale_async_jobs(tenant_id=tenant_id, stale_after_seconds=10)
 
     assert recovered == 1
     assert session.committed is True
+    assert notifications == [(conversation_id, tenant_id, True)]
 
     bumps = _bump_executes(session.calls)
     assert len(bumps) == 1, f"Expected exactly one parent updated_at + replay_version bump, calls: {session.calls}"
@@ -257,10 +264,18 @@ async def test_recover_stale_async_jobs_skips_bump_when_no_response_part_written
         _RowsResult([_request_part_row(part_type="agent")]),  # non-request part
     ]
     session = _ScriptedSession(results)
+    notifications: list[str] = []
+
+    async def _notify(conversation_id: str, *, tenant_id: str | None = None) -> None:
+        _ = tenant_id
+        notifications.append(conversation_id)
+
     monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store, "notify_conversation_stream_changed", _notify)
 
     recovered = await job_store.recover_stale_async_jobs(tenant_id="tenant_a", stale_after_seconds=10)
 
     assert recovered == 1  # job itself was reconciled, just no response row needed
     assert session.committed is True
     assert _bump_executes(session.calls) == []
+    assert notifications == []

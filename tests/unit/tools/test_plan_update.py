@@ -43,6 +43,10 @@ def _make_plan(version: object, steps: list[dict] | None = None) -> ArtifactData
 
 
 async def _run_update(**call_kwargs) -> list[dict]:
+    return [item for item in await _collect_update(**call_kwargs) if item.get("type") != "artifact_result_delta"]
+
+
+async def _collect_update(**call_kwargs) -> list[dict]:
     from tools.internal.plan_update import update_plan
 
     results = []
@@ -74,6 +78,33 @@ async def test_complete_step():
     written_content = mock_update.call_args.kwargs["content"]
     assert written_content["version"] == 4
     assert mock_update.call_args.kwargs["expected_version"] == 3
+
+
+async def test_update_plan_emits_live_artifact_delta_before_terminal_result():
+    plan = _make_plan(version=1)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated),
+    ):
+        results = await _collect_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
+
+    assert len(results) == 2
+    live_delta, terminal_result = results
+    assert live_delta["type"] == "artifact_result_delta"
+    assert live_delta["artifact_id"] == _ART_ID
+    assert live_delta["artifact_type"] == "draft_plan"
+    assert live_delta["conversation_id"] == _CONV_ID
+    assert live_delta["content"]["version"] == 2
+    assert live_delta["content"]["steps"][0]["status"] == "completed"
+    assert terminal_result["artifact_id"] == _ART_ID
+    assert terminal_result["version"] == 2
+    assert terminal_result["steps"][0]["status"] == "completed"
 
 
 async def test_add_step_computes_next_id():

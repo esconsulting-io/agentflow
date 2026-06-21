@@ -568,29 +568,7 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_chat_rejects_empty_goal_command_before_side_effects(monkeypatch):
-    from app.endpoints import execution as exec_mod
-
-    fake_agent = _FakeAgent()
-    try_lock_mock, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await exec_mod.chat_with_agent(
-            _build_request(exec_mod, message="/goal   "),
-            id="AnyAgent",
-            current_user=TEST_USER,
-            credentials=None,
-        )
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "Goal command requires a non-empty objective."
-    try_lock_mock.assert_not_awaited()
-    release_lock_mock.assert_not_awaited()
-    assert fake_agent.run_kwargs == []
-
-
-@pytest.mark.asyncio
-async def test_chat_goal_command_preserves_visible_message_and_normalizes_model_input(monkeypatch):
+async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
@@ -623,12 +601,9 @@ async def test_chat_goal_command_preserves_visible_message_and_normalizes_model_
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert persisted_user_parts[0]["content"] == "/goal Ship the onboarding flow"
 
-    request_context = fake_agent.run_kwargs[0]["request_context"]
-    assert any("Ship the onboarding flow" in block for block in request_context.user_prompt_reminder_blocks)
     turn_input = persisted_user_parts[0]["turn_input"]["content"]
-    assert "/goal Ship the onboarding flow" not in turn_input
-    assert "Ship the onboarding flow" in turn_input
-    assert title_requests == [("conv-lock", "Ship the onboarding flow")]
+    assert "/goal Ship the onboarding flow" in turn_input
+    assert title_requests == [("conv-lock", "/goal Ship the onboarding flow")]
 
 
 @pytest.mark.asyncio
@@ -3632,7 +3607,14 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     assert loser_exc.value.detail["error_code"] == exec_mod.ERROR_CODE_DUPLICATE_IN_FLIGHT
 
 
-def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_error=None):
+def _patch_direct_subagent_execution_deps(
+    monkeypatch,
+    exec_mod,
+    *,
+    prepare_error=None,
+    active_goal_id: str | None = None,
+    active_goal_version: int | None = None,
+):
     """Patch run_sub_agent_directly's dependencies up to and through execution.
 
     Resolution reports an existing conversation (was_created=False) so the
@@ -3682,7 +3664,8 @@ def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_erro
             should_auto_title=False,
             schedule_memory=False,
             initial_seq=0,
-            goal_telemetry={},
+            active_goal_id=active_goal_id,
+            active_goal_version=active_goal_version,
         )
 
     release_lock_mock = AsyncMock(return_value=None)
@@ -3705,6 +3688,35 @@ def _patch_direct_subagent_execution_deps(monkeypatch, exec_mod, *, prepare_erro
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
     return release_lock_mock, finish_run_mock
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_direct_subagent_execution_deps(
+        monkeypatch,
+        exec_mod,
+        active_goal_id="goal_1",
+        active_goal_version=4,
+    )
+    execute_prepared_run = AsyncMock(return_value={"ok": True})
+    monkeypatch.setattr(direct_run_mod, "_execute_prepared_run", execute_prepared_run)
+
+    response = await direct_run_mod.run_sub_agent_directly(
+        direct_run_mod.SubAgentCallRequest(
+            message="hi", conversation_id="conv-subagent", message_id="msg-goal", stream=False
+        ),
+        id="ParentAgent",
+        subagent_id="TestSubAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"ok": True}
+    execute_prepared_run.assert_awaited_once()
+    assert execute_prepared_run.await_args.kwargs["active_goal_id"] == "goal_1"
+    assert execute_prepared_run.await_args.kwargs["active_goal_version"] == 4
 
 
 @pytest.mark.asyncio

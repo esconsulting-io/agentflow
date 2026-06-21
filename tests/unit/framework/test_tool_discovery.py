@@ -174,13 +174,9 @@ async def test_syncly_toolkit_registers_main_agent_tool(isolated_service_registr
         _remove_modules("toolkits")
 
 
-def test_import_internal_capability_modules_loads_goal_progress_tool():
+def test_import_internal_capability_modules_does_not_register_goal_progress_tool():
     result = import_internal_capability_modules()
 
-    assert "tools.internal.goal_progress" in result.loaded_modules
-    goal_progress_tool = tool_registry.get_tool("update_goal_progress")
-    assert goal_progress_tool is not None
-    assert goal_progress_tool.show_in_timeline is False
-    assert goal_progress_tool.show_in_panel is False
-    assert "update_goal_progress" in [tool.name for tool in tool_registry.get_tools_for_agent("MainAgent")]
-    assert "update_goal_progress" not in [tool.name for tool in tool_registry.get_tools_for_agent("OtherAgent")]
+    assert "tools.internal.plan_update" in result.loaded_modules
+    assert "tools.internal.goal_progress" not in result.loaded_modules
+    assert tool_registry.get_tool("update_goal_progress") is None

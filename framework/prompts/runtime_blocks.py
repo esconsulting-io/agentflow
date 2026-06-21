@@ -14,11 +14,16 @@ from framework.prompts.metadata_overrides import (
     prompt_block_order,
     prompt_block_registrations_with_overrides,
 )
+from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.system_context import wrap_system_context, wrap_system_reminders
 
 # Runtime prompt blocks whose content varies within a conversation and therefore
 # belongs on the active user turn rather than in the cached system prefix.
-RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
+PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
+RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
+    *PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
+    ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
+)
 
 
 @dataclass(slots=True)
@@ -263,11 +268,20 @@ def add_user_blocks_to_request_context(
 
 
 def extract_runtime_user_context_blocks(request_context: RuntimeContext | None) -> list[str]:
-    """Return page/selection-style runtime blocks in model injection order."""
+    """Return all user-turn runtime blocks in model injection order."""
+    return _extract_runtime_context_blocks(request_context, RUNTIME_USER_CONTEXT_BLOCK_KEYS)
+
+
+def extract_persisted_runtime_user_context_blocks(request_context: RuntimeContext | None) -> list[str]:
+    """Return only runtime user-context blocks safe to persist into replay input."""
+    return _extract_runtime_context_blocks(request_context, PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS)
+
+
+def _extract_runtime_context_blocks(request_context: RuntimeContext | None, keys: tuple[str, ...]) -> list[str]:
     if request_context is None:
         return []
     blocks: list[str] = []
-    for key in RUNTIME_USER_CONTEXT_BLOCK_KEYS:
+    for key in keys:
         block = request_context.runtime_prompt_blocks.get(key)
         if isinstance(block, str) and block.strip():
             blocks.append(block.strip())
@@ -353,6 +367,7 @@ __all__ = [
     "compose_user_content_with_runtime_context",
     "configured_dynamic_block_names",
     "extract_runtime_user_context_blocks",
+    "extract_persisted_runtime_user_context_blocks",
     "get_configurable_dynamic_block_ids",
     "get_default_dynamic_block_ids",
     "prepend_to_user_content",

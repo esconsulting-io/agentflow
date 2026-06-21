@@ -33,6 +33,7 @@ from framework.database.migration_models import (
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_terminal_status
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -180,6 +181,7 @@ class _ConversationPartsMixin:
         await self._bump_conversation_activity_for_part(session, part)
         if commit:
             await session.commit()
+            await notify_conversation_stream_changed(part.conversation_id)
         else:
             await session.flush()
         return self._conversation_part_to_data(db_part)
@@ -255,6 +257,7 @@ class _ConversationPartsMixin:
                         attachment.conversation_id = part.conversation_id
 
                 await session.commit()
+                await notify_conversation_stream_changed(part.conversation_id)
                 return self._conversation_part_to_data(db_part)
         except IntegrityError as e:
             logger.debug(f"Integrity error creating conversation part {part.id} with attachments: {e}")
@@ -344,6 +347,7 @@ class _ConversationPartsMixin:
                     )
 
                 await session.commit()
+                await notify_conversation_stream_changed(db_part.conversation_id)
                 return self._conversation_part_to_data(db_part)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation part {part_id}: {e}")
@@ -505,6 +509,7 @@ class _ConversationPartsMixin:
 
             if commit:
                 await active_session.commit()
+                await notify_conversation_stream_changed(request_row.conversation_id)
             else:
                 await active_session.flush()
             return self._conversation_part_to_data(response_row)
@@ -618,6 +623,20 @@ class _ConversationPartsMixin:
                 return [self._conversation_part_to_data(part) for part in parts], int(total or 0)
         except SQLAlchemyError as e:
             logger.error(f"Failed to list conversation messages for {conversation_id}: {e}")
+            raise
+
+    async def count_visible_root_message_parts(self, conversation_id: str) -> int:
+        """Count active root user/assistant message parts visible to users."""
+        message_filter = and_(
+            ConversationPart.conversation_id == conversation_id,
+            *visible_root_message_part_filter(),
+        )
+        try:
+            async with self.async_session_factory() as session:
+                total = await session.scalar(select(func.count()).select_from(ConversationPart).where(message_filter))
+                return int(total or 0)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to count visible conversation messages for {conversation_id}: {e}")
             raise
 
     async def get_conversation_parts_stats(self, conversation_id: str) -> dict[str, Any]:
@@ -998,6 +1017,7 @@ class _ConversationPartsMixin:
         """
         now = utc_now_naive()
         try:
+            replaced_part_ids: list[str] = []
             async with self.async_session_factory() as session, session.begin():
                 # Lock the conversations row first so concurrent regenerates
                 # AND in-flight part inserts on this conversation serialize
@@ -1048,7 +1068,9 @@ class _ConversationPartsMixin:
                         set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
                     await session.execute(text(update_sql), params)
-                return replaced_part_ids
+            if replaced_part_ids:
+                await notify_conversation_stream_changed(conversation_id)
+            return replaced_part_ids
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"

@@ -1,5 +1,6 @@
-from framework.agents.agent import Agent
-from framework.decorators import agent
+from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
+from framework.agents.sub_agent import SubAgent
+from framework.decorators import sub_agent
 
 SLACK_ROLE = (
     "You are a focused Slack assistant. Help users interpret Slack threads, draft concise replies, "
@@ -14,16 +15,18 @@ SLACK_ROLE = (
 )
 
 
-@agent(
+@sub_agent(
     agent_id="67029aec-da5c-4895-8855-0bb6a725c503",
     name="SlackAgent",
+    parents=[MAIN_AGENT_NAME],
     description="Handles Slack thread interpretation, response drafting, and follow-up extraction.",
     role=SLACK_ROLE,
+    llm_config=DEFAULT_AGENT_LLM_CONFIG,
     enable_reflection=False,
     icon="slack",
     icon_type="custom",
     label="Slack",
     verbosity="low",
 )
-class SlackAgent(Agent):
+class SlackAgent(SubAgent):
     """Handles Slack thread interpretation and response drafting."""

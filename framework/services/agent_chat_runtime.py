@@ -25,6 +25,7 @@ from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
+from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
 from framework.utils.request_dedup import RequestLockLease
 
@@ -521,12 +522,15 @@ async def consume_agent_chat_stream(
     lock_lease: RequestLockLease | None,
     conversation_run_id: str | None,
     schedule_memory: bool = True,
+    active_goal_id: str | None = None,
+    active_goal_version: int | None = None,
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
     finish_run_func: Callable[..., Any] | None = None,
     schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
+    checkpoint_active_goal_after_run_func: Callable[..., Any] | None = None,
 ) -> AgentChatConsumptionResult:
     """Consume an agent stream while preserving durable run cleanup.
 
@@ -539,6 +543,9 @@ async def consume_agent_chat_stream(
     finish_run = finish_run_func or finish_conversation_run_best_effort
     schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
+    checkpoint_active_goal_after_run = (
+        checkpoint_active_goal_after_run_func or checkpoint_active_goal_after_run_best_effort
+    )
     run_freshness_stop = asyncio.Event()
     run_freshness_task: asyncio.Task[None] | None = None
     workflow_llmobs_handle = start_llmobs_span(
@@ -656,6 +663,13 @@ async def consume_agent_chat_stream(
                     run_id=conversation_run_id,
                     status=final_status,
                     error_info=error_info,
+                )
+                await checkpoint_active_goal_after_run(
+                    conversation_id=conversation_id,
+                    root_call_id=root_call_id,
+                    status=final_status,
+                    goal_id=active_goal_id,
+                    expected_goal_version=active_goal_version,
                 )
             finally:
                 if lock_lease is not None:

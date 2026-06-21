@@ -1,0 +1,383 @@
+"""API response shapes for conversational goals."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from typing import cast
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from framework.database.base import (
+    ConversationMarkerData,
+    ConversationMarkerKind,
+    ConversationMarkerSeverity,
+)
+from framework.goals.models import (
+    CRITERION_TITLE_MAX_CHARS,
+    GOAL_ACTIVE_STATUSES,
+    GOAL_CHECKPOINT_OUTCOMES,
+    OBJECTIVE_MAX_CHARS,
+    SUMMARY_MAX_CHARS,
+    GoalActorType,
+    GoalCheckpointOutcome,
+    GoalContinuationData,
+    GoalContinuationRequest,
+    GoalContinuationStatus,
+    GoalCreate,
+    GoalCriterionDraft,
+    GoalCriterionStatus,
+    GoalEventData,
+    GoalEventType,
+    GoalEvidence,
+    GoalEvidenceSourceType,
+    GoalRunStatus,
+    GoalSnapshot,
+)
+from framework.utils.datetime_utils import utc_now_naive
+
+_MISSING = object()
+_VALIDATION_CONVERSATION_ID = "conversation_validation"
+
+
+class GoalStartCriterionRequest(BaseModel):
+    """Acceptance criterion supplied when starting a goal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=CRITERION_TITLE_MAX_CHARS)
+
+    @model_validator(mode="after")
+    def _validate_goal_criterion_contract(self) -> GoalStartCriterionRequest:
+        GoalCriterionDraft(title=self.title)
+        return self
+
+    def to_goal_criterion_draft(self) -> GoalCriterionDraft:
+        return GoalCriterionDraft(title=self.title)
+
+
+class GoalStartRequest(BaseModel):
+    """Request body for starting the active goal on a conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
+    criteria: list[GoalStartCriterionRequest] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _validate_goal_create_contract(self) -> GoalStartRequest:
+        GoalCreate(
+            conversation_id=_VALIDATION_CONVERSATION_ID,
+            objective=self.objective,
+            criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
+        )
+        return self
+
+    def to_goal_create(
+        self,
+        *,
+        conversation_id: str,
+        created_by_user_id: str,
+        metadata: dict[str, object] | None = None,
+    ) -> GoalCreate:
+        return GoalCreate(
+            conversation_id=conversation_id,
+            objective=self.objective,
+            created_by_user_id=created_by_user_id,
+            criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
+            metadata=metadata or {},
+        )
+
+
+class GoalActionRequest(BaseModel):
+    """Optional body for user-owned goal lifecycle actions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status_message: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
+
+    @field_validator("status_message")
+    @classmethod
+    def _validate_status_message(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value != value.strip():
+            raise ValueError("status_message cannot include leading or trailing whitespace")
+        return value
+
+
+class GoalContinuationCallbackRequest(BaseModel):
+    """Internal request body for a workflow terminal callback."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    actor_id: str | None = Field(default=None, min_length=1, max_length=255)
+    summary: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
+    source_event_id: str | None = Field(default=None, min_length=1, max_length=255)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_continuation_callback_contract(self) -> GoalContinuationCallbackRequest:
+        GoalContinuationRequest(
+            actor_type="workflow",
+            actor_id=self.actor_id,
+            summary=self.summary,
+            source_event_id=self.source_event_id,
+            idempotency_key=self.idempotency_key,
+            metadata=dict(self.metadata),
+        )
+        return self
+
+    def to_continuation_request(self) -> GoalContinuationRequest:
+        return GoalContinuationRequest(
+            actor_type="workflow",
+            actor_id=self.actor_id,
+            summary=self.summary,
+            source_event_id=self.source_event_id,
+            idempotency_key=self.idempotency_key,
+            metadata=dict(self.metadata),
+        )
+
+
+class GoalOverviewEvidenceResponse(BaseModel):
+    """Evidence item shown in the conversation goal panel."""
+
+    source_type: GoalEvidenceSourceType
+    source_id: str
+    summary: str
+
+
+class GoalOverviewGoalResponse(BaseModel):
+    """Current active goal state for the conversation goal panel."""
+
+    id: str
+    conversation_id: str
+    objective: str
+    status: GoalRunStatus
+    version: int
+    created_by_user_id: str | None = None
+    current_summary: str | None = None
+    current_status_message: str | None = None
+    created_at: str
+    updated_at: str
+    completed_at: str | None = None
+    cancelled_at: str | None = None
+    archived_at: str | None = None
+    elapsed_seconds: int
+    is_active: bool
+    is_paused: bool
+    is_archived: bool
+
+
+class GoalOverviewCriterionResponse(BaseModel):
+    """Acceptance criterion row for the conversation goal panel."""
+
+    id: str
+    title: str
+    status: GoalCriterionStatus
+    ordinal: int
+    note: str | None = None
+    evidence: list[GoalOverviewEvidenceResponse] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class GoalOverviewAttentionResponse(BaseModel):
+    """Active goal-owned marker shown in the conversation goal panel."""
+
+    id: str
+    kind: ConversationMarkerKind
+    severity: ConversationMarkerSeverity | None = None
+    updated_at: str
+
+
+class GoalOverviewContinuationResponse(BaseModel):
+    """External wait row shown in the conversation goal panel."""
+
+    id: str
+    goal_id: str
+    status: GoalContinuationStatus
+    summary: str
+    created_at: str
+    updated_at: str
+    completed_at: str | None = None
+    cancelled_at: str | None = None
+    failed_at: str | None = None
+
+
+class GoalOverviewEventResponse(BaseModel):
+    """Compact goal event row for the conversation goal panel timeline."""
+
+    id: str
+    sequence: int
+    event_type: GoalEventType
+    actor_type: GoalActorType
+    actor_id: str | None = None
+    from_status: GoalRunStatus | None = None
+    to_status: GoalRunStatus | None = None
+    from_version: int | None = None
+    to_version: int | None = None
+    source_event_id: str | None = None
+    outcome: GoalCheckpointOutcome | None = None
+    summary: str | None = None
+    status_message: str | None = None
+    evidence: list[GoalOverviewEvidenceResponse] = Field(default_factory=list)
+    created_at: str
+
+
+class GoalOverviewResponse(BaseModel):
+    """Conversation-scoped goal overview for the right-side goal panel."""
+
+    conversation_id: str
+    goal: GoalOverviewGoalResponse | None = None
+    criteria: list[GoalOverviewCriterionResponse] = Field(default_factory=list)
+    attention: GoalOverviewAttentionResponse | None = None
+    continuations: list[GoalOverviewContinuationResponse] = Field(default_factory=list)
+    timeline: list[GoalOverviewEventResponse] = Field(default_factory=list)
+
+
+def goal_overview_response(
+    *,
+    conversation_id: str,
+    snapshot: GoalSnapshot | None,
+    events: Sequence[GoalEventData] = (),
+    continuations: Sequence[GoalContinuationData] = (),
+    attention_marker: ConversationMarkerData | None = None,
+) -> GoalOverviewResponse:
+    if snapshot is None:
+        return GoalOverviewResponse(conversation_id=conversation_id)
+    return GoalOverviewResponse(
+        conversation_id=conversation_id,
+        goal=_goal_response(snapshot),
+        criteria=_criterion_responses(snapshot),
+        attention=_attention_response(attention_marker) if attention_marker is not None else None,
+        continuations=[_continuation_response(continuation) for continuation in continuations],
+        timeline=[_event_response(event) for event in events],
+    )
+
+
+def _to_iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat()
+
+
+def _evidence_response(evidence: GoalEvidence) -> GoalOverviewEvidenceResponse:
+    return GoalOverviewEvidenceResponse(
+        source_type=evidence.source_type,
+        source_id=evidence.source_id,
+        summary=evidence.summary,
+    )
+
+
+def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
+    goal = snapshot.goal
+    return GoalOverviewGoalResponse(
+        id=goal.id,
+        conversation_id=goal.conversation_id,
+        objective=goal.objective,
+        status=goal.status,
+        version=goal.version,
+        created_by_user_id=goal.created_by_user_id,
+        current_summary=goal.current_summary,
+        current_status_message=goal.current_status_message,
+        created_at=_to_iso(goal.created_at) or "",
+        updated_at=_to_iso(goal.updated_at) or "",
+        completed_at=_to_iso(goal.completed_at),
+        cancelled_at=_to_iso(goal.cancelled_at),
+        archived_at=_to_iso(goal.archived_at),
+        elapsed_seconds=_elapsed_seconds(
+            start=goal.created_at,
+            end=goal.archived_at or goal.completed_at or goal.cancelled_at,
+        ),
+        is_active=goal.status in GOAL_ACTIVE_STATUSES and goal.archived_at is None,
+        is_paused=goal.status == "paused" and goal.archived_at is None,
+        is_archived=goal.archived_at is not None,
+    )
+
+
+def _elapsed_seconds(*, start: datetime, end: datetime | None) -> int:
+    effective_end = end or utc_now_naive()
+    if effective_end.tzinfo is None and start.tzinfo is not None:
+        effective_end = effective_end.replace(tzinfo=timezone.utc).astimezone(start.tzinfo)
+    elif effective_end.tzinfo is not None and start.tzinfo is None:
+        effective_end = effective_end.astimezone(timezone.utc).replace(tzinfo=None)
+    return max(0, int((effective_end - start).total_seconds()))
+
+
+def _criterion_responses(snapshot: GoalSnapshot) -> list[GoalOverviewCriterionResponse]:
+    return [
+        GoalOverviewCriterionResponse(
+            id=criterion.id,
+            title=criterion.title,
+            status=criterion.status,
+            ordinal=criterion.ordinal,
+            note=criterion.note,
+            evidence=[_evidence_response(evidence) for evidence in criterion.evidence],
+            created_at=_to_iso(criterion.created_at) or "",
+            updated_at=_to_iso(criterion.updated_at) or "",
+        )
+        for criterion in snapshot.criteria
+    ]
+
+
+def _attention_response(marker: ConversationMarkerData) -> GoalOverviewAttentionResponse:
+    return GoalOverviewAttentionResponse(
+        id=marker.id,
+        kind=marker.kind,
+        severity=marker.severity,
+        updated_at=_to_iso(marker.updated_at) or "",
+    )
+
+
+def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewContinuationResponse:
+    return GoalOverviewContinuationResponse(
+        id=continuation.id,
+        goal_id=continuation.goal_id,
+        status=continuation.status,
+        summary=continuation.summary,
+        created_at=_to_iso(continuation.created_at) or "",
+        updated_at=_to_iso(continuation.updated_at) or "",
+        completed_at=_to_iso(continuation.completed_at),
+        cancelled_at=_to_iso(continuation.cancelled_at),
+        failed_at=_to_iso(continuation.failed_at),
+    )
+
+
+def _event_response(event: GoalEventData) -> GoalOverviewEventResponse:
+    return GoalOverviewEventResponse(
+        id=event.id,
+        sequence=event.sequence,
+        event_type=event.event_type,
+        actor_type=event.actor_type,
+        actor_id=event.actor_id,
+        from_status=event.from_status,
+        to_status=event.to_status,
+        from_version=event.from_version,
+        to_version=event.to_version,
+        source_event_id=event.source_event_id,
+        outcome=_payload_outcome(event.payload),
+        summary=_payload_string(event.payload, "summary"),
+        status_message=_payload_string(event.payload, "status_message"),
+        evidence=[_evidence_response(evidence) for evidence in event.evidence],
+        created_at=_to_iso(event.created_at) or "",
+    )
+
+
+def _payload_string(payload: Mapping[str, object], key: str) -> str | None:
+    value = payload.get(key, _MISSING)
+    if value is _MISSING or value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"goal event payload.{key} must be a string")
+    return value
+
+
+def _payload_outcome(payload: Mapping[str, object]) -> GoalCheckpointOutcome | None:
+    value = _payload_string(payload, "outcome")
+    if value is None:
+        return None
+    if value not in GOAL_CHECKPOINT_OUTCOMES:
+        raise ValueError(f"goal event payload.outcome is invalid: {value}")
+    return cast(GoalCheckpointOutcome, value)

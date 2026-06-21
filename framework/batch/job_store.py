@@ -16,6 +16,7 @@ import sqlalchemy as sa
 from framework.database.base import is_execution_request_part_type, response_part_type_for_request
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
 ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
@@ -1222,6 +1223,7 @@ async def recover_stale_async_jobs(
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
     db = await get_database()
     recovered = 0
+    changed_conversations: set[tuple[str | None, str]] = set()
     async with db.async_session_factory() as session:
         try:
             tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
@@ -1511,9 +1513,17 @@ async def recover_stale_async_jobs(
                                 ),
                                 {"now": now, "conversation_id": request_row.conversation_id},
                             )
+                            changed_conversations.add(
+                                (
+                                    metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
+                                    str(request_row.conversation_id),
+                                )
+                            )
                 recovered += 1
 
             await session.commit()
+            for changed_tenant_id, changed_conversation_id in changed_conversations:
+                await notify_conversation_stream_changed(changed_conversation_id, tenant_id=changed_tenant_id)
             return recovered
         except Exception:
             await session.rollback()

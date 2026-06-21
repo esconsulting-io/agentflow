@@ -21,7 +21,6 @@ from app.endpoints.chat_preparation import (
     _cancel_and_drain_tasks,
     _load_child_sub_agents,
     _prepare_agent_chat_run,
-    _reserve_seq_and_persist_user_message,
     _with_timeout,
 )
 from app.endpoints.conversations import _generate_title_background
@@ -93,24 +92,12 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.database.connection import get_database, set_current_tenant
-from framework.execution.goal_mode import (
-    ActiveGoal,
-    GoalCommand,
-    GoalState,
-    MalformedGoalCommand,
-    active_goal_from_metadata,
-    build_active_goal_metadata,
-    build_inactive_goal_metadata,
-    goal_lifecycle_telemetry,
-    parse_goal_command,
-)
 from framework.execution.request_preparation import (
     _extract_personalization,
     _load_user_settings,
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.observability.metrics import safe_increment
 from framework.observability.tracing import tag_span
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
@@ -124,6 +111,7 @@ from framework.services.agent_chat_error_classifier import (
 from framework.services.conversation_service import (
     ConversationService,
 )
+from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
@@ -462,111 +450,6 @@ def _resolve_and_validate_tools(
     selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
     _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
     return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)
-
-
-def _parse_goal_command_for_request(message: str) -> GoalCommand | None:
-    try:
-        return parse_goal_command(message)
-    except MalformedGoalCommand as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-def _goal_lifecycle_action(goal_command: GoalCommand | None) -> str | None:
-    if goal_command is None or goal_command.action not in {"clear", "complete"}:
-        return None
-    return goal_command.action
-
-
-def _active_goal_for_turn(conversation: ConversationData, goal_command: GoalCommand | None) -> ActiveGoal | None:
-    if goal_command is not None and goal_command.action == "set":
-        return ActiveGoal(
-            objective=goal_command.objective,
-            acceptance_criteria=goal_command.acceptance_criteria,
-        )
-    return active_goal_from_metadata(getattr(conversation, "metadata", None))
-
-
-def _goal_lifecycle_metadata_matches(conversation: ConversationData, action: str) -> bool:
-    expected_status = "cleared" if action == "clear" else "completed"
-    state = GoalState.from_metadata(getattr(conversation, "metadata", None))
-    return state is not None and state.status == expected_status
-
-
-def _goal_lifecycle_metadata_delta(conversation: ConversationData, action: str) -> dict[str, dict[str, Any]]:
-    if action not in {"clear", "complete"}:
-        raise ValueError(f"Unsupported goal lifecycle action: {action}")
-    state = GoalState.from_metadata(getattr(conversation, "metadata", None))
-    if action == "clear":
-        return build_inactive_goal_metadata(
-            "clear",
-            objective=state.objective if state is not None else None,
-            acceptance_criteria=state.acceptance_criteria if state is not None else (),
-            progress=state.progress if state is not None else None,
-        )
-    return build_inactive_goal_metadata(
-        "complete",
-        objective=state.objective if state is not None else None,
-        acceptance_criteria=state.acceptance_criteria if state is not None else (),
-        progress=state.progress if state is not None else None,
-    )
-
-
-def _goal_lifecycle_telemetry_from_delta(
-    metadata_delta: dict[str, dict[str, Any]],
-    action: str,
-) -> dict[str, Any]:
-    state = GoalState.from_payload(metadata_delta.get("active_goal", {}))
-    if state is None:
-        return {}
-    if action == "clear":
-        return goal_lifecycle_telemetry(state, action="clear").as_dict()
-    if action == "complete":
-        return goal_lifecycle_telemetry(state, action="complete").as_dict()
-    return {}
-
-
-def _goal_lifecycle_response_payload(
-    *,
-    conversation_id: str,
-    message_id: str,
-    metadata_delta: dict[str, dict[str, Any]],
-    already_processed: bool = False,
-) -> dict[str, Any]:
-    return {
-        "success": True,
-        "events": [],
-        "conversation_id": conversation_id,
-        "message_id": message_id,
-        "already_processed": already_processed,
-        "in_progress": False,
-        "run_status": "completed",
-        "error": None,
-        "active_goal": metadata_delta["active_goal"],
-    }
-
-
-def _emit_goal_telemetry(
-    *,
-    event_name: str,
-    metric_name: str,
-    telemetry: dict[str, Any],
-    stream: bool,
-) -> None:
-    if not telemetry:
-        return
-    tags = [
-        f"action:{telemetry.get('goal_mode_action', 'unknown')}",
-        f"status:{telemetry.get('goal_mode_status', 'unknown')}",
-        f"source:{telemetry.get('goal_mode_source', 'unknown')}",
-        f"active:{str(bool(telemetry.get('goal_mode_active'))).lower()}",
-        f"stream:{str(stream).lower()}",
-    ]
-    safe_increment(metric_name, tags=tags)
-    logger.info(
-        "Goal mode telemetry",
-        event=event_name,
-        data={**telemetry, "stream": stream},
-    )
 
 
 def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
@@ -1211,6 +1094,8 @@ async def _finish_conversation_run_from_events(
     user_id: str,
     run_id: str | None,
     root_call_id: str,
+    active_goal_id: str | None = None,
+    active_goal_version: int | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     for event in events:
         await agent_chat_runtime.record_conversation_run_event_markers(
@@ -1224,6 +1109,13 @@ async def _finish_conversation_run_from_events(
         run_id=run_id,
         status=final_status,
         error_info=error_info,
+    )
+    await checkpoint_active_goal_after_run_best_effort(
+        conversation_id=conversation_id,
+        root_call_id=root_call_id,
+        status=final_status,
+        goal_id=active_goal_id,
+        expected_goal_version=active_goal_version,
     )
     return final_status, error_info
 
@@ -1272,6 +1164,8 @@ async def _execute_non_stream_run(
     persist_error_on_failure: bool,
     cancelled_message: str,
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
+    active_goal_id: str | None = None,
+    active_goal_version: int | None = None,
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
 
@@ -1307,6 +1201,8 @@ async def _execute_non_stream_run(
             user_id=user_id,
             run_id=run_id,
             root_call_id=root_call_id,
+            active_goal_id=active_goal_id,
+            active_goal_version=active_goal_version,
         )
         run_finalized = True
         # Mirror the detached streaming path: only schedule sleep-time
@@ -1380,6 +1276,8 @@ async def _execute_prepared_run(
     cancelled_message: str,
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
+    active_goal_id: str | None = None,
+    active_goal_version: int | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
 
@@ -1418,6 +1316,8 @@ async def _execute_prepared_run(
                 lock_lease=lifecycle.lock_lease,
                 conversation_run_id=lifecycle.run_id,
                 schedule_memory=schedule_memory,
+                active_goal_id=active_goal_id,
+                active_goal_version=active_goal_version,
             ),
             description=detached_description,
         )
@@ -1438,6 +1338,8 @@ async def _execute_prepared_run(
             root_call_id=lifecycle.runtime_call_id,
             run_id=lifecycle.run_id,
             schedule_memory=schedule_memory,
+            active_goal_id=active_goal_id,
+            active_goal_version=active_goal_version,
             lock_lease=lifecycle.lock_lease,
             persist_error_on_failure=persist_error_on_failure,
             cancelled_message=cancelled_message,
@@ -1565,8 +1467,6 @@ async def _chat_with_agent_impl(
             required_scopes=accepted_machine_scopes,
             detail="Machine token is missing required scope for agent chat execution.",
         )
-        goal_command = _parse_goal_command_for_request(request.message)
-        goal_lifecycle_action = _goal_lifecycle_action(goal_command)
         # Dedup lock first — reject duplicates before any expensive DB work.
         # ``message_id`` is always client-supplied, so even a first message (no
         # continuation token) is deduped: continuations key on their real
@@ -1696,36 +1596,6 @@ async def _chat_with_agent_impl(
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
-                if goal_lifecycle_action is not None:
-                    if request.attachment_ids:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="Goal lifecycle commands do not accept attachments.",
-                        )
-                    metadata_delta = _goal_lifecycle_metadata_delta(conversation, goal_lifecycle_action)
-                    if not _goal_lifecycle_metadata_matches(conversation, goal_lifecycle_action):
-                        await ConversationService.update_conversation(conversation_id, metadata=metadata_delta)
-                        _emit_goal_telemetry(
-                            event_name="goal_mode.lifecycle.updated",
-                            metric_name="goal_mode.commands",
-                            telemetry=_goal_lifecycle_telemetry_from_delta(
-                                metadata_delta,
-                                goal_lifecycle_action,
-                            ),
-                            stream=request.stream,
-                        )
-                    response = await _existing_chat_turn_response(
-                        existing_response=_goal_lifecycle_response_payload(
-                            conversation_id=conversation_id,
-                            message_id=message_id,
-                            metadata_delta=metadata_delta,
-                            already_processed=True,
-                        ),
-                        stream=request.stream,
-                        lock_lease=lifecycle.lock_lease,
-                    )
-                    lifecycle.hand_off()
-                    return response
                 response = await _existing_chat_turn_response(
                     existing_response=existing_response,
                     stream=request.stream,
@@ -1733,40 +1603,6 @@ async def _chat_with_agent_impl(
                 )
                 lifecycle.hand_off()
                 return response
-
-        if goal_lifecycle_action is not None:
-            if request.attachment_ids:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Goal lifecycle commands do not accept attachments.",
-                )
-            metadata_delta = _goal_lifecycle_metadata_delta(conversation, goal_lifecycle_action)
-            await _reserve_seq_and_persist_user_message(
-                conversation_id=conversation_id,
-                message_id=message_id,
-                content=request.message,
-                log_label="agent",
-            )
-            _persisted_conversation_id = conversation_id
-            await ConversationService.update_conversation(conversation_id, metadata=metadata_delta)
-            await _cancel_and_drain_tasks(chat_setup_tasks)
-            _emit_goal_telemetry(
-                event_name="goal_mode.lifecycle.updated",
-                metric_name="goal_mode.commands",
-                telemetry=_goal_lifecycle_telemetry_from_delta(metadata_delta, goal_lifecycle_action),
-                stream=request.stream,
-            )
-            response = await _existing_chat_turn_response(
-                existing_response=_goal_lifecycle_response_payload(
-                    conversation_id=conversation_id,
-                    message_id=message_id,
-                    metadata_delta=metadata_delta,
-                ),
-                stream=request.stream,
-                lock_lease=lifecycle.lock_lease,
-            )
-            lifecycle.hand_off()
-            return response
 
         # Serialize turns on an existing conversation. Regenerate is exempt — it
         # deliberately supersedes any in-flight run — and brand-new
@@ -1783,8 +1619,6 @@ async def _chat_with_agent_impl(
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
-
-        active_goal = _active_goal_for_turn(conversation, goal_command)
 
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")
@@ -1803,8 +1637,6 @@ async def _chat_with_agent_impl(
                             set_knowledge_bases(background_allowed_kb_ids)
                     prepared_run = await _prepare_agent_chat_run(
                         request=request,
-                        goal_command=goal_command,
-                        active_goal=active_goal,
                         current_user=current_user,
                         agent=agent,
                         request_agent_id=id,
@@ -1820,17 +1652,6 @@ async def _chat_with_agent_impl(
                     await artifact_types_task
                     if tool_approval_policy_context is not None:
                         prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
-                    if goal_command is not None and goal_command.action == "set":
-                        await ConversationService.update_conversation(
-                            conversation_id,
-                            metadata=build_active_goal_metadata(goal_command),
-                        )
-                    _emit_goal_telemetry(
-                        event_name="goal_mode.turn.active",
-                        metric_name="goal_mode.turns",
-                        telemetry=prepared_run.goal_telemetry,
-                        stream=True,
-                    )
                     if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
                         fire_and_forget(
                             _generate_title_background(conversation_id, prepared_run.capability_query),
@@ -1901,6 +1722,8 @@ async def _chat_with_agent_impl(
                         lock_lease=background_lock_lease,
                         conversation_run_id=conversation_run_id,
                         schedule_memory=prepared_run.schedule_memory,
+                        active_goal_id=prepared_run.active_goal_id,
+                        active_goal_version=prepared_run.active_goal_version,
                     )
                 except BaseException as exc:
                     if consume_started:
@@ -1951,8 +1774,6 @@ async def _chat_with_agent_impl(
         try:
             prepared_run = await _prepare_agent_chat_run(
                 request=request,
-                goal_command=goal_command,
-                active_goal=active_goal,
                 current_user=current_user,
                 agent=agent,
                 request_agent_id=id,
@@ -1984,17 +1805,6 @@ async def _chat_with_agent_impl(
         if tool_approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
         _persisted_conversation_id = conversation_id
-        if goal_command is not None and goal_command.action == "set":
-            await ConversationService.update_conversation(
-                conversation_id,
-                metadata=build_active_goal_metadata(goal_command),
-            )
-        _emit_goal_telemetry(
-            event_name="goal_mode.turn.active",
-            metric_name="goal_mode.turns",
-            telemetry=prepared_run.goal_telemetry,
-            stream=False,
-        )
 
         kwargs = _build_runtime_kwargs(
             request,
@@ -2076,6 +1886,8 @@ async def _chat_with_agent_impl(
             cancelled_message="Agent chat request was cancelled.",
             build_non_stream_response=_build_chat_response,
             detached_description=f"detached chat execution {conversation_id}",
+            active_goal_id=prepared_run.active_goal_id,
+            active_goal_version=prepared_run.active_goal_version,
         )
 
     except asyncio.CancelledError:

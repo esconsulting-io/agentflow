@@ -34,6 +34,18 @@ async def _events(*events: Any):
         yield event
 
 
+@pytest.fixture(autouse=True)
+def _disable_goal_checkpoint_controller(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _noop_goal_checkpoint(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "checkpoint_active_goal_after_run_best_effort",
+        _noop_goal_checkpoint,
+    )
+
+
 @pytest.mark.asyncio
 async def test_start_conversation_run_does_not_create_lifecycle_marker(monkeypatch) -> None:
     create_run = AsyncMock(return_value=SimpleNamespace(id="run_123"))
@@ -459,6 +471,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
+    checkpointed: dict[str, Any] = {}
     started_spans: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     annotated_spans: list[dict[str, Any]] = []
     closed_spans: list[bool] = []
@@ -482,6 +495,9 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     def schedule_memory(*args: Any, **kwargs: Any) -> None:
         scheduled["args"] = args
         scheduled["kwargs"] = kwargs
+
+    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
+        checkpointed.update(kwargs)
 
     async def record_marker(**_kwargs: Any) -> None:
         return None
@@ -516,6 +532,9 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
             owner_token="owner-token",
         ),
         conversation_run_id="run_123",
+        active_goal_id="goal_1",
+        active_goal_version=2,
+        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
     )
 
     assert result.status == "completed"
@@ -529,6 +548,13 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert released["kwargs"] == {"owner_token": "owner-token"}
     assert scheduled["args"] == ("conv_123", "auth0|u", "tenant-a")
     assert scheduled["kwargs"] == {"agent_id": "agent_123"}
+    assert checkpointed == {
+        "conversation_id": "conv_123",
+        "root_call_id": "root",
+        "status": "completed",
+        "goal_id": "goal_1",
+        "expected_goal_version": 2,
+    }
     assert started_spans == [
         (
             ("workflow",),

@@ -8,13 +8,13 @@ Multi-tenant aware: All endpoints require authentication and filter by tenant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.principal_guards import (
@@ -40,6 +40,7 @@ from app.endpoints.shared import (
     require_main_agent,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.schemas.goals import GoalActionRequest, GoalOverviewResponse, GoalStartRequest, goal_overview_response
 from framework.agents.agent import Agent
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -64,6 +65,14 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from framework.goals.metadata import (
+    GOAL_METADATA_ACTIVE_ID_KEY,
+    GOAL_METADATA_ACTIVE_STATUS_KEY,
+    GOAL_METADATA_ACTIVE_VERSION_KEY,
+    validate_goal_metadata_update,
+)
+from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalRunStatus, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.scheduling.store import (
@@ -82,8 +91,21 @@ from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
+from framework.services.goal_service import (
+    ActiveGoalConflictError,
+    GoalNotFoundError,
+    GoalService,
+    GoalServiceError,
+)
+from framework.services.goal_start_follow_up import create_goal_start_follow_up_run, run_goal_start_follow_up
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
+from framework.utils.async_tasks import fire_and_forget
+from framework.utils.conversation_stream_notifications import (
+    ConversationStreamWakeCursor,
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
@@ -99,6 +121,7 @@ STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
+GOAL_FEATURE_TENANT_ALLOWLIST = frozenset({"syncly"})
 
 
 def _strip_string(value: Any) -> Any:
@@ -318,7 +341,10 @@ class ConversationCreateRequest(BaseModel):
     @field_validator("metadata", "origin_metadata")
     @classmethod
     def validate_metadata(cls, v: dict[str, Any] | None, info):
-        return _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
+        value = _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
+        if info.field_name == "metadata":
+            validate_goal_metadata_update(value)
+        return value
 
     @field_validator("context_refs")
     @classmethod
@@ -377,6 +403,10 @@ class ConversationMetadataResponse(BaseModel):
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
+    has_active_goal: bool = False
+    active_goal_id: str | None = None
+    active_goal_status: GoalRunStatus | None = None
+    active_goal_version: int | None = None
     access_level: Literal["owner", "editor", "viewer"] | None = None
 
 
@@ -424,6 +454,12 @@ class ConversationUpdateRequest(BaseModel):
     title: ConversationTitle | None = None
     is_active: bool | None = None
     metadata: dict[str, Any] | None = None
+
+    @field_validator("metadata")
+    @classmethod
+    def _reject_goal_projection_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        validate_goal_metadata_update(value)
+        return value
 
     @model_validator(mode="after")
     def _require_at_least_one_actionable_field(self) -> ConversationUpdateRequest:
@@ -649,6 +685,10 @@ class ConversationSummary(BaseModel):
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
+    has_active_goal: bool = False
+    active_goal_id: str | None = None
+    active_goal_status: GoalRunStatus | None = None
+    active_goal_version: int | None = None
     access_level: Literal["owner", "editor", "viewer"] | None = None
 
 
@@ -725,6 +765,35 @@ def _conversation_marker_to_response(marker: ConversationMarkerData) -> Conversa
     )
 
 
+async def _goal_overview_for_snapshot(
+    *,
+    conversation_id: str,
+    snapshot: GoalSnapshot | None,
+    user_id: str,
+) -> GoalOverviewResponse:
+    if snapshot is None:
+        return goal_overview_response(conversation_id=conversation_id, snapshot=None)
+
+    events, continuations, raw_marker = await asyncio.gather(
+        GoalService.list_recent_events(snapshot.goal.id, limit=20),
+        GoalService.list_continuations(snapshot.goal.id, limit=20),
+        ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
+    )
+    marker = visible_goal_attention_marker(
+        raw_marker,
+        conversation_id=conversation_id,
+        goal_id=snapshot.goal.id,
+        user_id=user_id,
+    )
+    return goal_overview_response(
+        conversation_id=conversation_id,
+        snapshot=snapshot,
+        events=events,
+        continuations=continuations,
+        attention_marker=marker,
+    )
+
+
 def _scheduled_wakeup_to_response(record: dict[str, Any]) -> ScheduledWakeupResponse:
     return ScheduledWakeupResponse(
         id=str(record["id"]),
@@ -763,9 +832,30 @@ def _build_timeline_from_parts(
     return TimelineBuilder(parts, metrics, attachments, conversation_metadata).build()
 
 
+def _active_goal_projection(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
+    status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
+    version = metadata.get(GOAL_METADATA_ACTIVE_VERSION_KEY)
+
+    active_goal_id = goal_id if isinstance(goal_id, str) and goal_id else None
+    active_goal_status = (
+        cast(GoalRunStatus, status) if isinstance(status, str) and status in GOAL_ACTIVE_STATUSES else None
+    )
+    active_goal_version = version if isinstance(version, int) and not isinstance(version, bool) else None
+    has_active_goal = active_goal_id is not None and active_goal_status is not None
+
+    return {
+        "has_active_goal": has_active_goal,
+        "active_goal_id": active_goal_id if has_active_goal else None,
+        "active_goal_status": active_goal_status if has_active_goal else None,
+        "active_goal_version": active_goal_version if has_active_goal else None,
+    }
+
+
 def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
     """Return the shared conversation metadata shape used by timeline and stream snapshots."""
     conversation_id = getattr(conversation, "id", None) or getattr(conversation, "conversation_id", None)
+    metadata = conversation.metadata if isinstance(conversation.metadata, dict) else {}
     return {
         "id": conversation_id,
         "title": conversation.title,
@@ -774,7 +864,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "created_at": conversation.created_at.isoformat(),
         "updated_at": conversation.updated_at.isoformat(),
         "is_active": conversation.is_active,
-        "metadata": conversation.metadata,
+        "metadata": metadata,
         "origin_type": getattr(conversation, "origin_type", None),
         "origin_id": getattr(conversation, "origin_id", None),
         "origin_metadata": getattr(conversation, "origin_metadata", None),
@@ -783,6 +873,7 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "has_active_generation": bool(getattr(conversation, "has_active_generation", False)),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
+        **_active_goal_projection(metadata),
         "access_level": getattr(conversation, "access_level", None),
     }
 
@@ -1321,11 +1412,27 @@ def _conversation_stream_event(
     return event
 
 
+async def _wait_for_conversation_stream_change(
+    wake_cursor: ConversationStreamWakeCursor,
+    *,
+    poll_interval: float,
+) -> None:
+    if poll_interval <= 0:
+        await asyncio.sleep(0)
+        return
+    try:
+        await wait_for_conversation_stream_change(wake_cursor, timeout_seconds=poll_interval)
+    except asyncio.TimeoutError:
+        return
+
+
 async def _conversation_stream_events(
     conversation_id: str,
     user_id: str,
     *,
+    tenant_id: str | None = None,
     poll_interval: float,
+    watch_goal: bool = False,
     initial_snapshot: dict[str, Any] | None = None,
     resume_cursor: str | None = None,
     resume_seq: int | None = None,
@@ -1397,6 +1504,7 @@ async def _conversation_stream_events(
                     await detached_run_subscriber_refresh(root_call_id, subscriber_token)
                 except Exception as exc:  # noqa: BLE001 - presence refresh is best-effort.
                     logger.warning(f"Conversation stream subscriber refresh failed for root call {root_call_id}: {exc}")
+            wake_cursor = await capture_conversation_stream_wake_cursor(conversation_id, tenant_id=tenant_id)
             if snapshot is None:
                 if db is None:
                     db = await get_database()
@@ -1412,14 +1520,14 @@ async def _conversation_stream_events(
                         change_token = change_token_value
                         change_token_available = True
                 if change_token_available and change_token == last_change_token:
-                    await asyncio.sleep(poll_interval)
+                    await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     continue
                 change_state = await _build_conversation_stream_change_state(conversation_id, user_id)
                 change_state_signature = _conversation_stream_change_signature(change_state)
                 if change_state_signature == last_change_state_signature:
                     if change_token_available:
                         last_change_token = change_token
-                    await asyncio.sleep(poll_interval)
+                    await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
                     continue
                 snapshot = await _build_conversation_stream_snapshot(
                     conversation_id,
@@ -1465,6 +1573,11 @@ async def _conversation_stream_events(
             last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"]:
+                if watch_goal and _conversation_stream_has_active_goal(snapshot):
+                    await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
+                    snapshot = None
+                    continue
+
                 max_seq = snapshot["cursor"]["max_seq"]
                 # Suffix the complete-sentinel id so a reconnecting client's
                 # `Last-Event-ID` can disambiguate it from the
@@ -1483,7 +1596,7 @@ async def _conversation_stream_events(
                 }
                 return
 
-            await asyncio.sleep(poll_interval)
+            await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
             snapshot = None
     finally:
         for root_call_id, subscriber_token in attached_subscribers:
@@ -1491,6 +1604,16 @@ async def _conversation_stream_events(
                 await detached_run_subscriber_detached(root_call_id, subscriber_token)
             except Exception as exc:  # noqa: BLE001 - cleanup must continue for sibling root calls.
                 logger.warning(f"Conversation stream subscriber detach failed for root call {root_call_id}: {exc}")
+
+
+def _conversation_stream_has_active_goal(snapshot: dict[str, Any]) -> bool:
+    conversation = snapshot.get("conversation")
+    if not isinstance(conversation, dict):
+        return False
+    metadata = conversation.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    return isinstance(metadata.get(GOAL_METADATA_ACTIVE_ID_KEY), str)
 
 
 # Router with authentication required for all routes
@@ -1899,6 +2022,170 @@ async def get_conversation(
     return payload
 
 
+async def _run_conversation_goal_action(
+    *,
+    conversation_id: str,
+    current_user: Auth0User,
+    payload: GoalActionRequest | None,
+    action: Callable[..., Awaitable[GoalSnapshot]],
+) -> GoalOverviewResponse:
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+    try:
+        snapshot = await action(
+            conversation_id,
+            user_id=current_user.auth0_user_id,
+            status_message=payload.status_message if payload is not None else None,
+        )
+    except GoalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GoalServiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return await _goal_overview_for_snapshot(
+        conversation_id=conversation_id,
+        snapshot=snapshot,
+        user_id=current_user.auth0_user_id,
+    )
+
+
+def _require_goal_feature_tenant(current_user: Auth0User) -> None:
+    if current_user.tenant_name not in GOAL_FEATURE_TENANT_ALLOWLIST:
+        raise HTTPException(status_code=403, detail="Goals are not enabled for this tenant.")
+
+
+@router.post("/{conversation_id}/goal", response_model=GoalOverviewResponse, status_code=201)
+async def start_conversation_goal(
+    payload: GoalStartRequest,
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Start and activate a goal for the conversation side panel."""
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+    if not conversation.agent_id:
+        raise HTTPException(status_code=400, detail="Conversation goal start requires an agent.")
+
+    try:
+        snapshot = await GoalService.create_goal(
+            payload.to_goal_create(
+                conversation_id=conversation_id,
+                created_by_user_id=current_user.auth0_user_id,
+            )
+        )
+    except ActiveGoalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoalServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    goal_start_run = await create_goal_start_follow_up_run(
+        snapshot=snapshot,
+        user_id=current_user.auth0_user_id,
+        agent_id=conversation.agent_id,
+    )
+
+    fire_and_forget(
+        run_goal_start_follow_up(
+            snapshot,
+            conversation_run_id=goal_start_run.id,
+            root_call_id=goal_start_run.root_call_id,
+        ),
+        description=f"goal start follow-up for conversation {conversation_id}",
+    )
+
+    return await _goal_overview_for_snapshot(
+        conversation_id=conversation_id,
+        snapshot=snapshot,
+        user_id=current_user.auth0_user_id,
+    )
+
+
+@router.get("/{conversation_id}/goal", response_model=GoalOverviewResponse)
+async def get_conversation_goal_overview(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Get the latest goal overview for the conversation side panel."""
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+
+    snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+    return await _goal_overview_for_snapshot(
+        conversation_id=conversation_id,
+        user_id=current_user.auth0_user_id,
+        snapshot=snapshot,
+    )
+
+
+@router.post("/{conversation_id}/goal/pause", response_model=GoalOverviewResponse)
+async def pause_conversation_goal(
+    payload: GoalActionRequest | None = Body(default=None),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Pause the current visible goal so it stops steering future agent turns."""
+    return await _run_conversation_goal_action(
+        conversation_id=conversation_id,
+        current_user=current_user,
+        payload=payload,
+        action=GoalService.pause_conversation_goal,
+    )
+
+
+@router.post("/{conversation_id}/goal/resume", response_model=GoalOverviewResponse)
+async def resume_conversation_goal(
+    payload: GoalActionRequest | None = Body(default=None),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Resume a paused goal and make it active goal context again."""
+    return await _run_conversation_goal_action(
+        conversation_id=conversation_id,
+        current_user=current_user,
+        payload=payload,
+        action=GoalService.resume_conversation_goal,
+    )
+
+
+@router.post("/{conversation_id}/goal/archive", response_model=GoalOverviewResponse)
+async def archive_conversation_goal(
+    payload: GoalActionRequest | None = Body(default=None),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Archive the latest visible goal and clear active goal mode for the conversation."""
+    return await _run_conversation_goal_action(
+        conversation_id=conversation_id,
+        current_user=current_user,
+        payload=payload,
+        action=GoalService.archive_conversation_goal,
+    )
+
+
 @router.get("/{conversation_id}/cached-results/{cache_id}", response_model=ConversationCachedResultResponse)
 async def get_cached_result(
     conversation_id: str = Path(..., description="The conversation ID"),
@@ -2062,6 +2349,12 @@ async def stream_conversation_updates(
         str | None,
         Header(alias="Last-Event-ID"),
     ] = None,
+    watch_goal: Annotated[
+        bool,
+        Query(
+            description="Keep the stream open while the conversation has an active goal, even when no run is active.",
+        ),
+    ] = False,
 ):
     """Stream durable conversation snapshots for refresh/reconnect recovery.
 
@@ -2097,7 +2390,9 @@ async def stream_conversation_updates(
         event_generator = _conversation_stream_events(
             conversation_id,
             current_user.auth0_user_id,
+            tenant_id=current_user.tenant_name,
             poll_interval=poll_interval,
+            watch_goal=watch_goal,
             initial_snapshot=initial_snapshot,
             resume_cursor=resume_cursor,
             resume_seq=resume_seq,

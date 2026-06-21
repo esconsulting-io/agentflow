@@ -142,6 +142,7 @@ class ToolManager:
             "icon_variant": tool.icon_variant,
             "icon_color": tool.icon_color,
             "animation_type": tool.animation_type,
+            "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
         }
         if include_role:
             result["role"] = tool.role.value
@@ -455,6 +456,7 @@ class ToolManager:
                     "tags": getattr(tool, "tags", None) or [],
                     "group": getattr(tool, "group", None),
                     "icon": tool.icon,
+                    "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
                 }
                 for tool in tools
             ]

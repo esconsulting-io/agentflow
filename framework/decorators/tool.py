@@ -61,7 +61,7 @@ from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry
 from framework.tools.auth import ToolAuth
-from framework.tools.tool import Tool
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, Tool, ToolRuntimeVisibility
 
 logger = get_logger()
 
@@ -292,6 +292,7 @@ def tool(
     timeout: float | None = None,
     auth: ToolAuth | None = None,
     supports_async: bool = False,
+    runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -322,6 +323,7 @@ def tool(
     timeout: float | None = None,
     auth: ToolAuth | None = None,
     supports_async: bool = False,
+    runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     source_type: str | None = None,
@@ -357,6 +359,7 @@ def tool(
         timeout: Per-tool execution timeout in seconds (overrides DEFAULT_EXECUTABLE_TIMEOUT).
         auth: Optional execution auth contract ("user", "service", or "internal").
         supports_async: Whether to expose the framework-owned blocking control for background execution.
+        runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
@@ -514,6 +517,7 @@ def tool(
             if declared_client_dependencies:
                 set_client_dependencies(tool_instance, declared_client_dependencies)
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
+            tool_instance.configure_runtime_visibility(runtime_visibility)
             if progress_updates:
                 normalized_progress_updates = normalize_progress_phrases(
                     progress_updates, owner_label=f"Tool {func_name!r}"
@@ -552,6 +556,7 @@ def tool(
                 client_dependencies=declared_client_dependencies,
                 auth=auth,
                 supports_async=supports_async,
+                runtime_visibility=runtime_visibility,
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,

@@ -28,8 +28,21 @@ from framework.database.base import (
     VISIBILITY_SUPPRESSING_FLAGS,
     VISIBILITY_TRUTHY_STRING_FLAG_VALUES,
 )
+from framework.goals.models import (
+    GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
+    GOAL_ACTOR_TYPE_VALUES,
+    GOAL_CONTINUATION_STATUS_VALUES,
+    GOAL_CRITERION_STATUS_VALUES,
+    GOAL_EVENT_TYPE_VALUES,
+    GOAL_OPEN_STATUS_VALUES,
+    GOAL_STATUS_VALUES,
+)
 
 Base = declarative_base()
+
+
+def _sql_string_values(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
 
 
 class VECTOR(sa.types.UserDefinedType):
@@ -150,6 +163,13 @@ class Conversation(Base):
         back_populates="conversation",
         cascade="all, delete-orphan",
     )
+    goal_runs = orm_relationship("GoalRun", back_populates="conversation", cascade="all, delete-orphan")
+    goal_events = orm_relationship("GoalEvent", back_populates="conversation", cascade="all, delete-orphan")
+    goal_continuations = orm_relationship(
+        "GoalContinuation",
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+    )
     # Cost / token-spend audit rows outlive the conversation: deleting a
     # conversation nulls ``execution_metrics.conversation_id`` (FK
     # ``ondelete=SET NULL``) instead of cascading the rows away, matching the
@@ -193,6 +213,207 @@ class Conversation(Base):
             "origin_id",
             unique=True,
             postgresql_where=sa.text("origin_id IS NOT NULL"),
+        ),
+    )
+
+
+class GoalRun(Base):
+    """Durable user-authored goal attached to a conversation."""
+
+    __tablename__ = "goal_runs"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    created_by_user_id = Column(String(255), nullable=True)
+    objective = Column(Text, nullable=False)
+    status = Column(String(32), nullable=False, server_default="in_progress")
+    version = Column(BigInteger, nullable=False, server_default="1")
+    current_summary = Column(Text, nullable=True)
+    current_status_message = Column(Text, nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    archived_at = Column(DateTime, nullable=True)
+
+    conversation = orm_relationship("Conversation", back_populates="goal_runs")
+    criteria = orm_relationship("GoalCriterion", back_populates="goal", cascade="all, delete-orphan")
+    events = orm_relationship("GoalEvent", back_populates="goal", cascade="all, delete-orphan")
+    continuations = orm_relationship("GoalContinuation", back_populates="goal", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        CheckConstraint("btrim(objective) <> ''", name="check_goal_runs_objective_nonempty"),
+        CheckConstraint("version >= 1", name="check_goal_runs_version_positive"),
+        CheckConstraint(
+            f"status IN ({_sql_string_values(GOAL_STATUS_VALUES)})",
+            name="check_goal_runs_status",
+        ),
+        CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_goal_runs_metadata_object"),
+        Index("idx_goal_runs_conversation", "conversation_id"),
+        Index("idx_goal_runs_status", "status"),
+        Index(
+            "uq_goal_runs_one_open_per_conversation",
+            "conversation_id",
+            unique=True,
+            postgresql_where=sa.text(
+                f"status IN ({_sql_string_values(GOAL_OPEN_STATUS_VALUES)}) AND archived_at IS NULL"
+            ),
+        ),
+    )
+
+
+class GoalCriterion(Base):
+    """Acceptance criterion for a goal."""
+
+    __tablename__ = "goal_criteria"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    title = Column(String(500), nullable=False)
+    status = Column(String(32), nullable=False, server_default="pending")
+    ordinal = Column(Integer, nullable=False)
+    note = Column(Text, nullable=True)
+    evidence = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+    goal = orm_relationship("GoalRun", back_populates="criteria")
+
+    __table_args__ = (
+        CheckConstraint("btrim(title) <> ''", name="check_goal_criteria_title_nonempty"),
+        CheckConstraint("ordinal >= 0", name="check_goal_criteria_ordinal_nonnegative"),
+        CheckConstraint(
+            f"status IN ({_sql_string_values(GOAL_CRITERION_STATUS_VALUES)})",
+            name="check_goal_criteria_status",
+        ),
+        CheckConstraint("jsonb_typeof(evidence) = 'array'", name="check_goal_criteria_evidence_array"),
+        CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_goal_criteria_metadata_object"),
+        Index("idx_goal_criteria_goal", "goal_id"),
+        Index("uq_goal_criteria_goal_ordinal", "goal_id", "ordinal", unique=True),
+    )
+
+
+class GoalEvent(Base):
+    """Append-only audit/event row for goal progress."""
+
+    __tablename__ = "goal_events"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    sequence = Column(BigInteger, nullable=False)
+    event_type = Column(String(64), nullable=False)
+    actor_type = Column(String(32), nullable=False)
+    actor_id = Column(String(255), nullable=True)
+    from_status = Column(String(32), nullable=True)
+    to_status = Column(String(32), nullable=True)
+    from_version = Column(BigInteger, nullable=True)
+    to_version = Column(BigInteger, nullable=True)
+    source_event_id = Column(String(255), nullable=True)
+    idempotency_key = Column(String(255), nullable=True)
+    payload = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    evidence = Column(JSONB, nullable=False, default=list, server_default=sa.text("'[]'::jsonb"))
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+
+    goal = orm_relationship("GoalRun", back_populates="events")
+    conversation = orm_relationship("Conversation", back_populates="goal_events")
+
+    __table_args__ = (
+        CheckConstraint("sequence >= 1", name="check_goal_events_sequence_positive"),
+        CheckConstraint(
+            f"event_type IN ({_sql_string_values(GOAL_EVENT_TYPE_VALUES)})",
+            name="check_goal_events_event_type",
+        ),
+        CheckConstraint(
+            f"actor_type IN ({_sql_string_values(GOAL_ACTOR_TYPE_VALUES)})", name="check_goal_events_actor_type"
+        ),
+        CheckConstraint(
+            f"(from_status IS NULL OR from_status IN ({_sql_string_values(GOAL_STATUS_VALUES)})) "
+            f"AND (to_status IS NULL OR to_status IN ({_sql_string_values(GOAL_STATUS_VALUES)}))",
+            name="check_goal_events_status_values",
+        ),
+        CheckConstraint("from_version IS NULL OR from_version >= 1", name="check_goal_events_from_version"),
+        CheckConstraint("to_version IS NULL OR to_version >= 1", name="check_goal_events_to_version"),
+        CheckConstraint("jsonb_typeof(payload) = 'object'", name="check_goal_events_payload_object"),
+        CheckConstraint("jsonb_typeof(evidence) = 'array'", name="check_goal_events_evidence_array"),
+        Index("idx_goal_events_goal_sequence", "goal_id", "sequence"),
+        Index("uq_goal_events_goal_sequence", "goal_id", "sequence", unique=True),
+        Index("idx_goal_events_conversation_created", "conversation_id", "created_at"),
+        Index(
+            "uq_goal_events_goal_idempotency_key",
+            "goal_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=sa.text("idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "idx_goal_events_source_event",
+            "source_event_id",
+            postgresql_where=sa.text("source_event_id IS NOT NULL"),
+        ),
+    )
+
+
+class GoalContinuation(Base):
+    """Durable external workflow continuation for a goal wait."""
+
+    __tablename__ = "goal_continuations"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(String(255), primary_key=True)
+    goal_id = Column(String(255), ForeignKey("goal_runs.id", ondelete="CASCADE"), nullable=False)
+    conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False)
+    goal_version = Column(BigInteger, nullable=False)
+    status = Column(String(32), nullable=False, server_default="active")
+    summary = Column(Text, nullable=False)
+    workflow_id = Column(String(255), nullable=True)
+    workflow_run_id = Column(String(255), nullable=True)
+    expected_event = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    idempotency_key = Column(String(255), nullable=True)
+    extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    failed_at = Column(DateTime, nullable=True)
+
+    goal = orm_relationship("GoalRun", back_populates="continuations")
+    conversation = orm_relationship("Conversation", back_populates="goal_continuations")
+
+    __table_args__ = (
+        CheckConstraint("goal_version >= 1", name="check_goal_continuations_goal_version_positive"),
+        CheckConstraint(
+            f"status IN ({_sql_string_values(GOAL_CONTINUATION_STATUS_VALUES)})",
+            name="check_goal_continuations_status",
+        ),
+        CheckConstraint("btrim(summary) <> ''", name="check_goal_continuations_summary_nonempty"),
+        CheckConstraint("jsonb_typeof(expected_event) = 'object'", name="check_goal_continuations_event_object"),
+        CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_goal_continuations_metadata_object"),
+        Index("idx_goal_continuations_goal", "goal_id"),
+        Index("idx_goal_continuations_conversation_status", "conversation_id", "status", "updated_at"),
+        Index(
+            "uq_goal_continuations_one_active_per_goal_version",
+            "goal_id",
+            "goal_version",
+            unique=True,
+            postgresql_where=sa.text(f"status IN ({_sql_string_values(GOAL_ACTIVE_CONTINUATION_STATUS_VALUES)})"),
+        ),
+        Index(
+            "uq_goal_continuations_goal_idempotency_key",
+            "goal_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=sa.text("idempotency_key IS NOT NULL"),
+        ),
+        Index(
+            "idx_goal_continuations_workflow_run",
+            "workflow_run_id",
+            postgresql_where=sa.text("workflow_run_id IS NOT NULL"),
         ),
     )
 
@@ -527,7 +748,7 @@ class ConversationMarker(Base):
         ),
         CheckConstraint("state IN ('active', 'resolved')", name="check_conversation_marker_state"),
         CheckConstraint(
-            "source_type IS NULL OR source_type IN ('approval_request', 'question_request', 'artifact')",
+            "source_type IS NULL OR source_type IN ('approval_request', 'question_request', 'artifact', 'goal')",
             name="check_conversation_marker_source_type",
         ),
         CheckConstraint(

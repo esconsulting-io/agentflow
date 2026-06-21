@@ -24,10 +24,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from config.settings import MAIN_AGENT_NAME
 from framework.agents._prompt_mixin import PromptMixin
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
+from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 
 pytestmark = pytest.mark.unit
 
@@ -66,6 +68,23 @@ def test_session_context_block_excludes_page_runtime_block():
     # Per-request page content is NOT in the system block
     assert "page_context" not in result
     assert "dashboard" not in result
+
+
+def test_active_goal_runtime_block_is_main_agent_only():
+    request_context = RuntimeContext(
+        runtime_prompt_blocks={
+            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: "<active_goal_context>{}</active_goal_context>",
+        }
+    )
+    sub_agent_host = _MixinHost()
+    sub_agent_host.name = "ResearchAgent"
+    main_agent_host = _MixinHost()
+    main_agent_host.name = MAIN_AGENT_NAME
+
+    assert sub_agent_host._build_runtime_user_context_blocks(request_context) == []
+    assert main_agent_host._build_runtime_user_context_blocks(request_context) == [
+        "<active_goal_context>{}</active_goal_context>"
+    ]
 
 
 def test_session_context_block_escapes_user_controlled_identity_fields():
@@ -598,6 +617,32 @@ def test_inject_runtime_context_puts_page_in_latest_user_message():
     assert "what's on this page?" in user_content
     assert "<system_context>" in user_content
     assert "<page_context>home</page_context>" in user_content
+
+
+def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
+    host = _MixinHost()
+    host.name = MAIN_AGENT_NAME
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "continue"},
+    ]
+    request_context = RuntimeContext(
+        include_datetime=False,
+        runtime_prompt_blocks={
+            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
+        },
+    )
+
+    updated = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=request_context,
+    )
+
+    assert updated[0]["content"] == "stable system prefix"
+    user_content = updated[1]["content"]
+    assert "continue" in user_content
+    assert "<active_goal_context>" in user_content
+    assert "goal_1" in user_content
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():

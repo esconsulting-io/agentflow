@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
+from config.settings import MAIN_AGENT_NAME
 from framework.slack.agent_bridge import SlackRuntimeRequest
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
@@ -25,7 +26,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path() -> None:
         agent_chat_func=fake_chat,
     )
     request = SlackRuntimeRequest(
-        agent_ref="SlackAgent",
+        agent_ref=MAIN_AGENT_NAME,
         message="hello",
         message_id="slack_msg_123",
         origin_type="slack_thread",
@@ -40,7 +41,7 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path() -> None:
     events = [event async for event in service.stream_turn(request)]
 
     assert events == [{"type": "delta", "content": "hello"}]
-    assert captured["id"] == "SlackAgent"
+    assert captured["id"] == MAIN_AGENT_NAME
     assert captured["credentials"] is None
     assert captured["current_user"].tenant_name == "tenant-a"
     assert captured["current_user"].auth0_user_id == "auth0|alice"

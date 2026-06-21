@@ -5,7 +5,12 @@ import json
 import pytest
 
 from framework.models.executable import EventType
-from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, build_runtime_request
+from framework.slack.agent_bridge import (
+    DEFAULT_SLACK_AGENT_REF,
+    SLACK_CONVERSATION_ORIGIN_TYPE,
+    SlackAgentBridge,
+    build_runtime_request,
+)
 from framework.slack.events import normalize_slack_event
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -51,6 +56,28 @@ def test_build_runtime_request_uses_slack_turn_metadata_without_app_imports() ->
         "file_ids": [],
     }
     assert request.stream is False
+
+
+def test_default_slack_runtime_agent_is_root_agent() -> None:
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "channel_type": "im",
+                "channel": "D123",
+                "user": "U123",
+                "text": "hello",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+    assert turn is not None
+
+    request = build_runtime_request(turn)
+
+    assert DEFAULT_SLACK_AGENT_REF == "MainAgent"
+    assert request.agent_ref == "MainAgent"
 
 
 def test_build_runtime_request_accepts_file_only_turns() -> None:

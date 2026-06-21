@@ -31,6 +31,7 @@ class AgentFollowUpResult:
     seed_part_id: str
     skipped: bool
     error: dict[str, Any] | None = None
+    root_call_id: str | None = None
 
     @property
     def failed(self) -> bool:
@@ -71,6 +72,7 @@ async def trigger_agent_follow_up(
     trigger_type: str,
     trigger_display: str,
     call_id_prefix: str,
+    root_call_id: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
     run_on_duplicate_seed: bool = False,
     run_kwargs: dict[str, Any] | None = None,
@@ -92,6 +94,19 @@ async def trigger_agent_follow_up(
     # near-simultaneous follow-ups (or a follow-up racing another follow-up) do
     # not reserve seq blocks and rebuild/append root history concurrently.
     async with serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id):
+        run_call_id = root_call_id or build_call_id(call_id_prefix)
+        if not run_on_duplicate_seed and await ConversationService.get_conversation_part(seed_part_id) is not None:
+            logger.info(
+                "Follow-up seed part already exists",
+                data={
+                    "conversation_id": conversation_id,
+                    "seed_part_id": seed_part_id,
+                    "trigger_type": trigger_type,
+                    "continuing": False,
+                },
+            )
+            return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+
         from framework.agents.agent import Agent
 
         history = await Agent._rebuild_llm_history_from_parts(
@@ -113,6 +128,7 @@ async def trigger_agent_follow_up(
                 content=prompt,
                 seq=initial_seq,
                 part_id=seed_part_id,
+                root_call_id=run_call_id,
                 extra_metadata=metadata,
             )
         except Exception as exc:
@@ -143,7 +159,6 @@ async def trigger_agent_follow_up(
         agent = await AgentFactory.create_from_db(conversation.agent_id)
         run_options = dict(run_kwargs or {})
         run_options["history_preloaded"] = True
-        run_call_id = build_call_id(call_id_prefix)
         event_stream = agent.run(
             input=prompt,
             stream=False,
@@ -167,7 +182,7 @@ async def trigger_agent_follow_up(
             elif end_error := root_end_error_info(event, run_call_id):
                 run_error = end_error
 
-    return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error)
+    return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error, root_call_id=run_call_id)
 
 
 __all__ = ["AgentFollowUpResult", "remove_seed_part_from_history", "trigger_agent_follow_up"]

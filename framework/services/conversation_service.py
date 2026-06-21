@@ -43,12 +43,14 @@ from framework.database.base import (
     validate_conversation_origin_type_filter,
 )
 from framework.database.connection import get_database
+from framework.goals.metadata import validate_goal_metadata_update
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -214,6 +216,7 @@ class ConversationService:
             access_grants=ConversationService._build_access_grant_rows(conversation_id, access_grants),
             context_refs=ConversationService._build_context_ref_rows(conversation_id, context_refs),
         )
+        validate_goal_metadata_update(metadata)
         db = await get_database()
         return await db.create_conversation(conversation)
 
@@ -342,6 +345,7 @@ class ConversationService:
         than a read-modify-write, eliminating the extra round-trip and the race
         condition where concurrent callers could silently overwrite each other's keys.
         """
+        validate_goal_metadata_update(metadata)
         db = await get_database()
 
         # Apply non-metadata fields via ORM update
@@ -1119,9 +1123,17 @@ class ConversationService:
         else:
             raise ValueError(f"Unsupported conversation marker state: {marker_state}")
 
+        changed = True
         async with db.async_session_factory() as session:
-            await session.execute(stmt, params)
+            result = await session.execute(stmt, params)
+            mappings = getattr(result, "mappings", None)
+            if callable(mappings):
+                row = mappings().one_or_none()
+                if row is not None:
+                    changed = bool(row["marker_count"] or row["run_count"])
             await session.commit()
+        if changed:
+            await notify_conversation_stream_changed(conversation_id)
 
     @staticmethod
     async def list_markers(
@@ -1365,6 +1377,12 @@ class ConversationService:
         """List flat user/assistant message parts using database-level pagination."""
         db = await get_database()
         return await db.list_conversation_message_parts(conversation_id, limit=limit, offset=offset)
+
+    @staticmethod
+    async def count_visible_root_message_parts(conversation_id: str) -> int:
+        """Count active root user/assistant message parts visible to users."""
+        db = await get_database()
+        return await db.count_visible_root_message_parts(conversation_id)
 
     # Turns the rewriter consumes. The fetch pulls all parts for the
     # conversation (ordered seq ASC by the backend) and the slice below

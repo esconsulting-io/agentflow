@@ -13,6 +13,7 @@ import pytest
 from app.endpoints.shared import BaseAgentRequest
 from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
@@ -46,6 +47,7 @@ class TestToolManagerFiltering:
             mock_tool.icon_variant = None
             mock_tool.icon_color = None
             mock_tool.animation_type = None
+            mock_tool.runtime_visibility = "always"
             tool_definition = {
                 "type": "function",
                 "function": {
@@ -161,35 +163,87 @@ class TestAgentSelectedToolResolution:
             ("send_slack_message", "send-slack-456"),
             ("list_tasks", "list-tasks-789"),
         ):
-            mock_tool = Mock(spec=Tool)
-            mock_tool.name = name
-            mock_tool.id = tool_id
-            mock_tool.description = f"{name} test tool"
-            mock_tool.input_schema_openai = {"type": "object", "properties": {}}
-            mock_tool.role = ExecutionType.TOOL
-            mock_tool.label = None
-            mock_tool.tags = ["test"]
-            mock_tool.group = "test_group"
-            mock_tool.icon = None
-            mock_tool.icon_variant = None
-            mock_tool.icon_color = None
-            mock_tool.animation_type = None
-            tool_definition = {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": mock_tool.description,
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            }
-            mock_tool._tool_definition = tool_definition
-            mock_tool.get_tool_definition.return_value = tool_definition
-            self.agent.tool_manager.register_tool(mock_tool)
+            self._register_tool(name, tool_id)
+
+    def _register_tool(self, name: str, tool_id: str, *, runtime_visibility: str = "always") -> None:
+        mock_tool = Mock(spec=Tool)
+        mock_tool.name = name
+        mock_tool.id = tool_id
+        mock_tool.description = f"{name} test tool"
+        mock_tool.input_schema_openai = {"type": "object", "properties": {}}
+        mock_tool.role = ExecutionType.TOOL
+        mock_tool.label = None
+        mock_tool.tags = ["test"]
+        mock_tool.group = "test_group"
+        mock_tool.icon = None
+        mock_tool.icon_variant = None
+        mock_tool.icon_color = None
+        mock_tool.animation_type = None
+        mock_tool.runtime_visibility = runtime_visibility
+        tool_definition = {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": mock_tool.description,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        mock_tool._tool_definition = tool_definition
+        mock_tool.get_tool_definition.return_value = tool_definition
+        self.agent.tool_manager.register_tool(mock_tool)
+
+    def _register_goal_mode_tool(self) -> None:
+        self._register_tool("request_goal_continuation", "goal-tool-123", runtime_visibility="goal_mode")
+
+    def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
+        self._register_goal_mode_tool()
+
+        tools = self.agent._resolve_selected_tool_definitions(None)
+
+        assert self.agent._tool_names_from_definitions(tools) == {
+            "search_web",
+            "send_slack_message",
+            "list_tasks",
+        }
+
+    def test_goal_mode_tools_visible_with_goal_runtime_context(self):
+        self._register_goal_mode_tool()
+
+        tools = self.agent._resolve_selected_tool_definitions(
+            None,
+            request_context=RuntimeContext(goal_mode_active=True),
+        )
+
+        assert "request_goal_continuation" in self.agent._tool_names_from_definitions(tools)
 
     def test_resolves_selected_tool_ids_to_runtime_names(self):
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
+
+    def test_planning_selection_includes_update_plan_pair(self):
+        self._register_tool("planning", "planning-tool-id")
+        self._register_tool("update_plan", "update-plan-tool-id")
+
+        resolved_names = self.agent.resolve_selected_tool_names(["planning"])
+
+        assert resolved_names == {"planning", "update_plan"}
+
+    def test_planning_selection_by_id_includes_update_plan_pair(self):
+        self._register_tool("planning", "planning-tool-id")
+        self._register_tool("update_plan", "update-plan-tool-id")
+
+        resolved_names = self.agent.resolve_selected_tool_names(["planning-tool-id"])
+
+        assert resolved_names == {"planning", "update_plan"}
+
+    def test_update_plan_selection_does_not_add_planning(self):
+        self._register_tool("planning", "planning-tool-id")
+        self._register_tool("update_plan", "update-plan-tool-id")
+
+        resolved_names = self.agent.resolve_selected_tool_names(["update_plan"])
+
+        assert resolved_names == {"update_plan"}
 
     def test_rejects_unknown_selected_tool_entries(self):
         with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': missing-tool"):

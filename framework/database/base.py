@@ -170,8 +170,8 @@ CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
 ConversationMarkerState: TypeAlias = Literal["active", "resolved"]
 CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
 ConversationMarkerSeverity: TypeAlias = Literal["info", "warning", "error"]
-CONVERSATION_MARKER_SOURCE_TYPES = frozenset({"approval_request", "question_request", "artifact"})
-ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_request", "artifact"]
+CONVERSATION_MARKER_SOURCE_TYPES = frozenset({"approval_request", "question_request", "artifact", "goal"})
+ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_request", "artifact", "goal"]
 
 
 JsonObjectBag: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
@@ -1198,6 +1198,11 @@ class DatabaseInterface(ABC):
         offset: int = 0,
     ) -> tuple[list[ConversationPartData], int]:
         """List user/assistant text conversation parts and return ``(parts, total)``."""
+        pass
+
+    @abstractmethod
+    async def count_visible_root_message_parts(self, conversation_id: str) -> int:
+        """Count active root user/assistant message parts visible to users."""
         pass
 
     @abstractmethod

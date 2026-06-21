@@ -723,6 +723,8 @@ async def run_sub_agent_directly(
             cancelled_message="Direct sub-agent request was cancelled.",
             build_non_stream_response=_build_direct_sub_agent_response,
             detached_description=f"detached direct sub-agent execution {conversation_id}",
+            active_goal_id=prepared_run.active_goal_id,
+            active_goal_version=prepared_run.active_goal_version,
         )
     except asyncio.CancelledError:
         await lifecycle.fail(

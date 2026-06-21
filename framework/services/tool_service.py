@@ -47,6 +47,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "show_in_timeline",
         "source_type",
         "supports_async",
+        "runtime_visibility",
         "tags",
     }
 )
@@ -184,6 +185,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             evictable=config.get("evictable", False),
             auth=config.get("auth"),
             supports_async=config.get("supports_async", False),
+            runtime_visibility=config.get("runtime_visibility", "always"),
             execution_timeout=30.0 if execution_timeout is None else execution_timeout,
         )
         mcp_tool._id = tool_data.id
@@ -235,6 +237,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "evictable": config.get("evictable", False),
         "auth": config.get("auth"),
         "supports_async": config.get("supports_async", False),
+        "runtime_visibility": config.get("runtime_visibility", "always"),
         "llm_usage": config.get("llm_usage"),
         "credentials": _decrypt_tool_credentials(config),
         "client_dependencies": config.get("client_dependencies", []),

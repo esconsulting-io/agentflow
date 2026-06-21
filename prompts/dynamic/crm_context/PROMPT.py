@@ -62,7 +62,7 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     if gql is None:
         return None
 
-    me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer)
+    me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer, idempotent=True)
     me = (me_data or {}).get("me")
     if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
         return None
@@ -72,14 +72,15 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     # strip the remaining three from the context block. Each result is
     # independently guarded with isinstance checks below.
     integrations_data, hierarchy_data, fiscal, owned_accounts_data = await asyncio.gather(
-        gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer),
-        gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer),
-        gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer),
+        gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer, idempotent=True),
+        gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer, idempotent=True),
+        gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer, idempotent=True),
         gql.execute(
             "GetOwnedAccounts",
             _OWNED_ACCOUNTS_QUERY,
             variables={"query": {"userId": user_id}},
             bearer_token_override=bearer,
+            idempotent=True,
         ),
         return_exceptions=True,
     )

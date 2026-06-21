@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.sub_agent import SubAgent
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -30,6 +31,11 @@ from framework.services.tenant_llm_service import get_tenant_llm_service
 logger = get_logger()
 
 router = APIRouter(tags=["meta"])
+
+
+def _is_hidden_sub_agent(agent: object) -> bool:
+    """Return true for internal sub-agents that are not exposed by any parent."""
+    return isinstance(agent, SubAgent) and not getattr(type(agent), "_parent_agent_names", [])
 
 
 @router.get(
@@ -78,6 +84,8 @@ async def list_agents() -> list[dict]:
             continue
         if agent is None:
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: registry returned None")
+            continue
+        if _is_hidden_sub_agent(agent):
             continue
         try:
             agent_dict = agent.to_dict()

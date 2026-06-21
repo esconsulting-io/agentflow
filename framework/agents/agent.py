@@ -102,7 +102,7 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import get_live_stream_content_type
-from framework.tools.tool import Tool
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
@@ -113,6 +113,9 @@ logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
+PLANNING_TOOL_NAME = "planning"
+UPDATE_PLAN_TOOL_NAME = "update_plan"
+PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME})
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -662,18 +665,56 @@ class Agent(PromptMixin, Executable):
             "reflection": self.config.enable_reflection,
         }
 
-    def _resolve_selected_tool_definitions(self, selected_tools: list[str] | None):
+    def _resolve_selected_tool_definitions(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext | None = None,
+    ):
         """
         Normalize and resolve tool definitions based on selected tool filters.
         """
         if selected_tools is not None:
             if not selected_tools:
-                return []
-            unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
-            if unresolved:
-                raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
-            return self.tool_manager.get_filtered_tool_definitions(tool_filter=selected_tools)
-        return self.tool_definitions
+                tools = []
+            else:
+                unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
+                if unresolved:
+                    raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+                tool_filter = list(selected_tools)
+                selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
+                if (
+                    PLANNING_TOOL_NAME in selected_tool_names
+                    and UPDATE_PLAN_TOOL_NAME not in selected_tool_names
+                    and self.tool_manager.get_tool(UPDATE_PLAN_TOOL_NAME) is not None
+                ):
+                    tool_filter.append(UPDATE_PLAN_TOOL_NAME)
+                tools = self.tool_manager.get_filtered_tool_definitions(tool_filter=tool_filter)
+        else:
+            tools = self.tool_definitions
+        return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+
+    def _filter_tool_definitions_for_runtime(
+        self,
+        tools: list[dict[str, Any]],
+        *,
+        request_context: RuntimeContext | None,
+    ) -> list[dict[str, Any]]:
+        if request_context is not None and request_context.goal_mode_active:
+            return tools
+        filtered: list[dict[str, Any]] = []
+        for definition in tools:
+            function = definition.get("function") if isinstance(definition, dict) else None
+            provider_name = function.get("name") if isinstance(function, dict) else None
+            if not isinstance(provider_name, str) or not provider_name:
+                filtered.append(definition)
+                continue
+            tool_name = self.tool_manager.resolve_tool_name(provider_name)
+            tool = self.tool_manager.get_tool(tool_name)
+            if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
+                continue
+            filtered.append(definition)
+        return filtered
 
     def _tool_names_from_definitions(self, tools: list[dict[str, Any]] | None) -> set[str]:
         names: set[str] = set()
@@ -769,7 +810,7 @@ class Agent(PromptMixin, Executable):
         if params is None:
             params = LLMCallOverrides()
         if tools is None:
-            tools = self._resolve_selected_tool_definitions(selected_tools)
+            tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
         working_messages = list(messages)  # never mutate caller-provided history
 
         if system_messages is None:
@@ -1914,19 +1955,21 @@ class Agent(PromptMixin, Executable):
             "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
         }
 
+        # System messages and tools are stable across turns; cache once.
+        cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+
         # ``enable_planning`` is instruction-only: the planning tool is a normal
-        # decorator-targeted tool. When enabled — and only when the tool is
-        # actually available (it is catalog-disablable independently of the
-        # flag) — bias the model toward it with a per-turn system reminder. It
-        # rides on the user message (after the prompt cache breakpoints, see
-        # ``_inject_runtime_context_into_messages``), so it honors the per-request
-        # toggle without invalidating the cached system/tools prefix.
-        if effective_capabilities["planning"] and self.tool_manager.get_tool("planning") is not None:
+        # decorator-targeted tool. When enabled — and only when the LLM actually
+        # has the plan lifecycle pair available for this run — bias the model
+        # toward it with a per-turn system reminder. It rides on the user message
+        # (after the prompt cache breakpoints, see
+        # ``_inject_runtime_context_into_messages``), so it honors the
+        # per-request toggle without invalidating the cached system/tools prefix.
+        if effective_capabilities["planning"] and PLAN_LIFECYCLE_TOOL_NAMES.issubset(allowed_tool_names):
             request_context.add_user_prompt_blocks(reminders=[PLANNING_DIRECTIVE])
 
-        # System messages and tools are stable across turns; cache once.
         cached_system_messages = self._build_system_messages(request_context=request_context)
-        cached_tools = self._resolve_selected_tool_definitions(selected_tools)
 
         # The runtime-context prefixes/reminders/non-datetime blocks derive
         # purely from request_context, which is fixed for the whole run;
@@ -1942,7 +1985,7 @@ class Agent(PromptMixin, Executable):
             agent_name=self.name,
             agent_id=self._db_agent_id,
             agent_state_scope_key=scoped_state_key,
-            allowed_tool_names=self._tool_names_from_definitions(cached_tools),
+            allowed_tool_names=allowed_tool_names,
         )
 
         params = LLMCallOverrides(

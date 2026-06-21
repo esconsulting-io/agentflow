@@ -1,0 +1,242 @@
+"""Wake helpers for durable conversation snapshot streams."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+import contextlib
+from dataclasses import dataclass
+import inspect
+from typing import Any
+
+from framework.logging.enhanced_logger import get_logger
+from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+
+logger = get_logger()
+_MAX_LOCAL_WAKE_STATES = 10_000
+_REDIS_WAKE_TTL_SECONDS = 86_400
+_DEFAULT_WAIT_TIMEOUT_SECONDS = 300.0
+
+
+@dataclass(frozen=True)
+class ConversationStreamWakeCursor:
+    """Local/Redis generation captured before a stream probes durable state."""
+
+    key: str
+    local_generation: int
+    redis_generation: int | None
+
+
+class _LocalWakeState:
+    def __init__(self) -> None:
+        self.condition = asyncio.Condition()
+        self.generation = 0
+
+
+_local_wakes: OrderedDict[str, _LocalWakeState] = OrderedDict()
+
+
+def _tenant_segment(tenant_id: str | None = None) -> str:
+    if tenant_id is not None:
+        return redis_key_segment(tenant_id)
+    try:
+        from framework.database.connection import get_current_tenant
+
+        return redis_key_segment(get_current_tenant())
+    except Exception:  # noqa: BLE001 - notifications are an optimization.
+        return redis_key_segment(None)
+
+
+def _wake_key(conversation_id: str, *, tenant_id: str | None = None) -> str:
+    return f"{_tenant_segment(tenant_id)}:{conversation_id}"
+
+
+def _redis_counter_key(key: str) -> str:
+    return f"agentflow:conversation_stream_wake:{key}:generation"
+
+
+def _redis_channel(key: str) -> str:
+    return f"agentflow:conversation_stream_wake:{key}"
+
+
+def _local_state(key: str) -> _LocalWakeState:
+    state = _local_wakes.get(key)
+    if state is not None:
+        _local_wakes.move_to_end(key)
+        return state
+
+    while len(_local_wakes) >= _MAX_LOCAL_WAKE_STATES:
+        _local_wakes.popitem(last=False)
+    state = _LocalWakeState()
+    _local_wakes[key] = state
+    return state
+
+
+async def _redis_generation(redis: Any, key: str) -> int | None:
+    try:
+        value = await redis.get(_redis_counter_key(key))
+    except Exception as exc:  # noqa: BLE001 - DB polling remains the source of truth.
+        logger.debug(f"Conversation stream wake generation read failed for {key}: {exc}")
+        return None
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+async def capture_conversation_stream_wake_cursor(
+    conversation_id: str,
+    *,
+    tenant_id: str | None = None,
+) -> ConversationStreamWakeCursor:
+    """Capture the current wake generation before checking the DB token."""
+
+    key = _wake_key(conversation_id, tenant_id=tenant_id)
+    state = _local_state(key)
+    redis_generation: int | None = None
+    redis = await get_shared_redis()
+    if redis is not None:
+        redis_generation = await _redis_generation(redis, key)
+    return ConversationStreamWakeCursor(
+        key=key,
+        local_generation=state.generation,
+        redis_generation=redis_generation,
+    )
+
+
+async def notify_conversation_stream_changed(
+    conversation_id: str,
+    *,
+    tenant_id: str | None = None,
+) -> None:
+    """Wake conversation stream subscribers after durable conversation state commits."""
+
+    if not conversation_id:
+        return
+
+    key = _wake_key(conversation_id, tenant_id=tenant_id)
+    state = _local_state(key)
+    async with state.condition:
+        state.generation += 1
+        state.condition.notify_all()
+
+    redis = await get_shared_redis()
+    if redis is None:
+        return
+    try:
+        counter_key = _redis_counter_key(key)
+        generation = await redis.incr(counter_key)
+        await redis.expire(counter_key, _REDIS_WAKE_TTL_SECONDS)
+        await redis.publish(_redis_channel(key), str(generation))
+    except Exception as exc:  # noqa: BLE001 - wake delivery should not fail the committed write.
+        logger.debug(f"Conversation stream wake publish failed for {key}: {exc}")
+
+
+async def wait_for_conversation_stream_change(
+    cursor: ConversationStreamWakeCursor,
+    *,
+    timeout_seconds: float = _DEFAULT_WAIT_TIMEOUT_SECONDS,
+) -> bool:
+    """Wait until a captured generation changes, raising TimeoutError on timeout."""
+
+    if timeout_seconds <= 0:
+        raise asyncio.TimeoutError
+
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    tasks = {
+        asyncio.create_task(_wait_local(cursor, timeout_seconds)),
+        asyncio.create_task(_wait_redis(cursor, timeout_seconds)),
+    }
+    try:
+        while tasks:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            done, _pending = await asyncio.wait(tasks, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                raise asyncio.TimeoutError
+            for task in done:
+                tasks.discard(task)
+                if task.result():
+                    return True
+        raise asyncio.TimeoutError
+    finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _wait_local(cursor: ConversationStreamWakeCursor, timeout_seconds: float) -> bool:
+    state = _local_state(cursor.key)
+    async with state.condition:
+        if state.generation != cursor.local_generation:
+            return True
+        try:
+            await asyncio.wait_for(
+                state.condition.wait_for(lambda: state.generation != cursor.local_generation),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            return False
+        return True
+
+
+async def _wait_redis(cursor: ConversationStreamWakeCursor, timeout_seconds: float) -> bool:
+    redis = await get_shared_redis()
+    if redis is None:
+        return False
+
+    pubsub = None
+    channel = _redis_channel(cursor.key)
+    try:
+        pubsub = redis.pubsub()
+        await pubsub.subscribe(channel)
+        current_generation = await _redis_generation(redis, cursor.key)
+        if (
+            cursor.redis_generation is not None
+            and current_generation is not None
+            and current_generation != cursor.redis_generation
+        ):
+            return True
+
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=remaining)
+            if message is not None:
+                return True
+    except Exception as exc:  # noqa: BLE001 - local wait/DB token still protect correctness.
+        logger.debug(f"Conversation stream wake subscribe failed for {cursor.key}: {exc}")
+        return False
+    finally:
+        if pubsub is not None:
+            await _close_pubsub(pubsub, channel)
+
+
+async def _close_pubsub(pubsub: Any, channel: str) -> None:
+    with contextlib.suppress(Exception):
+        result = pubsub.unsubscribe(channel)
+        if inspect.isawaitable(result):
+            await result
+    close = getattr(pubsub, "aclose", None) or getattr(pubsub, "close", None)
+    if close is None:
+        return
+    with contextlib.suppress(Exception):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
+def _reset_for_testing() -> None:
+    _local_wakes.clear()
+
+
+__all__ = [
+    "ConversationStreamWakeCursor",
+    "capture_conversation_stream_wake_cursor",
+    "notify_conversation_stream_changed",
+    "wait_for_conversation_stream_change",
+]

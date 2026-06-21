@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.unit]
 
 
 async def _run_do_capturing_reminders(
-    monkeypatch, *, enable_planning: bool, agent_name: str = "MainAgent"
+    monkeypatch, *, enable_planning: bool, agent_name: str = "MainAgent", selected_tools: list[str] | None = None
 ) -> list[str]:
     """Drive ``_do`` past capability resolution with the turn loop stubbed, and
     capture the per-turn reminder blocks resolved onto the run's request context.
@@ -61,7 +61,12 @@ async def _run_do_capturing_reminders(
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", lambda coro, **_kwargs: coro.close())
 
     async for _event in agent._do(
-        "Build me a feature", context, max_turns=3, enable_planning=enable_planning, request_context=RuntimeContext()
+        "Build me a feature",
+        context,
+        max_turns=3,
+        enable_planning=enable_planning,
+        selected_tools=selected_tools,
+        request_context=RuntimeContext(),
     ):
         pass
     return captured["reminders"]
@@ -90,6 +95,30 @@ async def test_no_directive_when_planning_tool_is_unavailable(monkeypatch):
     reminders = await _run_do_capturing_reminders(monkeypatch, enable_planning=True, agent_name="UnrelatedAgent")
     assert all(PLANNING_DIRECTIVE not in reminder for reminder in reminders), (
         "the directive must not be injected when the planning tool is unavailable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_directive_when_selected_tools_exclude_planning(monkeypatch):
+    reminders = await _run_do_capturing_reminders(
+        monkeypatch,
+        enable_planning=True,
+        selected_tools=["update_plan"],
+    )
+    assert all(PLANNING_DIRECTIVE not in reminder for reminder in reminders), (
+        "planning guidance must not appear when the resolved tool set cannot create plans"
+    )
+
+
+@pytest.mark.asyncio
+async def test_directive_when_selected_planning_expands_to_update_plan(monkeypatch):
+    reminders = await _run_do_capturing_reminders(
+        monkeypatch,
+        enable_planning=True,
+        selected_tools=["planning"],
+    )
+    assert any(PLANNING_DIRECTIVE in reminder for reminder in reminders), (
+        "selecting planning should include update_plan and keep the planning reminder valid"
     )
 
 

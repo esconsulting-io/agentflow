@@ -19,6 +19,20 @@ import pytest
 
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import Auth0User
+from framework.goals.conversation_markers import goal_attention_marker_id
+from framework.goals.metadata import (
+    GOAL_METADATA_ACTIVE_ID_KEY,
+    GOAL_METADATA_ACTIVE_STATUS_KEY,
+    GOAL_METADATA_ACTIVE_VERSION_KEY,
+)
+from framework.goals.models import (
+    GoalCriterionData,
+    GoalEventData,
+    GoalEvidence,
+    GoalRunData,
+    GoalRunStatus,
+    GoalSnapshot,
+)
 
 pytestmark = [
     pytest.mark.core,
@@ -56,6 +70,10 @@ def _test_user() -> Auth0User:
         name="Test User",
         token_scopes=["agentflow:conversations:debug"],
     )
+
+
+def _test_syncly_user() -> Auth0User:
+    return _test_user().model_copy(update={"tenant_name": "syncly"})
 
 
 def _test_plain_user() -> Auth0User:
@@ -196,6 +214,77 @@ def _make_marker(
     )
 
 
+def _make_goal_snapshot(
+    *,
+    conversation_id: str = "conv_goal",
+    status: GoalRunStatus = "waiting",
+    archived_at: datetime | None = None,
+) -> GoalSnapshot:
+    now = datetime(2026, 6, 18, 12, 0, tzinfo=timezone.utc)
+    evidence = GoalEvidence(
+        source_type="tool_result",
+        source_id="tool_1",
+        summary="Found the account owner's calendar availability.",
+    )
+    return GoalSnapshot(
+        goal=GoalRunData(
+            id="goal_1",
+            conversation_id=conversation_id,
+            objective="Book a meeting with Contact A at Account 1",
+            status=status,
+            version=3,
+            created_by_user_id="auth0|user_test",
+            current_summary="Drafted the invite and need a confirmation before sending.",
+            current_status_message="Approve the calendar invite before I send it.",
+            extra_metadata={"source": "chat"},
+            created_at=now,
+            updated_at=now,
+            completed_at=now if status == "completed" else None,
+            cancelled_at=now if status == "cancelled" else None,
+            archived_at=archived_at,
+        ),
+        criteria=[
+            GoalCriterionData(
+                id="gcrit_1",
+                goal_id="goal_1",
+                title="Find an attendee-compatible time",
+                status="satisfied",
+                ordinal=0,
+                note="Tuesday 2 PM works for the required attendees.",
+                evidence=[evidence],
+                extra_metadata={},
+                created_at=now,
+                updated_at=now,
+            )
+        ],
+    )
+
+
+def _make_goal_event(*, conversation_id: str = "conv_goal") -> GoalEventData:
+    return GoalEventData(
+        id="gevt_1",
+        goal_id="goal_1",
+        conversation_id=conversation_id,
+        sequence=2,
+        event_type="checkpointed",
+        actor_type="agent",
+        actor_id="MainAgent",
+        from_status="in_progress",
+        to_status="waiting",
+        from_version=2,
+        to_version=3,
+        payload={"outcome": "ask_user"},
+        evidence=[
+            GoalEvidence(
+                source_type="tool_result",
+                source_id="calendar_lookup_1",
+                summary="Calendar lookup found Tuesday 2 PM as available.",
+            )
+        ],
+        created_at=datetime(2026, 6, 18, 12, 5, tzinfo=timezone.utc),
+    )
+
+
 def _make_part(
     *,
     part_id: str,
@@ -309,6 +398,40 @@ def test_streaming_text_signature_detects_same_length_content_replacements():
     assert conversations._streaming_text_signature([initial_part]) != conversations._streaming_text_signature(
         [replaced_part]
     )
+
+
+def test_conversation_summary_payload_exposes_active_goal_projection():
+    conversation = _make_conversation(
+        metadata={
+            GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "waiting",
+            GOAL_METADATA_ACTIVE_VERSION_KEY: 3,
+        }
+    )
+
+    payload = conversations._conversation_summary_payload(conversation)
+
+    assert payload["has_active_goal"] is True
+    assert payload["active_goal_id"] == "goal_1"
+    assert payload["active_goal_status"] == "waiting"
+    assert payload["active_goal_version"] == 3
+
+
+def test_conversation_summary_payload_does_not_treat_paused_goal_as_active():
+    conversation = _make_conversation(
+        metadata={
+            GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "paused",
+            GOAL_METADATA_ACTIVE_VERSION_KEY: 3,
+        }
+    )
+
+    payload = conversations._conversation_summary_payload(conversation)
+
+    assert payload["has_active_goal"] is False
+    assert payload["active_goal_id"] is None
+    assert payload["active_goal_status"] is None
+    assert payload["active_goal_version"] is None
 
 
 def _make_run(
@@ -1447,6 +1570,95 @@ async def test_conversation_stream_events_rehydrates_finished_timeline_and_stops
 
 
 @pytest.mark.asyncio
+async def test_conversation_stream_events_waits_for_active_goal_projection_before_completing():
+    active_goal_conv = _make_conversation(
+        conversation_id="conv_stream_goal_watch",
+        metadata={
+            GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "in_progress",
+            GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
+        },
+        replay_version=1,
+    )
+    completed_goal_conv = _make_conversation(
+        conversation_id="conv_stream_goal_watch",
+        metadata={},
+        replay_version=2,
+    )
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_stream_goal_watch",
+        part_type="user",
+        seq=0,
+        content="Finish the goal",
+    )
+    run = _make_run(conversation_id="conv_stream_goal_watch", status="completed")
+    conversation_snapshots = [active_goal_conv, completed_goal_conv]
+    state = {"index": 0, "sleep_count": 0}
+
+    async def fake_get_conversation(_conversation_id):
+        return conversation_snapshots[state["index"]]
+
+    async def fake_list_runs(*args, **kwargs):
+        status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
+        if statuses is not None:
+            return [run] if run.status in statuses else []
+        return [run] if status is None or run.status == status else []
+
+    async def fake_sleep(_delay):
+        state["sleep_count"] += 1
+        state["index"] = min(state["index"] + 1, len(conversation_snapshots) - 1)
+
+    async def fake_get_conversation_parts_stats(_conversation_id):
+        return {
+            "type_counts": {},
+            "total": 1,
+            "latest_time": user_part.started_at,
+            "max_seq": 0,
+            "streaming_text_count": 0,
+            "streaming_text_signature": None,
+        }
+
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = fake_get_conversation_parts_stats
+
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=fake_get_conversation),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+        patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.asyncio, "sleep", new=fake_sleep),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_stream_goal_watch",
+                "auth0|user_test",
+                poll_interval=0,
+                watch_goal=True,
+            )
+        ]
+
+    assert [event["type"] for event in events] == [
+        "conversation_snapshot",
+        "conversation_update",
+        "conversation_stream_complete",
+    ]
+    assert state["sleep_count"] == 1
+    assert events[0]["content"]["is_active"] is False
+    assert events[0]["content"]["conversation"]["metadata"][GOAL_METADATA_ACTIVE_ID_KEY] == "goal_1"
+    assert events[1]["content"]["delta"]["conversation"]["metadata"] == {}
+
+
+@pytest.mark.asyncio
 async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_runs():
     conv = _make_conversation(conversation_id="conv_stream_many_runs")
     user_part = _make_part(
@@ -2387,7 +2599,9 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
     stream_events_mock.assert_called_once_with(
         "conv_stream_route",
         "auth0|user_test",
+        tenant_id="tenant-a",
         poll_interval=0.5,
+        watch_goal=False,
         initial_snapshot=snapshot,
         resume_cursor="conversation:conv_stream_route:seq:3:replay:0:state:query",
         resume_seq=3,
@@ -3078,6 +3292,378 @@ def test_update_conversation_strips_title_whitespace():
 
     assert response.status_code == 200
     update_mock.assert_awaited_once_with("conv_upd", title="Trimmed Title", is_active=None, metadata=None)
+
+
+# ---------------------------------------------------------------------------
+# goal overview
+# ---------------------------------------------------------------------------
+
+
+def test_start_conversation_goal_rejects_non_syncly_tenant():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(conversations.GoalService, "create_goal", new=AsyncMock()) as create_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_goal/goal",
+            json={"objective": "Book a meeting with Contact A at Account 1"},
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Goals are not enabled for this tenant."}
+    access_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+
+
+def test_get_conversation_goal_overview_rejects_non_syncly_tenant():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(conversations.GoalService, "get_latest_conversation_goal", new=AsyncMock()) as goal_mock,
+    ):
+        response = client.get("/conversations/conv_goal/goal")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Goals are not enabled for this tenant."}
+    access_mock.assert_not_awaited()
+    goal_mock.assert_not_awaited()
+
+
+def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_response():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal")
+    event = _make_goal_event(conversation_id="conv_goal")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ) as get_conversation_mock,
+        patch.object(conversations.GoalService, "create_goal", new=AsyncMock(return_value=snapshot)) as create_mock,
+        patch.object(
+            conversations,
+            "create_goal_start_follow_up_run",
+            new=AsyncMock(return_value=SimpleNamespace(id="run_goal_start", root_call_id="goal_start_1")),
+        ) as create_follow_up_run_mock,
+        patch.object(conversations, "run_goal_start_follow_up") as run_goal_start_follow_up_mock,
+        patch.object(conversations, "fire_and_forget") as fire_and_forget_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_recent_events",
+            new=AsyncMock(return_value=[event]),
+        ) as events_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_continuations",
+            new=AsyncMock(return_value=[]),
+        ) as continuations_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=None),
+        ) as marker_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_goal/goal",
+            json={
+                "objective": "Book a meeting with Contact A at Account 1",
+                "criteria": [{"title": "Confirm Contact A's availability"}],
+            },
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["conversation_id"] == "conv_goal"
+    assert body["goal"]["id"] == "goal_1"
+    assert body["criteria"][0]["id"] == "gcrit_1"
+    assert body["attention"] is None
+    assert body["continuations"] == []
+    assert body["timeline"][0]["id"] == "gevt_1"
+
+    access_mock.assert_awaited_once_with("conv_goal", "auth0|user_test", required_access_level="editor")
+    get_conversation_mock.assert_awaited_once_with("conv_goal")
+    create_mock.assert_awaited_once()
+    create_payload = create_mock.await_args.args[0]
+    assert create_payload.conversation_id == "conv_goal"
+    assert create_payload.created_by_user_id == "auth0|user_test"
+    assert create_payload.objective == "Book a meeting with Contact A at Account 1"
+    assert create_payload.criteria[0].title == "Confirm Contact A's availability"
+    assert create_payload.metadata == {}
+    create_follow_up_run_mock.assert_awaited_once_with(
+        snapshot=snapshot,
+        user_id="auth0|user_test",
+        agent_id="agent_1",
+    )
+    run_goal_start_follow_up_mock.assert_called_once_with(
+        snapshot,
+        conversation_run_id="run_goal_start",
+        root_call_id="goal_start_1",
+    )
+    fire_and_forget_mock.assert_called_once()
+    assert fire_and_forget_mock.call_args.kwargs["description"] == "goal start follow-up for conversation conv_goal"
+    events_mock.assert_awaited_once_with("goal_1", limit=20)
+    continuations_mock.assert_awaited_once_with("goal_1", limit=20)
+    marker_mock.assert_awaited_once_with(goal_attention_marker_id("goal_1"))
+
+
+def test_start_conversation_goal_returns_conflict_for_existing_active_goal():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ),
+        patch.object(
+            conversations.GoalService,
+            "create_goal",
+            new=AsyncMock(side_effect=conversations.ActiveGoalConflictError("already active")),
+        ) as create_mock,
+        patch.object(conversations.GoalService, "list_recent_events", new=AsyncMock(return_value=[])) as events_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_goal/goal",
+            json={"objective": "Book a meeting with Contact A at Account 1"},
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "already active"}
+    create_mock.assert_awaited_once()
+    events_mock.assert_not_awaited()
+
+
+def test_pause_conversation_goal_returns_panel_ready_response():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal", status="paused")
+    event = _make_goal_event(conversation_id="conv_goal")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ) as get_conversation_mock,
+        patch.object(
+            conversations.GoalService,
+            "pause_conversation_goal",
+            new=AsyncMock(return_value=snapshot),
+        ) as pause_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_recent_events",
+            new=AsyncMock(return_value=[event]),
+        ) as events_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_continuations",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(conversations.ConversationService, "get_marker", new=AsyncMock(return_value=None)),
+    ):
+        response = client.post(
+            "/conversations/conv_goal/goal/pause",
+            json={"status_message": "Paused while waiting for user review."},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["goal"]["status"] == "paused"
+    assert body["goal"]["is_active"] is False
+    assert body["goal"]["is_paused"] is True
+    assert body["timeline"][0]["id"] == "gevt_1"
+
+    access_mock.assert_awaited_once_with("conv_goal", "auth0|user_test", required_access_level="editor")
+    get_conversation_mock.assert_awaited_once_with("conv_goal")
+    pause_mock.assert_awaited_once_with(
+        "conv_goal",
+        user_id="auth0|user_test",
+        status_message="Paused while waiting for user review.",
+    )
+    events_mock.assert_awaited_once_with("goal_1", limit=20)
+
+
+def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal")
+    event = _make_goal_event(conversation_id="conv_goal")
+    marker = _make_marker(
+        marker_id=goal_attention_marker_id("goal_1"),
+        conversation_id="conv_goal",
+        kind="needs_reply",
+        source_type="goal",
+        source_id="goal_1",
+        value={"goal_id": "goal_1"},
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ) as get_conversation_mock,
+        patch.object(
+            conversations.GoalService,
+            "get_latest_conversation_goal",
+            new=AsyncMock(return_value=snapshot),
+        ) as goal_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_recent_events",
+            new=AsyncMock(return_value=[event]),
+        ) as events_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_continuations",
+            new=AsyncMock(return_value=[]),
+        ) as continuations_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ) as marker_mock,
+    ):
+        response = client.get("/conversations/conv_goal/goal")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["conversation_id"] == "conv_goal"
+    elapsed_seconds = body["goal"].pop("elapsed_seconds")
+    assert isinstance(elapsed_seconds, int)
+    assert elapsed_seconds >= 0
+    assert body["goal"] == {
+        "id": "goal_1",
+        "conversation_id": "conv_goal",
+        "objective": "Book a meeting with Contact A at Account 1",
+        "status": "waiting",
+        "version": 3,
+        "created_by_user_id": "auth0|user_test",
+        "current_summary": "Drafted the invite and need a confirmation before sending.",
+        "current_status_message": "Approve the calendar invite before I send it.",
+        "created_at": "2026-06-18T12:00:00+00:00",
+        "updated_at": "2026-06-18T12:00:00+00:00",
+        "completed_at": None,
+        "cancelled_at": None,
+        "archived_at": None,
+        "is_active": True,
+        "is_paused": False,
+        "is_archived": False,
+    }
+    assert body["criteria"][0]["id"] == "gcrit_1"
+    assert body["criteria"][0]["evidence"][0]["source_id"] == "tool_1"
+    assert "metadata" not in body["criteria"][0]
+    assert "metadata" not in body["criteria"][0]["evidence"][0]
+    assert body["attention"]["id"] == goal_attention_marker_id("goal_1")
+    assert body["attention"]["kind"] == "needs_reply"
+    assert "value" not in body["attention"]
+    assert body["continuations"] == []
+    assert body["timeline"][0]["id"] == "gevt_1"
+    assert body["timeline"][0]["outcome"] == "ask_user"
+    assert "payload" not in body["timeline"][0]
+
+    access_mock.assert_awaited_once_with("conv_goal", "auth0|user_test")
+    get_conversation_mock.assert_awaited_once_with("conv_goal")
+    goal_mock.assert_awaited_once_with("conv_goal")
+    events_mock.assert_awaited_once_with("goal_1", limit=20)
+    continuations_mock.assert_awaited_once_with("goal_1", limit=20)
+    marker_mock.assert_awaited_once_with(goal_attention_marker_id("goal_1"))
+
+
+def test_get_conversation_goal_overview_keeps_completed_goal_visible():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal", status="completed")
+    event = _make_goal_event(conversation_id="conv_goal")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ),
+        patch.object(
+            conversations.GoalService,
+            "get_latest_conversation_goal",
+            new=AsyncMock(return_value=snapshot),
+        ) as goal_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_recent_events",
+            new=AsyncMock(return_value=[event]),
+        ) as events_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_continuations",
+            new=AsyncMock(return_value=[]),
+        ) as continuations_mock,
+        patch.object(conversations.ConversationService, "get_marker", new=AsyncMock(return_value=None)) as marker_mock,
+    ):
+        response = client.get("/conversations/conv_goal/goal")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["goal"]["status"] == "completed"
+    assert body["goal"]["completed_at"] == "2026-06-18T12:00:00+00:00"
+    assert body["goal"]["elapsed_seconds"] == 0
+    assert body["goal"]["is_active"] is False
+    assert body["goal"]["is_archived"] is False
+    assert body["continuations"] == []
+    assert body["timeline"][0]["id"] == "gevt_1"
+    assert body["attention"] is None
+    goal_mock.assert_awaited_once_with("conv_goal")
+    events_mock.assert_awaited_once_with("goal_1", limit=20)
+    continuations_mock.assert_awaited_once_with("goal_1", limit=20)
+    marker_mock.assert_awaited_once_with(goal_attention_marker_id("goal_1"))
+
+
+def test_get_conversation_goal_overview_returns_empty_shape_without_goal():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_goal")),
+        ),
+        patch.object(
+            conversations.GoalService,
+            "get_latest_conversation_goal",
+            new=AsyncMock(return_value=None),
+        ) as goal_mock,
+        patch.object(conversations.GoalService, "list_recent_events", new=AsyncMock(return_value=[])) as events_mock,
+        patch.object(conversations.ConversationService, "get_marker", new=AsyncMock(return_value=None)) as marker_mock,
+    ):
+        response = client.get("/conversations/conv_goal/goal")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "conversation_id": "conv_goal",
+        "goal": None,
+        "criteria": [],
+        "attention": None,
+        "continuations": [],
+        "timeline": [],
+    }
+    goal_mock.assert_awaited_once_with("conv_goal")
+    events_mock.assert_not_awaited()
+    marker_mock.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

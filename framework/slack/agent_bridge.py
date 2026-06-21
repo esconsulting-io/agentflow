@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import inspect
 from typing import Any, Protocol
 
+from config.settings import MAIN_AGENT_NAME
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType
@@ -19,7 +20,7 @@ from framework.slack.stream_sink import SlackStreamSink, post_slack_blocks_messa
 
 logger = get_logger()
 
-DEFAULT_SLACK_AGENT_REF = "SlackAgent"
+DEFAULT_SLACK_AGENT_REF = MAIN_AGENT_NAME
 SLACK_CONVERSATION_ORIGIN_TYPE = SLACK_THREAD_ORIGIN_TYPE
 
 

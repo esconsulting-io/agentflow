@@ -651,6 +651,7 @@ class TimelineBuilder:
             metric,
             root_call_id,
             has_background_agent,
+            is_error_root,
         )
         for ap in all_agent_parts:
             ap_extra = ap.extra_metadata
@@ -832,9 +833,10 @@ class TimelineBuilder:
         metric: Any | None,
         root_call_id: str | None,
         has_background_agent: bool,
+        is_error_root: bool,
     ) -> dict[str, Any]:
         """Build assistant metadata, handling missing metrics gracefully."""
-        if has_background_agent:
+        if has_background_agent or is_error_root:
             if metric is not None:
                 try:
                     return build_assistant_metadata(metric, root_call_id)

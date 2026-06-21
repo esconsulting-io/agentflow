@@ -88,6 +88,7 @@ class McpTool(Tool):
         evictable: bool = False,
         auth: str | None = None,
         supports_async: bool = False,
+        runtime_visibility: str | None = None,
         execution_timeout: float = 30.0,
         client: StreamableHttpMcpClient | None = None,
     ) -> None:
@@ -137,6 +138,7 @@ class McpTool(Tool):
             evictable=evictable,
             auth=auth,
             supports_async=supports_async,
+            runtime_visibility=runtime_visibility,
             args_schema=self._mcp_input_schema,
             timeout=float(execution_timeout),
         )

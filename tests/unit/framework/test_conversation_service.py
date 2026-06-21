@@ -439,8 +439,15 @@ async def test_update_marker_rejects_non_object_value():
 async def test_project_marker_and_run_status_executes_single_cte_write():
     session = _RecordingSession()
     db = _recording_database(session)
+    notifications: list[tuple[str, int]] = []
 
-    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    async def _notify(conversation_id: str) -> None:
+        notifications.append((conversation_id, session.commits))
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.services.conversation_service.notify_conversation_stream_changed", new=_notify),
+    ):
         await ConversationService.project_marker_and_run_status(
             marker_id="marker_123",
             conversation_id="conv_123",
@@ -469,6 +476,7 @@ async def test_project_marker_and_run_status_executes_single_cte_write():
     assert params["run_status"] == "waiting_for_user"
     assert params["value_json"] == '{"request_id": "approval_123"}'
     assert session.commits == 1
+    assert notifications == [("conv_123", 1)]
 
 
 @pytest.mark.asyncio

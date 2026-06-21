@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from framework import tool
+from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import PlanOperation, StepStatus
@@ -300,6 +301,15 @@ async def update_plan(
             tool_name="update_plan",
             message=f"Failed to update plan artifact {artifact_id}",
         )
+
+    if live_payload := artifact_result_delta_payload(
+        artifact=updated_artifact,
+        artifact_id=artifact_id,
+        artifact_type=PLAN_ARTIFACT_TYPE,
+        conversation_id=conversation_id,
+        content=updated_content,
+    ):
+        yield live_payload
 
     yield {
         "artifact_id": artifact_id,

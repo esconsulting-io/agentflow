@@ -8,12 +8,16 @@ router prefix, will make these fail.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
+from config.settings import MAIN_AGENT_NAME
+from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -39,6 +43,44 @@ class _StubTenantLLMService:
 
     async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
         return self.policy
+
+
+class _AgentLike:
+    def __init__(self, name: str, *, label: str | None = None) -> None:
+        self.name = name
+        self.label = label
+
+    def to_dict(self) -> dict:
+        return {
+            "id": f"runtime-{self.name}",
+            "name": self.name,
+            "tool_count": 0,
+            "sub_agent_count": 0,
+        }
+
+
+class _VisibleSubAgent(SubAgent):
+    _parent_agent_names = [MAIN_AGENT_NAME]
+
+    def to_dict(self) -> dict:
+        return {
+            "id": "runtime-visible-sub-agent",
+            "name": self.name,
+            "tool_count": 0,
+            "sub_agent_count": 0,
+        }
+
+
+class _HiddenSubAgent(SubAgent):
+    _parent_agent_names: list[str] = []
+
+    def to_dict(self) -> dict:
+        return {
+            "id": "runtime-hidden-sub-agent",
+            "name": self.name,
+            "tool_count": 0,
+            "sub_agent_count": 0,
+        }
 
 
 @pytest.fixture
@@ -69,6 +111,42 @@ async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
         r = await client.get("/api/v1/agents")
         assert r.status_code == 200
         assert r.json() == []
+
+
+@pytest.mark.asyncio
+async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_stub_registry):
+    visible_sub_agent = _VisibleSubAgent(name="SlackAgent", description="Slack helper")
+    hidden_sub_agent = _HiddenSubAgent(name="ModelCouncilAgent", description="Internal council helper")
+
+    class RegistryWithHiddenSubAgent:
+        async def list_active_agents(self) -> list:
+            return [
+                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME),
+                SimpleNamespace(id="agent-slack", name="SlackAgent"),
+                SimpleNamespace(id="agent-council", name="ModelCouncilAgent"),
+            ]
+
+        async def get_agent_count(self) -> int:
+            return 3
+
+        def get_cache_stats(self) -> dict:
+            return {"hits": 0, "misses": 0}
+
+        async def get_agent_by_id(self, agent_id: str, *args, **kwargs):  # noqa: ARG002
+            return {
+                "agent-main": _AgentLike(MAIN_AGENT_NAME, label="AI Agent"),
+                "agent-slack": visible_sub_agent,
+                "agent-council": hidden_sub_agent,
+            }.get(agent_id)
+
+    set_agent_registry(RegistryWithHiddenSubAgent())
+
+    async with client_with_stub_registry as client:
+        r = await client.get("/api/v1/agents")
+
+    assert r.status_code == 200
+    agent_names = {agent["name"] for agent in r.json()}
+    assert agent_names == {MAIN_AGENT_NAME, "SlackAgent"}
 
 
 @pytest.mark.asyncio

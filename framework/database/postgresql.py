@@ -93,6 +93,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import ARCHIVAL_RECALL_SQL, ArchivalMemoryMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 
 logger = get_logger()
@@ -617,6 +618,7 @@ class PostgreSQLDatabase(
                 db_conversation.updated_at = utc_now_naive()
 
                 await session.commit()
+                await notify_conversation_stream_changed(conversation_id)
                 has_busy = await self._conversation_has_active_agent_run(
                     session,
                     conversation_id,
@@ -649,7 +651,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                     """
                 )
-                await session.execute(
+                result = await session.execute(
                     stmt,
                     {
                         "delta": json.dumps(metadata_delta),
@@ -658,6 +660,8 @@ class PostgreSQLDatabase(
                     },
                 )
                 await session.commit()
+                if (result.rowcount or 0) > 0:
+                    await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(f"Failed to merge conversation metadata for {conversation_id}: {e}", exc_info=True)
             raise
@@ -691,7 +695,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                     """
                 )
-                await session.execute(
+                result = await session.execute(
                     stmt,
                     {
                         "conversation_id": conversation_id,
@@ -702,6 +706,8 @@ class PostgreSQLDatabase(
                     },
                 )
                 await session.commit()
+                if (result.rowcount or 0) > 0:
+                    await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to set scoped conversation metadata for conversation_id={conversation_id}: {e}",
@@ -735,7 +741,7 @@ class PostgreSQLDatabase(
                     WHERE id = :conversation_id
                     """
                 )
-                await session.execute(
+                result = await session.execute(
                     stmt,
                     {
                         "conversation_id": conversation_id,
@@ -745,6 +751,8 @@ class PostgreSQLDatabase(
                     },
                 )
                 await session.commit()
+                if (result.rowcount or 0) > 0:
+                    await notify_conversation_stream_changed(conversation_id)
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to clear scoped conversation metadata for conversation_id={conversation_id}: {e}",
@@ -808,6 +816,8 @@ class PostgreSQLDatabase(
                 )
                 row = result.first()
                 await session.commit()
+                if row is not None:
+                    await notify_conversation_stream_changed(conversation_id)
                 return row is not None
         except SQLAlchemyError as e:
             logger.error(f"Failed CAS update for memory checkpoint conversation_id={conversation_id}: {e}")
@@ -881,6 +891,8 @@ class PostgreSQLDatabase(
                 )
                 row = result.first()
                 await session.commit()
+                if row is not None:
+                    await notify_conversation_stream_changed(conversation_id)
                 return row is not None
         except SQLAlchemyError as e:
             logger.error(f"Failed CAS update for scoped memory checkpoint conversation_id={conversation_id}: {e}")
@@ -1120,6 +1132,7 @@ class PostgreSQLDatabase(
 
                 await session.delete(db_conversation)
                 await session.commit()
+                await notify_conversation_stream_changed(conversation_id)
                 return True
 
         except SQLAlchemyError as e:
@@ -1294,6 +1307,7 @@ class PostgreSQLDatabase(
                 )
                 session.add(db_run)
                 await session.commit()
+                await notify_conversation_stream_changed(run.conversation_id)
                 return self._conversation_run_to_data(db_run)
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation run {run.id}: {e}")
@@ -1324,6 +1338,7 @@ class PostgreSQLDatabase(
                     db_run.completed_at = now
 
                 await session.commit()
+                await notify_conversation_stream_changed(db_run.conversation_id)
                 return self._conversation_run_to_data(db_run)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation run {run_id}: {e}")
@@ -1463,6 +1478,7 @@ class PostgreSQLDatabase(
                 )
                 session.add(db_marker)
                 await session.commit()
+                await notify_conversation_stream_changed(marker.conversation_id)
                 return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             logger.error(f"Failed to create conversation marker {marker.id}: {e}")
@@ -1498,6 +1514,7 @@ class PostgreSQLDatabase(
                     db_marker.resolved_at = db_marker.updated_at
 
                 await session.commit()
+                await notify_conversation_stream_changed(db_marker.conversation_id)
                 return self._conversation_marker_to_data(db_marker)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update conversation marker {marker_id}: {e}")
@@ -2450,6 +2467,7 @@ class PostgreSQLDatabase(
                 updated_artifact = self._artifact_to_data(db_artifact)
                 resolved_system_events = await self._build_system_events(system_event_builder, updated_artifact)
                 resolved_system_events = [*resolved_system_events, *system_events]
+                conversation_changed = bool(content_changed or state_changed or resolved_system_events)
 
                 if content_changed or state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
@@ -2465,6 +2483,8 @@ class PostgreSQLDatabase(
                     )
 
                 await session.commit()
+                if conversation_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact
 
         except SQLAlchemyError as e:

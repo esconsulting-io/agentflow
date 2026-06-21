@@ -11,10 +11,20 @@ from sqlalchemy.exc import IntegrityError
 from framework.agents.message_seq import SEQ_KEY
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
 from framework.models.executable import Event
+from framework.services import agent_follow_up_service
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import is_duplicate_conversation_part_error
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+@pytest.fixture(autouse=True)
+def _default_no_existing_follow_up_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        agent_follow_up_service.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=None),
+    )
 
 
 class _FakeAgent:
@@ -98,6 +108,7 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
 
     assert result.seed_part_id == "msg_seed"
     assert result.skipped is False
+    assert result.root_call_id == "followup_call"
     history_mock.assert_awaited_once_with("conv_123", parent_call_id=None)
     factory_mock.assert_awaited_once_with("agent_123")
     prime_artifact_types_mock.assert_awaited_once_with("tenant-a")
@@ -267,6 +278,60 @@ async def test_trigger_agent_follow_up_ignores_nested_non_root_error_event():
     assert result.skipped is False
     assert result.failed is False
     assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_agent_follow_up_skips_existing_seed_before_history_rebuild(monkeypatch: pytest.MonkeyPatch):
+    fake_agent = _FakeAgent()
+    existing_seed = SimpleNamespace(id="msg_seed")
+    rebuild_history = AsyncMock()
+    reserve_seq = AsyncMock()
+    add_user_message_part = AsyncMock()
+    factory = AsyncMock(return_value=fake_agent)
+    monkeypatch.setattr(
+        agent_follow_up_service.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
+    )
+    monkeypatch.setattr(
+        agent_follow_up_service.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=existing_seed),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+        rebuild_history,
+    )
+    monkeypatch.setattr(
+        agent_follow_up_service.ConversationService,
+        "reserve_conversation_part_seq_block",
+        reserve_seq,
+    )
+    monkeypatch.setattr(
+        agent_follow_up_service.ConversationService,
+        "add_user_message_part",
+        add_user_message_part,
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent_factory.AgentFactory.create_from_db",
+        factory,
+    )
+
+    result = await trigger_agent_follow_up(
+        conversation_id="conv_123",
+        prompt="User picked Plan A",
+        seed_part_id="msg_seed",
+        trigger_type="artifact_action_follow_up",
+        trigger_display="Choice Card: choice selected",
+        call_id_prefix="artifact_followup",
+    )
+
+    assert result.skipped is True
+    rebuild_history.assert_not_awaited()
+    reserve_seq.assert_not_awaited()
+    add_user_message_part.assert_not_awaited()
+    factory.assert_not_awaited()
+    assert fake_agent.run_calls == []
 
 
 @pytest.mark.asyncio

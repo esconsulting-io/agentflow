@@ -29,6 +29,7 @@ from app.endpoints import (
     emails_router,
     execution_router,
     files_router,
+    goal_continuations_internal_router,
     integrations_router,
     internal_execution_router,
     knowledge_bases_catalog_router,
@@ -579,6 +580,7 @@ _V1_ROUTERS = (
 )
 
 _INTERNAL_ROUTERS = (
+    goal_continuations_internal_router,
     internal_execution_router,
     llm_internal_router,
     vapi_webhook_router,

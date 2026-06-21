@@ -19,7 +19,7 @@ import json
 import math
 import os
 import time
-from typing import Any, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
+from typing import Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
 
 from framework.artifacts.defaults import normalize_progress_phrases
@@ -78,6 +78,10 @@ from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_execut
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
+ToolRuntimeVisibility = Literal["always", "goal_mode"]
+TOOL_RUNTIME_VISIBILITY_ALWAYS = "always"
+TOOL_RUNTIME_VISIBILITY_GOAL_MODE = "goal_mode"
+TOOL_RUNTIME_VISIBILITY_VALUES = frozenset({TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_GOAL_MODE})
 
 
 class _Sentinel:
@@ -341,6 +345,7 @@ class Tool(Executable):
         # Developer-facing execution policy.
         auth: ToolAuth | None = None,
         supports_async: bool = False,
+        runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -434,6 +439,7 @@ class Tool(Executable):
         self.auth: ToolAuth | None = None
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
+        self.configure_runtime_visibility(runtime_visibility)
         self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
@@ -529,6 +535,14 @@ class Tool(Executable):
         self.supports_async = supports_async
         if changed:
             self._invalidate_openai_schema_cache()
+
+    def configure_runtime_visibility(self, runtime_visibility: str | None) -> None:
+        visibility = runtime_visibility or TOOL_RUNTIME_VISIBILITY_ALWAYS
+        if visibility not in TOOL_RUNTIME_VISIBILITY_VALUES:
+            raise ValueError(
+                f"Tool {self.name!r} runtime_visibility must be one of {sorted(TOOL_RUNTIME_VISIBILITY_VALUES)}"
+            )
+        self.runtime_visibility = cast(ToolRuntimeVisibility, visibility)
 
     def refresh_function_contract(
         self,
@@ -2047,6 +2061,7 @@ class Tool(Executable):
             "show_in_panel": self.show_in_panel,
             "auth": self.auth,
             "supports_async": self.supports_async,
+            "runtime_visibility": self.runtime_visibility,
             "client_dependencies": list(self.client_dependencies),
             "has_credentials": self.credentials is not None,
         }
