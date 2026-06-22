@@ -2095,6 +2095,12 @@ async def start_conversation_goal(
     except GoalServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    fire_and_forget(
+        _generate_title_background(conversation_id, _goal_title_seed(snapshot)),
+        description="generate conversation title",
+        on_error=_log_title_generation_error(conversation_id),
+    )
+
     goal_start_run = await create_goal_start_follow_up_run(
         snapshot=snapshot,
         user_id=current_user.auth0_user_id,
@@ -2972,7 +2978,40 @@ async def _generate_title_background(conversation_id: str, user_message: str):
     """Background task to generate conversation title from first user message."""
     title = await title_service.generate_title(user_message, conversation_id, max_length=60)
     if not title:
-        logger.warning(f"Title generation failed for {conversation_id}")
+        logger.warning(
+            "Conversation title generation returned no title",
+            event="conversation_title_generation_empty",
+            data={"conversation_id": conversation_id},
+        )
+        return
+    logger.info(
+        "Conversation title generation completed",
+        event="conversation_title_generation_completed",
+        data={"conversation_id": conversation_id},
+    )
+
+
+def _log_title_generation_error(conversation_id: str) -> Callable[[Exception], None]:
+    def _log_error(exc: Exception) -> None:
+        logger.warning(
+            "Conversation title generation failed",
+            exc_info=(type(exc), exc, exc.__traceback__),
+            event="conversation_title_generation_failed",
+            data={"conversation_id": conversation_id},
+        )
+
+    return _log_error
+
+
+def _goal_title_seed(snapshot: GoalSnapshot) -> str:
+    criteria = sorted(
+        snapshot.criteria,
+        key=lambda criterion: (criterion.ordinal is None, criterion.ordinal or 0, criterion.id),
+    )
+    lines = [snapshot.goal.objective]
+    if criteria:
+        lines.extend(["", "Success criteria:", *[f"- {criterion.title}" for criterion in criteria]])
+    return "\n".join(lines)
 
 
 agent_conversations_router = APIRouter(
