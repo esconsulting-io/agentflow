@@ -125,6 +125,46 @@ class _ConversationPartsMixin:
             {"now": utc_now_naive(), "conversation_id": conversation_id},
         )
 
+    async def _reserve_conversation_part_seq_block_in_session(
+        self,
+        session: AsyncSession,
+        *,
+        conversation_id: str,
+        block_size: int,
+    ) -> int:
+        """Reserve seqs after clamping the counter to persisted parts."""
+        self._validate_conversation_part_seq_block_size(block_size)
+
+        result = await session.execute(
+            text(
+                """
+                UPDATE conversations
+                SET next_conversation_part_seq = GREATEST(
+                    next_conversation_part_seq,
+                    (
+                        SELECT COALESCE(MAX(seq), -1) + 1
+                        FROM conversation_parts
+                        WHERE conversation_id = :conversation_id
+                    )
+                ) + :block_size
+                WHERE id = :conversation_id
+                RETURNING next_conversation_part_seq - :block_size AS start_seq
+                """
+            ),
+            {"conversation_id": conversation_id, "block_size": block_size},
+        )
+        row = result.first()
+        if row is None:
+            raise ValueError(f"Conversation not found: {conversation_id}")
+        return int(row.start_seq)
+
+    @staticmethod
+    def _validate_conversation_part_seq_block_size(block_size: int) -> None:
+        if type(block_size) is not int:
+            raise ValueError("block_size must be an integer")
+        if block_size <= 0:
+            raise ValueError("block_size must be > 0")
+
     async def _upsert_system_events_or_bump_conversation_activity(
         self,
         session: AsyncSession,
@@ -427,21 +467,11 @@ class _ConversationPartsMixin:
             else:
                 response_seq = None
             if response_row is None and response_seq is None:
-                reserved_seq_result = await active_session.execute(
-                    text(
-                        """
-                        UPDATE conversations
-                        SET next_conversation_part_seq = next_conversation_part_seq + 1
-                        WHERE id = :conversation_id
-                        RETURNING next_conversation_part_seq - 1 AS seq
-                        """
-                    ),
-                    {"conversation_id": request_row.conversation_id},
+                response_seq = await self._reserve_conversation_part_seq_block_in_session(
+                    active_session,
+                    conversation_id=request_row.conversation_id,
+                    block_size=1,
                 )
-                reserved_seq_row = reserved_seq_result.first()
-                if reserved_seq_row is None:
-                    raise ValueError(f"Conversation not found: {request_row.conversation_id}")
-                response_seq = int(reserved_seq_row.seq)
                 response_values["seq"] = response_seq
 
             _apply_part_updates(request_row, request_values)

@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -90,6 +91,15 @@ def test_decision_response_format_disallows_criterion_updates_without_criteria()
         "needs_review",
     ]
     assert "attention_marker_kind" in response_format["json_schema"]["schema"]["required"]
+
+
+def test_controller_prompt_prioritizes_user_attention_and_durable_wait_evidence() -> None:
+    prompt = goal_checkpoint_controller._SYSTEM_PROMPT
+
+    assert "do not no-op" in prompt
+    assert "User ownership takes" in prompt
+    assert "require tool_result or workflow_event evidence" in prompt
+    assert "do not complete wait-related goals" in prompt
 
 
 async def test_checkpoint_after_run_best_effort_skips_without_goal_context(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,6 +326,51 @@ def test_decision_to_checkpoint_rejects_non_empty_noop() -> None:
         )
 
 
+def test_decision_to_checkpoint_does_not_keyword_block_missing_info_completion() -> None:
+    snapshot = _snapshot().model_copy(
+        update={
+            "goal": _snapshot().goal.model_copy(
+                update={"objective": "Create a launch blurb for the product I name later"}
+            ),
+            "criteria": [_snapshot().criteria[0].model_copy(update={"title": "Write the launch blurb"})],
+        }
+    )
+    decision = GoalControllerDecision(
+        should_checkpoint=True,
+        outcome="complete",
+        summary="The assistant wrote the launch blurb after the user named the product.",
+        status_message="",
+        attention_marker_kind="none",
+        criterion_updates=[
+            GoalControllerCriterionDecision(
+                criterion_id="gcrit_1",
+                status="satisfied",
+                note="The visible assistant message contains the requested launch blurb.",
+                evidence=[
+                    GoalControllerEvidenceDecision(
+                        source_type="conversation_part",
+                        source_id="part_agent",
+                        summary="Assistant wrote the launch blurb.",
+                    )
+                ],
+            )
+        ],
+        evidence=[],
+    )
+
+    checkpoint = goal_checkpoint_controller._decision_to_checkpoint(
+        snapshot,
+        decision,
+        [GoalControllerEvidenceSource(source_type="conversation_part", id="part_agent", summary="assistant")],
+        root_call_id="root_1",
+        idempotency_key="idem_1",
+    )
+
+    assert checkpoint is not None
+    assert checkpoint.outcome == "complete"
+    assert checkpoint.criterion_updates[0].status == "satisfied"
+
+
 async def test_checkpoint_after_completed_run_skips_committed_controller_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -492,6 +547,44 @@ async def test_checkpoint_after_run_best_effort_only_schedules_for_completed_sta
     assert calls == []
     await coro
     assert calls == [("conv_1", "root_1")]
+
+
+async def test_checkpoint_after_run_continues_in_progress_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = _snapshot()
+    checkpoint = AsyncMock(return_value=snapshot)
+    continue_goal = AsyncMock()
+    monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_checkpoint_controller, "_continue_goal_after_checkpoint", continue_goal)
+
+    await goal_checkpoint_controller._checkpoint_active_goal_after_run(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+
+    checkpoint.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+    continue_goal.assert_awaited_once_with(snapshot)
+
+
+async def test_continue_goal_after_checkpoint_logs_missing_progress_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot()
+    run_progress = AsyncMock(return_value=None)
+    warning = Mock()
+    monkeypatch.setattr(goal_progress_follow_up, "run_goal_progress_follow_up", run_progress)
+    monkeypatch.setattr(goal_checkpoint_controller.logger, "warning", warning)
+
+    await goal_checkpoint_controller._continue_goal_after_checkpoint(snapshot)
+
+    run_progress.assert_awaited_once_with(snapshot)
+    warning.assert_called_once()
 
 
 async def test_checkpoint_after_run_best_effort_times_out_slow_controller(

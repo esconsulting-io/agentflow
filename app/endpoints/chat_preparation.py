@@ -301,6 +301,7 @@ async def _persist_user_message(
     content: str,
     seq: int,
     log_label: str,
+    root_call_id: str | None = None,
     enrichment_data: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
@@ -313,6 +314,7 @@ async def _persist_user_message(
             "content": content,
             "seq": seq,
             "part_id": message_id,
+            "root_call_id": root_call_id,
         }
         if enrichment_data is not None:
             add_message_kwargs["enrichment_data"] = enrichment_data
@@ -380,6 +382,7 @@ async def _reserve_seq_and_persist_user_message(
     message_id: str | None,
     content: str,
     log_label: str,
+    root_call_id: str | None = None,
     enrichment_data: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
@@ -404,6 +407,7 @@ async def _reserve_seq_and_persist_user_message(
                     content=content,
                     seq=seq_to_persist,
                     log_label=log_label,
+                    root_call_id=root_call_id,
                     enrichment_data=enrichment_data,
                     extra_metadata=extra_metadata,
                     turn_input=turn_input,
@@ -1000,6 +1004,7 @@ async def _prepare_agent_chat_run(
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
+    root_call_id: str | None = None,
     gather_label: str = "chat",
     kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",
@@ -1356,6 +1361,7 @@ async def _prepare_agent_chat_run(
         message_id=message_id,
         content=request.message,
         log_label=log_label,
+        root_call_id=root_call_id,
         enrichment_data=enrichment_data,
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,

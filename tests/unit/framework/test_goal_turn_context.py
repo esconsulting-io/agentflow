@@ -13,6 +13,7 @@ from framework.goals.turn_context import (
     build_goal_prompt_snapshot,
     build_goal_reminder_prompt,
     build_goal_runtime_prompt,
+    goal_action_instruction_lines,
 )
 from framework.prompts.runtime_block_names import (
     ACTIVE_GOAL_REMINDER_BLOCK_NAME,
@@ -151,6 +152,17 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
     assert "This conversation has an active user goal." in prompt
     assert "list_goal_continuation_options" in prompt
     assert "request_goal_continuation" in prompt
+    assert "ask for that next action clearly and do not claim the goal is complete" in prompt
+    assert "For explicit wait-related objectives or criteria" in prompt
+    assert "after a delay, after a reply, or after an external condition" in prompt
+    assert "without also providing the final wait-dependent result" in prompt
+
+
+def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
+    lines = goal_action_instruction_lines()
+
+    assert any("For explicit wait-related objectives or criteria" in line for line in lines)
+    assert any("request_goal_continuation has succeeded" in line for line in lines)
 
 
 def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> None:

@@ -532,6 +532,24 @@ async def test_add_system_event_part_bumps_conversation_activity_when_updating_e
 
 
 @pytest.mark.asyncio
+async def test_add_system_event_part_rejects_empty_part_id():
+    db = AsyncMock()
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        pytest.raises(ValueError, match="part_id is required for system event parts"),
+    ):
+        await ConversationService.add_system_event_part(
+            conversation_id="conv_1",
+            content="<system_events>created</system_events>",
+            part_id="",
+        )
+
+    db.update_conversation_part.assert_not_awaited()
+    db.create_conversation_part.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.create_conversation_part.side_effect = lambda part: part
@@ -601,6 +619,47 @@ async def test_add_system_event_part_creates_system_event_part_type():
     assert result.part_type == SYSTEM_EVENT_PART_TYPE
     assert result.seq == 42
     db.create_conversation_part.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_collision():
+    class _UniqueViolation:
+        pgcode = "23505"
+        constraint_name = "idx_cp_conversation_seq"
+
+    db = AsyncMock()
+    db.update_conversation_part.return_value = None
+    created_parts = []
+
+    async def _create_conversation_part(part):
+        created_parts.append(part)
+        if len(created_parts) == 1:
+            raise IntegrityError("insert conversation part", {}, _UniqueViolation())
+        return part
+
+    db.create_conversation_part.side_effect = _create_conversation_part
+
+    with (
+        patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch.object(
+            ConversationService,
+            "reserve_conversation_part_seq_block",
+            new=AsyncMock(side_effect=[2, 3]),
+        ) as reserve_seq,
+    ):
+        result = await ConversationService.add_system_event_part(
+            conversation_id="conv_1",
+            content="<system_events>Goal completed</system_events>",
+            part_id="goal_completed_1",
+        )
+
+    assert result.seq == 3
+    assert [part.seq for part in created_parts] == [2, 3]
+    assert reserve_seq.await_args_list == [
+        call("conv_1", block_size=1),
+        call("conv_1", block_size=1),
+    ]
+    db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1")
 
 
 @pytest.mark.asyncio

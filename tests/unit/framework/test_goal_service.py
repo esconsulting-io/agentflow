@@ -140,12 +140,12 @@ async def test_get_latest_conversation_goal_reads_latest_goal_without_open_statu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _GoalLookupSession("goal_completed")
-    snapshot = object()
+    snapshot = _snapshot()
 
     async def _get_database() -> _Db:
         return _Db(session)
 
-    async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
         assert _session is session
         assert goal_id == "goal_completed"
         return snapshot
@@ -432,7 +432,7 @@ async def test_record_checkpoint_returns_snapshot_for_duplicate_idempotency_key(
 ) -> None:
     session = _Session()
     update_called = False
-    snapshot = object()
+    snapshot = _snapshot()
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -447,7 +447,7 @@ async def test_record_checkpoint_returns_snapshot_for_duplicate_idempotency_key(
         assert idempotency_key == "goal_turn_1"
         return True
 
-    async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
         assert goal_id == "goal_1"
         return snapshot
 
@@ -477,6 +477,75 @@ async def test_record_checkpoint_returns_snapshot_for_duplicate_idempotency_key(
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
     assert update_called is False
     assert session.committed is True
+    assert notifications == []
+
+
+async def test_record_checkpoint_duplicate_completed_retries_completion_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    completed_goal = _goal(version=4).model_copy(
+        update={
+            "status": "completed",
+            "current_summary": "Done.",
+            "completed_at": _now() + timedelta(minutes=2),
+        }
+    )
+    snapshot = _snapshot().model_copy(update={"goal": completed_goal})
+    completion_events: list[tuple[str, bool]] = []
+    notifications: list[tuple[str, bool]] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert goal_id == "goal_1"
+        return _goal(version=4)
+
+    async def _has_event_idempotency_key(_session: _Session, *, goal_id: str, idempotency_key: str) -> bool:
+        assert goal_id == "goal_1"
+        assert idempotency_key == "goal_turn_1"
+        return True
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert goal_id == "goal_1"
+        return snapshot
+
+    async def _add_goal_completed_system_event_best_effort(goal: GoalRunData) -> None:
+        completion_events.append((goal.id, session.committed))
+
+    async def _notify(conversation_id: str) -> None:
+        notifications.append((conversation_id, session.committed))
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_has_event_idempotency_key", staticmethod(_has_event_idempotency_key))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(
+        GoalService,
+        "_add_goal_completed_system_event_best_effort",
+        staticmethod(_add_goal_completed_system_event_best_effort),
+    )
+
+    checkpoint = GoalCheckpoint(
+        expected_version=3,
+        outcome="complete",
+        actor_type="agent",
+        summary="Done.",
+        idempotency_key="goal_turn_1",
+        evidence=[
+            GoalEvidence(
+                source_type="conversation_part",
+                source_id="part_1",
+                summary="Assistant completed the goal.",
+            )
+        ],
+    )
+
+    assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
+    assert session.committed is True
+    assert completion_events == [("goal_1", True)]
     assert notifications == []
 
 

@@ -134,7 +134,12 @@ class _CapturingSession:
 
             return SimpleNamespace(scalars=lambda: _AttachmentScalars())
 
-        first_row = SimpleNamespace(seq=2) if "RETURNING next_conversation_part_seq - 1 AS seq" in sql else None
+        if "RETURNING next_conversation_part_seq - :block_size AS start_seq" in sql:
+            first_row = SimpleNamespace(start_seq=2, seq=2)
+        elif "RETURNING next_conversation_part_seq - 1 AS seq" in sql:
+            first_row = SimpleNamespace(seq=2)
+        else:
+            first_row = None
 
         class _Result:
             def first(_self):

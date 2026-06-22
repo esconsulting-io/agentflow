@@ -72,10 +72,17 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     )
     checkpoint_snapshot = _snapshot()
     checkpoint = AsyncMock(return_value=checkpoint_snapshot)
+    progress_snapshot = checkpoint_snapshot.model_copy(
+        update={"goal": checkpoint_snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
+    )
+    run_progress = AsyncMock(return_value=progress_snapshot)
+    finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "run_goal_progress_follow_up", run_progress)
+    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
 
-    result = await run_goal_start_follow_up(snapshot)
+    result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
 
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
@@ -87,6 +94,7 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
     assert follow_up_kwargs["root_call_id"] == goal_start_follow_up_call_id("goal_1")
     assert follow_up_kwargs["run_on_duplicate_seed"] is True
     assert follow_up_kwargs["extra_metadata"] == {"goal_id": "goal_1"}
+    assert follow_up_kwargs["conversation_run_id"] == "run_1"
     assert "Book the meeting" in follow_up_kwargs["prompt"]
     assert "Find a good time" in follow_up_kwargs["prompt"]
     assert "Send an invite" in follow_up_kwargs["prompt"]
@@ -106,7 +114,38 @@ async def test_run_goal_start_follow_up_runs_root_agent_and_checkpoints(
         goal_id="goal_1",
         expected_goal_version=1,
     )
-    assert result is checkpoint_snapshot
+    run_progress.assert_awaited_once_with(checkpoint_snapshot)
+    assert result is progress_snapshot
+    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
+
+
+async def test_run_goal_start_follow_up_returns_terminal_checkpoint_without_progress_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_start_follow_up
+
+    snapshot = _snapshot()
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_start_follow_up_part_id("goal_1"),
+            skipped=False,
+            root_call_id="root_1",
+        )
+    )
+    terminal_snapshot = snapshot.model_copy(
+        update={"goal": snapshot.goal.model_copy(update={"status": "completed", "version": 2})}
+    )
+    checkpoint = AsyncMock(return_value=terminal_snapshot)
+    run_progress = AsyncMock()
+    monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "run_goal_progress_follow_up", run_progress)
+    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+
+    result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
+
+    assert result is terminal_snapshot
+    run_progress.assert_not_awaited()
 
 
 async def test_create_goal_start_follow_up_run_creates_active_conversation_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,9 +187,10 @@ async def test_create_goal_start_follow_up_run_creates_active_conversation_run(m
     get_run.assert_awaited_once_with("run_1")
 
 
-async def test_run_goal_start_follow_up_noops_when_seed_already_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_goal_start_follow_up_blocks_goal_when_seed_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.services import goal_start_follow_up
 
+    snapshot = _snapshot()
     trigger_follow_up = AsyncMock(
         return_value=AgentFollowUpResult(
             seed_part_id=goal_start_follow_up_part_id("goal_1"),
@@ -158,12 +198,54 @@ async def test_run_goal_start_follow_up_noops_when_seed_already_ran(monkeypatch:
         )
     )
     checkpoint = AsyncMock()
+    record_checkpoint = AsyncMock(return_value=snapshot)
+    finish_run = AsyncMock()
     monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
 
-    result = await run_goal_start_follow_up(_snapshot())
+    result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
 
-    assert result is None
+    assert result is snapshot
+    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
+    record_checkpoint.assert_awaited_once()
+    checkpoint_payload = record_checkpoint.await_args.args[1]
+    assert checkpoint_payload.outcome == "block"
+    assert checkpoint_payload.metadata["error"]["error_type"] == "FollowUpSkipped"
+    checkpoint.assert_not_awaited()
+
+
+async def test_run_goal_start_follow_up_blocks_goal_without_root_call_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_start_follow_up
+
+    snapshot = _snapshot()
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_start_follow_up_part_id("goal_1"),
+            skipped=False,
+            root_call_id=None,
+        )
+    )
+    record_checkpoint = AsyncMock(return_value=snapshot)
+    finish_run = AsyncMock()
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(goal_start_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_start_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_start_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_start_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+
+    result = await run_goal_start_follow_up(snapshot, conversation_run_id="run_1")
+
+    assert result is snapshot
+    finish_run.assert_awaited_once()
+    assert finish_run.await_args.kwargs["run_id"] == "run_1"
+    assert finish_run.await_args.kwargs["status"] == "failed"
+    assert finish_run.await_args.kwargs["error_info"]["error_type"] == "MissingRootCallId"
+    record_checkpoint.assert_awaited_once()
+    checkpoint_payload = record_checkpoint.await_args.args[1]
+    assert checkpoint_payload.outcome == "block"
+    assert checkpoint_payload.metadata["error"]["error_type"] == "MissingRootCallId"
     checkpoint.assert_not_awaited()
 
 
@@ -216,4 +298,6 @@ def test_goal_start_follow_up_prompt_orders_criteria() -> None:
     prompt = goal_start_follow_up_prompt(_snapshot())
 
     assert prompt.index("Find a good time") < prompt.index("Send an invite")
-    assert "Begin working toward it now" in prompt
+    assert "Begin working toward it now when the next useful step is immediately possible" in prompt
+    assert "For explicit wait-related objectives or criteria" in prompt
+    assert "without also providing the final wait-dependent result" in prompt

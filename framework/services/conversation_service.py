@@ -1292,6 +1292,8 @@ class ConversationService:
         Stored rows use ``part_type='system_event'``. The rendered envelope
         is ``<system_events>``.
         """
+        if not isinstance(part_id, str) or not part_id.strip():
+            raise ValueError("part_id is required for system event parts")
         db = await get_database()
         metadata = json_object_arg(extra_metadata, "extra_metadata")
         existing = await db.update_conversation_part(
@@ -1308,19 +1310,17 @@ class ConversationService:
         seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         try:
             return await db.create_conversation_part(
-                ConversationPartData(
-                    id=part_id,
+                ConversationService._system_event_part_data(
                     conversation_id=conversation_id,
-                    part_type=SYSTEM_EVENT_PART_TYPE,
-                    seq=seq,
                     content=content,
+                    part_id=part_id,
                     extra_metadata=metadata,
                     parent_call_id=parent_call_id,
                     root_call_id=root_call_id,
-                    started_at=utc_now_naive(),
+                    seq=seq,
                 )
             )
-        except IntegrityError:
+        except IntegrityError as exc:
             replayed = await db.update_conversation_part(
                 part_id,
                 {
@@ -1332,7 +1332,51 @@ class ConversationService:
             )
             if replayed is not None:
                 return replayed
+            if (
+                sqlstate(exc) == PG_UNIQUE_VIOLATION
+                and constraint_name(exc) == "idx_cp_conversation_seq"
+                and hasattr(db, "repair_conversation_part_seq_counter")
+            ):
+                await db.repair_conversation_part_seq_counter(conversation_id)
+                retry_seq = await ConversationService.reserve_conversation_part_seq_block(
+                    conversation_id,
+                    block_size=1,
+                )
+                return await db.create_conversation_part(
+                    ConversationService._system_event_part_data(
+                        conversation_id=conversation_id,
+                        content=content,
+                        part_id=part_id,
+                        extra_metadata=metadata,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        seq=retry_seq,
+                    )
+                )
             raise
+
+    @staticmethod
+    def _system_event_part_data(
+        *,
+        conversation_id: str,
+        content: str,
+        part_id: str,
+        extra_metadata: dict[str, Any],
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        seq: int,
+    ) -> ConversationPartData:
+        return ConversationPartData(
+            id=part_id,
+            conversation_id=conversation_id,
+            part_type=SYSTEM_EVENT_PART_TYPE,
+            seq=seq,
+            content=content,
+            extra_metadata=extra_metadata,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            started_at=utc_now_naive(),
+        )
 
     @staticmethod
     async def get_conversation_parts(

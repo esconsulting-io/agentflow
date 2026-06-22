@@ -1648,6 +1648,7 @@ async def _chat_with_agent_impl(
                         message_id=message_id,
                         is_new_conversation=is_new_conversation,
                         origin_type=origin_type,
+                        root_call_id=runtime_call_id,
                     )
                     await artifact_types_task
                     if tool_approval_policy_context is not None:
@@ -1771,6 +1772,9 @@ async def _chat_with_agent_impl(
         # Parallel pre-LLM setup — history, attachments, entities, KB search,
         # and dynamic blocks are all independent. The conversation row is
         # resolved up-front because everything downstream needs its id.
+        lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
+        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+
         try:
             prepared_run = await _prepare_agent_chat_run(
                 request=request,
@@ -1785,6 +1789,7 @@ async def _chat_with_agent_impl(
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
+                root_call_id=lifecycle.runtime_call_id,
             )
         except HTTPException as exc:
             if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
@@ -1811,8 +1816,6 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
-        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
             conversation_id=conversation_id,
             message_id=message_id,

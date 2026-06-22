@@ -8,7 +8,12 @@ from typing import Any
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_chat_runtime import error_info_from_event, is_root_error_event, root_end_error_info
+from framework.services.agent_chat_runtime import (
+    error_info_from_event,
+    is_root_error_event,
+    record_conversation_run_event_markers,
+    root_end_error_info,
+)
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
@@ -76,6 +81,7 @@ async def trigger_agent_follow_up(
     extra_metadata: dict[str, Any] | None = None,
     run_on_duplicate_seed: bool = False,
     run_kwargs: dict[str, Any] | None = None,
+    conversation_run_id: str | None = None,
 ) -> AgentFollowUpResult:
     """Persist a hidden user seed and run the conversation's root agent.
 
@@ -88,7 +94,7 @@ async def trigger_agent_follow_up(
     if not conversation or not conversation.agent_id:
         raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
 
-    tenant_id, _user_id = get_tenant_context()
+    tenant_id, user_id = get_tenant_context()
 
     # Serialize the whole seed-and-run critical section per conversation so two
     # near-simultaneous follow-ups (or a follow-up racing another follow-up) do
@@ -177,6 +183,12 @@ async def trigger_agent_follow_up(
         # so "did this follow-up run fail" has one source of truth.
         run_error: dict[str, Any] | None = None
         async for event in event_stream:
+            await record_conversation_run_event_markers(
+                event=event,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                run_id=conversation_run_id,
+            )
             if is_root_error_event(event, run_call_id):
                 run_error = error_info_from_event(event)
             elif end_error := root_end_error_info(event, run_call_id):

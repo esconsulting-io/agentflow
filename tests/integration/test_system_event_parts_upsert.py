@@ -29,6 +29,8 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
     part_id = f"ctx_action_{suffix}"
     wrong_conversation_part_id = f"ctx_wrong_conv_{suffix}"
     wrong_type_part_id = f"ctx_wrong_type_{suffix}"
+    expected_system_event_seq = 11
+    expected_next_conversation_part_seq = 12
 
     try:
         async with database.async_session_factory() as session:
@@ -79,11 +81,11 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
             assert part is not None
             assert part.conversation_id == conversation_id
             assert part.part_type == SYSTEM_EVENT_PART_TYPE
-            assert part.seq == 0
+            assert part.seq == expected_system_event_seq
             assert part.content == "<system_events>created</system_events>"
             assert part.extra_metadata == {"artifact_id": "art_1", "action": "create"}
             assert conversation is not None
-            assert conversation.next_conversation_part_seq == 1
+            assert conversation.next_conversation_part_seq == expected_next_conversation_part_seq
             assert conversation.replay_version == 1
 
         async with database.async_session_factory() as session:
@@ -115,11 +117,11 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
 
             assert [stored_part.id for stored_part in parts if stored_part.id == part_id] == [part_id]
             assert part is not None
-            assert part.seq == 0
+            assert part.seq == expected_system_event_seq
             assert part.content == "<system_events>updated</system_events>"
             assert part.extra_metadata == {"artifact_id": "art_1", "action": "update"}
             assert conversation is not None
-            assert conversation.next_conversation_part_seq == 1
+            assert conversation.next_conversation_part_seq == expected_next_conversation_part_seq
             assert conversation.replay_version == 2
             updated_completed_at = part.completed_at
 
@@ -144,7 +146,7 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
             assert part is not None
             assert part.completed_at == updated_completed_at
             assert conversation is not None
-            assert conversation.next_conversation_part_seq == 1
+            assert conversation.next_conversation_part_seq == expected_next_conversation_part_seq
             assert conversation.replay_version == 2
 
         async with database.async_session_factory() as session:

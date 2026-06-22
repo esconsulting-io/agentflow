@@ -8,13 +8,14 @@ from typing import Any
 from framework.database.base import ConversationRunData
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.goals.turn_context import add_goal_prompt_blocks, goal_action_instruction_lines
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run
+from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalCheckpoint, GoalService
 
 logger = get_logger()
@@ -78,6 +79,7 @@ async def run_goal_start_follow_up(
             extra_metadata={"goal_id": snapshot.goal.id},
             run_on_duplicate_seed=True,
             run_kwargs={"request_context": request_context},
+            conversation_run_id=conversation_run_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
         error = _error_payload_from_exception(exc)
@@ -94,30 +96,39 @@ async def run_goal_start_follow_up(
             error_info=follow_up.error,
         )
         return await _record_follow_up_failure(snapshot, follow_up.error)
-    if follow_up.skipped or follow_up.root_call_id is None:
-        if follow_up.root_call_id is None and not follow_up.skipped:
-            error = {
-                "error_type": "MissingRootCallId",
-                "error_message": "Goal start follow-up did not produce a root call id.",
-            }
-            await finish_conversation_run_best_effort(
-                run_id=conversation_run_id,
-                status="failed",
-                error_info=error,
-            )
-            return await _record_follow_up_failure(
-                snapshot,
-                error,
-            )
+    if follow_up.skipped:
         await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-        return None
+        return await _record_follow_up_failure(
+            snapshot,
+            {
+                "error_type": "FollowUpSkipped",
+                "error_message": "Goal start follow-up skipped before the agent produced a response.",
+            },
+        )
+    if follow_up.root_call_id is None:
+        error = {
+            "error_type": "MissingRootCallId",
+            "error_message": "Goal start follow-up did not produce a root call id.",
+        }
+        await finish_conversation_run_best_effort(
+            run_id=conversation_run_id,
+            status="failed",
+            error_info=error,
+        )
+        return await _record_follow_up_failure(
+            snapshot,
+            error,
+        )
     await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-    return await checkpoint_active_goal_after_completed_run(
+    checkpoint = await checkpoint_active_goal_after_completed_run(
         conversation_id=snapshot.goal.conversation_id,
         root_call_id=follow_up.root_call_id,
         goal_id=snapshot.goal.id,
         expected_goal_version=snapshot.goal.version,
     )
+    if checkpoint is not None and checkpoint.goal.status == "in_progress":
+        return await run_goal_progress_follow_up(checkpoint)
+    return checkpoint
 
 
 def goal_start_follow_up_call_id(goal_id: str) -> str:
@@ -137,13 +148,17 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
         [
             "The user just started a new goal for this conversation.",
             "",
-            "Begin working toward it now. Do not wait for another user message unless you need information, approval, "
-            "or an external event before a useful next step is possible.",
+            "Begin working toward it now when the next useful step is immediately possible. If the goal requires "
+            "information, approval, review, or an external wait before progress can continue, ask for or request that "
+            "next step instead of simulating it.",
             "",
             f"Objective: {snapshot.goal.objective}",
             "",
             "Acceptance criteria:",
             *criteria_lines,
+            "",
+            "Goal-mode rules:",
+            *[f"- {line}" for line in goal_action_instruction_lines()],
             "",
             "Reply with the first concrete progress update, result, question, or next action for this goal.",
         ]

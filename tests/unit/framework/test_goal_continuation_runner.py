@@ -114,6 +114,69 @@ async def test_run_goal_continuation_follow_up_runs_root_agent_and_checkpoints(
     assert result is checkpoint_snapshot
 
 
+async def test_run_goal_continuation_follow_up_allows_non_terminal_next_iteration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_runner
+
+    record = _callback_record()
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_continuation_follow_up_part_id(record),
+            skipped=False,
+            root_call_id="root_1",
+        )
+    )
+    checkpoint_snapshot = _snapshot(status="waiting")
+    checkpoint = AsyncMock(return_value=checkpoint_snapshot)
+    complete_continuation = AsyncMock()
+    monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
+
+    result = await run_goal_continuation_follow_up(record)
+
+    checkpoint.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+    complete_continuation.assert_awaited_once_with("gcont_1")
+    assert result is checkpoint_snapshot
+    assert result.goal.status == "waiting"
+
+
+async def test_run_goal_continuation_follow_up_continues_in_progress_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_runner
+
+    record = _callback_record()
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_continuation_follow_up_part_id(record),
+            skipped=False,
+            root_call_id="root_1",
+        )
+    )
+    checkpoint_snapshot = _snapshot(status="in_progress")
+    progress_snapshot = _snapshot(status="completed")
+    checkpoint = AsyncMock(return_value=checkpoint_snapshot)
+    complete_continuation = AsyncMock()
+    run_progress = AsyncMock(return_value=progress_snapshot)
+    monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
+    monkeypatch.setattr(goal_continuation_runner, "run_goal_progress_follow_up", run_progress)
+
+    result = await run_goal_continuation_follow_up(record)
+
+    complete_continuation.assert_awaited_once_with("gcont_1")
+    run_progress.assert_awaited_once_with(checkpoint_snapshot)
+    assert result is progress_snapshot
+
+
 async def test_run_goal_continuation_follow_up_noops_for_ignored_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

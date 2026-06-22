@@ -1212,30 +1212,17 @@ class PostgreSQLDatabase(
         session: AsyncSession | None = None,
     ) -> int:
         """Atomically reserve a contiguous seq block for a conversation."""
-        if type(block_size) is not int:
-            raise ValueError("block_size must be an integer")
-        if block_size <= 0:
-            raise ValueError("block_size must be > 0")
+        self._validate_conversation_part_seq_block_size(block_size)
 
         async def _reserve(active_session: AsyncSession, *, commit: bool) -> int:
-            stmt = text(
-                """
-                UPDATE conversations
-                SET next_conversation_part_seq = next_conversation_part_seq + :block_size
-                WHERE id = :conversation_id
-                RETURNING next_conversation_part_seq - :block_size AS start_seq
-                """
+            start_seq = await self._reserve_conversation_part_seq_block_in_session(
+                active_session,
+                conversation_id=conversation_id,
+                block_size=block_size,
             )
-            result = await active_session.execute(
-                stmt,
-                {"conversation_id": conversation_id, "block_size": block_size},
-            )
-            row = result.first()
-            if row is None:
-                raise ValueError(f"Conversation not found: {conversation_id}")
             if commit:
                 await active_session.commit()
-            return int(row.start_seq)
+            return start_seq
 
         try:
             if session is not None:
@@ -2531,20 +2518,11 @@ class PostgreSQLDatabase(
                 await self._bump_conversation_activity_for_artifact(session, conversation_id)
                 continue
 
-            reserved_seq_result = await session.execute(
-                text(
-                    """
-                    UPDATE conversations
-                    SET next_conversation_part_seq = next_conversation_part_seq + 1
-                    WHERE id = :conversation_id
-                    RETURNING next_conversation_part_seq - 1 AS seq
-                    """
-                ),
-                {"conversation_id": conversation_id},
+            reserved_seq = await self._reserve_conversation_part_seq_block_in_session(
+                session,
+                conversation_id=conversation_id,
+                block_size=1,
             )
-            reserved_seq_row = reserved_seq_result.first()
-            if reserved_seq_row is None:
-                raise ValueError(f"Conversation not found: {conversation_id}")
 
             upsert_stmt = (
                 pg_insert(ConversationPart)
@@ -2552,7 +2530,7 @@ class PostgreSQLDatabase(
                     id=part_id,
                     conversation_id=conversation_id,
                     part_type=SYSTEM_EVENT_PART_TYPE,
-                    seq=int(reserved_seq_row.seq),
+                    seq=reserved_seq,
                     content=content,
                     extra_metadata=extra_metadata,
                     started_at=now,

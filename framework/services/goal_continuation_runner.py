@@ -13,6 +13,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run
+from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 
 logger = get_logger()
@@ -109,6 +110,8 @@ async def run_goal_continuation_follow_up(record: GoalContinuationRequestRecord)
             return failure_snapshot
         raise GoalContinuationFollowUpError("Goal continuation follow-up did not checkpoint the goal")
     await GoalService.complete_continuation(record.continuation_id)
+    if checkpoint_snapshot.goal.status == "in_progress":
+        return await run_goal_progress_follow_up(checkpoint_snapshot)
     return checkpoint_snapshot
 
 

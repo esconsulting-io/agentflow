@@ -89,20 +89,38 @@ def build_goal_mode_prompt() -> str:
         "\n".join(
             [
                 "This conversation has an active user goal.",
-                "Use the goal state to choose the next bounded step when the latest user turn is about the goal.",
-                "If the user asks about something unrelated, answer that request without changing the goal.",
-                "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
-                "If active_continuations is non-empty, a continuation already owns that wait. Do not request a "
-                "duplicate continuation for the same wait.",
-                "State concrete progress, blockers, needed user input, or external waiting clearly in your response.",
-                "Goal progress is projected after the turn; do not invent hidden criteria or mark completion without "
-                "completion-grade evidence.",
-                "When the goal needs to wait for an external event, use list_goal_continuation_options to choose a "
-                "continuation_key, then call request_goal_continuation. Do not use continuation tools to mark the "
-                "goal complete.",
+                *goal_action_instruction_lines(),
             ]
         ),
     )
+
+
+def goal_action_instruction_lines() -> list[str]:
+    """Return reusable goal-mode action rules for every hidden and visible goal turn."""
+    return [
+        "Use the goal state to choose the next bounded step when the latest user turn is about the goal.",
+        "If the user asks about something unrelated, answer that request without changing the goal.",
+        "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
+        "If active_continuations is non-empty, a continuation already owns that wait. Do not request a duplicate "
+        "continuation for the same wait.",
+        "State concrete progress, blockers, needed user input, or external waiting clearly in your response.",
+        "When you need explicit user input, approval, or review, use the existing structured question or approval "
+        "tools when they are available so the conversation can show the right attention state.",
+        "If the user must approve, authorize, review, validate, choose, or provide missing details before the goal "
+        "can proceed, ask for that next action clearly and do not claim the goal is complete.",
+        "Goal progress is projected after the turn; do not invent hidden criteria or mark completion without "
+        "completion-grade evidence.",
+        "For explicit wait-related objectives or criteria, including waiting after a delay, after a reply, or after "
+        "an external condition, do not provide the wait-dependent final result until a durable continuation or "
+        "workflow wait has actually completed.",
+        "When the goal needs to wait for an external event, use list_goal_continuation_options to choose a "
+        "continuation_key, then call request_goal_continuation. Do not use continuation tools to mark the goal "
+        "complete.",
+        "Do not tell the user you are watching, monitoring, waiting for a reply, or will continue later unless "
+        "request_goal_continuation has succeeded or active_continuations already shows that wait. If no continuation "
+        "option exists, say what cannot be automated and ask the user for the next manual step without also providing "
+        "the final wait-dependent result.",
+    ]
 
 
 def build_goal_reminder_prompt(

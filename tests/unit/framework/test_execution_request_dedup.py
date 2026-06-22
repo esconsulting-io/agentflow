@@ -238,7 +238,8 @@ def _patch_common_chat_dependencies(
             pass
         return []
 
-    async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
+    async def _fake_reserve_seq_and_persist_user_message(**kwargs):
+        _patch_common_chat_dependencies.last_persist_kwargs = dict(kwargs)
         return 0
 
     def _fake_build_runtime_kwargs(request, **kwargs):  # noqa: ANN001, ARG001
@@ -296,6 +297,7 @@ def _patch_common_chat_dependencies(
     _patch_common_chat_dependencies.last_agent = fake_agent
     _patch_common_chat_dependencies.last_auto_skip = auto_skip_mock
     _patch_common_chat_dependencies.last_active_run = active_run_mock
+    _patch_common_chat_dependencies.last_persist_kwargs = {}
 
     return try_lock_mock, release_lock_mock
 
@@ -1051,6 +1053,26 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_chat_persists_user_message_with_runtime_root_call_id(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    persisted_root_call_id = _patch_common_chat_dependencies.last_persist_kwargs["root_call_id"]
+    start_run_call = exec_mod.agent_chat_runtime.start_conversation_run_best_effort.await_args
+    assert persisted_root_call_id == start_run_call.kwargs["root_call_id"]
+    assert persisted_root_call_id.startswith("agent_")
 
 
 @pytest.mark.asyncio
@@ -3652,7 +3674,8 @@ def _patch_direct_subagent_execution_deps(
         requested = kwargs.get("requested_kb_ids")
         return None if requested is None else list(requested)
 
-    async def _fake_prepare(**_kwargs):
+    async def _fake_prepare(**kwargs):
+        _patch_direct_subagent_execution_deps.last_prepare_kwargs = dict(kwargs)
         if prepare_error is not None:
             raise prepare_error
         return prep_mod.ChatRunPreparation(
@@ -3687,6 +3710,7 @@ def _patch_direct_subagent_execution_deps(
         exec_mod.agent_chat_runtime, "start_conversation_run_best_effort", AsyncMock(return_value="run-subagent")
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    _patch_direct_subagent_execution_deps.last_prepare_kwargs = {}
     return release_lock_mock, finish_run_mock
 
 
@@ -3715,6 +3739,10 @@ async def test_direct_subagent_passes_prepared_goal_context_to_execution(monkeyp
 
     assert response == {"ok": True}
     execute_prepared_run.assert_awaited_once()
+    prepared_root_call_id = _patch_direct_subagent_execution_deps.last_prepare_kwargs["root_call_id"]
+    start_run_call = exec_mod.agent_chat_runtime.start_conversation_run_best_effort.await_args
+    assert prepared_root_call_id == start_run_call.kwargs["root_call_id"]
+    assert prepared_root_call_id.startswith("subagent_")
     assert execute_prepared_run.await_args.kwargs["active_goal_id"] == "goal_1"
     assert execute_prepared_run.await_args.kwargs["active_goal_version"] == 4
 

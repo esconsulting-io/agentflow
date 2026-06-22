@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from framework.agents.message_seq import SEQ_KEY
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION
-from framework.models.executable import Event
+from framework.models.executable import Event, EventType
 from framework.services import agent_follow_up_service
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import is_duplicate_conversation_part_error
@@ -229,6 +229,66 @@ async def test_trigger_agent_follow_up_surfaces_root_error_event_as_failure():
     assert result.error is not None
     assert result.error["error_type"] == "ChatError"
     assert result.error["error_message"] == "boom in follow-up turn"
+
+
+@pytest.mark.asyncio
+async def test_trigger_agent_follow_up_projects_interaction_markers_for_hidden_runs():
+    question_event = Event(
+        type=EventType.QUESTION_REQUIRED,
+        call_id="ask_question_call",
+        root_call_id="followup_call",
+        content={"id": "question_1", "tool_name": "ask_question"},
+    )
+    fake_agent = _FakeAgent(events=[question_event])
+
+    with (
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
+        ),
+        patch(
+            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            new=AsyncMock(return_value=10),
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.ConversationService.add_user_message_part",
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+        ),
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(return_value=fake_agent),
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.get_tenant_context",
+            return_value=("tenant-a", "auth0|user_123"),
+        ),
+        patch(
+            "framework.services.agent_follow_up_service.record_conversation_run_event_markers",
+            new=AsyncMock(),
+        ) as record_markers,
+        patch("framework.services.agent_follow_up_service.build_call_id", return_value="followup_call"),
+    ):
+        result = await trigger_agent_follow_up(
+            conversation_id="conv_123",
+            prompt="Background job finished",
+            seed_part_id="msg_seed",
+            trigger_type="background_followup",
+            trigger_display="Background task completed",
+            call_id_prefix="agent_bg_followup",
+            conversation_run_id="run_123",
+        )
+
+    assert result.skipped is False
+    record_markers.assert_awaited_once_with(
+        event=question_event,
+        conversation_id="conv_123",
+        user_id="auth0|user_123",
+        run_id="run_123",
+    )
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
+from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.services.goal_progress_follow_up import (
+    goal_progress_follow_up_call_id,
+    goal_progress_follow_up_part_id,
+    goal_progress_follow_up_prompt,
+    run_goal_progress_follow_up,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _now() -> datetime:
+    return datetime(2026, 6, 22, 12, 0, 0)
+
+
+def _snapshot(
+    status: str = "in_progress",
+    version: int = 2,
+    *,
+    current_summary: str | None = None,
+) -> GoalSnapshot:
+    return GoalSnapshot(
+        goal=GoalRunData(
+            id="goal_1",
+            conversation_id="conv_1",
+            objective="Prepare a goals feature demo",
+            status=status,
+            version=version,
+            created_by_user_id="auth0|user_1",
+            current_summary=current_summary,
+            created_at=_now(),
+            updated_at=_now(),
+        ),
+        criteria=[
+            GoalCriterionData(
+                id="gcrit_1",
+                goal_id="goal_1",
+                title="Provide the final summary",
+                status="pending",
+                ordinal=0,
+                created_at=_now(),
+                updated_at=_now(),
+            ),
+            GoalCriterionData(
+                id="gcrit_2",
+                goal_id="goal_1",
+                title="Draft checklist",
+                status="satisfied",
+                ordinal=1,
+                created_at=_now(),
+                updated_at=_now(),
+            ),
+        ],
+    )
+
+
+async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot()
+    terminal_snapshot = _snapshot(status="completed", version=3)
+    get_run = AsyncMock(return_value=None)
+    get_conversation = AsyncMock(return_value=SimpleNamespace(agent_id="agent_1"))
+    start_run = AsyncMock(return_value="run_1")
+    finish_run = AsyncMock()
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
+            skipped=False,
+            root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
+        )
+    )
+    checkpoint = AsyncMock(return_value=terminal_snapshot)
+    monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", get_run)
+    monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_conversation", get_conversation)
+    monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", start_run)
+    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+
+    result = await run_goal_progress_follow_up(snapshot)
+
+    root_call_id = goal_progress_follow_up_call_id("goal_1", 2)
+    seed_part_id = goal_progress_follow_up_part_id("goal_1", 2)
+    start_run.assert_awaited_once_with(
+        conversation_id="conv_1",
+        message_id=seed_part_id,
+        root_call_id=root_call_id,
+        user_id="auth0|user_1",
+        agent_id="agent_1",
+        stream=False,
+        origin_type="goal_progress",
+    )
+    trigger_follow_up.assert_awaited_once()
+    follow_up_kwargs = trigger_follow_up.await_args.kwargs
+    assert follow_up_kwargs["conversation_id"] == "conv_1"
+    assert follow_up_kwargs["seed_part_id"] == seed_part_id
+    assert follow_up_kwargs["root_call_id"] == root_call_id
+    assert follow_up_kwargs["trigger_type"] == "goal_progress"
+    assert follow_up_kwargs["extra_metadata"] == {"goal_id": "goal_1", "goal_version": 2}
+    request_context = follow_up_kwargs["run_kwargs"]["request_context"]
+    assert request_context.goal_mode_active is True
+    assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME in request_context.runtime_prompt_blocks
+    assert any(
+        block.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>") for block in request_context.user_prompt_reminder_blocks
+    )
+    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
+    checkpoint.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id=root_call_id,
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+    assert result is terminal_snapshot
+
+
+async def test_run_goal_progress_follow_up_blocks_when_checkpoint_does_not_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot()
+    stalled_snapshot = _snapshot(version=3)
+    blocked_snapshot = _snapshot(status="blocked", version=4)
+    monkeypatch.setattr(
+        goal_progress_follow_up.ConversationService,
+        "get_run_by_root_call_id",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        goal_progress_follow_up.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(agent_id="agent_1")),
+    )
+    monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", AsyncMock(return_value="run_1"))
+    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", AsyncMock())
+    trigger_follow_up = AsyncMock(
+        return_value=AgentFollowUpResult(
+            seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
+            skipped=False,
+            root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
+        )
+    )
+    checkpoint = AsyncMock(return_value=stalled_snapshot)
+    record_checkpoint = AsyncMock(return_value=blocked_snapshot)
+    monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+
+    result = await run_goal_progress_follow_up(snapshot)
+
+    assert result is blocked_snapshot
+    trigger_follow_up.assert_awaited_once()
+    record_checkpoint.assert_awaited_once()
+    goal_id, blocked_checkpoint = record_checkpoint.await_args.args
+    assert goal_id == "goal_1"
+    assert blocked_checkpoint.expected_version == stalled_snapshot.goal.version
+    assert blocked_checkpoint.outcome == "block"
+    assert blocked_checkpoint.summary == "Automatic goal progress did not make a detectable goal-state update."
+    assert "couldn't detect progress" in blocked_checkpoint.status_message
+
+
+async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot()
+    blocked_snapshot = _snapshot(status="blocked", version=3)
+    create_progress_run = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    finish_run = AsyncMock()
+    record_checkpoint = AsyncMock(return_value=blocked_snapshot)
+    warning = Mock()
+    monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
+    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
+
+    result = await run_goal_progress_follow_up(snapshot)
+
+    assert result is blocked_snapshot
+    finish_run.assert_not_awaited()
+    record_checkpoint.assert_awaited_once()
+    goal_id, blocked_checkpoint = record_checkpoint.await_args.args
+    assert goal_id == "goal_1"
+    assert blocked_checkpoint.expected_version == snapshot.goal.version
+    assert blocked_checkpoint.outcome == "block"
+    assert blocked_checkpoint.summary == "Automatic goal progress failed."
+    assert blocked_checkpoint.metadata["error"]["error_type"] == "RuntimeError"
+    warning.assert_called_once()
+
+
+async def test_run_goal_progress_follow_up_records_step_limit_after_bounded_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_progress_follow_up
+
+    snapshot = _snapshot()
+    step_one = _snapshot(version=3, current_summary="First automatic step completed.")
+    step_two = _snapshot(version=4, current_summary="Second automatic step completed.")
+    blocked_snapshot = _snapshot(status="blocked", version=5)
+    create_progress_run = AsyncMock(side_effect=["run_1", "run_2"])
+    finish_run = AsyncMock()
+    trigger_follow_up = AsyncMock(
+        side_effect=[
+            AgentFollowUpResult(
+                seed_part_id=goal_progress_follow_up_part_id("goal_1", 2),
+                skipped=False,
+                root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
+            ),
+            AgentFollowUpResult(
+                seed_part_id=goal_progress_follow_up_part_id("goal_1", 3),
+                skipped=False,
+                root_call_id=goal_progress_follow_up_call_id("goal_1", 3),
+            ),
+        ]
+    )
+    checkpoint = AsyncMock(side_effect=[step_one, step_two])
+    record_checkpoint = AsyncMock(return_value=blocked_snapshot)
+    warning = Mock()
+    monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
+    monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
+    monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
+
+    result = await run_goal_progress_follow_up(snapshot, max_steps=2)
+
+    assert result is blocked_snapshot
+    assert create_progress_run.await_count == 2
+    assert finish_run.await_count == 2
+    record_checkpoint.assert_awaited_once()
+    goal_id, blocked_checkpoint = record_checkpoint.await_args.args
+    assert goal_id == "goal_1"
+    assert blocked_checkpoint.expected_version == step_two.goal.version
+    assert blocked_checkpoint.outcome == "block"
+    assert blocked_checkpoint.summary == "Automatic goal progress reached the step limit."
+    assert "step limit" in blocked_checkpoint.status_message
+    warning.assert_called_once_with(
+        "Goal reached max automatic progress steps without completion",
+        data={"goal_id": "goal_1", "conversation_id": "conv_1", "max_steps": 2},
+    )
+
+
+def test_goal_progress_follow_up_prompt_lists_open_criteria_only() -> None:
+    prompt = goal_progress_follow_up_prompt(_snapshot())
+
+    assert "Continue working on the active goal." in prompt
+    assert "Provide the final summary" in prompt
+    assert "Draft checklist" not in prompt
+    assert "For explicit wait-related objectives or criteria" in prompt
+    assert "without violating the rules above" in prompt

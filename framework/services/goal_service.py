@@ -1160,6 +1160,8 @@ class GoalService:
                 ):
                     snapshot = await GoalService._fetch_snapshot(session, goal_id)
                     await session.commit()
+                    if snapshot.goal.status == "completed":
+                        await GoalService._add_goal_completed_system_event_best_effort(snapshot.goal)
                     return snapshot
 
                 if goal.version != payload.expected_version:
@@ -1274,15 +1276,7 @@ class GoalService:
                     },
                 )
                 if snapshot.goal.status == "completed":
-                    try:
-                        await GoalService._add_goal_completed_system_event(snapshot.goal)
-                    except Exception as exc:  # noqa: BLE001 - completion already committed; do not fail checkpoint
-                        logger.error(
-                            f"Failed to persist goal completion event for goal {goal_id}: {exc}",
-                            exc_info=True,
-                            event="goal_completion_event_failed",
-                            data={"goal_id": goal_id, "conversation_id": goal.conversation_id},
-                        )
+                    await GoalService._add_goal_completed_system_event_best_effort(snapshot.goal)
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return snapshot
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
@@ -1323,6 +1317,18 @@ class GoalService:
                 "duration_seconds": duration_seconds,
             },
         )
+
+    @staticmethod
+    async def _add_goal_completed_system_event_best_effort(goal: GoalRunData) -> None:
+        try:
+            await GoalService._add_goal_completed_system_event(goal)
+        except Exception as exc:  # noqa: BLE001 - completion already committed; do not fail checkpoint
+            logger.error(
+                f"Failed to persist goal completion event for goal {goal.id}: {exc}",
+                exc_info=True,
+                event="goal_completion_event_failed",
+                data={"goal_id": goal.id, "conversation_id": goal.conversation_id},
+            )
 
     @staticmethod
     async def list_events(goal_id: str, *, after_sequence: int | None = None, limit: int = 100) -> list[GoalEventData]:

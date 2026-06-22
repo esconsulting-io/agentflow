@@ -613,6 +613,9 @@ async def run_sub_agent_directly(
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
+        lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
+        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+
         try:
             prepared_run = await _prepare_agent_chat_run(
                 request=request,
@@ -627,6 +630,7 @@ async def run_sub_agent_directly(
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
+                root_call_id=lifecycle.runtime_call_id,
                 gather_label="direct_sub_agent",
                 kb_failure_label="Direct sub-agent knowledge base search",
                 context_refs_failure_label="Direct sub-agent context reference resolution",
@@ -659,8 +663,6 @@ async def run_sub_agent_directly(
         )
         _persisted_conversation_id = conversation_id
 
-        lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
-        await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         if request.stream:
             lifecycle.run_id = await agent_chat_runtime.start_conversation_run(
                 conversation_id=conversation_id,

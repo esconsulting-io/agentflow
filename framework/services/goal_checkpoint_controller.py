@@ -242,6 +242,7 @@ async def _checkpoint_active_goal_after_run(
             ),
             timeout=_CHECKPOINT_TIMEOUT_SECONDS,
         )
+        await _continue_goal_after_checkpoint(snapshot)
         safe_increment("goal_controller.completed", tags=[f"outcome:{'mutated' if snapshot is not None else 'noop'}"])
     except Exception as exc:  # noqa: BLE001 - goal projection must not mask a completed chat turn
         safe_increment("goal_controller.failed")
@@ -250,6 +251,20 @@ async def _checkpoint_active_goal_after_run(
             f"root_call_id={root_call_id}: {exc}",
             exc_info=True,
         )
+
+
+async def _continue_goal_after_checkpoint(snapshot: GoalSnapshot | None) -> None:
+    if snapshot is None or snapshot.goal.status != "in_progress":
+        return
+    from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+
+    progress_snapshot = await run_goal_progress_follow_up(snapshot)
+    if progress_snapshot is None:
+        logger.warning(
+            "Goal progress follow-up returned no snapshot",
+            data={"goal_id": snapshot.goal.id, "conversation_id": snapshot.goal.conversation_id},
+        )
+        return
 
 
 async def checkpoint_active_goal_after_completed_run(
@@ -588,7 +603,21 @@ Rules:
 - Do not invent facts, external events, tool results, or hidden state.
 - Use "continue" when the assistant made progress and can keep going.
 - Use "ask_user" when the assistant asked the user for required input.
-- Do not infer external waiting from assistant prose. Durable waits are created only by goal continuation tools.
+- If the active goal was waiting for user input and the latest user message answers that request, do not no-op.
+  Decide the new state from the assistant reply: complete when the goal is done, ask_user if another user action is
+  required, continue if the agent should keep working, or block if progress is impossible.
+- If the assistant asks for approval, authorization, review, validation, missing details, or a choice before the goal
+  can proceed, use "ask_user" even when some or all draft/output criteria are satisfied. User ownership takes
+  precedence over marking the goal merely in_progress.
+- Do not infer external waiting from assistant prose. External wait state is created only by successful goal
+  continuation tool output or workflow_event callback evidence.
+- If the objective or criteria require a delay, scheduled follow-up, external event, reply, webhook, workflow, or
+  waiting for the real world, require tool_result or workflow_event evidence that request_goal_continuation succeeded
+  before treating that wait as real progress.
+- If the assistant claims it is watching, monitoring, waiting for a reply, will continue later, or has waited, require
+  continuation evidence before treating that claim as real progress.
+- Without continuation evidence, do not mark wait-related criteria satisfied and do not complete wait-related goals.
+  Use "block" when the goal cannot proceed without an external wait action; otherwise use "continue" or "ask_user".
 - Use "block" when the goal cannot proceed.
 - Use "complete" only when the visible turn proves the goal is done and every
   criterion is now satisfied or skipped.
