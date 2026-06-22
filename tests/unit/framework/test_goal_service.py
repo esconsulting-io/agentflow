@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from typing import Any
 
@@ -707,6 +707,286 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
     assert update_calls[0]["metadata"] == {"kept": True}
     assert marker_calls[0]["marker_kind"] == "needs_approval"
     assert session.committed is True
+
+
+async def test_record_checkpoint_adds_goal_completed_event_before_stream_notification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    completed_goal = _goal(version=4).model_copy(
+        update={
+            "status": "completed",
+            "current_summary": "The requested poem was delivered.",
+            "completed_at": _now() + timedelta(minutes=7),
+        }
+    )
+    snapshot = _snapshot().model_copy(update={"goal": completed_goal})
+    side_effects: list[tuple[str, bool]] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return _goal(version=3)
+
+    async def _fetch_criteria_for_update(_session: _Session, goal_id: str) -> list[Any]:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return []
+
+    async def _update_goal_run(_session: _Session, **kwargs: Any) -> GoalRunData:
+        assert _session is session
+        assert kwargs["status"] == "completed"
+        return completed_goal
+
+    async def _append_event(_session: _Session, **_kwargs: Any) -> int:
+        assert _session is session
+        return 42
+
+    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        assert kwargs["status"] == "cancelled"
+
+    async def _project_goal_attention_marker(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return snapshot
+
+    async def _add_goal_completed_system_event(goal: GoalRunData) -> None:
+        side_effects.append((f"event:{goal.id}", session.committed))
+
+    async def _notify(conversation_id: str) -> None:
+        side_effects.append((f"notify:{conversation_id}", session.committed))
+
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_fetch_criteria_for_update", staticmethod(_fetch_criteria_for_update))
+    monkeypatch.setattr(GoalService, "_update_goal_run", staticmethod(_update_goal_run))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+    monkeypatch.setattr(
+        GoalService,
+        "_add_goal_completed_system_event",
+        staticmethod(_add_goal_completed_system_event),
+    )
+
+    checkpoint = GoalCheckpoint(
+        expected_version=3,
+        outcome="complete",
+        actor_type="agent",
+        summary="The requested poem was delivered.",
+        evidence=[
+            GoalEvidence(
+                source_type="conversation_part",
+                source_id="part_1",
+                summary="Assistant provided the completed response.",
+            )
+        ],
+    )
+
+    assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
+    assert session.committed is True
+    assert side_effects == [("event:goal_1", True), ("notify:conv_1", True)]
+
+
+async def test_add_goal_completed_system_event_includes_duration_and_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def _add_system_event_part(**kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        goal_service_module.ConversationService,
+        "add_system_event_part",
+        staticmethod(_add_system_event_part),
+    )
+    goal = _goal(version=4).model_copy(
+        update={
+            "status": "completed",
+            "current_summary": "The assistant provided a 9-line poem.",
+            "completed_at": _now() + timedelta(minutes=7, seconds=30),
+        }
+    )
+
+    await GoalService._add_goal_completed_system_event(goal)
+
+    assert captured["conversation_id"] == "conv_1"
+    assert captured["part_id"] == "goal_completed_goal_1"
+    assert captured["extra_metadata"] == {
+        "trigger_type": "goal_completed",
+        "trigger_display": "Goal completed in 7 minutes",
+        "goal_id": "goal_1",
+        "duration_seconds": 450,
+    }
+    assert "<system_events>" in captured["content"]
+    assert '<goal_completed goal_id="goal_1" duration_seconds="450">' in captured["content"]
+    assert "Goal completed in 7 minutes" in captured["content"]
+    assert "Summary: The assistant provided a 9-line poem." in captured["content"]
+
+
+async def test_archive_conversation_goal_clears_projection_without_remembering_last_goal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    archived_goal = _goal(version=4).model_copy(
+        update={
+            "archived_at": _now(),
+            "current_status_message": "Archived by user.",
+        }
+    )
+    snapshot = _snapshot().model_copy(update={"goal": archived_goal})
+    projection_calls: list[dict[str, Any]] = []
+    notifications: list[tuple[str, bool]] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_latest_unarchived_goal_for_update(_session: _Session, conversation_id: str) -> GoalRunData:
+        assert _session is session
+        assert conversation_id == "conv_1"
+        return _goal(version=3)
+
+    async def _archive_goal_run(_session: _Session, **kwargs: Any) -> GoalRunData:
+        assert _session is session
+        assert kwargs["goal"].id == "goal_1"
+        assert kwargs["version"] == 4
+        return archived_goal
+
+    async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        assert kwargs == {"goal_id": "goal_1", "status": "cancelled", "now": _now()}
+
+    async def _append_event(_session: _Session, **kwargs: Any) -> int:
+        assert _session is session
+        assert kwargs["event_type"] == "archived"
+        return 43
+
+    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        projection_calls.append(kwargs)
+
+    async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        assert kwargs["goal"] is archived_goal
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return snapshot
+
+    async def _notify(conversation_id: str) -> None:
+        notifications.append((conversation_id, session.committed))
+
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(
+        GoalService,
+        "_fetch_latest_unarchived_goal_for_update",
+        staticmethod(_fetch_latest_unarchived_goal_for_update),
+    )
+    monkeypatch.setattr(GoalService, "_archive_goal_run", staticmethod(_archive_goal_run))
+    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+
+    assert await GoalService.archive_conversation_goal("conv_1", user_id="auth0|user") is snapshot
+
+    assert projection_calls == [
+        {
+            "conversation_id": "conv_1",
+            "goal_id": "goal_1",
+            "status": "in_progress",
+            "version": 4,
+            "event_sequence": 43,
+            "now": _now(),
+            "active": False,
+            "remember_as_last": False,
+        }
+    ]
+    assert session.committed is True
+    assert notifications == [("conv_1", True)]
+
+
+async def test_archive_conversation_goal_raises_when_projection_has_no_conversation_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session()
+    archived_goal = _goal(version=4).model_copy(update={"archived_at": _now()})
+    notified = False
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_latest_unarchived_goal_for_update(_session: _Session, conversation_id: str) -> GoalRunData:
+        assert _session is session
+        assert conversation_id == "conv_missing"
+        return _goal(version=3).model_copy(update={"conversation_id": "conv_missing"})
+
+    async def _archive_goal_run(_session: _Session, **_kwargs: Any) -> GoalRunData:
+        assert _session is session
+        return archived_goal.model_copy(update={"conversation_id": "conv_missing"})
+
+    async def _close_open_continuations(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def _append_event(*_args: object, **_kwargs: object) -> int:
+        return 43
+
+    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+        raise GoalServiceError("Conversation conv_missing not found while projecting goal goal_1")
+
+    async def _notify(_conversation_id: str) -> None:
+        nonlocal notified
+        notified = True
+
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(
+        GoalService,
+        "_fetch_latest_unarchived_goal_for_update",
+        staticmethod(_fetch_latest_unarchived_goal_for_update),
+    )
+    monkeypatch.setattr(GoalService, "_archive_goal_run", staticmethod(_archive_goal_run))
+    monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+
+    with pytest.raises(GoalServiceError, match="Conversation conv_missing not found"):
+        await GoalService.archive_conversation_goal("conv_missing", user_id="auth0|user")
+
+    assert session.committed is False
+    assert notified is False
 
 
 async def test_record_continuation_request_records_callback_and_projects_goal(
@@ -1773,12 +2053,19 @@ async def test_update_goal_run_preserves_current_summary_when_summary_is_absent(
     assert updated.current_summary == "Waiting on approval"
 
 
-class _MarkerProjectionSession:
-    def __init__(self) -> None:
-        self.executes: list[tuple[str, dict[str, Any]]] = []
+class _MarkerProjectionResult:
+    def __init__(self, rowcount: int) -> None:
+        self.rowcount = rowcount
 
-    async def execute(self, statement: Any, params: dict[str, Any]) -> None:
+
+class _MarkerProjectionSession:
+    def __init__(self, *, rowcount: int = 1) -> None:
+        self.executes: list[tuple[str, dict[str, Any]]] = []
+        self.rowcount = rowcount
+
+    async def execute(self, statement: Any, params: dict[str, Any]) -> _MarkerProjectionResult:
         self.executes.append((str(statement), dict(params)))
+        return _MarkerProjectionResult(self.rowcount)
 
 
 async def test_project_terminal_conversation_snapshot_preserves_newer_active_goal_projection() -> None:
@@ -1828,6 +2115,50 @@ async def test_project_paused_conversation_snapshot_clears_active_goal_projectio
     assert "last_goal_id" in sql
     assert "jsonb_build_object" in sql
     assert params["status"] == "paused"
+
+
+async def test_project_archived_conversation_snapshot_clears_goal_projection() -> None:
+    session = _MarkerProjectionSession()
+
+    await GoalService._project_conversation_goal_snapshot(
+        session,
+        conversation_id="conv_1",
+        goal_id="goal_1",
+        status="in_progress",
+        version=4,
+        event_sequence=8,
+        now=_now(),
+        active=False,
+        remember_as_last=False,
+    )
+
+    sql, params = session.executes[0]
+    assert "jsonb_build_object" not in sql
+    assert "active_goal_id" in sql
+    assert "last_goal_id" in sql
+    assert params == {
+        "conversation_id": "conv_1",
+        "goal_id": "goal_1",
+        "status": "in_progress",
+        "version": 4,
+        "event_sequence": 8,
+        "updated_at": _now(),
+    }
+
+
+async def test_project_conversation_snapshot_raises_when_no_conversation_row_matches() -> None:
+    session = _MarkerProjectionSession(rowcount=0)
+
+    with pytest.raises(GoalServiceError, match="Conversation conv_missing not found"):
+        await GoalService._project_conversation_goal_snapshot(
+            session,
+            conversation_id="conv_missing",
+            goal_id="goal_1",
+            status="in_progress",
+            version=4,
+            event_sequence=8,
+            now=_now(),
+        )
 
 
 def test_continuation_request_ignores_paused_and_archived_goals() -> None:

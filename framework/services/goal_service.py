@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from typing import Any
 import uuid
@@ -56,6 +57,8 @@ from framework.goals.models import (
     validate_goal_transition,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.system_context import system_event_block
+from framework.services.conversation_service import ConversationService
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -75,6 +78,39 @@ _ACTIVE_CONTINUATION_STATUS_SQL = (
 )
 GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY = "goal_reminder_last_message_count"
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
+_GOAL_COMPLETED_TRIGGER_TYPE = "goal_completed"
+
+
+def _goal_completed_part_id(goal_id: str) -> str:
+    return f"goal_completed_{goal_id}"
+
+
+def _goal_duration_seconds(started_at: datetime, ended_at: datetime) -> int:
+    return max(0, int((ended_at - started_at).total_seconds()))
+
+
+def _pluralize_count(value: int, unit: str) -> str:
+    suffix = "" if value == 1 else "s"
+    return f"{value} {unit}{suffix}"
+
+
+def _goal_duration_label(duration_seconds: int) -> str:
+    if duration_seconds < 60:
+        return "under 1 minute"
+    minutes = duration_seconds // 60
+    if minutes < 60:
+        return _pluralize_count(minutes, "minute")
+    hours = minutes // 60
+    remaining_minutes = minutes % 60
+    if hours < 24:
+        if remaining_minutes:
+            return f"{_pluralize_count(hours, 'hour')} {_pluralize_count(remaining_minutes, 'minute')}"
+        return _pluralize_count(hours, "hour")
+    days = hours // 24
+    remaining_hours = hours % 24
+    if remaining_hours:
+        return f"{_pluralize_count(days, 'day')} {_pluralize_count(remaining_hours, 'hour')}"
+    return _pluralize_count(days, "day")
 
 
 def _log_goal_state_change(
@@ -462,6 +498,7 @@ class GoalService:
                     event_sequence=event_sequence,
                     now=now,
                     active=False,
+                    remember_as_last=False,
                 )
                 await GoalService._project_goal_attention_marker(session, goal=archived_goal, now=now)
                 snapshot = await GoalService._fetch_snapshot(session, goal.id)
@@ -1236,6 +1273,16 @@ class GoalService:
                         "criteria_update_count": len(payload.criterion_updates),
                     },
                 )
+                if snapshot.goal.status == "completed":
+                    try:
+                        await GoalService._add_goal_completed_system_event(snapshot.goal)
+                    except Exception as exc:  # noqa: BLE001 - completion already committed; do not fail checkpoint
+                        logger.error(
+                            f"Failed to persist goal completion event for goal {goal_id}: {exc}",
+                            exc_info=True,
+                            event="goal_completion_event_failed",
+                            data={"goal_id": goal_id, "conversation_id": goal.conversation_id},
+                        )
                 await notify_conversation_stream_changed(goal.conversation_id)
                 return snapshot
         except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
@@ -1243,6 +1290,39 @@ class GoalService:
         except SQLAlchemyError as exc:
             logger.error(f"Failed to checkpoint goal {goal_id}: {exc}", exc_info=True)
             raise
+
+    @staticmethod
+    async def _add_goal_completed_system_event(goal: GoalRunData) -> None:
+        completed_at = goal.completed_at or goal.updated_at
+        duration_seconds = _goal_duration_seconds(goal.created_at, completed_at)
+        duration_label = _goal_duration_label(duration_seconds)
+        trigger_display = f"Goal completed in {duration_label}"
+        body_lines = [
+            trigger_display,
+            "",
+            f"Objective: {goal.objective}",
+        ]
+        if goal.current_summary:
+            body_lines.extend(["", f"Summary: {goal.current_summary}"])
+
+        await ConversationService.add_system_event_part(
+            conversation_id=goal.conversation_id,
+            part_id=_goal_completed_part_id(goal.id),
+            content=system_event_block(
+                _GOAL_COMPLETED_TRIGGER_TYPE,
+                "\n".join(body_lines),
+                {
+                    "goal_id": goal.id,
+                    "duration_seconds": duration_seconds,
+                },
+            ),
+            extra_metadata={
+                "trigger_type": _GOAL_COMPLETED_TRIGGER_TYPE,
+                "trigger_display": trigger_display,
+                "goal_id": goal.id,
+                "duration_seconds": duration_seconds,
+            },
+        )
 
     @staticmethod
     async def list_events(goal_id: str, *, after_sequence: int | None = None, limit: int = 100) -> list[GoalEventData]:
@@ -1897,6 +1977,7 @@ class GoalService:
         event_sequence: int,
         now: Any,
         active: bool | None = None,
+        remember_as_last: bool = True,
     ) -> None:
         is_active = status in GOAL_ACTIVE_STATUSES if active is None else active
         if is_active:
@@ -1911,6 +1992,25 @@ class GoalService:
                         '{GOAL_METADATA_ACTIVE_VERSION_KEY}', CAST(:version AS bigint),
                         '{GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY}', CAST(:event_sequence AS bigint)
                     )
+                ),
+                updated_at = :updated_at
+                WHERE id = :conversation_id
+                """
+            )
+        elif not remember_as_last:
+            statement = sa.text(
+                f"""
+                UPDATE conversations
+                SET extra_metadata = (
+                    COALESCE(extra_metadata::jsonb, '{{}}'::jsonb)
+                    - '{GOAL_METADATA_ACTIVE_ID_KEY}'
+                    - '{GOAL_METADATA_ACTIVE_STATUS_KEY}'
+                    - '{GOAL_METADATA_ACTIVE_VERSION_KEY}'
+                    - '{GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY}'
+                    - '{GOAL_METADATA_LAST_ID_KEY}'
+                    - '{GOAL_METADATA_LAST_STATUS_KEY}'
+                    - '{GOAL_METADATA_LAST_VERSION_KEY}'
+                    - '{GOAL_METADATA_LAST_EVENT_SEQUENCE_KEY}'
                 ),
                 updated_at = :updated_at
                 WHERE id = :conversation_id
@@ -1942,7 +2042,7 @@ class GoalService:
                 WHERE id = :conversation_id
                 """
             )
-        await session.execute(
+        result = await session.execute(
             statement,
             {
                 "conversation_id": conversation_id,
@@ -1953,6 +2053,8 @@ class GoalService:
                 "updated_at": now,
             },
         )
+        if getattr(result, "rowcount", None) == 0:
+            raise GoalServiceError(f"Conversation {conversation_id} not found while projecting goal {goal_id}")
 
     @staticmethod
     async def _project_goal_attention_marker(
