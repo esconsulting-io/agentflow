@@ -107,6 +107,8 @@ class CatalogSnapshot:
     fetched_at: str
     facts: dict[str, CatalogFacts]
     provenance: dict[str, str]
+    # Non-blocking applied findings. The admin status API exposes this as
+    # "warnings" for compatibility, but startup logs them at INFO.
     warnings: list[dict[str, Any]]
     rejected: list[dict[str, Any]]
 
@@ -519,18 +521,11 @@ def _validate_model_facts(
 
 def _collect_model_warnings(
     canonical_id: str,
-    effective_spec: ModelSpec,
     facts: CatalogFacts,
     reference_rates: dict[str, float],
 ) -> list[dict[str, Any]]:
-    """Warn-but-apply findings: shrinking limits and models.dev disagreements."""
+    """Non-blocking applied findings for source disagreements."""
     warnings: list[dict[str, Any]] = []
-
-    for field in ("context_window", "max_tokens"):
-        new_value = getattr(facts, field)
-        current_value = getattr(effective_spec, field)
-        if new_value is not None and current_value is not None and new_value < current_value:
-            warnings.append(_finding(canonical_id, field, "limit_shrunk", current_value, new_value))
 
     applied_rates = facts.cost_per_1k_tokens
     for key in ("input", "output"):
@@ -586,18 +581,20 @@ class ModelCatalogService:
             self._previous = self._active
             self._active = snapshot
             overridden = self._apply(snapshot)
+            non_blocking_findings = len(snapshot.warnings)
             safe_increment("model_catalog.refresh", tags=["outcome:success"])
             logger.info(
                 f"Model catalog refreshed: snapshot {snapshot.snapshot_id} "
                 f"({len(snapshot.facts)} models covered, {overridden} overridden, "
-                f"{len(snapshot.rejected)} rejected, {len(snapshot.warnings)} warnings)",
+                f"{len(snapshot.rejected)} rejected, {non_blocking_findings} non-blocking findings)",
                 event="model_catalog.refreshed",
                 data={
                     "snapshot_id": snapshot.snapshot_id,
                     "covered": len(snapshot.facts),
                     "overridden": overridden,
                     "rejected": len(snapshot.rejected),
-                    "warnings": len(snapshot.warnings),
+                    "warnings": non_blocking_findings,
+                    "non_blocking_findings": non_blocking_findings,
                 },
             )
             return snapshot
@@ -733,13 +730,13 @@ class ModelCatalogService:
                     final_provenance[canonical_id] = "code"
                 continue
             reference_rates = _models_dev_rates(canonical_id, code_spec, models_dev) if models_dev is not None else {}
-            model_warnings = _collect_model_warnings(canonical_id, effective_spec, facts, reference_rates)
+            model_warnings = _collect_model_warnings(canonical_id, facts, reference_rates)
             for warning in model_warnings:
                 safe_increment("model_catalog.warning", tags=[f"kind:{warning['kind']}"])
-                logger.warning(
-                    f"Model catalog warning for {canonical_id}: {warning['kind']} on {warning['field']} "
+                logger.info(
+                    f"Model catalog non-blocking finding for {canonical_id}: {warning['kind']} on {warning['field']} "
                     f"(reference {warning['code_value']!r}, applied {warning['applied_value']!r})",
-                    event="model_catalog.warning",
+                    event="model_catalog.non_blocking_finding",
                     data=warning,
                 )
             warnings.extend(model_warnings)

@@ -344,21 +344,39 @@ def test_zero_rate_rejects_model_when_code_rate_nonzero(monkeypatch):
     assert rejection["kind"] == "zero_rate"
 
 
-def test_shrinking_context_window_warns_but_applies(monkeypatch):
-    # Real data: the map pins gpt-5.4-mini at 272k input while the code
-    # registry says 400k — a genuine shrink.
-    _patch_sources(monkeypatch)
+def test_shrinking_context_window_applies_without_warning(monkeypatch):
+    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
+    raw_map["gpt-5.5"]["max_input_tokens"] = 272000
+    _patch_sources(monkeypatch, raw_map=raw_map)
     snapshot = _refresh(ModelCatalogService())
-    warning = next(
-        finding
+    assert not any(
+        finding["kind"] == "limit_shrunk"
+        and finding["model"] == "openai/gpt-5.5"
+        and finding["field"] == "context_window"
         for finding in snapshot.warnings
-        if finding["model"] == "openai/gpt-5.4-mini" and finding["field"] == "context_window"
     )
-    assert warning["kind"] == "limit_shrunk"
-    assert get_model_spec("openai/gpt-5.4-mini").context_window == 272000
+    assert get_model_spec("openai/gpt-5.5").context_window == 272000
 
 
-def test_models_dev_disagreement_warns_but_applies(monkeypatch):
+def test_models_dev_disagreement_is_non_blocking_and_applies(monkeypatch):
+    info_logs: list[dict] = []
+    warning_logs: list[str] = []
+    metrics: list[tuple[str, list[str] | None]] = []
+    monkeypatch.setattr(
+        model_catalog.logger,
+        "info",
+        lambda message, **kwargs: info_logs.append({"message": str(message), **kwargs}),
+    )
+    monkeypatch.setattr(
+        model_catalog.logger,
+        "warning",
+        lambda message, **_kwargs: warning_logs.append(str(message)),
+    )
+    monkeypatch.setattr(
+        model_catalog,
+        "safe_increment",
+        lambda metric, tags=None: metrics.append((metric, tags)),
+    )
     models_dev = json.loads(json.dumps(_MODELS_DEV))
     models_dev["openai"]["models"]["gpt-5.5"]["cost"]["input"] = 7  # $7/1M vs applied $5/1M
     _patch_sources(monkeypatch, models_dev=models_dev)
@@ -370,6 +388,11 @@ def test_models_dev_disagreement_warns_but_applies(monkeypatch):
     )
     assert warning["field"] == "cost_per_1k_tokens.input"
     assert get_model_spec("openai/gpt-5.5").cost_per_1k_tokens["input"] == pytest.approx(0.005)
+    assert warning_logs == []
+    refresh_log = next(log for log in info_logs if log["event"] == "model_catalog.refreshed")
+    assert refresh_log["data"]["warnings"] == len(snapshot.warnings)
+    assert refresh_log["data"]["non_blocking_findings"] == len(snapshot.warnings)
+    assert ("model_catalog.warning", ["kind:models_dev_disagreement"]) in metrics
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +403,6 @@ def test_models_dev_disagreement_warns_but_applies(monkeypatch):
 def test_overlay_applies_to_canonical_bare_and_snapshot_aliases(monkeypatch):
     _patch_sources(monkeypatch, xai=_XAI_MODELS)
     _refresh(ModelCatalogService())
-    # Real shrink in the map: gpt-5.4-mini 400k -> 272k input.
     assert get_model_spec("openai/gpt-5.4-mini").context_window == 272000
     assert get_model_spec("gpt-5.4-mini").context_window == 272000
     # OpenAI dated snapshot aliases resolve to the same overlaid spec.
@@ -413,12 +435,15 @@ def test_allowlist_unaffected_by_overlay(monkeypatch):
 
 
 def test_clear_spec_overrides_restores_code_values(monkeypatch):
-    _patch_sources(monkeypatch)
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["gpt-5.5"] = dict(raw_map["gpt-5.5"])
+    raw_map["gpt-5.5"]["max_input_tokens"] = 272000
+    _patch_sources(monkeypatch, raw_map=raw_map)
     service = ModelCatalogService()
     _refresh(service)
-    assert get_model_spec("openai/gpt-5.4-mini").context_window == 272000
+    assert get_model_spec("openai/gpt-5.5").context_window == 272000
     service.clear()
-    assert get_model_spec("openai/gpt-5.4-mini").context_window == 400000
+    assert get_model_spec("openai/gpt-5.5").context_window == 1050000
     assert get_active_catalog_snapshot_id() is None
     assert service.status()["snapshot_active"] is False
 
@@ -479,5 +504,5 @@ def test_status_reports_drift_with_provenance(monkeypatch):
     assert grok_drift["code_value"] == 8192
     assert grok_drift["effective_value"] == 131072
     assert grok_drift["provenance"] == "xai"
-    mini_drift = drift_by_key[("openai/gpt-5.4-mini", "context_window")]
-    assert mini_drift["provenance"] == "litellm"
+    sonnet_tier_drift = drift_by_key[("anthropic/claude-sonnet-4-5-20250929", "long_context_token_threshold")]
+    assert sonnet_tier_drift["provenance"] == "litellm"
