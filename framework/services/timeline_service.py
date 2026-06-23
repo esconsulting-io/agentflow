@@ -60,6 +60,13 @@ _TRACE_PHASE_METADATA_KEYS = (
     "label",
 )
 
+_INTERACTION_PROJECTION_METADATA_KEYS = (
+    "interaction_event_type",
+    "approval_event_type",
+    "interaction_payload",
+    "approval_payload",
+)
+
 
 def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -> Any:
     """Use cached summary for timeline display when available.
@@ -93,6 +100,59 @@ def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[
     if not isinstance(extra_metadata, dict):
         return {}
     return {key: extra_metadata[key] for key in _REFLECTION_METADATA_KEYS if key in extra_metadata}
+
+
+def _interaction_warning_data(
+    part: ConversationPartData | None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "conversation_id": part.conversation_id if part else None,
+        "part_id": part.id if part else None,
+        "call_id": part.call_id if part else None,
+        "parent_call_id": part.parent_call_id if part else None,
+        "root_call_id": part.root_call_id if part else None,
+        "seq": part.seq if part else None,
+    }
+    if extra:
+        data.update(extra)
+    return data
+
+
+def _interaction_event_type(
+    extra_metadata: dict[str, Any] | None,
+    *,
+    part: ConversationPartData | None = None,
+) -> str | None:
+    """Return the persisted user-interaction event type for a timeline projection."""
+    if extra_metadata is None:
+        return None
+    if not isinstance(extra_metadata, dict):
+        logger.warning(
+            "Timeline interaction projection metadata is malformed",
+            event="timeline.interaction_projection_metadata_malformed",
+            data=_interaction_warning_data(part, {"metadata_type": type(extra_metadata).__name__}),
+        )
+        return None
+    event_type = extra_metadata.get("interaction_event_type")
+    if not isinstance(event_type, str) or not event_type:
+        # Read-only support for rows persisted by the original approval timeline projection.
+        event_type = extra_metadata.get("approval_event_type")
+    if isinstance(event_type, str) and event_type:
+        return event_type
+    if any(key in extra_metadata for key in _INTERACTION_PROJECTION_METADATA_KEYS):
+        logger.warning(
+            "Timeline interaction projection metadata is missing an event type",
+            event="timeline.interaction_projection_event_type_missing",
+            data=_interaction_warning_data(part, {"metadata_keys": sorted(str(key) for key in extra_metadata)}),
+        )
+    return None
+
+
+def _is_interaction_projection_part(part: ConversationPartData) -> bool:
+    return (
+        part.part_type == AGENT_TEXT_PART_TYPE and _interaction_event_type(part.extra_metadata, part=part) is not None
+    )
 
 
 def build_assistant_metadata(
@@ -383,30 +443,20 @@ class TimelineBuilder:
         if ep.call_id and ep.call_id in self._children_by_parent:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
                 child_extra = child.extra_metadata
-                interaction_event_type = child_extra.get("interaction_event_type")
-                if not isinstance(interaction_event_type, str) or not interaction_event_type:
-                    interaction_event_type = child_extra.get("approval_event_type")
+                interaction_event_type = _interaction_event_type(child_extra, part=child)
 
-                if (
-                    child.part_type == AGENT_TEXT_PART_TYPE
-                    and isinstance(interaction_event_type, str)
-                    and interaction_event_type
-                ):
-                    interaction_payload = child_extra.get("interaction_payload")
-                    if interaction_payload is None:
-                        interaction_payload = child_extra.get("approval_payload")
+                if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
                     events.append(
-                        {
-                            "type": interaction_event_type,
-                            "call_id": ep.call_id,
-                            "parent_call_id": ep.parent_call_id,
-                            "root_call_id": ep.root_call_id or ep.call_id,
-                            "content": interaction_payload or {},
-                            "timestamp": child.started_at.isoformat() if child.started_at else None,
-                            "call_type": call_type,
-                            "call_name": ep.tool_name,
-                            "seq": seq_cursor,
-                        }
+                        self._interaction_event(
+                            child,
+                            event_type=interaction_event_type,
+                            call_id=ep.call_id,
+                            parent_call_id=ep.parent_call_id,
+                            root_call_id=ep.root_call_id or ep.call_id,
+                            call_type=call_type,
+                            call_name=ep.tool_name,
+                            seq=seq_cursor,
+                        )
                     )
                     seq_cursor += 1
                 elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
@@ -670,14 +720,17 @@ class TimelineBuilder:
 
         # Collect execution parts (skip for background completion turns)
         exec_parts: list[ConversationPartData] = []
+        direct_interaction_parts: list[ConversationPartData] = []
         if not has_background_agent:
-            exec_parts = self._children_by_parent.get(root_call_id, []) if root_call_id else []
-            exec_parts = [p for p in exec_parts if _is_timeline_execution_request_part_type(p.part_type)]
+            root_children = self._children_by_parent.get(root_call_id, []) if root_call_id else []
+            exec_parts = [p for p in root_children if _is_timeline_execution_request_part_type(p.part_type)]
+            direct_interaction_parts = [p for p in root_children if _is_interaction_projection_part(p)]
 
         unified_events = self._build_unified_events(
             root_call_id,
             all_agent_parts,
             exec_parts,
+            direct_interaction_parts,
             full_content,
             is_cancelled_root,
         )
@@ -751,19 +804,21 @@ class TimelineBuilder:
         root_call_id: str | None,
         all_agent_parts: list[ConversationPartData],
         exec_parts: list[ConversationPartData],
+        direct_interaction_parts: list[ConversationPartData],
         full_content: str,
         is_cancelled_root: bool,
     ) -> list[dict[str, Any]]:
         """Build the unifiedEvents array for an assistant message."""
         unified_events: list[dict[str, Any]] = []
-        has_execution = bool(exec_parts)
+        has_nested_events = bool(exec_parts or direct_interaction_parts)
         root_started_at, root_completed_at, root_duration_ms = self._root_agent_bounds(all_agent_parts, exec_parts)
 
         # Agent START event
-        if root_call_id and (has_execution or len(all_agent_parts) > 1):
+        if root_call_id and (has_nested_events or len(all_agent_parts) > 1):
             first_part = all_agent_parts[0]
             all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
             all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
+            all_seqs.extend(p.seq for p in direct_interaction_parts if p.seq is not None)
             min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
             agent_start_seq = min_seq - 1 if min_seq > 0 else 0
             unified_events.append(
@@ -828,13 +883,33 @@ class TimelineBuilder:
                 }
             unified_events.append(event)
 
+        for interaction_part in direct_interaction_parts:
+            interaction_type = _interaction_event_type(interaction_part.extra_metadata, part=interaction_part)
+            if interaction_type is None:
+                continue
+            unified_events.append(
+                self._interaction_event(
+                    interaction_part,
+                    event_type=interaction_type,
+                    call_id=interaction_part.call_id or root_call_id,
+                    parent_call_id=None,
+                    root_call_id=interaction_part.root_call_id or root_call_id,
+                    call_type="agent",
+                    call_name="Assistant",
+                    seq=interaction_part.seq,
+                    show_prompt_to_user=True,
+                )
+            )
+
         # Tool/sub-agent execution events
         for ep in exec_parts:
             tool_events, _ = self._build_tool_events(ep)
             unified_events.extend(tool_events)
 
         # Agent terminal event
-        should_emit_terminal = bool(root_call_id and (has_execution or len(all_agent_parts) > 1 or is_cancelled_root))
+        should_emit_terminal = bool(
+            root_call_id and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
+        )
         if should_emit_terminal:
             max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
             agent_end_seq = max_seq + 1
@@ -931,6 +1006,41 @@ class TimelineBuilder:
     # ------------------------------------------------------------------
     # Terminal event helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _interaction_event(
+        part: ConversationPartData,
+        *,
+        event_type: str,
+        call_id: str | None,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        call_type: str,
+        call_name: str | None,
+        seq: int | None,
+        show_prompt_to_user: bool = False,
+    ) -> dict[str, Any]:
+        extra = part.extra_metadata
+        interaction_payload = extra.get("interaction_payload")
+        if interaction_payload is None:
+            # Read-only support for rows persisted by the original approval timeline projection.
+            interaction_payload = extra.get("approval_payload")
+        if interaction_payload is None:
+            interaction_payload = {}
+        event = {
+            "type": event_type,
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "content": interaction_payload,
+            "timestamp": part.started_at.isoformat() if part.started_at else None,
+            "call_type": call_type,
+            "call_name": call_name,
+            "seq": seq,
+        }
+        if show_prompt_to_user:
+            event["metadata"] = {"show_prompt_to_user": True, "display_name": call_name or "Assistant"}
+        return event
 
     @staticmethod
     def _end_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):

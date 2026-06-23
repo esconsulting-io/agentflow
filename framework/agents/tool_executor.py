@@ -107,6 +107,22 @@ def _is_live_stream_event(event: Event) -> bool:
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
 
 
+def _should_persist_interaction_event(
+    *,
+    is_user_interaction_event: bool,
+    is_sub_agent_dispatch: bool,
+    event_call_id: str | None,
+    dispatched_call_id: str | None,
+    context: ExecutionContext,
+) -> bool:
+    """Whether this executor frame owns the durable user-interaction projection."""
+    if not is_user_interaction_event or not context.conversation_id or not event_call_id:
+        return False
+    if context.verbose:
+        return not is_sub_agent_dispatch or event_call_id == dispatched_call_id
+    return context.parent_call_id is None
+
+
 def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
     if tool_obj is None:
         return False
@@ -1197,15 +1213,17 @@ class ToolExecutor:
         return scoped_history, setup_task
 
     def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
-        """Fire-and-forget persistence of a foreground interaction event.
-
-        The live stream may receive a re-scoped copy when verbose=False, but the
-        timeline row keeps the event's original scoping so replay can rebuild it.
-        """
+        """Persist the already-scoped foreground interaction projection."""
         if event.seq is None:
+            error_message = f"Interaction event missing seq after reassignment (call_id={event.call_id})"
             logger.warning(
-                f"Skipping interaction persistence: seq is None after reassignment (call_id={event.call_id})",
+                f"Skipping interaction persistence: {error_message}",
                 data={"call_id": event.call_id, "event_type": event.type.value},
+            )
+            _record_context_error(
+                context,
+                "ExecutionService.record_interaction_event (missing seq)",
+                ValueError(error_message),
             )
             return
         conversation_id = context.conversation_id
@@ -1214,20 +1232,17 @@ class ToolExecutor:
         seq = event.seq
 
         async def _persist_interaction() -> None:
-            try:
-                payload = event.content if isinstance(event.content, dict) else {"value": event.content}
-                await ExecutionService.record_interaction_event(
-                    conversation_id=conversation_id,
-                    call_id=event.call_id,
-                    root_call_id=root_call_id,
-                    event_type=event.type.value,
-                    payload=payload,
-                    seq=seq,
-                    parent_call_id=event.call_id,
-                    part_id=f"fg_interaction_{event.call_id}_{seq}",
-                )
-            except (ValueError, TypeError, RuntimeError):
-                logger.warning("Failed to persist foreground interaction event", exc_info=True)
+            payload = event.content if isinstance(event.content, dict) else {"value": event.content}
+            await ExecutionService.record_interaction_event(
+                conversation_id=conversation_id,
+                call_id=event.call_id,
+                root_call_id=root_call_id,
+                event_type=event.type.value,
+                payload=payload,
+                seq=seq,
+                parent_call_id=event.call_id,
+                part_id=f"fg_interaction_{event.call_id}_{seq}",
+            )
 
         fire_and_forget(
             _persist_interaction(),
@@ -1773,7 +1788,6 @@ class ToolExecutor:
                     event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
                     is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
-                    persistence_event = event_with_seq
 
                     # When verbose=False, nested events are suppressed, but
                     # user-interaction events (approvals, questions) must
@@ -1787,15 +1801,17 @@ class ToolExecutor:
                             root_call_id=context.root_call_id,
                         )
 
-                    # Persist interaction events under their original execution
-                    # part so timeline replay can rebuild them, while the live
-                    # stream may receive a re-scoped copy when verbose=False.
-                    # Skip persistence only when the event originated from a
-                    # sub-agent dispatch — the sub-agent's own tool executor
-                    # already records the interaction; persisting again here
-                    # would create duplicate timeline rows.
-                    if is_user_interaction_event and context.conversation_id and not is_sub_agent:
-                        self._persist_foreground_interaction(persistence_event, context)
+                    # Persist once at the frame that owns the durable UI
+                    # projection: the top visible non-verbose frame, or the
+                    # direct verbose executor for this tool/sub-agent.
+                    if _should_persist_interaction_event(
+                        is_user_interaction_event=is_user_interaction_event,
+                        is_sub_agent_dispatch=is_sub_agent,
+                        event_call_id=event_with_seq.call_id,
+                        dispatched_call_id=tool_call_id,
+                        context=context,
+                    ):
+                        self._persist_foreground_interaction(event_with_seq, context)
                     is_live_stream_event = _is_live_stream_event(event_with_seq)
                     forwarded_to_client = context.verbose or is_user_interaction_event or is_live_stream_event
                     if forwarded_to_client:

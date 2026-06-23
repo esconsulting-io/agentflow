@@ -48,11 +48,35 @@ class ApprovalSubAgent(SubAgent):
         )
 
 
+def _stub_sub_agent_setup_persistence(monkeypatch):
+    async def _reserve_child_seq_block(self, context):  # noqa: ANN001, ARG001
+        delegated_query_seq = context.next_seq()
+        return delegated_query_seq, context.seq_counter
+
+    async def _persist_sub_agent_setup(self, **_kwargs):  # noqa: ANN001
+        return True, []
+
+    monkeypatch.setattr(ToolExecutor, "_reserve_child_seq_block", _reserve_child_seq_block)
+    monkeypatch.setattr(ToolExecutor, "_persist_sub_agent_setup", _persist_sub_agent_setup)
+
+
 @pytest.mark.asyncio
-async def test_approval_events_visible_when_verbose_false():
+async def test_approval_events_visible_when_verbose_false(monkeypatch):
+    _stub_sub_agent_setup_persistence(monkeypatch)
+
     main = Agent(name="Main", description="Main for tests")
     sub = ApprovalSubAgent()
     main.register_sub_agent(sub)
+
+    captured: list[dict] = []
+
+    async def fake_record_interaction_event(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        fake_record_interaction_event,
+    )
 
     tool_calls = [
         {
@@ -65,10 +89,11 @@ async def test_approval_events_visible_when_verbose_false():
         }
     ]
 
+    root_call_id = build_call_id("parent")
     context = ExecutionContext(
-        call_id=build_call_id("parent"),
+        call_id=root_call_id,
         parent_call_id=None,
-        root_call_id=None,
+        root_call_id=root_call_id,
         stream=True,
         verbose=False,  # hide tool/sub-agent containers
         conversation_id="c1",
@@ -88,6 +113,7 @@ async def test_approval_events_visible_when_verbose_false():
         content="",
     ):
         events.append(ev)
+    await drain_background_tasks(timeout=1)
 
     # Approval events should be present and re-parented to the parent container
     approval_events = [
@@ -107,10 +133,17 @@ async def test_approval_events_visible_when_verbose_false():
     assert all(e.call_id == context.call_id for e in approval_events), (
         "Approval events should attach to parent container when verbose=false"
     )
+    approval_persist_calls = [call for call in captured if call["event_type"] == "approval_required"]
+    assert len(approval_persist_calls) == 1
+    assert approval_persist_calls[0]["call_id"] == context.call_id
+    assert approval_persist_calls[0]["parent_call_id"] == context.call_id
+    assert approval_persist_calls[0]["root_call_id"] == context.root_call_id
 
 
 @pytest.mark.asyncio
-async def test_interaction_persistence_uses_original_call_when_verbose_false(monkeypatch):
+async def test_direct_verbose_sub_agent_interaction_persists_once(monkeypatch):
+    _stub_sub_agent_setup_persistence(monkeypatch)
+
     main = Agent(name="Main", description="Main for tests")
     sub = ApprovalSubAgent()
     main.register_sub_agent(sub)
@@ -125,11 +158,12 @@ async def test_interaction_persistence_uses_original_call_when_verbose_false(mon
         fake_record_interaction_event,
     )
 
+    root_call_id = build_call_id("parent")
     context = ExecutionContext(
-        call_id=build_call_id("parent"),
-        root_call_id="root_call",
+        call_id=root_call_id,
+        root_call_id=root_call_id,
         stream=True,
-        verbose=False,
+        verbose=True,
         conversation_id="c1",
         message_id="m1",
         conversation_history=[],
@@ -157,7 +191,9 @@ async def test_interaction_persistence_uses_original_call_when_verbose_false(mon
     await drain_background_tasks(timeout=1)
 
     approval_events = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
-    assert approval_events[0].call_id == context.call_id
-    assert captured
-    assert captured[0]["call_id"] == "call_approval"
-    assert captured[0]["parent_call_id"] == "call_approval"
+    assert approval_events[0].call_id == "call_approval"
+    approval_persist_calls = [call for call in captured if call["event_type"] == "approval_required"]
+    assert len(approval_persist_calls) == 1
+    assert approval_persist_calls[0]["call_id"] == "call_approval"
+    assert approval_persist_calls[0]["parent_call_id"] == "call_approval"
+    assert approval_persist_calls[0]["root_call_id"] == context.root_call_id

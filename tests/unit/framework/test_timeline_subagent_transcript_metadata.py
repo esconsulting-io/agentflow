@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 import pytest
 
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.services.timeline_service import TimelineBuilder
+from framework.services import timeline_service
+from framework.services.timeline_service import TimelineBuilder, _interaction_event_type
 
 pytestmark = [pytest.mark.unit]
 
@@ -159,3 +160,157 @@ def test_channel_parts_do_not_appear_as_root_timeline_rows():
     assert all(m.get("id") != "child_msg" for m in messages)
     assert all(m.get("id") != "parent_reply" for m in messages)
     assert not any(m.get("role") == "injected_user" for m in messages)
+
+
+@pytest.mark.parametrize(
+    ("extra_metadata", "expected_payload"),
+    [
+        (
+            {
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {
+                    "id": "approval_1",
+                    "tool_name": "create_meeting",
+                    "call_id": "inner_create_meeting_call",
+                },
+            },
+            {
+                "id": "approval_1",
+                "tool_name": "create_meeting",
+                "call_id": "inner_create_meeting_call",
+            },
+        ),
+        (
+            {
+                "approval_event_type": "approval_required",
+                "approval_payload": {
+                    "id": "approval_legacy",
+                    "tool_name": "create_meeting",
+                    "call_id": "legacy_create_meeting_call",
+                },
+            },
+            {
+                "id": "approval_legacy",
+                "tool_name": "create_meeting",
+                "call_id": "legacy_create_meeting_call",
+            },
+        ),
+    ],
+)
+def test_root_scoped_interaction_projection_replays_in_main_assistant_timeline(extra_metadata, expected_payload):
+    parts = [
+        _part(part_id="user_1", part_type="user", seq=1, content="Book the meeting."),
+        _part(
+            part_id="root_text",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=2,
+            content="I found a clean opening and I'm booking it now.",
+            call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+        ),
+        _part(
+            part_id="sub_call",
+            part_type="sub_agent_request",
+            seq=3,
+            call_id=SUB_CALL_ID,
+            parent_call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            tool_name="MeetingsAgent",
+            status="running",
+            input_data={"task": "Create meeting"},
+        ),
+        _part(
+            part_id="approval_visible",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=4,
+            content="",
+            call_id=ROOT_CALL_ID,
+            parent_call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            extra_metadata=extra_metadata,
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+
+    assistant = next(m for m in messages if m.get("role") == "assistant")
+    approval = next(e for e in assistant["unifiedEvents"] if e.get("type") == "approval_required")
+    assert approval["call_id"] == ROOT_CALL_ID
+    assert approval["parent_call_id"] is None
+    assert approval["root_call_id"] == ROOT_CALL_ID
+    assert approval["content"] == expected_payload
+    assert approval["metadata"]["show_prompt_to_user"] is True
+    assert all(m.get("id") != "approval_visible" for m in messages)
+
+
+def test_interaction_event_type_warns_for_malformed_metadata(monkeypatch):
+    warnings: list[dict[str, object]] = []
+
+    def _warning(message: str, **kwargs: object) -> None:
+        warnings.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(timeline_service.logger, "warning", _warning)
+
+    part = _part(
+        part_id="approval_visible",
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=4,
+        call_id=ROOT_CALL_ID,
+        parent_call_id=ROOT_CALL_ID,
+        root_call_id=ROOT_CALL_ID,
+    )
+
+    assert _interaction_event_type(["not", "metadata"], part=part) is None  # type: ignore[arg-type]
+
+    assert warnings == [
+        {
+            "message": "Timeline interaction projection metadata is malformed",
+            "event": "timeline.interaction_projection_metadata_malformed",
+            "data": {
+                "conversation_id": "conv_transcript_metadata",
+                "part_id": "approval_visible",
+                "call_id": ROOT_CALL_ID,
+                "parent_call_id": ROOT_CALL_ID,
+                "root_call_id": ROOT_CALL_ID,
+                "seq": 4,
+                "metadata_type": "list",
+            },
+        }
+    ]
+
+
+def test_interaction_event_type_warns_for_projection_without_type(monkeypatch):
+    warnings: list[dict[str, object]] = []
+
+    def _warning(message: str, **kwargs: object) -> None:
+        warnings.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(timeline_service.logger, "warning", _warning)
+
+    part = _part(
+        part_id="approval_visible",
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=4,
+        call_id=ROOT_CALL_ID,
+        parent_call_id=ROOT_CALL_ID,
+        root_call_id=ROOT_CALL_ID,
+    )
+
+    assert _interaction_event_type({"interaction_payload": {"id": "approval_1"}}, part=part) is None
+    assert _interaction_event_type({}, part=part) is None
+
+    assert warnings == [
+        {
+            "message": "Timeline interaction projection metadata is missing an event type",
+            "event": "timeline.interaction_projection_event_type_missing",
+            "data": {
+                "conversation_id": "conv_transcript_metadata",
+                "part_id": "approval_visible",
+                "call_id": ROOT_CALL_ID,
+                "parent_call_id": ROOT_CALL_ID,
+                "root_call_id": ROOT_CALL_ID,
+                "seq": 4,
+                "metadata_keys": ["interaction_payload"],
+            },
+        }
+    ]

@@ -20,6 +20,7 @@ from framework.agents.tool_executor import (
     _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
+    _should_persist_interaction_event,
     _ToolCallBatch,
 )
 from framework.models.enums import ExecutionType, MessageRole
@@ -186,6 +187,221 @@ def test_record_context_error_resets_non_list_existing_value():
     errors = ctx.get_custom_metrics()["persistence_errors"]
     assert isinstance(errors, list)
     assert len(errors) == 1
+
+
+@pytest.mark.asyncio
+async def test_persist_foreground_interaction_records_visible_projection(monkeypatch):
+    calls: list[dict[str, object]] = []
+    tasks: list[asyncio.Task[object]] = []
+
+    async def _record_interaction_event(**kwargs):
+        calls.append(kwargs)
+        return None
+
+    def _fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        _record_interaction_event,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.fire_and_forget", _fire_and_forget)
+
+    executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
+    event = Event(
+        type=EventType.APPROVAL_REQUIRED,
+        call_id="root_call",
+        parent_call_id=None,
+        root_call_id="root_call",
+        content={"id": "approval_1", "tool_name": "create_meeting", "call_id": "inner_tool_call"},
+        seq=17,
+    )
+
+    executor._persist_foreground_interaction(event, context)
+    await asyncio.gather(*tasks)
+
+    assert calls == [
+        {
+            "conversation_id": "conv_1",
+            "call_id": "root_call",
+            "root_call_id": "root_call",
+            "event_type": "approval_required",
+            "payload": {"id": "approval_1", "tool_name": "create_meeting", "call_id": "inner_tool_call"},
+            "seq": 17,
+            "parent_call_id": "root_call",
+            "part_id": "fg_interaction_root_call_17",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_persist_foreground_interaction_records_background_failure(monkeypatch):
+    tasks: list[asyncio.Task[None]] = []
+
+    async def _record_interaction_event(**_kwargs):
+        raise RuntimeError("database unavailable")
+
+    def _fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        async def _run() -> None:
+            try:
+                await coro
+            except RuntimeError as exc:
+                if on_error is None:
+                    raise
+                on_error(exc)
+
+        task = asyncio.create_task(_run())
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        _record_interaction_event,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.fire_and_forget", _fire_and_forget)
+
+    executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
+    event = Event(
+        type=EventType.APPROVAL_REQUIRED,
+        call_id="root_call",
+        parent_call_id=None,
+        root_call_id="root_call",
+        content={"id": "approval_1"},
+        seq=17,
+    )
+
+    executor._persist_foreground_interaction(event, context)
+    await asyncio.gather(*tasks)
+
+    assert context.get_custom_metrics()["persistence_errors"] == [
+        {
+            "op": "ExecutionService.record_interaction_event (background)",
+            "error_type": "RuntimeError",
+            "error_message": "database unavailable",
+        }
+    ]
+
+
+def test_persist_foreground_interaction_records_missing_seq_metric(monkeypatch):
+    def _fire_and_forget(*_args, **_kwargs):  # noqa: ANN002, ANN003
+        raise AssertionError("missing-seq interaction should not enqueue persistence")
+
+    monkeypatch.setattr("framework.agents.tool_executor.fire_and_forget", _fire_and_forget)
+
+    executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
+    event = Event(
+        type=EventType.APPROVAL_REQUIRED,
+        call_id="root_call",
+        parent_call_id=None,
+        root_call_id="root_call",
+        content={"id": "approval_1"},
+        seq=None,
+    )
+
+    executor._persist_foreground_interaction(event, context)
+
+    assert context.get_custom_metrics()["persistence_errors"] == [
+        {
+            "op": "ExecutionService.record_interaction_event (missing seq)",
+            "error_type": "ValueError",
+            "error_message": "Interaction event missing seq after reassignment (call_id=root_call)",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    (
+        "context_kwargs",
+        "is_user_interaction_event",
+        "is_sub_agent_dispatch",
+        "event_call_id",
+        "dispatched_call_id",
+        "expected",
+    ),
+    [
+        ({"conversation_id": "conv_1", "verbose": False}, True, False, "root_call", "tool_call", True),
+        ({"conversation_id": "conv_1", "verbose": False}, True, False, None, "tool_call", False),
+        (
+            {"parent_call_id": "root_call", "root_call_id": "root_call", "conversation_id": "conv_1", "verbose": False},
+            True,
+            False,
+            "child_tool_call",
+            "child_tool_call",
+            False,
+        ),
+        ({"conversation_id": "conv_1", "verbose": False}, True, True, "root_call", "sub_agent_call", True),
+        (
+            {"parent_call_id": "root_call", "root_call_id": "root_call", "conversation_id": "conv_1", "verbose": False},
+            True,
+            True,
+            "sub_agent_call",
+            "sub_agent_call",
+            False,
+        ),
+        (
+            {"parent_call_id": "root_call", "root_call_id": "root_call", "conversation_id": "conv_1", "verbose": True},
+            True,
+            True,
+            "sub_agent_call",
+            "sub_agent_call",
+            True,
+        ),
+        (
+            {"parent_call_id": "root_call", "root_call_id": "root_call", "conversation_id": "conv_1", "verbose": True},
+            True,
+            True,
+            "nested_tool_call",
+            "sub_agent_call",
+            False,
+        ),
+        (
+            {"parent_call_id": "root_call", "root_call_id": "root_call", "conversation_id": "conv_1", "verbose": True},
+            True,
+            False,
+            "child_tool_call",
+            "child_tool_call",
+            True,
+        ),
+        ({"conversation_id": "conv_1", "verbose": False}, False, True, "sub_agent_call", "sub_agent_call", False),
+        ({"verbose": False}, True, True, "root_call", "sub_agent_call", False),
+    ],
+)
+def test_should_persist_interaction_event_owns_the_projection(
+    context_kwargs,
+    is_user_interaction_event,
+    is_sub_agent_dispatch,
+    event_call_id,
+    dispatched_call_id,
+    expected,
+):
+    assert (
+        _should_persist_interaction_event(
+            is_user_interaction_event=is_user_interaction_event,
+            is_sub_agent_dispatch=is_sub_agent_dispatch,
+            event_call_id=event_call_id,
+            dispatched_call_id=dispatched_call_id,
+            context=_make_context(**context_kwargs),
+        )
+        is expected
+    )
+
+
+def test_should_persist_interaction_event_skips_non_interaction_events():
+    assert (
+        _should_persist_interaction_event(
+            is_user_interaction_event=False,
+            is_sub_agent_dispatch=False,
+            event_call_id="root_call",
+            dispatched_call_id="tool_call",
+            context=_make_context(conversation_id="conv_1", verbose=False),
+        )
+        is False
+    )
 
 
 # ---------------------------------------------------------------------------
