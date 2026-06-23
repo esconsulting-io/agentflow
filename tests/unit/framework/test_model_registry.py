@@ -75,7 +75,7 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     }
 
 
-def test_gpt_54_mini_is_registered_for_tool_and_sub_agent_defaults() -> None:
+def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None:
     spec = get_model_spec(DEFAULT_TOOL_LLM_MODEL)
 
     assert spec is not None

@@ -524,7 +524,12 @@ def _collect_model_warnings(
     facts: CatalogFacts,
     reference_rates: dict[str, float],
 ) -> list[dict[str, Any]]:
-    """Non-blocking applied findings for source disagreements."""
+    """Non-blocking applied findings for source disagreements.
+
+    Accepted LiteLLM limit reductions are intentionally quiet: the dynamic catalog
+    owns mutable token limits, so lower applied limits should not re-emit
+    recurring ``limit_shrunk`` warning logs or metrics after provider updates.
+    """
     warnings: list[dict[str, Any]] = []
 
     applied_rates = facts.cost_per_1k_tokens
