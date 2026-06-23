@@ -17,6 +17,10 @@ import os
 from typing import Any
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.artifacts.follow_up import (
+    ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+    GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+)
 from framework.batch.job_store import (
     get_pending_jobs,
     get_submitted_provider_jobs,
@@ -27,6 +31,7 @@ from framework.batch.job_store import (
 )
 from framework.batch.processor import (
     poll_submitted_provider_batch_job,
+    process_artifact_goal_follow_up_job,
     process_async_job,
     process_batch_job,
     process_provider_batch_submission,
@@ -42,6 +47,12 @@ DEFAULT_MAX_BACKGROUND_TASKS = 20
 DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
 CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 10.0
 _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
+_ARTIFACT_GOAL_OPERATIONS = frozenset(
+    {
+        ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+    }
+)
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -335,6 +346,41 @@ class BatchJobWorker(PollingWorker):
                 self._async_job_tasks[job_id] = task
                 logger.info(
                     "Dispatched async job as background task",
+                    extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
+                )
+            elif operation in _ARTIFACT_GOAL_OPERATIONS:
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                if not self._has_background_capacity():
+                    logger.info(
+                        "Deferring artifact goal job because background task capacity is full",
+                        extra={
+                            "job_id": job_id,
+                            "operation": operation,
+                            "tenant": self.tenant,
+                            "active_tasks": len(self._async_job_tasks),
+                            "max_tasks": self._max_background_tasks,
+                        },
+                    )
+                    return
+                artifact_goal_request_payload = dict(request_payload) if isinstance(request_payload, dict) else {}
+                artifact_goal_request_payload["operation"] = operation
+                task = asyncio.create_task(
+                    self._run_background_job(
+                        job_id,
+                        operation,
+                        process_artifact_goal_follow_up_job(
+                            job_id=job_id,
+                            request_payload=artifact_goal_request_payload,
+                            tenant_id=self.tenant,
+                            user_id=job.get("created_by_user_id"),
+                        ),
+                    ),
+                    name=f"artifact_goal_job_{job_id}",
+                )
+                self._async_job_tasks[job_id] = task
+                logger.info(
+                    "Dispatched artifact goal job as background task",
                     extra={"job_id": job_id, "operation": operation, "tenant": self.tenant},
                 )
             elif isinstance(request_payload, dict) and is_provider_batch_request(request_payload):

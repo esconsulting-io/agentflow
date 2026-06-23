@@ -26,7 +26,7 @@ from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
-from framework.artifacts.follow_up import artifact_action_follow_up_part_id, trigger_artifact_action_follow_up
+from framework.artifacts.follow_up import artifact_action_follow_up_part_id
 from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -39,6 +39,7 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
@@ -48,7 +49,11 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.utils.async_tasks import fire_and_forget
+from framework.services.outbox_handlers import (
+    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
+)
+from framework.services.outbox_service import enqueue_outbox
 from framework.utils.graphql_helper import execute_graphql
 
 logger = get_logger()
@@ -262,14 +267,19 @@ def _escape_like_pattern(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _artifact_action_part_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
+    return f"ctx_action_{artifact_id}_{action_name}_{event_id}"
+
+
 async def _enforce_action_event_count_cap(
     *,
     conversation_id: str,
     artifact_id: str,
     action_name: str,
     event_id: str,
-) -> None:
-    part_id = f"ctx_action_{artifact_id}_{action_name}_{event_id}"
+) -> bool:
+    """Return false for an idempotent replay; raise if a new event would exceed the cap."""
+    part_id = _artifact_action_part_id(artifact_id=artifact_id, action_name=action_name, event_id=event_id)
     prefix = f"ctx_action_{artifact_id}_{action_name}_"
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -301,7 +311,7 @@ async def _enforce_action_event_count_cap(
         )
         row = result.one()
     if row.existing_event:
-        return
+        return False
     if int(row.event_count or 0) >= _MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION:
         raise HTTPException(
             status_code=409,
@@ -310,6 +320,7 @@ async def _enforce_action_event_count_cap(
                 f"{_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION} recorded events for artifact {artifact_id}."
             ),
         )
+    return True
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -317,9 +328,10 @@ def _tool_error_message(exc: ToolError) -> str:
     return redact_text(raw, max_chars=500)
 
 
-def _queue_artifact_action_follow_up(
+async def _queue_artifact_action_follow_up(
     *,
     conversation_id: str,
+    user_id: str,
     artifact_id: str,
     artifact_type: str,
     label: str,
@@ -334,21 +346,87 @@ def _queue_artifact_action_follow_up(
         action_name=action_name,
         event_id=event_id,
     )
-    fire_and_forget(
-        trigger_artifact_action_follow_up(
-            conversation_id=conversation_id,
-            artifact_id=artifact_id,
-            artifact_type=artifact_type,
-            label=label,
-            action_name=action_name,
-            event_id=event_id,
-            action_part_id=action_part_id,
-            summary=summary,
-            seed_part_id=seed_part_id,
-        ),
-        description=f"artifact action follow-up ({artifact_type}.{action_name})",
+    await enqueue_outbox(
+        HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+        {
+            "conversation_id": conversation_id,
+            "user_id": user_id,
+            "artifact_id": artifact_id,
+            "artifact_type": artifact_type,
+            "label": label,
+            "action_name": action_name,
+            "event_id": event_id,
+            "action_part_id": action_part_id,
+            "summary": summary,
+            "seed_part_id": seed_part_id,
+        },
     )
     return seed_part_id
+
+
+async def _queue_goal_progress_for_artifact_state_actions(
+    *,
+    conversation_id: str,
+    action_events: list[dict[str, Any]],
+    current_user: Auth0User,
+    credentials: HTTPAuthorizationCredentials | None,
+    source: str,
+) -> None:
+    if not action_events:
+        return
+
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    for event in action_events:
+        action_part_id = str(event["part_id"])
+        await _try_queue_goal_progress_after_artifact_action(
+            conversation_id=conversation_id,
+            user_id=current_user.auth0_user_id,
+            action_part_id=action_part_id,
+            source=source,
+        )
+
+
+async def _try_queue_goal_progress_after_artifact_action(
+    *,
+    conversation_id: str,
+    user_id: str,
+    action_part_id: str,
+    source: str,
+) -> None:
+    try:
+        await _queue_goal_progress_after_artifact_action(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            action_part_id=action_part_id,
+        )
+    except SQLAlchemyError:
+        logger.warning(
+            "Failed to queue goal progress after artifact action; artifact action already committed.",
+            event="artifact.goal_progress.enqueue_failed",
+            data={
+                "conversation_id": conversation_id,
+                "action_part_id": action_part_id,
+                "source": source,
+            },
+            exc_info=True,
+        )
+        safe_increment("artifact.goal_progress.enqueue_failed", tags=[f"source:{source}"])
+
+
+async def _queue_goal_progress_after_artifact_action(
+    *,
+    conversation_id: str,
+    user_id: str,
+    action_part_id: str,
+) -> None:
+    await enqueue_outbox(
+        HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
+        {
+            "conversation_id": conversation_id,
+            "user_id": user_id,
+            "action_part_id": action_part_id,
+        },
+    )
 
 
 class TaskAssigneeInput(BaseModel):
@@ -680,6 +758,7 @@ async def update_artifact_state(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactStateUpdate = Body(...),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ArtifactResponse:
     """Update an artifact's state.
 
@@ -700,7 +779,7 @@ async def update_artifact_state(
         )
 
     try:
-        artifact = await ArtifactService.update_artifact_state_for_user(
+        artifact, action_events = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact_id=artifact_id,
             state=body.state,
             user_id=current_user.auth0_user_id,
@@ -724,6 +803,14 @@ async def update_artifact_state(
 
     if not artifact:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    await _queue_goal_progress_for_artifact_state_actions(
+        conversation_id=artifact.conversation_id,
+        action_events=action_events,
+        current_user=current_user,
+        credentials=credentials,
+        source="state_patch",
+    )
 
     return _artifact_to_response(artifact)
 
@@ -787,12 +874,33 @@ async def record_artifact_action(
         summary=summary,
     )
     summary_text = _serialize_action_summary(summary)
-    await _enforce_action_event_count_cap(
+    is_new_action = await _enforce_action_event_count_cap(
         conversation_id=artifact.conversation_id,
         artifact_id=artifact.id,
         action_name=body.action_name,
         event_id=body.event_id,
     )
+    triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
+    if not is_new_action:
+        follow_up_part_id = (
+            artifact_action_follow_up_part_id(
+                artifact_id=artifact.id,
+                action_name=body.action_name,
+                event_id=body.event_id,
+            )
+            if triggers_follow_up
+            else None
+        )
+        return ArtifactActionResponse(
+            ok=True,
+            part_id=_artifact_action_part_id(
+                artifact_id=artifact.id,
+                action_name=body.action_name,
+                event_id=body.event_id,
+            ),
+            triggers_follow_up=triggers_follow_up,
+            follow_up_part_id=follow_up_part_id,
+        )
     part_id = await write_artifact_action_part(
         conversation_id=artifact.conversation_id,
         artifact_id=artifact.id,
@@ -805,12 +913,12 @@ async def record_artifact_action(
     )
     await resolve_review_marker_for_action(artifact, body.action_name)
 
-    triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
     follow_up_part_id = None
     if triggers_follow_up:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
-        follow_up_part_id = _queue_artifact_action_follow_up(
+        follow_up_part_id = await _queue_artifact_action_follow_up(
             conversation_id=artifact.conversation_id,
+            user_id=current_user.auth0_user_id,
             artifact_id=artifact.id,
             artifact_type=artifact.artifact_type,
             label=spec.label,
@@ -818,6 +926,14 @@ async def record_artifact_action(
             event_id=body.event_id,
             action_part_id=part_id,
             summary=summary,
+        )
+    else:
+        await _set_request_tool_context(current_user=current_user, credentials=credentials)
+        await _try_queue_goal_progress_after_artifact_action(
+            conversation_id=artifact.conversation_id,
+            user_id=current_user.auth0_user_id,
+            action_part_id=part_id,
+            source="event_action",
         )
 
     return ArtifactActionResponse(
@@ -998,7 +1114,7 @@ async def create_task_from_artifact(
                     failed_at_key="create_failed_at",
                 )
 
-            _artifact, early_response = await _claim_backend_artifact_action(
+            claimed_artifact, early_response = await _claim_backend_artifact_action(
                 artifact_id,
                 completed_key="created",
                 in_progress_key="creating",
@@ -1012,6 +1128,7 @@ async def create_task_from_artifact(
             )
             if early_response is not None:
                 return early_response
+            assert claimed_artifact is not None
 
             created_task_uuid: str | None = None
             try:
@@ -1048,12 +1165,22 @@ async def create_task_from_artifact(
                     "task_uuid": created_task_uuid,
                     "creating": False,
                 }
-                created_state = await ArtifactService.update_artifact_state_and_record_action_events(
+                (
+                    created_state,
+                    action_events,
+                ) = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
                     artifact_id,
                     new_task_state,
                 )
                 if created_state is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+                await _queue_goal_progress_for_artifact_state_actions(
+                    conversation_id=created_state.conversation_id,
+                    action_events=action_events,
+                    current_user=current_user,
+                    credentials=credentials,
+                    source="create_task",
+                )
 
                 return CreateTaskFromArtifactResponse(
                     success=True,
@@ -1224,12 +1351,22 @@ async def schedule_meeting_from_artifact(
                     "meeting_link": meeting_link,
                     "scheduling": False,
                 }
-                updated_artifact = await ArtifactService.update_artifact_state_and_record_action_events(
+                (
+                    updated_artifact,
+                    action_events,
+                ) = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
                     artifact_id,
                     scheduled_state,
                 )
                 if updated_artifact is None:
                     raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+                await _queue_goal_progress_for_artifact_state_actions(
+                    conversation_id=updated_artifact.conversation_id,
+                    action_events=action_events,
+                    current_user=current_user,
+                    credentials=credentials,
+                    source="schedule_meeting",
+                )
 
                 return ScheduleMeetingFromArtifactResponse(
                     success=True,

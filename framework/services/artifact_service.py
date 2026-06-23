@@ -343,14 +343,45 @@ class ArtifactService:
         db: Any | None = None,
         current: ArtifactData | None = None,
     ) -> Any:
+        result, _action_events = await ArtifactService._update_state_with_events_core_and_action_events(
+            artifact_id,
+            run_update,
+            marker_from_result,
+            not_found_result,
+            db=db,
+            current=current,
+        )
+        return result
+
+    @staticmethod
+    async def _update_state_with_events_core_and_action_events(
+        artifact_id: str,
+        run_update: Callable[[Any, Callable[..., list[dict[str, Any]]]], Awaitable[Any]],
+        marker_from_result: Callable[[Any], ArtifactData | None],
+        not_found_result: Any,
+        *,
+        db: Any | None = None,
+        current: ArtifactData | None = None,
+    ) -> tuple[Any, list[dict[str, Any]]]:
         database = db or await get_database()
         artifact = current or await database.get_artifact(artifact_id)
         if artifact is None:
-            return not_found_result
+            return not_found_result, []
         spec, summarizer = await _load_artifact_context_spec(database, artifact.artifact_type)
-        result = await run_update(database, _build_artifact_action_event_builder(spec, summarizer))
+        build_action_events = _build_artifact_action_event_builder(spec, summarizer)
+        action_events: list[dict[str, Any]] = []
+
+        async def _capture_action_events(
+            updated_artifact: ArtifactData,
+            previous_state: dict[str, Any],
+        ) -> list[dict[str, Any]]:
+            nonlocal action_events
+            action_events = await build_action_events(updated_artifact, previous_state)
+            return action_events
+
+        result = await run_update(database, _capture_action_events)
         await ArtifactService._sync_review_marker(marker_from_result(result))
-        return result
+        return result, action_events
 
     @staticmethod
     async def create_artifact(
@@ -548,7 +579,21 @@ class ArtifactService:
         system_events: Sequence[dict[str, Any]] = (),
     ) -> ArtifactData | None:
         """Merge backend action state and record derived action events atomically."""
-        result = await ArtifactService._update_state_with_events_core(
+        artifact, _action_events = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
+            artifact_id,
+            state,
+            system_events=system_events,
+        )
+        return artifact
+
+    @staticmethod
+    async def update_artifact_state_and_record_action_events_with_events(
+        artifact_id: str,
+        state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+    ) -> tuple[ArtifactData | None, list[dict[str, Any]]]:
+        """Merge backend action state and return the exact derived action events recorded."""
+        result, action_events = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
             lambda db, event_builder: db.update_artifact_state_and_system_events(
                 artifact_id,
@@ -560,9 +605,9 @@ class ArtifactService:
             None,
         )
         if result is None:
-            return None
+            return None, []
         artifact, _previous = result
-        return artifact
+        return artifact, action_events
 
     @staticmethod
     async def update_artifact_state_and_record_action_events_if_matches(
@@ -608,12 +653,26 @@ class ArtifactService:
         user_id: str,
     ) -> ArtifactData | None:
         """Update artifact state for an authorized user and record action events."""
+        artifact, _action_events = await ArtifactService.update_artifact_state_for_user_with_action_events(
+            artifact_id,
+            state,
+            user_id,
+        )
+        return artifact
+
+    @staticmethod
+    async def update_artifact_state_for_user_with_action_events(
+        artifact_id: str,
+        state: dict[str, Any],
+        user_id: str,
+    ) -> tuple[ArtifactData | None, list[dict[str, Any]]]:
+        """Update artifact state for an authorized user and return recorded action events."""
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)
         if not artifact:
-            return None
+            return None, []
         if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-            return None
+            return None, []
 
         has_access = await db.verify_conversation_access(
             artifact.conversation_id,
@@ -621,11 +680,11 @@ class ArtifactService:
             required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
         )
         if not has_access:
-            return None
+            return None, []
 
         _reject_server_managed_user_state(artifact.artifact_type, state)
 
-        result = await ArtifactService._update_state_with_events_core(
+        result, action_events = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
             lambda db, event_builder: db.update_artifact_state_and_system_events(
                 artifact_id,
@@ -638,9 +697,9 @@ class ArtifactService:
             current=artifact,
         )
         if result is None:
-            return None
+            return None, []
         artifact, _previous = result
-        return artifact
+        return artifact, action_events
 
     @staticmethod
     async def update_artifact_content(

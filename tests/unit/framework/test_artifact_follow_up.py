@@ -1,17 +1,45 @@
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts import follow_up as artifact_follow_up
 from framework.artifacts.follow_up import (
+    ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+    GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+    artifact_action_follow_up_call_id,
+    artifact_action_follow_up_job_id,
     artifact_action_follow_up_part_id,
     build_artifact_action_follow_up_prompt,
+    enqueue_artifact_action_follow_up_job,
+    enqueue_goal_progress_after_artifact_action_job,
+    goal_progress_after_artifact_action_job_id,
     trigger_artifact_action_follow_up,
+    trigger_goal_progress_after_artifact_action,
 )
+from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.agent_follow_up_service import AgentFollowUpResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _snapshot(status: str = "in_progress", version: int = 2) -> GoalSnapshot:
+    now = datetime(2026, 6, 22, 12, 0, 0)
+    return GoalSnapshot(
+        goal=GoalRunData(
+            id="goal_1",
+            conversation_id="conv_123",
+            objective="Pick a plan",
+            status=status,
+            version=version,
+            created_by_user_id="auth0|user_1",
+            created_at=now,
+            updated_at=now,
+        ),
+        criteria=[],
+    )
 
 
 def test_artifact_action_follow_up_part_id_is_deterministic():
@@ -23,6 +51,141 @@ def test_artifact_action_follow_up_part_id_is_deterministic():
         )
         == "msg_art_art_123_choice_selected_evt_abc"
     )
+
+
+def test_artifact_action_follow_up_call_id_is_deterministic():
+    first = artifact_action_follow_up_call_id(
+        artifact_id="art_123",
+        action_name="choice_selected",
+        event_id="evt_abc",
+    )
+    second = artifact_action_follow_up_call_id(
+        artifact_id="art_123",
+        action_name="choice_selected",
+        event_id="evt_abc",
+    )
+
+    assert first == second
+    assert first.startswith("artifact_followup_")
+
+
+def test_artifact_action_follow_up_job_id_is_deterministic():
+    first = artifact_action_follow_up_job_id(
+        artifact_id="art_123",
+        action_name="choice_selected",
+        event_id="evt_abc",
+    )
+    second = artifact_action_follow_up_job_id(
+        artifact_id="art_123",
+        action_name="choice_selected",
+        event_id="evt_abc",
+    )
+
+    assert first == second
+    assert first.startswith("artifact_goal_followup_")
+
+
+def test_goal_progress_after_artifact_action_job_id_is_deterministic():
+    first = goal_progress_after_artifact_action_job_id(
+        conversation_id="conv_123",
+        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+    )
+    second = goal_progress_after_artifact_action_job_id(
+        conversation_id="conv_123",
+        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+    )
+
+    assert first == second
+    assert first.startswith("artifact_goal_progress_")
+
+
+@pytest.mark.asyncio
+async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
+    with (
+        patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("framework.artifacts.follow_up.create_job", new=AsyncMock()) as create_job_mock,
+    ):
+        job_id = await enqueue_artifact_action_follow_up_job(
+            conversation_id="conv_123",
+            user_id="auth0|user_1",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id="msg_art_art_123_choice_selected_evt_abc",
+        )
+
+    create_job_mock.assert_awaited_once()
+    created_job_id, user_id, items, metadata = create_job_mock.await_args.args
+    assert created_job_id == job_id
+    assert user_id == "auth0|user_1"
+    assert items == []
+    assert metadata.operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+    assert metadata.tenant_id == "tenant_1"
+    assert metadata.config == {
+        "conversation_id": "conv_123",
+        "artifact_id": "art_123",
+        "artifact_type": "choice_card",
+        "label": "Choice Card",
+        "action_name": "choice_selected",
+        "event_id": "evt_abc",
+        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "summary": {"choice": "Plan A"},
+        "seed_part_id": "msg_art_art_123_choice_selected_evt_abc",
+    }
+
+
+@pytest.mark.asyncio
+async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs():
+    with (
+        patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("framework.artifacts.follow_up.create_job", new=AsyncMock()) as create_job_mock,
+    ):
+        job_id = await enqueue_goal_progress_after_artifact_action_job(
+            conversation_id="conv_123",
+            user_id="auth0|user_1",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        )
+
+    create_job_mock.assert_awaited_once()
+    created_job_id, user_id, items, metadata = create_job_mock.await_args.args
+    assert created_job_id == job_id
+    assert user_id == "auth0|user_1"
+    assert items == []
+    assert metadata.operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
+    assert metadata.tenant_id == "tenant_1"
+    assert metadata.config == {
+        "conversation_id": "conv_123",
+        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+    }
+
+
+@pytest.mark.asyncio
+async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_failure():
+    error = RuntimeError("database unavailable")
+    with (
+        patch("framework.artifacts.follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("framework.artifacts.follow_up.create_job", new=AsyncMock(side_effect=error)),
+        patch("framework.artifacts.follow_up.logger.error") as logger_error_mock,
+        pytest.raises(RuntimeError, match="database unavailable"),
+    ):
+        await enqueue_artifact_action_follow_up_job(
+            conversation_id="conv_123",
+            user_id="auth0|user_1",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id="msg_art_art_123_choice_selected_evt_abc",
+        )
+
+    logger_error_mock.assert_called_once()
 
 
 def test_build_artifact_action_follow_up_prompt_is_self_contained():
@@ -41,16 +204,35 @@ def test_build_artifact_action_follow_up_prompt_is_self_contained():
     assert "Recorded context part ID: ctx_action_art_123_choice_selected_evt_abc" in prompt
     assert '"choice": "Plan A"' in prompt
     assert "Respond naturally to the user's action" in prompt
+    assert "durable goal continuation" in prompt
 
 
 @pytest.mark.asyncio
 async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
+    snapshot = _snapshot()
 
-    with patch(
-        "framework.artifacts.follow_up.trigger_agent_follow_up",
-        new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False)),
-    ) as runner_mock:
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(
+                return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, root_call_id="root_1")
+            ),
+        ) as runner_mock,
+        patch(
+            "framework.artifacts.follow_up._goal_follow_up_context",
+            new=AsyncMock(
+                return_value=artifact_follow_up._GoalFollowUpContext(
+                    snapshot=snapshot,
+                    run_kwargs={"request_context": object()},
+                )
+            ),
+        ),
+        patch(
+            "framework.artifacts.follow_up._checkpoint_goal_after_artifact_follow_up",
+            new=AsyncMock(),
+        ) as checkpoint_mock,
+    ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
             artifact_id="art_123",
@@ -72,6 +254,12 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     assert runner_kwargs["trigger_type"] == "artifact_action_follow_up"
     assert runner_kwargs["trigger_display"] == "Choice Card: choice selected"
     assert runner_kwargs["call_id_prefix"] == "artifact_followup"
+    assert runner_kwargs["root_call_id"] == artifact_action_follow_up_call_id(
+        artifact_id="art_123",
+        action_name="choice_selected",
+        event_id="evt_abc",
+    )
+    assert runner_kwargs["run_on_duplicate_seed"] is True
     assert runner_kwargs["extra_metadata"] == {
         "artifact_id": "art_123",
         "artifact_type": "choice_card",
@@ -79,8 +267,75 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "event_id": "evt_abc",
         "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
+    assert "request_context" in runner_kwargs["run_kwargs"]
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
+    checkpoint_mock.assert_awaited_once_with(
+        snapshot,
+        root_call_id="root_1",
+        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+    )
     assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
+    seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
+    snapshot = _snapshot()
+    checkpoint_snapshot = _snapshot(version=3)
+    terminal_snapshot = _snapshot(status="completed", version=4)
+
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(
+                return_value=AgentFollowUpResult(
+                    seed_part_id=seed_part_id,
+                    skipped=False,
+                    root_call_id="root_1",
+                )
+            ),
+        ),
+        patch(
+            "framework.artifacts.follow_up._goal_follow_up_context",
+            new=AsyncMock(
+                return_value=artifact_follow_up._GoalFollowUpContext(
+                    snapshot=snapshot,
+                    run_kwargs={"request_context": object()},
+                )
+            ),
+        ),
+        patch(
+            "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run",
+            new=AsyncMock(return_value=checkpoint_snapshot),
+        ) as checkpoint_mock,
+        patch(
+            "framework.artifacts.follow_up.run_goal_progress_follow_up",
+            new=AsyncMock(return_value=terminal_snapshot),
+        ) as progress_mock,
+    ):
+        result = await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id=seed_part_id,
+        )
+
+    assert result.error is None
+    checkpoint_mock.assert_awaited_once_with(
+        conversation_id="conv_123",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+    )
+    progress_mock.assert_awaited_once_with(
+        checkpoint_snapshot,
+        reason_key="artifact_action_follow_up:ctx_action_art_123_choice_selected_evt_abc",
+    )
 
 
 @pytest.mark.asyncio
@@ -90,9 +345,15 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
     seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
     error = {"error_type": "ChatError", "error_message": "boom"}
 
-    with patch(
-        "framework.artifacts.follow_up.trigger_agent_follow_up",
-        new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
+        ),
+        patch(
+            "framework.artifacts.follow_up._goal_follow_up_context",
+            new=AsyncMock(return_value=None),
+        ),
     ):
         result = await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -108,3 +369,169 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
 
     assert result.skipped is False
     assert result.error == error
+
+
+@pytest.mark.asyncio
+async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failure():
+    seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
+    error = {"error_type": "ChatError", "error_message": "boom"}
+    snapshot = _snapshot()
+    blocked_snapshot = _snapshot(status="blocked", version=3)
+
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
+        ),
+        patch(
+            "framework.artifacts.follow_up._goal_follow_up_context",
+            new=AsyncMock(
+                return_value=artifact_follow_up._GoalFollowUpContext(
+                    snapshot=snapshot,
+                    run_kwargs={"request_context": object()},
+                )
+            ),
+        ),
+        patch(
+            "framework.artifacts.follow_up.GoalService.record_checkpoint",
+            new=AsyncMock(return_value=blocked_snapshot),
+        ) as record_checkpoint_mock,
+    ):
+        result = await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id=seed_part_id,
+        )
+
+    assert result.error == error
+    record_checkpoint_mock.assert_awaited_once()
+    goal_id, checkpoint = record_checkpoint_mock.await_args.args
+    assert goal_id == "goal_1"
+    assert checkpoint.expected_version == 2
+    assert checkpoint.outcome == "block"
+    assert checkpoint.actor_id == "artifact_action_follow_up"
+
+
+@pytest.mark.asyncio
+async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_cannot_be_recorded():
+    seed_part_id = "msg_art_art_123_choice_selected_evt_abc"
+    error = {"error_type": "ChatError", "error_message": "boom"}
+    snapshot = _snapshot()
+
+    with (
+        patch(
+            "framework.artifacts.follow_up.trigger_agent_follow_up",
+            new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
+        ),
+        patch(
+            "framework.artifacts.follow_up._goal_follow_up_context",
+            new=AsyncMock(
+                return_value=artifact_follow_up._GoalFollowUpContext(
+                    snapshot=snapshot,
+                    run_kwargs={"request_context": object()},
+                )
+            ),
+        ),
+        patch(
+            "framework.artifacts.follow_up.GoalService.record_checkpoint",
+            new=AsyncMock(side_effect=RuntimeError("checkpoint failed")),
+        ) as record_checkpoint_mock,
+        pytest.raises(RuntimeError, match="Failed to record blocked goal state"),
+    ):
+        await trigger_artifact_action_follow_up(
+            conversation_id="conv_123",
+            artifact_id="art_123",
+            artifact_type="choice_card",
+            label="Choice Card",
+            action_name="choice_selected",
+            event_id="evt_abc",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            summary={"choice": "Plan A"},
+            seed_part_id=seed_part_id,
+        )
+
+    record_checkpoint_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_progress_returns_none():
+    snapshot = _snapshot(status="waiting")
+    blocked_snapshot = _snapshot(status="blocked", version=3)
+
+    with (
+        patch("framework.artifacts.follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
+        patch("framework.artifacts.follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.artifacts.follow_up.GoalService.record_checkpoint",
+            new=AsyncMock(return_value=blocked_snapshot),
+        ) as record_checkpoint_mock,
+    ):
+        await trigger_goal_progress_after_artifact_action(
+            conversation_id="conv_123",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        )
+
+    record_checkpoint_mock.assert_awaited_once()
+    goal_id, checkpoint = record_checkpoint_mock.await_args.args
+    assert goal_id == "goal_1"
+    assert checkpoint.expected_version == 2
+    assert checkpoint.outcome == "block"
+    assert checkpoint.actor_id == "artifact_action_follow_up"
+    assert checkpoint.metadata["error"]["error_type"] == "MissingGoalProgressSnapshot"
+
+
+@pytest.mark.asyncio
+async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_progress_checkpoint_fails():
+    snapshot = _snapshot(status="waiting")
+
+    with (
+        patch("framework.artifacts.follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
+        patch("framework.artifacts.follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
+        patch(
+            "framework.artifacts.follow_up.GoalService.record_checkpoint",
+            new=AsyncMock(side_effect=RuntimeError("checkpoint failed")),
+        ) as record_checkpoint_mock,
+        pytest.raises(RuntimeError, match="Failed to record blocked goal state"),
+    ):
+        await trigger_goal_progress_after_artifact_action(
+            conversation_id="conv_123",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        )
+
+    record_checkpoint_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_progress_raises():
+    snapshot = _snapshot(status="waiting")
+    blocked_snapshot = _snapshot(status="blocked", version=3)
+
+    with (
+        patch("framework.artifacts.follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
+        patch(
+            "framework.artifacts.follow_up.run_goal_progress_follow_up",
+            new=AsyncMock(side_effect=RuntimeError("progress failed")),
+        ),
+        patch(
+            "framework.artifacts.follow_up.GoalService.record_checkpoint",
+            new=AsyncMock(return_value=blocked_snapshot),
+        ) as record_checkpoint_mock,
+        pytest.raises(RuntimeError, match="progress failed"),
+    ):
+        await trigger_goal_progress_after_artifact_action(
+            conversation_id="conv_123",
+            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        )
+
+    record_checkpoint_mock.assert_awaited_once()
+    goal_id, checkpoint = record_checkpoint_mock.await_args.args
+    assert goal_id == "goal_1"
+    assert checkpoint.expected_version == 2
+    assert checkpoint.outcome == "block"
+    assert checkpoint.metadata["error"]["error_type"] == "RuntimeError"

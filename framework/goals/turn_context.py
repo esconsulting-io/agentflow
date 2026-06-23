@@ -48,6 +48,7 @@ def build_goal_prompt_snapshot(
             for criterion in sorted(snapshot.criteria, key=lambda item: (item.ordinal, item.id))
         ],
         "attention": _attention_prompt_payload(attention_marker),
+        "waiting_on_artifact": _waiting_on_artifact_prompt_payload(snapshot),
         "active_continuations": [
             {
                 "status": continuation.status,
@@ -106,10 +107,19 @@ def goal_action_instruction_lines() -> list[str]:
         "State concrete progress, blockers, needed user input, or external waiting clearly in your response.",
         "When you need explicit user input, approval, or review, use the existing structured question or approval "
         "tools when they are available so the conversation can show the right attention state.",
+        "When a specific artifact is the next user-owned decision for the goal, call wait_for_artifact_response "
+        "with that artifact id, or with artifact_type when the artifact was just created and no id is visible yet. "
+        "Do not rely on prose alone to pause the goal on an artifact.",
         "If the user must approve, authorize, review, validate, choose, or provide missing details before the goal "
         "can proceed, ask for that next action clearly and do not claim the goal is complete.",
         "Goal progress is projected after the turn; do not invent hidden criteria or mark completion without "
         "completion-grade evidence.",
+        "Treat durable artifact action events as factual progress. If an artifact action sends, schedules, creates, "
+        "launches, submits, or otherwise changes real-world state, use that event as the latest state before choosing "
+        "the next step.",
+        "After an outbound real-world action, if success depends on another person, system, or time window, the next "
+        "step is usually a durable continuation or workflow wait rather than an immediate nudge, repeated action, or "
+        "question asking the user what to do next.",
         "For explicit wait-related objectives or criteria, including waiting after a delay, after a reply, or after "
         "an external condition, do not provide the wait-dependent final result until a durable continuation or "
         "workflow wait has actually completed.",
@@ -223,6 +233,31 @@ def _attention_prompt_payload(marker: ConversationMarkerData | None) -> dict[str
     return {
         "kind": marker.kind,
         "severity": marker.severity,
+    }
+
+
+def _waiting_on_artifact_prompt_payload(snapshot: GoalSnapshot) -> dict[str, str] | None:
+    if snapshot.goal.status != "waiting":
+        return None
+    value = snapshot.goal.extra_metadata.get("waiting_on_artifact")
+    if not isinstance(value, dict):
+        return None
+    if value.get("goal_version") != snapshot.goal.version:
+        return None
+
+    artifact_id = value.get("artifact_id")
+    artifact_type = value.get("artifact_type")
+    summary = value.get("summary")
+    if not isinstance(artifact_id, str) or not artifact_id:
+        return None
+    if not isinstance(artifact_type, str) or not artifact_type:
+        return None
+    if not isinstance(summary, str) or not summary:
+        return None
+    return {
+        "artifact_id": artifact_id,
+        "artifact_type": artifact_type,
+        "summary": summary,
     }
 
 

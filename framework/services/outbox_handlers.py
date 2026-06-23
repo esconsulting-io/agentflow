@@ -1,10 +1,11 @@
 """Outbox handler registrations for durable background writes.
 
-Three streaming-path handlers cover the hot-path writes that go through
-the outbox: ``complete_execution_part``, ``record_text_segment`` (writes
+Three streaming-path handlers cover hot-path execution writes:
+``complete_execution_part``, ``record_text_segment`` (writes
 ``agent_text``), and ``record_reasoning_segment`` (writes
-``agent_reasoning``). The fourth handler, ``record_llm_usage``, writes
-one row per LiteLLM call into ``llm_usage_events``.
+``agent_reasoning``). ``record_llm_usage`` writes one row per LiteLLM call
+into ``llm_usage_events``. Artifact goal handlers enqueue deterministic
+batch jobs after a durable artifact action has already been recorded.
 
 Registering every handler here — at import time — keeps the outbox worker
 honest: any row it picks up maps to a known handler, and any call site
@@ -29,6 +30,10 @@ handler retries are at-most once per logical usage event without coupling the
 provider hot path to the tenant database transaction. The handler generates a
 stable key only for legacy rows queued before that idempotency field existed,
 allowing rolling deploys to drain old outbox work.
+Artifact goal handlers carry deterministic job ids, seed ids, and root ids,
+so a retry after a process crash resumes the same logical follow-up instead
+of creating a second user-visible action. The outbox worker never runs the
+root-agent follow-up inline; the batch worker owns that long-running execution.
 
 **Terminal-violation contract.** A ``ForeignKeyViolationError`` is only
 terminal when the ``conversations`` row the payload references is actually
@@ -53,8 +58,10 @@ from sqlalchemy.exc import IntegrityError
 from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import register_outbox_handler
+from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
 
@@ -121,6 +128,8 @@ HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
 HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
 HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
+HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
+HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
 
 
 # ``llm_usage_events`` columns that the payload MUST carry explicitly.
@@ -222,6 +231,27 @@ def _legacy_usage_event_key(payload: dict[str, Any]) -> str:
     canonical = json.dumps(key_material, sort_keys=True, default=str, separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return f"legacy_llm_usage_{digest}"
+
+
+async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, action_part_id: str) -> None:
+    db = await get_database()
+    has_access = await db.verify_conversation_access(
+        conversation_id,
+        user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+    if not has_access:
+        raise PermissionError("Artifact action user cannot access the conversation")
+
+    action_part = await db.get_conversation_part(action_part_id)
+    if action_part is None:
+        raise ValueError("Artifact action context part was not found")
+    if action_part.conversation_id != conversation_id:
+        raise ValueError("Artifact action context part does not belong to the conversation")
+    if action_part.part_type != "system_event":
+        raise ValueError("Artifact action context part must be a system event")
+    if action_part.extra_metadata.get("trigger_type") != "artifact_action":
+        raise ValueError("Artifact action context part must be an artifact action")
 
 
 async def _complete_execution_part(payload: dict[str, Any], *, session: Any | None = None) -> None:
@@ -426,8 +456,55 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
     )
 
 
+async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
+    from framework.artifacts.follow_up import enqueue_artifact_action_follow_up_job
+
+    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    summary = payload.get("summary")
+    if not isinstance(summary, dict):
+        raise ValueError("Outbox summary must be a JSON object")
+
+    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
+    action_part_id = require_non_empty_str(payload.get("action_part_id"), "action_part_id")
+    await _validate_artifact_action_user(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        action_part_id=action_part_id,
+    )
+    await enqueue_artifact_action_follow_up_job(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        artifact_id=require_non_empty_str(payload.get("artifact_id"), "artifact_id"),
+        artifact_type=require_non_empty_str(payload.get("artifact_type"), "artifact_type"),
+        label=require_non_empty_str(payload.get("label"), "label"),
+        action_name=require_non_empty_str(payload.get("action_name"), "action_name"),
+        event_id=require_non_empty_str(payload.get("event_id"), "event_id"),
+        action_part_id=action_part_id,
+        summary=summary,
+        seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
+    )
+
+
+async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
+    from framework.artifacts.follow_up import enqueue_goal_progress_after_artifact_action_job
+
+    user_id = require_non_empty_str(payload.get("user_id"), "user_id")
+    conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
+    action_part_id = require_non_empty_str(payload.get("action_part_id"), "action_part_id")
+    await _validate_artifact_action_user(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        action_part_id=action_part_id,
+    )
+    await enqueue_goal_progress_after_artifact_action_job(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        action_part_id=action_part_id,
+    )
+
+
 def register_default_outbox_handlers() -> None:
-    """Register every handler the streaming path expects at runtime.
+    """Register every handler the outbox worker expects at runtime.
 
     Idempotent via ``register_outbox_handler``'s same-function short-circuit,
     so call this at both import time and in test fixtures without fear.
@@ -436,6 +513,8 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
     register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)
     register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage)
+    register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
+    register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
 
 
 # Register at import time so any module that imports
@@ -447,6 +526,8 @@ register_default_outbox_handlers()
 
 __all__ = [
     "HANDLER_COMPLETE_EXECUTION_PART",
+    "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
+    "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_RECORD_LLM_USAGE",
     "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
     "HANDLER_RECORD_AGENT_TEXT_SEGMENT",

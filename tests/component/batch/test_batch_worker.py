@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.provider_batches import ProviderBatchError
 from framework.workers.batch_worker import (
     CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
@@ -235,6 +236,41 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
     process_async_mock.assert_awaited_once_with(
         job_id="job_async_123",
         request_payload={"tool_name": "search_web", "operation": "tool_async"},
+        tenant_id="tenant_a",
+        user_id="auth0|user_123",
+    )
+    process_batch_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_dispatches_artifact_goal_jobs_to_artifact_goal_processor():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "artifact_goal_job_123",
+        "created_by_user_id": "auth0|user_123",
+        "request_payload": {"conversation_id": "conv_1"},
+        "metadata": {"operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION},
+    }
+
+    with (
+        patch(
+            "framework.workers.batch_worker.process_artifact_goal_follow_up_job",
+            new=AsyncMock(return_value=None),
+        ) as process_artifact_goal_mock,
+        patch(
+            "framework.workers.batch_worker.process_batch_job",
+            new=AsyncMock(return_value=None),
+        ) as process_batch_mock,
+    ):
+        await worker._process_job(job)
+        await asyncio.sleep(0)
+
+    process_artifact_goal_mock.assert_awaited_once_with(
+        job_id="artifact_goal_job_123",
+        request_payload={
+            "conversation_id": "conv_1",
+            "operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        },
         tenant_id="tenant_a",
         user_id="auth0|user_123",
     )

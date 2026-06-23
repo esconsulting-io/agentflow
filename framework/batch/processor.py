@@ -901,6 +901,95 @@ async def process_async_job(
         clear_context()
 
 
+async def process_artifact_goal_follow_up_job(
+    job_id: str,
+    *,
+    request_payload: dict[str, Any],
+    tenant_id: str | None,
+    user_id: str | None,
+) -> None:
+    """Run a persisted artifact-triggered goal continuation from worker state."""
+    from framework.artifacts.follow_up import (
+        ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+        trigger_artifact_action_follow_up,
+        trigger_goal_progress_after_artifact_action,
+    )
+
+    started = await mark_processing(job_id)
+    if not started:
+        logger.info(
+            "Skipping artifact goal follow-up job because it is not queued",
+            extra={"job_id": job_id, "tenant_id": tenant_id},
+        )
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="artifact_goal", stop_event=heartbeat_stop),
+        name=f"artifact_goal_heartbeat_{job_id}",
+    )
+    try:
+        resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
+        resolved_user_id = require_non_empty_str(user_id, "user_id")
+        set_full_context(
+            bearer_token=None,
+            tenant_id=resolved_tenant_id,
+            user_id=resolved_user_id,
+            auth_principal=build_internal_proxy_principal(
+                tenant_id=resolved_tenant_id,
+                user_id=resolved_user_id,
+            ),
+        )
+        operation = require_non_empty_str(request_payload.get("operation"), "operation")
+        if operation == ARTIFACT_ACTION_FOLLOW_UP_OPERATION:
+            summary = request_payload.get("summary")
+            if not isinstance(summary, dict):
+                raise ValueError("summary must be a JSON object")
+            await trigger_artifact_action_follow_up(
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                artifact_id=require_non_empty_str(request_payload.get("artifact_id"), "artifact_id"),
+                artifact_type=require_non_empty_str(request_payload.get("artifact_type"), "artifact_type"),
+                label=require_non_empty_str(request_payload.get("label"), "label"),
+                action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
+                event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
+                action_part_id=require_non_empty_str(request_payload.get("action_part_id"), "action_part_id"),
+                summary=summary,
+                seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
+            )
+        elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
+            await trigger_goal_progress_after_artifact_action(
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                action_part_id=require_non_empty_str(request_payload.get("action_part_id"), "action_part_id"),
+            )
+        else:
+            raise ValueError(f"Unsupported artifact goal operation {operation!r}")
+
+        completed = await mark_completed(job_id)
+        if not completed:
+            current = await get_status(job_id)
+            logger.warning(
+                "Artifact goal follow-up job completed work but terminal status did not advance",
+                extra={
+                    "job_id": job_id,
+                    "tenant_id": tenant_id,
+                    "current_status": current.get("status") if current else None,
+                },
+            )
+    except Exception as exc:
+        logger.error(
+            "Artifact goal follow-up job failed",
+            exc_info=True,
+            extra={"job_id": job_id, "tenant_id": tenant_id, "error": str(exc)},
+        )
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+        clear_context()
+
+
 def _coerce_output_data(result: Any) -> dict[str, Any] | None:
     if isinstance(result, dict):
         return result
@@ -2077,6 +2166,7 @@ __all__ = [
     "process_provider_batch_submission",
     "poll_submitted_provider_batch_job",
     "process_async_job",
+    "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",
     "process_tool_job",
     "process_kb_ingest_job",

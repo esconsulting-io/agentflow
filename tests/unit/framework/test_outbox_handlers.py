@@ -11,6 +11,9 @@ which silently returned False in production.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 from asyncpg.exceptions import (
     CheckViolationError,
     ForeignKeyViolationError,
@@ -19,14 +22,22 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.outbox_handlers import (
+    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
+    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     _absorb_integrity_error,
+    _artifact_action_follow_up,
     _complete_execution_part,
+    _goal_progress_after_artifact_action,
     _legacy_usage_event_key,
     _record_agent_text_segment,
+    _validate_artifact_action_user,
+    register_default_outbox_handlers,
 )
+from framework.services.outbox_service import get_registered_handlers
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -72,6 +83,259 @@ def _wrap_asyncpg(asyncpg_exc: Exception, *, constraint_name: str | None = None)
 def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
     assert HANDLER_RECORD_AGENT_TEXT_SEGMENT == "record_text_segment"
     assert HANDLER_RECORD_AGENT_REASONING_SEGMENT == "record_reasoning_segment"
+
+
+def test_artifact_goal_handler_names_are_registered() -> None:
+    from framework.artifacts.follow_up import (
+        ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+    )
+
+    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP == "artifact_action_follow_up"
+    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION == "goal_progress_after_artifact_action"
+    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP == ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
+
+    register_default_outbox_handlers()
+    registered = get_registered_handlers()
+
+    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
+    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
+
+
+@pytest.mark.asyncio
+async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> None:
+    with pytest.raises(ValueError, match="summary"):
+        await _artifact_action_follow_up(
+            {
+                "conversation_id": "conv_1",
+                "user_id": "auth0|user_1",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "label": "Email draft",
+                "action_name": "email_sent",
+                "event_id": "evt_1",
+                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch) -> None:
+    from framework.artifacts import follow_up
+
+    enqueue_follow_up = AsyncMock()
+    validate_action_user = AsyncMock()
+    monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
+    monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
+
+    await _artifact_action_follow_up(
+        {
+            "conversation_id": "conv_1",
+            "user_id": "auth0|user_1",
+            "artifact_id": "art_1",
+            "artifact_type": "draft_email",
+            "label": "Email draft",
+            "action_name": "email_sent",
+            "event_id": "evt_1",
+            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "summary": {"recipient": "sam@example.com"},
+            "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+        }
+    )
+
+    validate_action_user.assert_awaited_once_with(
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+    )
+    enqueue_follow_up.assert_awaited_once_with(
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        artifact_id="art_1",
+        artifact_type="draft_email",
+        label="Email draft",
+        action_name="email_sent",
+        event_id="evt_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        summary={"recipient": "sam@example.com"},
+        seed_part_id="msg_art_art_1_email_sent_evt_1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypatch) -> None:
+    from framework.artifacts import follow_up
+
+    enqueue_goal_progress = AsyncMock()
+    validate_action_user = AsyncMock()
+    monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
+    monkeypatch.setattr("framework.services.outbox_handlers._validate_artifact_action_user", validate_action_user)
+
+    await _goal_progress_after_artifact_action(
+        {
+            "conversation_id": "conv_1",
+            "user_id": "auth0|user_1",
+            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+        }
+    )
+
+    validate_action_user.assert_awaited_once_with(
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+    )
+    enqueue_goal_progress.assert_awaited_once_with(
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user(monkeypatch) -> None:
+    from framework.artifacts import follow_up
+
+    enqueue_goal_progress = AsyncMock()
+    monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers._validate_artifact_action_user",
+        AsyncMock(side_effect=PermissionError("no access")),
+    )
+
+    with pytest.raises(PermissionError, match="no access"):
+        await _goal_progress_after_artifact_action(
+            {
+                "conversation_id": "conv_1",
+                "user_id": "auth0|user_2",
+                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            }
+        )
+
+    enqueue_goal_progress.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_artifact_action_follow_up_handler_rejects_user_without_conversation_access(monkeypatch) -> None:
+    from framework.artifacts import follow_up
+
+    enqueue_follow_up = AsyncMock()
+    monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
+    monkeypatch.setattr(
+        "framework.services.outbox_handlers._validate_artifact_action_user",
+        AsyncMock(side_effect=PermissionError("no access")),
+    )
+
+    with pytest.raises(PermissionError, match="no access"):
+        await _artifact_action_follow_up(
+            {
+                "conversation_id": "conv_1",
+                "user_id": "auth0|user_2",
+                "artifact_id": "art_1",
+                "artifact_type": "draft_email",
+                "label": "Email draft",
+                "action_name": "email_sent",
+                "event_id": "evt_1",
+                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "summary": {"recipient": "sam@example.com"},
+                "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+            }
+        )
+
+    enqueue_follow_up.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_validate_artifact_action_user_accepts_accessible_artifact_action_part(monkeypatch) -> None:
+    class _FakeDB:
+        async def verify_conversation_access(
+            self,
+            conversation_id: str,
+            user_id: str,
+            *,
+            required_access_level: str,
+        ) -> bool:
+            assert conversation_id == "conv_1"
+            assert user_id == "auth0|user_1"
+            assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
+            return True
+
+        async def get_conversation_part(self, part_id: str):
+            assert part_id == "ctx_action_art_1_email_sent_evt_1"
+            return SimpleNamespace(
+                conversation_id="conv_1",
+                part_type="system_event",
+                extra_metadata={"trigger_type": "artifact_action"},
+            )
+
+    monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+
+    await _validate_artifact_action_user(
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_validate_artifact_action_user_rejects_inaccessible_conversation(monkeypatch) -> None:
+    class _FakeDB:
+        async def verify_conversation_access(
+            self,
+            conversation_id: str,
+            user_id: str,
+            *,
+            required_access_level: str,
+        ) -> bool:
+            assert conversation_id == "conv_1"
+            assert user_id == "auth0|user_2"
+            assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
+            return False
+
+        async def get_conversation_part(self, part_id: str):
+            raise AssertionError(f"unexpected action-part lookup for inaccessible conversation: {part_id}")
+
+    monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+
+    with pytest.raises(PermissionError, match="cannot access"):
+        await _validate_artifact_action_user(
+            conversation_id="conv_1",
+            user_id="auth0|user_2",
+            action_part_id="ctx_action_art_1_email_sent_evt_1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_validate_artifact_action_user_rejects_action_part_from_other_conversation(monkeypatch) -> None:
+    class _FakeDB:
+        async def verify_conversation_access(
+            self,
+            conversation_id: str,
+            user_id: str,
+            *,
+            required_access_level: str,
+        ) -> bool:
+            assert conversation_id == "conv_1"
+            assert user_id == "auth0|user_1"
+            assert required_access_level == ARTIFACT_WRITE_ACCESS_LEVEL
+            return True
+
+        async def get_conversation_part(self, part_id: str):
+            return SimpleNamespace(
+                conversation_id="conv_2",
+                part_type="system_event",
+                extra_metadata={"trigger_type": "artifact_action"},
+            )
+
+    monkeypatch.setattr("framework.services.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+
+    with pytest.raises(ValueError, match="does not belong"):
+        await _validate_artifact_action_user(
+            conversation_id="conv_1",
+            user_id="auth0|user_1",
+            action_part_id="ctx_action_art_1_email_sent_evt_1",
+        )
 
 
 @pytest.mark.asyncio

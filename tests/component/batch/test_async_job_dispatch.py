@@ -13,6 +13,7 @@ from framework.batch.processor import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     _consume_background_runner_events,
     _load_async_job_parent_agent,
+    process_artifact_goal_follow_up_job,
     process_async_job,
 )
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
@@ -141,6 +142,118 @@ def test_async_job_agent_registry_requires_current_tenant_context(monkeypatch):
 
     with pytest.raises(AgentRegistryUnavailable, match="requires tenant context"):
         processor_module._get_async_job_agent_registry()
+
+
+async def _heartbeat_until_stopped(**kwargs):
+    await kwargs["stop_event"].wait()
+
+
+@pytest.mark.asyncio
+async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_up():
+    from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+
+    payload = {
+        "operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        "conversation_id": "conv_1",
+        "artifact_id": "art_1",
+        "artifact_type": "draft_email",
+        "label": "Email draft",
+        "action_name": "email_sent",
+        "event_id": "evt_1",
+        "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+        "summary": {"recipient": "sam@example.com"},
+        "seed_part_id": "msg_art_art_1_email_sent_evt_1",
+    }
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
+        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+        patch("framework.artifacts.follow_up.trigger_artifact_action_follow_up", new=AsyncMock()) as trigger_mock,
+    ):
+        await process_artifact_goal_follow_up_job(
+            job_id="artifact_goal_job_123",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_123")
+    trigger_mock.assert_awaited_once_with(
+        conversation_id="conv_1",
+        artifact_id="art_1",
+        artifact_type="draft_email",
+        label="Email draft",
+        action_name="email_sent",
+        event_id="evt_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        summary={"recipient": "sam@example.com"},
+        seed_part_id="msg_art_art_1_email_sent_evt_1",
+    )
+    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_123")
+    mark_failed_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up():
+    from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
+        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+        patch(
+            "framework.artifacts.follow_up.trigger_goal_progress_after_artifact_action",
+            new=AsyncMock(),
+        ) as trigger_mock,
+    ):
+        await process_artifact_goal_follow_up_job(
+            job_id="artifact_goal_job_456",
+            request_payload={
+                "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+                "conversation_id": "conv_1",
+                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            },
+            tenant_id="tenant_a",
+            user_id="auth0|user_123",
+        )
+
+    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_456")
+    trigger_mock.assert_awaited_once_with(
+        conversation_id="conv_1",
+        action_part_id="ctx_action_art_1_email_sent_evt_1",
+    )
+    mark_completed_mock.assert_awaited_once_with("artifact_goal_job_456")
+    mark_failed_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_context_is_invalid():
+    from framework.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
+
+    with (
+        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=True)) as mark_processing_mock,
+        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed_mock,
+        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed_mock,
+        patch("framework.batch.processor._heartbeat_processing_lease", new=_heartbeat_until_stopped),
+    ):
+        await process_artifact_goal_follow_up_job(
+            job_id="artifact_goal_job_bad",
+            request_payload={
+                "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+                "conversation_id": "conv_1",
+                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            },
+            tenant_id="tenant_a",
+            user_id=None,
+        )
+
+    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_bad")
+    mark_completed_mock.assert_not_awaited()
+    mark_failed_mock.assert_awaited_once()
+    assert "user_id" in mark_failed_mock.await_args.args[1]
 
 
 @pytest.mark.asyncio

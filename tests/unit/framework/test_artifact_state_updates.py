@@ -635,6 +635,63 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
     assert artifact.state == db_artifact.state
 
 
+async def test_postgres_state_action_update_notifies_conversation_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(state={"sent": False})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    upsert = AsyncMock()
+    notify = AsyncMock()
+    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", upsert)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+
+    artifact, previous = await database.update_artifact_state_and_system_events(
+        "art_1",
+        {"sent": True},
+    )
+
+    assert previous == {"sent": False}
+    assert artifact is not None
+    assert artifact.state == {"sent": True}
+    assert session.committed is True
+    upsert.assert_awaited_once()
+    notify.assert_awaited_once_with("conv_1")
+
+
+async def test_postgres_system_event_only_update_notifies_conversation_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(state={"sent": True})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    upsert = AsyncMock()
+    notify = AsyncMock()
+    system_events = (
+        {
+            "part_id": "ctx_action_art_1_sent",
+            "content": "<system_events><artifact_action>sent</artifact_action></system_events>",
+            "extra_metadata": {"trigger_type": "artifact_action"},
+        },
+    )
+    monkeypatch.setattr(database, "_upsert_system_event_parts", upsert)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+
+    artifact, previous = await database.update_artifact_state_and_system_events(
+        "art_1",
+        {"sent": True},
+        system_events=system_events,
+    )
+
+    assert previous == {"sent": True}
+    assert artifact is not None
+    assert session.committed is True
+    upsert.assert_awaited_once()
+    notify.assert_awaited_once_with("conv_1")
+
+
 async def test_postgres_content_update_rejects_missing_expected_version() -> None:
     db_artifact = _db_artifact(
         artifact_type="draft_plan",

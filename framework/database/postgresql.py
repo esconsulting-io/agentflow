@@ -2208,6 +2208,7 @@ class PostgreSQLDatabase(
                     previous_state,
                 )
                 resolved_system_events = [*resolved_system_events, *system_events]
+                conversation_changed = bool(state_changed or resolved_system_events)
 
                 if state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
@@ -2223,6 +2224,8 @@ class PostgreSQLDatabase(
                     )
 
                 await session.commit()
+                if conversation_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state
 
         except SQLAlchemyError as e:
@@ -2273,6 +2276,7 @@ class PostgreSQLDatabase(
                     previous_state,
                 )
                 resolved_system_events = [*resolved_system_events, *system_events]
+                conversation_changed = bool(state_changed or resolved_system_events)
 
                 if state_changed:
                     await self._upsert_system_events_or_bump_conversation_activity(
@@ -2288,6 +2292,8 @@ class PostgreSQLDatabase(
                     )
 
                 await session.commit()
+                if conversation_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:

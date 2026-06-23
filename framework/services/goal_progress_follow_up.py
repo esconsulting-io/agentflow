@@ -39,18 +39,30 @@ async def run_goal_progress_follow_up(
     snapshot: GoalSnapshot,
     *,
     max_steps: int = _MAX_AUTOMATIC_STEPS,
+    reason_key: str | None = None,
+    allow_waiting_start: bool = False,
 ) -> GoalSnapshot | None:
     """Run bounded hidden follow-up turns while a goal still needs agent work."""
     current = snapshot
-    for _step in range(max_steps):
-        if current.goal.status != "in_progress":
+    for step in range(max_steps):
+        if current.goal.status != "in_progress" and not (
+            allow_waiting_start and step == 0 and current.goal.status == "waiting"
+        ):
             return current
 
         conversation_run_id: str | None = None
 
         try:
-            root_call_id = goal_progress_follow_up_call_id(current.goal.id, current.goal.version)
-            seed_part_id = goal_progress_follow_up_part_id(current.goal.id, current.goal.version)
+            root_call_id = goal_progress_follow_up_call_id(
+                current.goal.id,
+                current.goal.version,
+                reason_key=reason_key,
+            )
+            seed_part_id = goal_progress_follow_up_part_id(
+                current.goal.id,
+                current.goal.version,
+                reason_key=reason_key,
+            )
             conversation_run_id = await _create_progress_run(
                 current,
                 root_call_id=root_call_id,
@@ -66,7 +78,11 @@ async def run_goal_progress_follow_up(
                 trigger_display=_TRIGGER_DISPLAY,
                 call_id_prefix=_CALL_ID_PREFIX,
                 root_call_id=root_call_id,
-                extra_metadata={"goal_id": current.goal.id, "goal_version": current.goal.version},
+                extra_metadata={
+                    "goal_id": current.goal.id,
+                    "goal_version": current.goal.version,
+                    **({"reason_key": reason_key} if reason_key else {}),
+                },
                 run_on_duplicate_seed=True,
                 run_kwargs={"request_context": request_context},
                 conversation_run_id=conversation_run_id,
@@ -145,14 +161,20 @@ async def _create_progress_run(
     )
 
 
-def goal_progress_follow_up_call_id(goal_id: str, version: int) -> str:
-    digest = hashlib.sha256(f"{goal_id}:{version}".encode()).hexdigest()
+def goal_progress_follow_up_call_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
+    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
     return f"goal_progress_{digest[:32]}"
 
 
-def goal_progress_follow_up_part_id(goal_id: str, version: int) -> str:
-    digest = hashlib.sha256(f"{goal_id}:{version}".encode()).hexdigest()
+def goal_progress_follow_up_part_id(goal_id: str, version: int, *, reason_key: str | None = None) -> str:
+    digest = hashlib.sha256(_goal_progress_follow_up_id_source(goal_id, version, reason_key).encode()).hexdigest()
     return f"msg_goalprogress_{digest[:32]}"
+
+
+def _goal_progress_follow_up_id_source(goal_id: str, version: int, reason_key: str | None) -> str:
+    if reason_key is None:
+        return f"{goal_id}:{version}"
+    return f"{goal_id}:{version}:{reason_key}"
 
 
 def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:

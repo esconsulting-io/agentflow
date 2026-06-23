@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 import pytest
 
@@ -32,16 +33,23 @@ def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
 
 
-def _snapshot(*, objective: str = "Book a meeting with Contact A at Account 1") -> GoalSnapshot:
+def _snapshot(
+    *,
+    objective: str = "Book a meeting with Contact A at Account 1",
+    status: str = "in_progress",
+    version: int = 3,
+    extra_metadata: dict[str, Any] | None = None,
+) -> GoalSnapshot:
     return GoalSnapshot(
         goal=GoalRunData(
             id="goal_1",
             conversation_id="conv_1",
             objective=objective,
-            status="in_progress",
-            version=3,
+            status=status,
+            version=version,
             current_summary="Drafted outreach and waiting on availability.",
             current_status_message="Waiting on a reply from Contact A.",
+            extra_metadata=extra_metadata or {},
             created_at=_now(),
             updated_at=_now(),
         ),
@@ -124,8 +132,47 @@ def test_prompt_snapshot_matches_goal_and_sorts_criteria() -> None:
         "summary": "1/2 criteria satisfied",
     }
     assert payload["attention"] == {"kind": "needs_reply", "severity": "info"}
+    assert payload["waiting_on_artifact"] is None
     assert payload["active_continuations"] == [{"status": "active", "summary": "Waiting for Contact A to reply"}]
     assert "metadata" not in payload["criteria"][0]["evidence"][0]
+
+
+def test_prompt_snapshot_includes_current_artifact_wait_only() -> None:
+    payload = build_goal_prompt_snapshot(
+        _snapshot(
+            status="waiting",
+            version=5,
+            extra_metadata={
+                "waiting_on_artifact": {
+                    "artifact_id": "art_1",
+                    "artifact_type": "draft_email",
+                    "goal_version": 5,
+                    "summary": "Review the email draft and send it or reply with edits.",
+                }
+            },
+        )
+    )
+    stale_payload = build_goal_prompt_snapshot(
+        _snapshot(
+            status="waiting",
+            version=6,
+            extra_metadata={
+                "waiting_on_artifact": {
+                    "artifact_id": "art_1",
+                    "artifact_type": "draft_email",
+                    "goal_version": 5,
+                    "summary": "Review the email draft and send it or reply with edits.",
+                }
+            },
+        )
+    )
+
+    assert payload["waiting_on_artifact"] == {
+        "artifact_id": "art_1",
+        "artifact_type": "draft_email",
+        "summary": "Review the email draft and send it or reply with edits.",
+    }
+    assert stale_payload["waiting_on_artifact"] is None
 
 
 def test_runtime_prompt_escapes_user_authored_tag_boundaries() -> None:
@@ -152,6 +199,7 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
     assert "This conversation has an active user goal." in prompt
     assert "list_goal_continuation_options" in prompt
     assert "request_goal_continuation" in prompt
+    assert "wait_for_artifact_response" in prompt
     assert "ask for that next action clearly and do not claim the goal is complete" in prompt
     assert "For explicit wait-related objectives or criteria" in prompt
     assert "after a delay, after a reply, or after an external condition" in prompt
@@ -162,7 +210,10 @@ def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     lines = goal_action_instruction_lines()
 
     assert any("For explicit wait-related objectives or criteria" in line for line in lines)
+    assert any("wait_for_artifact_response" in line for line in lines)
     assert any("request_goal_continuation has succeeded" in line for line in lines)
+    assert any("durable artifact action events as factual progress" in line for line in lines)
+    assert any("After an outbound real-world action" in line for line in lines)
 
 
 def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> None:
