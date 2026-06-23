@@ -5,11 +5,12 @@ import json
 
 import pytest
 
-from framework.models.executable import EventType
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.slack.agent_bridge import (
     DEFAULT_SLACK_AGENT_REF,
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
+    _answer_delta_text,
     build_runtime_request,
 )
 from framework.slack.events import normalize_slack_event
@@ -140,6 +141,31 @@ def test_build_runtime_request_accepts_file_only_turns() -> None:
     assert request.context_refs[-1]["ref_type"] == "file"
     assert request.context_refs[-1]["ref_id"] == "F123"
     assert request.session_context["slack"]["file_ids"] == ["F123"]
+
+
+def test_answer_delta_text_ignores_reasoning_for_event_and_serialized_event() -> None:
+    assert (
+        _answer_delta_text(
+            Event.delta(
+                call_id="call",
+                content="private reasoning",
+                metadata=EventMetadata(content_type="reasoning"),
+            )
+        )
+        is None
+    )
+    assert (
+        _answer_delta_text(
+            {
+                "type": EventType.DELTA.value,
+                "content": "private reasoning",
+                "metadata": {"content_type": "Reasoning"},
+            }
+        )
+        is None
+    )
+    assert _answer_delta_text({"type": EventType.DELTA.value, "content": "visible"}) == "visible"
+    assert _answer_delta_text("raw string is not an event") is None
 
 
 @pytest.mark.asyncio

@@ -201,6 +201,7 @@ class AgentFactory:
 
             # Initialize to register capability tools
             agent._ensure_initialized()
+            cls._apply_metadata_approval_config(agent_data, agent)
 
             # Metadata stores selections; agent_tools.is_active is the runtime ceiling.
             tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
@@ -402,6 +403,22 @@ class AgentFactory:
 
         return [tool_name for tool_name in tool_assignments if assignment_states.get(tool_name) is True]
 
+    @staticmethod
+    def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:
+        metadata = agent_data.metadata or {}
+        if "require_approval" not in metadata:
+            return
+        require_approval = metadata["require_approval"]
+        if not isinstance(require_approval, bool):
+            raise ValueError("agents.metadata.require_approval must be a boolean")
+        if not require_approval:
+            agent.approval_config = None
+            return
+
+        from framework.models.approval_models import ApprovalConfig
+
+        agent.approval_config = ApprovalConfig(enabled=True, timeout_seconds=300)
+
     @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:
         """Load knowledge base associations from the agent_knowledge_bases junction table."""
@@ -501,6 +518,7 @@ class AgentFactory:
                 sub_agent = loaded_by_child_id.get(child_id)
                 if sub_agent is None:
                     continue
+                sub_agent = cls._parent_scoped_sub_agent(parent_agent, sub_agent)
                 if not parent_agent.tool_manager.has_tool_id(child_id):
                     # ``has_tool_id`` only guards the id space; a distinct child
                     # id can still collide on name, which ``register_sub_agent``
@@ -521,6 +539,58 @@ class AgentFactory:
         except Exception as e:
             logger.error(f"Could not load sub-agents for agent {parent_id}: {e}")
             raise
+
+    @classmethod
+    def _parent_scoped_sub_agent(cls, parent_agent: Agent, sub_agent: Agent) -> Agent:
+        """Return a parent-scoped sub-agent instance when it inherits parent tools.
+
+        Most sub-agents are safe to share within one build tree. A default
+        worker that exposes the dispatching parent's tool scope is not: the
+        instance under ``ResearchAgent`` must not carry ``MainAgent``'s tools.
+        For those marked classes, build a shallow runtime sibling with the same
+        DB identity and copy only plain-tool entries from the parent.
+        """
+        if not getattr(type(sub_agent), "_inherit_parent_tools", False):
+            return sub_agent
+
+        parent_id = parent_agent._db_agent_id or parent_agent.config.id or parent_agent.name
+        if getattr(sub_agent, "parent_agent_id", None) == parent_id:
+            return sub_agent
+
+        scoped = type(sub_agent)(
+            config=sub_agent.config,
+            llm_service=parent_agent._llm_service,
+            parent_agent_id=parent_id,
+        )
+        scoped._db_agent_id = sub_agent._db_agent_id
+        scoped._id = sub_agent.id
+        scoped._registered_knowledge_bases = list(sub_agent._registered_knowledge_bases)
+        scoped._ensure_initialized()
+        cls._copy_parent_plain_tools(parent_agent, scoped)
+        return scoped
+
+    @staticmethod
+    def _copy_parent_plain_tools(parent_agent: Agent, sub_agent: Agent) -> None:
+        for tool in parent_agent.tool_manager.get_filtered_tools(format="objects"):
+            if tool.role != ExecutionType.TOOL:
+                continue
+            if sub_agent.tool_manager.has_tool_id(tool.id):
+                continue
+            if tool.name in sub_agent.tool_manager.tools:
+                logger.warning(f"Skipping inherited tool '{tool.name}' for '{sub_agent.name}': name already registered")
+                continue
+
+            sub_agent.register_tool(tool)
+            if parent_agent.tool_manager.has_approval_override(tool.name):
+                sub_agent.tool_manager.set_approval_override(
+                    tool.name,
+                    parent_agent.tool_manager.get_approval_override(tool.name),
+                )
+            if parent_agent.tool_manager.has_execution_timeout_override(tool.name):
+                sub_agent.tool_manager.set_execution_timeout_override(
+                    tool.name,
+                    parent_agent.tool_manager.get_execution_timeout_override(tool.name),
+                )
 
     @classmethod
     def list_implementations(cls) -> dict[str, type[Agent]]:

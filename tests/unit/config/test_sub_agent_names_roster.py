@@ -38,3 +38,11 @@ def test_sub_agent_names_excludes_non_dispatchable_agents():
 
 def test_sub_agent_names_has_no_duplicates():
     assert len(SUB_AGENT_NAMES) == len(set(SUB_AGENT_NAMES))
+
+
+def test_default_sub_agent_is_available_to_other_main_agent_sub_agents():
+    from agents.default_sub_agent import DefaultSubAgent
+
+    parents = set(getattr(DefaultSubAgent, "_parent_agent_names", []) or [])
+    assert set(SUB_AGENT_NAMES) - {"DefaultSubAgent"} <= parents
+    assert "DefaultSubAgent" not in parents

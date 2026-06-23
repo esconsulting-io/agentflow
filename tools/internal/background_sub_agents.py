@@ -69,6 +69,7 @@ _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
+_BACKGROUND_SUB_AGENT_TOOL_AGENTS = ["MainAgent", *SUB_AGENT_NAMES]
 # Per-delegation cap on how many times a running child may wake its parent.
 # Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
 # parent -> parent messages child -> child wakes parent -> ...). When the cap is
@@ -118,6 +119,13 @@ def _extract_job_config(
         required_operation=required_operation,
         expected_agent_id=None if child_access else get_agent_id(),
         expected_conversation_id=current_conversation_id,
+        required_config_fields=(
+            ("conversation_id", "tool_call_id", "tool_name")
+            if child_access
+            else ("agent_id", "conversation_id", "tool_call_id", "tool_name")
+        )
+        if required_operation == "sub_agent_async"
+        else (),
     )
     config = dict(metadata.get("config")) if isinstance(metadata.get("config"), dict) else {}
     operation = metadata.get("operation")
@@ -408,7 +416,7 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 
 
 @tool(
-    agent=["MainAgent"],
+    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
     label="Fetch Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -553,7 +561,7 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
 
 
 @tool(
-    agent=["MainAgent"],
+    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
     label="Message Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -923,7 +931,7 @@ async def message_parent(
 
 
 @tool(
-    agent=["MainAgent"],
+    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
     label="Stop Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",

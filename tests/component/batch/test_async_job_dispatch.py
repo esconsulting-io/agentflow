@@ -19,6 +19,7 @@ from framework.batch.processor import (
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 
@@ -700,6 +701,7 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
         root_call_id="root_call",
         job_id="job_1",
         role=role,
+        tool_call_id="sub_agent_call",
     )
 
     assert result == {"ok": True}
@@ -731,6 +733,12 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "reasoning_effort": "high",
         "verbosity": "low",
         "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
+        "approval_config": {
+            "enabled": True,
+            "timeout_seconds": 60,
+            "auto_approve_after_success": 0,
+            "escalate_on_timeout": True,
+        },
     }
 
     with (
@@ -789,6 +797,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         skip_initial_pending_injection_check=False,
         mcp_use_user_credential=False,
         request_context=RuntimeContext(user_timezone="UTC"),
+        approval_config=ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
@@ -826,6 +835,45 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
             user_id="auth0|user_456",
         )
 
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field_name", "field_value", "error"),
+    [
+        ("agent_id", " agent_db_1", "agent_id cannot include leading or trailing whitespace"),
+        ("conversation_id", " conv_2", "conversation_id cannot include leading or trailing whitespace"),
+    ],
+)
+async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, field_value, error):
+    payload = {
+        "operation": "sub_agent_async",
+        "background_auth_mode": "internal_proxy",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        field_name: field_value,
+    }
+    if field_name != "agent_id":
+        payload["agent_id"] = None
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock()) as create_agent,
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match=error),
+    ):
+        await process_async_job(
+            job_id="job_bad_id",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    create_agent.assert_not_awaited()
     process_sub_agent_job_mock.assert_not_awaited()
 
 

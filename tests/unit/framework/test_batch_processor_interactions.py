@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+
+from pydantic import BaseModel
 import pytest
 
 from framework.batch import processor
+from framework.context.tool_context import clear_context, set_full_context
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
+from framework.services.approval_manager import get_approval_manager
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -21,7 +27,7 @@ async def test_background_sub_agent_interaction_projects_marker_without_duplicat
     async def _runner():
         yield Event(
             type=EventType.APPROVAL_REQUIRED,
-            call_id="call-1",
+            call_id="nested-tool-call",
             content={"id": "approval-1", "tool_name": "send_email"},
         )
 
@@ -34,11 +40,46 @@ async def test_background_sub_agent_interaction_projects_marker_without_duplicat
         root_call_id="root-1",
         job_id="job-1",
         role="sub-agent",
+        tool_call_id="sub-agent-call",
     )
 
     assert persisted == []
     assert len(projected) == 1
     assert projected[0]["role"] == "sub-agent"
+
+
+async def test_background_sub_agent_boundary_interaction_persists_part(monkeypatch: pytest.MonkeyPatch):
+    projected = []
+    persisted = []
+
+    async def _sync_background_interaction_marker(**kwargs):
+        projected.append(kwargs)
+
+    async def _persist_background_interaction_event(**kwargs):
+        persisted.append(kwargs)
+
+    async def _runner():
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id="sub-agent-call",
+            content={"id": "approval-1", "tool_name": "ResearchAgent"},
+        )
+
+    monkeypatch.setattr(processor, "_sync_background_interaction_marker", _sync_background_interaction_marker)
+    monkeypatch.setattr(processor, "_persist_background_interaction_event", _persist_background_interaction_event)
+
+    await processor._consume_background_runner_events(
+        runner=_runner(),
+        conversation_id="conv-1",
+        root_call_id="root-1",
+        job_id="job-1",
+        role="sub-agent",
+        tool_call_id="sub-agent-call",
+    )
+
+    assert projected == []
+    assert len(persisted) == 1
+    assert persisted[0]["role"] == "sub-agent"
 
 
 async def test_background_tool_interaction_still_persists_event_and_marker(monkeypatch: pytest.MonkeyPatch):
@@ -62,7 +103,145 @@ async def test_background_tool_interaction_still_persists_event_and_marker(monke
         root_call_id="root-1",
         job_id="job-1",
         role="tool",
+        tool_call_id="call-1",
     )
 
     assert len(persisted) == 1
     assert persisted[0]["role"] == "tool"
+
+
+async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
+    class HandoffInput(BaseModel):
+        message: str
+        blocking: bool = True
+
+    class FakeSubAgent:
+        id = "sub-agent-id"
+        args_schema = HandoffInput
+        description = "Needs approval"
+        control_field_names = frozenset({"blocking"})
+
+        def __init__(self) -> None:
+            self.ran = False
+
+        def get_display_metadata(self):
+            return {"display_name": "Approval Sub"}
+
+        async def execute_as_tool(self, message: str, **kwargs):
+            self.ran = True
+            yield Event.end(
+                call_id=kwargs["call_id"],
+                parent_call_id=kwargs["parent_call_id"],
+                root_call_id=kwargs["root_call_id"],
+                result={"message": message},
+            )
+
+    get_approval_manager.cache_clear()
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="auth0|approval-user",
+        agent_id="agent-parent",
+    )
+    try:
+        sub_agent = FakeSubAgent()
+        runner = processor._approved_sub_agent_runner(
+            sub_agent=sub_agent,
+            approval_config=ApprovalConfig(timeout_seconds=30),
+            raw_args='{"message":"go"}',
+            tool_call_id="call-child",
+            tool_name="FakeSubAgent",
+            conversation_id=None,
+            message_id=None,
+            parent_call_id="call-parent",
+            root_call_id="call-root",
+            cancellation_token=asyncio.Event(),
+            runner_kwargs={
+                "call_id": "call-child",
+                "parent_call_id": "call-parent",
+                "root_call_id": "call-root",
+            },
+        )
+        iterator = runner.__aiter__()
+        required = await iterator.__anext__()
+
+        assert required.type == EventType.APPROVAL_REQUIRED
+        assert required.call_id == "call-child"
+        assert required.parent_call_id == "call-parent"
+        assert sub_agent.ran is False
+
+        await get_approval_manager().respond_to_approval(
+            required.content["id"],
+            ApprovalStatus.APPROVED,
+            "auth0|approval-user",
+            modified_arguments={"message": "approved"},
+        )
+
+        approved = await iterator.__anext__()
+        assert approved.type == EventType.APPROVAL_APPROVED
+        terminal = await iterator.__anext__()
+        assert terminal.type == EventType.END
+        assert terminal.content["result"]["message"] == '{"message": "approved", "blocking": false}'
+        assert sub_agent.ran is True
+    finally:
+        clear_context()
+        get_approval_manager.cache_clear()
+
+
+async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    class HandoffInput(BaseModel):
+        message: str
+        blocking: bool = True
+
+    class FakeSubAgent:
+        args_schema = HandoffInput
+        control_field_names = frozenset({"blocking"})
+
+        def __init__(self) -> None:
+            self.blocking = None
+
+        async def execute_as_tool(self, message: str, **kwargs):
+            self.blocking = kwargs.get("blocking")
+            yield Event.end(
+                call_id=kwargs["call_id"],
+                parent_call_id=kwargs["parent_call_id"],
+                root_call_id=kwargs["root_call_id"],
+                result={"message": message},
+            )
+
+    async def _execute_background_job(**kwargs):
+        try:
+            async for _event in kwargs["runner"]:
+                pass
+        finally:
+            await processor.deregister_call(kwargs["tool_call_id"])
+
+    sub_agent = FakeSubAgent()
+    monkeypatch.setattr(processor, "_execute_background_job", _execute_background_job)
+
+    await processor.process_sub_agent_job(
+        job_id="job-bg",
+        sub_agent=sub_agent,
+        raw_args='{"message":"go","blocking":false}',
+        tool_call_id="call-bg",
+        tool_name="FakeSubAgent",
+        conversation_id=None,
+        message_id=None,
+        parent_call_id="parent-bg",
+        root_call_id="root-bg",
+        scoped_history=[],
+    )
+
+    assert sub_agent.blocking is False
+
+
+async def test_background_approval_timeout_budget_extends_execution_timeout() -> None:
+    assert processor._timeout_with_approval_budget(10, ApprovalConfig(timeout_seconds=1200)) == 1210
+    assert (
+        processor._timeout_with_approval_budget(
+            10,
+            ApprovalConfig(timeout_seconds=1200, escalate_on_timeout=True),
+        )
+        == 2410
+    )
+    assert processor._timeout_with_approval_budget(10, None) == 10

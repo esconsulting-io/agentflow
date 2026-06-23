@@ -925,17 +925,19 @@ async def _run_draft_agent(
     request_context: RuntimeContext,
     max_turns: int = 8,
 ) -> str:
-    """Run MainAgent for drafting, collect text output. Raises HTTPException on failure."""
+    """Run MainAgent for drafting and return the root final text result."""
     from app.endpoints.shared import require_main_agent
     from framework.models.executable import EventType
+    from framework.utils.event_collection import get_end_event_result
 
     agent = await require_main_agent(detail="Email drafting agent not available")
 
-    collected_text: list[str] = []
+    final_result: Any = None
+    saw_final_result = False
     async for event in agent.run(
         input=agent_input,
         conversation_id=None,
-        stream=True,
+        stream=False,
         verbose=False,
         selected_tools=DRAFT_AGENT_SELECTED_TOOLS,
         max_turns=max_turns,
@@ -943,13 +945,19 @@ async def _run_draft_agent(
         enable_planning=False,
         request_context=request_context,
     ):
-        if event.type == EventType.DELTA and isinstance(event.content, str):
-            collected_text.append(event.content)
-        elif event.type == EventType.ERROR:
+        if event.type == EventType.ERROR:
             logger.error(f"Agent error during draft: {redact_text(str(event.content))}")
             raise HTTPException(status_code=500, detail="Failed to generate draft")
+        has_result, result = get_end_event_result(event)
+        if has_result and event.parent_call_id is None:
+            final_result = result
+            saw_final_result = True
 
-    draft_text = "".join(collected_text).strip()
+    if not saw_final_result:
+        raise HTTPException(status_code=500, detail="Agent did not produce a final draft")
+    if not isinstance(final_result, str):
+        raise HTTPException(status_code=500, detail="Agent produced invalid draft")
+    draft_text = final_result.strip()
     if not draft_text:
         raise HTTPException(status_code=500, detail="Agent produced empty draft")
 

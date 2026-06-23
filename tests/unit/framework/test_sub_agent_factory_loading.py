@@ -107,6 +107,29 @@ async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instan
     assert any("is_active = true" in sql for sql in db.session.sql_seen)
 
 
+async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_config(monkeypatch):
+    db = _FakeDB()
+    db.agents["child"] = AgentConfig(
+        id="child",
+        name="Child",
+        is_system_agent=False,
+        metadata={"require_approval": True},
+    )
+
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    parent = await AgentFactory.create_from_db("parent")
+    child = parent.tool_manager.get_tool_by_id("child")
+
+    assert child is not None
+    assert child.approval_config is not None
+    assert child.approval_config.enabled is True
+    assert child.approval_config.timeout_seconds == 300
+
+
 async def test_user_created_agent_metadata_tools_respect_disabled_assignment_rows(monkeypatch):
     from framework.registry import tool_registry
     from framework.tools.tool import Tool

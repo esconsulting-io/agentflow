@@ -10,9 +10,8 @@ MainAgent turn where background work is impossible.
 
 from __future__ import annotations
 
-from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
 from framework.services.graphql_client import get_internal_api_token
 
 _GUIDANCE = (
@@ -20,18 +19,25 @@ _GUIDANCE = (
     "Dispatch a sub-agent in the background (non-blocking) only for long-running, independent work "
     "the user should not wait on; keep short or dependent work blocking. "
     "You are notified automatically when a background sub-agent finishes — do not repeatedly check "
-    "whether it has completed. While one runs, use fetch_sub_agent_progress to "
-    "check on it without interrupting it, and message_sub_agent to send steering, corrections, or "
-    "additional instructions."
+    "whether it has completed. Continue non-overlapping work while the child runs. Before interrupting, "
+    "use fetch_sub_agent_progress. Use message_sub_agent for new constraints or corrections. Cancel only "
+    "when the task is duplicate, obsolete, heartbeat-stale, or explicitly superseded; do not re-dispatch "
+    "the same task while an active child is already handling it."
 )
 
 
 @prompt_block(
-    agents=[MAIN_AGENT_NAME],
     category="core",
     description="How to dispatch and manage background sub-agents, shown only when background dispatch is available.",
 )
-async def render() -> str:
+async def render(ctx: PromptContext | None = None) -> str:
     if not (get_tenant_id() and get_user_id() and get_internal_api_token()):
+        raise PromptBlockEmpty()
+
+    from framework.registry import tool_registry
+
+    ctx = ctx or PromptContext.current(agent_name="MainAgent")
+    target_agents = tool_registry.get_decorator_tool_target_agents("fetch_sub_agent_progress")
+    if target_agents and ctx.agent_name not in target_agents:
         raise PromptBlockEmpty()
     return _GUIDANCE

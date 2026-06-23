@@ -4,7 +4,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
 import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block_registry
 
 background_delegation_mod = sys.modules["_prompts.background_delegation"]
 
@@ -18,17 +18,21 @@ def _clean_context():  # pyright: ignore[reportUnusedFunction]
     clear_context()
 
 
-async def test_block_is_scoped_to_main_agent():
+def _prompt_context(agent_name: str = "MainAgent") -> PromptContext:
+    return PromptContext(agent_name=agent_name)
+
+
+async def test_block_self_filters_at_render_time():
     reg = prompt_block_registry.get_block("background_delegation")
     assert reg is not None
-    assert reg.agents == ["MainAgent"]
+    assert reg.agents == []
     assert reg.builder is not None
 
 
 async def test_omitted_when_no_tenant_or_user(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
     with pytest.raises(PromptBlockEmpty):
-        await background_delegation_mod.render()
+        await background_delegation_mod.render(_prompt_context())
 
 
 async def test_omitted_when_no_internal_token(monkeypatch):
@@ -39,13 +43,33 @@ async def test_omitted_when_no_internal_token(monkeypatch):
     )
     set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
     with pytest.raises(PromptBlockEmpty):
-        await background_delegation_mod.render()
+        await background_delegation_mod.render(_prompt_context())
 
 
 async def test_present_when_tenant_user_and_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
     set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
-    result = await background_delegation_mod.render()
+    result = await background_delegation_mod.render(_prompt_context())
     assert "blocking by default" in result
     assert "fetch_sub_agent_progress" in result
     assert "message_sub_agent" in result
+
+
+async def test_present_without_explicit_prompt_context(monkeypatch):
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+
+    result = await background_delegation_mod.render()
+
+    assert "blocking by default" in result
+
+
+async def test_omitted_when_background_tools_not_assigned_to_agent(monkeypatch):
+    from framework.registry import tool_registry
+
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
+    monkeypatch.setattr(tool_registry, "get_decorator_tool_target_agents", lambda _tool_name: {"MainAgent"})
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+
+    with pytest.raises(PromptBlockEmpty):
+        await background_delegation_mod.render(_prompt_context("OtherAgent"))

@@ -343,7 +343,7 @@ class TestGlobalToolRegistry:
     @pytest.mark.asyncio
     async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
         manager = ApprovalManager()
-        monkeypatch.setattr("framework.tools.tool.get_approval_manager", lambda: manager)
+        monkeypatch.setattr("framework.services.executable_approval.get_approval_manager", lambda: manager)
         instance = Tool(
             name="approval_search",
             description="Search with approval",

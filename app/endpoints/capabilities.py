@@ -21,6 +21,7 @@ from framework.agents.agent import Agent
 from framework.context.tool_context import set_agent_id, set_agent_name, set_knowledge_bases
 from framework.models.executable import EventType
 from framework.services.access_control_service import require_conversation_access
+from framework.utils.event_collection import get_end_event_result, visible_text_delta
 
 router = APIRouter(
     prefix="/agent",
@@ -71,14 +72,14 @@ async def _collect_capability_result(events: AsyncIterator[Any]) -> Any:
                 status_code=500,
                 detail=content.get("error_message") or "Capability execution failed",
             )
-        if event.type == EventType.END and isinstance(event.content, dict) and "result" in event.content:
-            result_content = event.content["result"]
+        has_result, end_result = get_end_event_result(event)
+        if has_result:
+            result_content = end_result
             continue
-        if event.type != EventType.DELTA or not event.content:
-            continue
-        if isinstance(event.content, str):
-            result_content = result_content + event.content if isinstance(result_content, str) else event.content
-        elif isinstance(event.content, dict) and "result" in event.content:
+        delta_text = visible_text_delta(event)
+        if delta_text is not None:
+            result_content = result_content + delta_text if isinstance(result_content, str) else delta_text
+        elif event.type == EventType.DELTA and isinstance(event.content, dict) and "result" in event.content:
             result_content = event.content["result"]
     return result_content
 

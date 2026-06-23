@@ -85,6 +85,7 @@ from framework.models.executable import (
     Executable,
     ExecutionContext,
     ExecutionMetrics,
+    is_reasoning_content_type,
 )
 from framework.observability.llmobs import (
     annotate_llmobs_span,
@@ -1709,7 +1710,7 @@ class Agent(PromptMixin, Executable):
                 await _persist_trace_phase_completion_safe(context, event)
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, str):
-                        if getattr(event.metadata, "content_type", None) == "reasoning":
+                        if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
                             if reasoning_segment_start_seq is None:
                                 reasoning_segment_start_seq = (
                                     event.seq if type(event.seq) is int else context.next_seq()

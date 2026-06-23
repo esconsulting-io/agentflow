@@ -349,6 +349,7 @@ MAIN_AGENT_NAME = "MainAgent"
 # (`tests/unit/config/test_sub_agent_names_roster.py`) cross-checks this list
 # against the actual registered roster.
 SUB_AGENT_NAMES = (
+    "DefaultSubAgent",
     "ResearchAgent",
     "RecordsAgent",
     "EmailsAgent",

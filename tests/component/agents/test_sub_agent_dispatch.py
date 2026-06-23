@@ -9,6 +9,8 @@ below will fire.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 import json
 from types import SimpleNamespace
@@ -23,8 +25,10 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context, get_agent_id, set_full_context
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
@@ -400,6 +404,76 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     # The sub-agent's END event must appear on the tool_call id.
     ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
     assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"
+
+
+@pytest.mark.asyncio
+async def test_blocking_sub_agent_dispatch_is_approval_gated():
+    get_approval_manager.cache_clear()
+    try:
+        master = Agent(name="ApprovalMaster", description="t")
+        sub = _CaptureRunKwargsSubAgent(name="ApprovalSub")
+        sub.approval_config = ApprovalConfig(timeout_seconds=30)
+        master.register_sub_agent(sub)
+
+        tool_calls = [
+            {
+                "id": "tc_approval_sub",
+                "type": "function",
+                "function": {
+                    "name": "ApprovalSub",
+                    "arguments": json.dumps({"message": "go"}),
+                },
+            }
+        ]
+        context = ExecutionContext(
+            call_id=build_call_id("approval_parent"),
+            stream=True,
+            verbose=True,
+            conversation_history=[],
+            user_id="auth0|approval-user",
+        )
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+        )
+
+        events: list[Event] = []
+
+        async def _drain() -> None:
+            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+                events.append(event)
+
+        task = asyncio.create_task(_drain())
+        try:
+            for _ in range(100):
+                required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
+                if required:
+                    break
+                await asyncio.sleep(0.01)
+            assert required
+            assert sub.run_kwargs == {}
+            approval_event = required[0]
+            assert approval_event.call_id == "tc_approval_sub"
+            assert approval_event.parent_call_id == context.call_id
+            approval_id = approval_event.content["id"]
+            await get_approval_manager().respond_to_approval(
+                approval_id,
+                ApprovalStatus.APPROVED,
+                "auth0|approval-user",
+            )
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+        assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
+        assert any(event.type == EventType.END and event.call_id == "tc_approval_sub" for event in events)
+        assert sub.run_kwargs["parent_call_id"] == context.call_id
+    finally:
+        get_approval_manager.cache_clear()
 
 
 @pytest.mark.asyncio

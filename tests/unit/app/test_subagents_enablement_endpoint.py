@@ -18,13 +18,20 @@ class _FakeDB:
         return []
 
 
-def _agent() -> AgentConfig:
-    return AgentConfig(id="child", name="Child", description="Child agent")
+def _agent(metadata: dict | None = None) -> AgentConfig:
+    return AgentConfig(id="child", name="Child", description="Child agent", metadata=metadata or {})
 
 
-def _agent_with_timestamps() -> AgentConfig:
+def _agent_with_timestamps(metadata: dict | None = None) -> AgentConfig:
     now = datetime(2026, 1, 1, 12, 0, 0)
-    return AgentConfig(id="child", name="Child", description="Child agent", created_at=now, updated_at=now)
+    return AgentConfig(
+        id="child",
+        name="Child",
+        description="Child agent",
+        metadata=metadata or {},
+        created_at=now,
+        updated_at=now,
+    )
 
 
 class _FakeRegistry:
@@ -121,14 +128,43 @@ async def test_get_sub_agent_config_allows_admin_to_read_disabled_relationship(
 
 
 @pytest.mark.asyncio
+async def test_get_sub_agent_config_exposes_dispatch_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_require_related_sub_agent(_parent_id: str, _child_id: str, *, include_disabled: bool = False):
+        return _agent({"require_approval": True})
+
+    async def fake_get_database():
+        return _FakeDB()
+
+    async def fake_list_sub_agents(_parent_id: str):
+        return []
+
+    monkeypatch.setattr(subagents, "_require_related_sub_agent", fake_require_related_sub_agent)
+    monkeypatch.setattr(subagents, "get_database", fake_get_database)
+    monkeypatch.setattr(subagents.SubAgentService, "list_sub_agents", fake_list_sub_agents)
+
+    result = await subagents.get_sub_agent_config(
+        id="parent",
+        subagent_id="child",
+        current_user=SimpleNamespace(principal_type="user"),
+    )
+
+    assert result["require_approval"] is True
+
+
+@pytest.mark.asyncio
 async def test_update_sub_agent_response_uses_relationship_enabled_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    captured_kwargs: dict = {}
+
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_update_sub_agent(**_kwargs):
-        return _agent_with_timestamps()
+    async def fake_update_sub_agent(**kwargs):
+        captured_kwargs.update(kwargs)
+        return _agent_with_timestamps({"require_approval": True})
 
     async def fake_relationship_enabled(_parent_id: str, _child_id: str):
         return False
@@ -148,13 +184,15 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
     monkeypatch.setattr(subagents, "get_agent_display_name_override", fake_display_name_override)
 
     result = await subagents.update_sub_agent(
-        subagents.SubAgentUpdateRequest(description="Updated"),
+        subagents.SubAgentUpdateRequest(description="Updated", require_approval=True),
         id="parent",
         subagent_id="child",
         current_user=SimpleNamespace(),
     )
 
     assert result.enabled is False
+    assert result.require_approval is True
+    assert captured_kwargs["updates"]["require_approval"] is True
 
 
 @pytest.mark.asyncio

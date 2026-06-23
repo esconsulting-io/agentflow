@@ -75,8 +75,8 @@ class ToolManager:
         """Get the approval config for a tool, checking per-agent overrides first.
 
         Returns the per-agent override if set, otherwise falls back to the
-        tool's own approval_config (decorator default). Sub-agents do not
-        carry an approval_config attribute and return ``None``.
+        executable's own approval_config (decorator default for tools and
+        sub-agents).
         """
         if tool_name in self._approval_overrides:
             return self._approval_overrides[tool_name]

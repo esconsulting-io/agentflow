@@ -11,12 +11,34 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import Event
+from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.utils.sse import event_to_public_dict, safe_json_serialize
 
 logger = get_logger()
 
 CollectionErrorPolicy = Literal["raise", "capture"]
+
+
+def visible_text_delta(event: Any) -> str | None:
+    """Return user-visible streamed text, excluding reasoning and non-text deltas."""
+    if not isinstance(event, Event) or event.type != EventType.DELTA or not isinstance(event.content, str):
+        return None
+    content_type = getattr(event.metadata, "content_type", None)
+    if is_reasoning_content_type(content_type):
+        return None
+    return event.content
+
+
+def get_end_event_result(event: Any) -> tuple[bool, Any]:
+    """Return ``(True, result)`` for END events that carry the executable result payload."""
+    if (
+        isinstance(event, Event)
+        and event.type == EventType.END
+        and isinstance(event.content, dict)
+        and "result" in event.content
+    ):
+        return True, event.content["result"]
+    return False, None
 
 
 async def _drain_event_generator(event_generator: AsyncIterator[Any]) -> None:

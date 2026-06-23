@@ -5,7 +5,7 @@ import pytest
 
 from app.endpoints import email_ai_drafting
 from framework.exceptions import ToolError
-from framework.models.executable import Event
+from framework.models.executable import Event, EventMetadata
 
 pytestmark = [pytest.mark.unit]
 
@@ -634,7 +634,8 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
         async def run(self, **kwargs):
             assert kwargs["selected_tools"] == email_ai_drafting.DRAFT_AGENT_SELECTED_TOOLS
             assert kwargs["max_turns"] == 8
-            yield Event.delta(call_id="call", content="Draft")
+            assert kwargs["stream"] is False
+            yield Event.end(call_id="call", result="Draft")
 
     class FakeRegistry:
         async def get_agent_by_name(self, name):
@@ -649,12 +650,17 @@ async def test_run_draft_agent_uses_main_agent(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_draft_agent_collects_main_agent_deltas(monkeypatch):
+async def test_run_draft_agent_uses_final_result_instead_of_reasoning_deltas(monkeypatch):
     class FakeAgent:
         async def run(self, **kwargs):
             assert kwargs["selected_tools"] == email_ai_drafting.DRAFT_AGENT_SELECTED_TOOLS
-            yield Event.delta(call_id="call", content="Hello ")
-            yield Event.delta(call_id="call", content="there")
+            yield Event.delta(
+                call_id="call",
+                content="**Drafting a response**\nI need to think through the reply.",
+                metadata=EventMetadata(content_type="reasoning"),
+            )
+            yield Event.delta(call_id="call", content="streamed fallback should not win")
+            yield Event.end(call_id="call", result="Hello there")
 
     class FakeRegistry:
         async def get_agent_by_name(self, name):
@@ -666,3 +672,47 @@ async def test_run_draft_agent_collects_main_agent_deltas(monkeypatch):
     result = await email_ai_drafting._run_draft_agent("input", {})
 
     assert result == "Hello there"
+
+
+@pytest.mark.asyncio
+async def test_run_draft_agent_rejects_missing_final_result(monkeypatch):
+    class FakeAgent:
+        async def run(self, **_kwargs):
+            yield Event.delta(
+                call_id="call",
+                content="I should not become a fallback draft.",
+                metadata=EventMetadata(content_type="reasoning"),
+            )
+
+    class FakeRegistry:
+        async def get_agent_by_name(self, name):
+            assert name == email_ai_drafting.MAIN_AGENT_NAME
+            return FakeAgent()
+
+    monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await email_ai_drafting._run_draft_agent("input", {})
+
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Agent did not produce a final draft"
+
+
+@pytest.mark.asyncio
+async def test_run_draft_agent_rejects_nested_final_result_without_root_result(monkeypatch):
+    class FakeAgent:
+        async def run(self, **_kwargs):
+            yield Event.end(call_id="tool-call", parent_call_id="root-call", result="nested tool result")
+
+    class FakeRegistry:
+        async def get_agent_by_name(self, name):
+            assert name == email_ai_drafting.MAIN_AGENT_NAME
+            return FakeAgent()
+
+    monkeypatch.setattr("app.endpoints.shared.get_agent_registry", lambda: FakeRegistry())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await email_ai_drafting._run_draft_agent("input", {})
+
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Agent did not produce a final draft"

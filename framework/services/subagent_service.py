@@ -42,6 +42,7 @@ class SubAgentService:
         animation_type: str | None = None,
         enable_planning: bool = False,
         enable_reflection: bool = False,
+        require_approval: bool = False,
         voice: str = "default",
         style: str = "default",
         verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
@@ -58,6 +59,8 @@ class SubAgentService:
         normalized_name = (name or "").strip()
         if not normalized_name:
             raise ValueError("Sub-agent name is required")
+        if not isinstance(require_approval, bool):
+            raise ValueError("require_approval must be a boolean")
 
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
@@ -65,6 +68,7 @@ class SubAgentService:
 
         metadata = {
             "tool_assignments": tool_assignments or [],
+            "require_approval": require_approval,
             "ui_created": True,
             "created_via": "api",
             "parent_agent_id": parent_agent_id,
@@ -166,6 +170,14 @@ class SubAgentService:
             current_metadata["tool_assignments"] = new_tool_assignments
             updates["metadata"] = current_metadata
             updates["tool_count"] = len(current_metadata["tool_assignments"])
+
+        if "require_approval" in updates:
+            current_metadata = dict(updates.get("metadata") or original_metadata)
+            require_approval = updates.pop("require_approval")
+            if not isinstance(require_approval, bool):
+                raise ValueError("require_approval must be a boolean")
+            current_metadata["require_approval"] = require_approval
+            updates["metadata"] = current_metadata
 
         if "llm_config" in updates:
             llm_config = updates["llm_config"]

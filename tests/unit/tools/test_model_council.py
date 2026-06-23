@@ -46,6 +46,10 @@ def _make_artifact(content: dict[str, Any] | None = None) -> ArtifactData:
     )
 
 
+def _artifact_update_mock() -> AsyncMock:
+    return AsyncMock(return_value=_make_artifact())
+
+
 def _cast_member(name: str, pov: Any, model: str, style: str) -> dict[str, Any]:
     return {"name": name, "pov": pov, "deliberation_style": style, "model": model}
 
@@ -276,7 +280,7 @@ async def test_run_panel_deliberation_yields_same_turn_shape_for_both_panels():
         return content
 
     with (
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
         patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
     ):
@@ -305,6 +309,37 @@ async def test_run_panel_deliberation_yields_same_turn_shape_for_both_panels():
         assert ta["failed"] is tb["failed"] is False
     assert council_phases == election_phases
     assert council_module is not None  # module import sanity
+
+
+async def test_member_turn_fallback_ignores_reasoning_deltas():
+    from framework.models.executable import Event, EventMetadata, EventType
+    from tools.internal.model_council import _run_member_turn_with_model
+
+    async def _debater_events(self, **kwargs):  # noqa: ARG001
+        yield Event.delta(
+            call_id="sub",
+            parent_call_id=_CALL_ID,
+            content="I should reason about this.",
+            metadata=EventMetadata(content_type="reasoning"),
+        )
+        yield Event.delta(call_id="sub", parent_call_id=_CALL_ID, content="Visible member answer.")
+        yield Event(type=EventType.END, call_id="sub", parent_call_id=_CALL_ID, content={"result": None})
+
+    with (
+        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
+    ):
+        text, error = await _run_member_turn_with_model(
+            model="anthropic/claude-opus-4-6",
+            message="Debate this.",
+            conversation_id=None,
+            message_id=None,
+            parent_call_id=_CALL_ID,
+            cancellation_token=None,
+        )
+
+    assert error is None
+    assert text == "Visible member answer."
 
 
 async def test_model_council_llm_calls_use_long_tool_request_timeout():
@@ -428,7 +463,7 @@ async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=AsyncMock(side_effect=_capture_state)),
         patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
@@ -479,7 +514,7 @@ async def test_cancelled_path_emits_stood_down_progress_before_propagating():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch(
@@ -1333,8 +1368,8 @@ async def test_casting_exhausted_raises_when_every_model_fails():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
@@ -1364,8 +1399,8 @@ async def test_casting_exhausted_raises_when_every_model_returns_empty_cast():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
@@ -1408,8 +1443,8 @@ async def test_partial_cast_is_backfilled_when_models_succeed():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
@@ -1474,8 +1509,8 @@ async def test_member_turn_error_does_not_kill_debate():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -1527,8 +1562,8 @@ async def test_per_member_fallback_succeeds_on_second_model():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -1588,7 +1623,7 @@ async def test_fallback_turn_records_the_model_that_actually_ran():
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -1650,7 +1685,7 @@ async def test_per_member_fallback_gives_up_after_full_chain():
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -1722,8 +1757,8 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -1808,8 +1843,8 @@ async def test_failed_member_is_excluded_from_rapporteur_transcript():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
@@ -1948,8 +1983,8 @@ async def test_partial_failure_still_synthesizes_over_active_turns():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
@@ -2000,8 +2035,8 @@ async def test_synthesis_exhausted_raises_when_every_model_fails():
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock),
+        patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
+        patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
             "tools.internal.model_council.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),

@@ -46,6 +46,7 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.tools.progress import ArtifactProgress
+from framework.utils.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_MODELS,
@@ -664,10 +665,9 @@ async def _direct_next_speaker(
 
 def _extract_member_text_from_end_event(end_event: Any) -> str:
     """Pull the council member's contribution out of the sub-agent's END event content."""
-    content = getattr(end_event, "content", None)
-    if not isinstance(content, dict):
+    has_result, result = get_end_event_result(end_event)
+    if not has_result:
         return ""
-    result = content.get("result")
     if isinstance(result, str):
         return result.strip()
     if isinstance(result, dict):
@@ -767,9 +767,10 @@ async def _run_member_turn_with_model(
             verbose=False,
             cancellation_token=cancellation_token,
         ):
-            if event.type == EventType.DELTA and isinstance(event.content, str):
+            delta_text = visible_text_delta(event)
+            if delta_text is not None:
                 if event.parent_call_id is None or event.parent_call_id == parent_call_id:
-                    accumulated_text += event.content
+                    accumulated_text += delta_text
             elif event.type == EventType.END:
                 final_end_event = event
             elif event.type == EventType.ERROR:

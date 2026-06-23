@@ -1816,7 +1816,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_agent_approval_override(test_registry, monkeypatch):
     from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
-    from framework.tools import tool as tool_module
+    from framework.services import executable_approval as approval_module
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
@@ -1836,7 +1836,7 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
             return future
 
     fake_manager = _FakeApprovalManager()
-    monkeypatch.setattr(tool_module, "get_approval_manager", lambda: fake_manager)
+    monkeypatch.setattr(approval_module, "get_approval_manager", lambda: fake_manager)
 
     executed = False
 
@@ -2152,7 +2152,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
     from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
-    from framework.tools import tool as tool_module
+    from framework.services import executable_approval as approval_module
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
@@ -2172,7 +2172,7 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
             return future
 
     fake_manager = _FakeApprovalManager()
-    monkeypatch.setattr(tool_module, "get_approval_manager", lambda: fake_manager)
+    monkeypatch.setattr(approval_module, "get_approval_manager", lambda: fake_manager)
 
     executed = False
 

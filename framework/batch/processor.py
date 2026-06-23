@@ -8,6 +8,7 @@ Handles background processing of batch jobs submitted via the API.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import contextlib
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ from typing import Any
 import uuid
 
 import aiohttp
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
@@ -51,6 +53,7 @@ from framework.context.tool_context import (
     set_full_context,
 )
 from framework.database.connection import get_current_tenant, get_database, validate_tenant_name
+from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -60,14 +63,21 @@ from framework.knowledge.sources.url_safety import (
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.task_executor import execute_operation
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, ExecutionContext
 from framework.observability.metrics import safe_increment
+from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
+from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.tools.auth import validate_tool_execution_policy
+from framework.tools.clean_validation import (
+    parse_tool_input_to_args,
+    validate_pydantic_arguments_preserving_explicit_nulls,
+)
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
@@ -782,9 +792,13 @@ async def process_async_job(
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
-    if isinstance(agent_id, str) and agent_id.strip():
-        resolved_agent_id = agent_id.strip()
-    elif isinstance(conversation_id, str) and conversation_id.strip():
+    if isinstance(agent_id, str) and agent_id:
+        if agent_id != agent_id.strip():
+            raise ValueError("agent_id cannot include leading or trailing whitespace")
+        resolved_agent_id = agent_id
+    elif isinstance(conversation_id, str) and conversation_id:
+        if conversation_id != conversation_id.strip():
+            raise ValueError("conversation_id cannot include leading or trailing whitespace")
         conversation = await ConversationService.get_conversation(conversation_id)
         if not conversation or not conversation.agent_id:
             raise ValueError(
@@ -817,8 +831,11 @@ async def process_async_job(
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
         request_context = RuntimeContext.from_payload(_runtime_context_payload(request_payload.get("request_context")))
-
         if operation == "sub_agent_async":
+            approval_config_payload = request_payload.get("approval_config")
+            approval_config = (
+                ApprovalConfig.model_validate(approval_config_payload) if approval_config_payload is not None else None
+            )
             entry = parent_agent.tool_manager.get_tool(tool_name)
             if entry is None or entry.role != ExecutionType.SUB_AGENT:
                 raise ValueError(f"Sub-agent '{tool_name}' not found on parent agent '{parent_agent.name}'")
@@ -857,6 +874,7 @@ async def process_async_job(
                     request_payload.get("mcp_use_user_credential")
                 ),
                 request_context=request_context,
+                approval_config=approval_config,
                 timeout_seconds=timeout_seconds,
             )
             return
@@ -1339,6 +1357,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             root_call_id=root_call_id,
             job_id=job_id,
             role="sub-agent",
+            tool_call_id=sub_agent_call_id,
         )
 
         output_data = _coerce_output_data(sub_agent_result)
@@ -1558,12 +1577,13 @@ async def _consume_background_runner_events(
     root_call_id: str | None,
     job_id: str,
     role: str,
+    tool_call_id: str,
 ) -> Any:
     background_result: Any = None
     async for event in runner:
         if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
-                if role == "sub-agent":
+                if role == "sub-agent" and event.call_id != tool_call_id:
                     await _sync_background_interaction_marker(
                         conversation_id=conversation_id,
                         root_call_id=root_call_id,
@@ -1599,6 +1619,87 @@ def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
     return sub_agent.run(input=message, **kwargs)
 
 
+def _timeout_with_approval_budget(
+    timeout_seconds: float,
+    approval_config: ApprovalConfig | None,
+) -> float:
+    if not isinstance(approval_config, ApprovalConfig) or not approval_config.enabled:
+        return timeout_seconds
+    approval_wait_seconds = approval_config.timeout_seconds * (2 if approval_config.escalate_on_timeout else 1)
+    return timeout_seconds + approval_wait_seconds
+
+
+def _validate_sub_agent_approval_arguments(
+    sub_agent: Any,
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    try:
+        return validate_pydantic_arguments_preserving_explicit_nulls(sub_agent.args_schema, arguments)
+    except ValidationError as exc:
+        raise ToolExecutionError(
+            message=redact_text(f"Approved argument changes for sub-agent '{tool_name}' are invalid: {exc}"),
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=f"approve_{tool_name}",
+            is_retryable=False,
+            error_type="APPROVAL_ARGUMENT_VALIDATION",
+        ) from exc
+
+
+async def _approved_sub_agent_runner(
+    *,
+    sub_agent: Any,
+    approval_config: ApprovalConfig,
+    raw_args: str,
+    tool_call_id: str,
+    tool_name: str,
+    conversation_id: str | None,
+    message_id: str | None,
+    parent_call_id: str,
+    root_call_id: str | None,
+    cancellation_token: asyncio.Event,
+    runner_kwargs: dict[str, Any],
+) -> AsyncIterator[Event]:
+    tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
+    tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
+    approval_context = ExecutionContext(
+        call_id=tool_call_id,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        stream=False,
+        verbose=False,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        cancellation_token=cancellation_token,
+        user_id=get_user_id(),
+    )
+    display_metadata = sub_agent.get_display_metadata() if hasattr(sub_agent, "get_display_metadata") else {}
+    async for event in handle_executable_approval_workflow(
+        tool_id=getattr(sub_agent, "id", tool_name),
+        tool_name=tool_name,
+        arguments=tool_args,
+        description=getattr(sub_agent, "description", None),
+        approval_config=approval_config,
+        context=approval_context,
+        agent_name=None,
+        display_metadata=display_metadata,
+        validate_modified_arguments=lambda updated: _validate_sub_agent_approval_arguments(
+            sub_agent,
+            tool_name=tool_name,
+            arguments=updated,
+        ),
+    ):
+        yield event
+
+    if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
+        tool_args["blocking"] = False
+    approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
+    async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+        yield event
+
+
 async def _await_background_runner_result(
     *,
     runner: Any,
@@ -1617,6 +1718,7 @@ async def _await_background_runner_result(
             root_call_id=root_call_id,
             job_id=job_id,
             role=role,
+            tool_call_id=tool_call_id,
         )
     )
     cancel_task = asyncio.create_task(cancellation_token.wait())
@@ -1887,7 +1989,7 @@ async def _execute_background_job(
             extra={"job_id": job_id, "tool_call_id": tool_call_id, "tool_name": tool_name},
         )
         raise
-    except (ValueError, TypeError, RuntimeError) as exc:
+    except (ToolExecutionError, ValueError, TypeError, RuntimeError) as exc:
         background_result = {
             "error_message": str(exc),
             "error_type": type(exc).__name__,
@@ -1942,6 +2044,7 @@ async def process_sub_agent_job(
     skip_initial_pending_injection_check: bool = False,
     mcp_use_user_credential: bool = False,
     request_context: RuntimeContext | None = None,
+    approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
@@ -1950,33 +2053,53 @@ async def process_sub_agent_job(
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
         model = normalize_supported_model_id(model, field_name="background sub-agent model override")
-        runner = _sub_agent_runner(
-            sub_agent,
-            message=raw_args,
-            call_id=tool_call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            stream=False,
-            verbose=False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=scoped_history,
-            initial_seq=initial_seq,
-            model=model,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            top_p=top_p,
-            frequency_penalty=frequency_penalty,
-            presence_penalty=presence_penalty,
-            reasoning_effort=reasoning_effort,
-            voice=voice,
-            style=style,
-            verbosity=verbosity,
-            skip_initial_pending_injection_check=skip_initial_pending_injection_check,
-            mcp_use_user_credential=mcp_use_user_credential,
-            request_context=request_context,
-            cancellation_token=cancellation_token,
-        )
+        runner_kwargs = {
+            "call_id": tool_call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "stream": False,
+            "verbose": False,
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+            "conversation_history": scoped_history,
+            "initial_seq": initial_seq,
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "top_p": top_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "reasoning_effort": reasoning_effort,
+            "voice": voice,
+            "style": style,
+            "verbosity": verbosity,
+            "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
+            "mcp_use_user_credential": mcp_use_user_credential,
+            "request_context": request_context,
+            "cancellation_token": cancellation_token,
+        }
+        if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
+            runner_kwargs["blocking"] = False
+        if approval_config and approval_config.enabled:
+            runner = _approved_sub_agent_runner(
+                sub_agent=sub_agent,
+                approval_config=approval_config,
+                raw_args=raw_args,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                cancellation_token=cancellation_token,
+                runner_kwargs=runner_kwargs,
+            )
+        else:
+            runner = _sub_agent_runner(
+                sub_agent,
+                message=raw_args,
+                **runner_kwargs,
+            )
     except Exception:
         await deregister_call(tool_call_id)
         raise
@@ -1989,7 +2112,7 @@ async def process_sub_agent_job(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_timeout_with_approval_budget(timeout_seconds, approval_config),
     )
 
 
@@ -2046,6 +2169,9 @@ async def process_tool_job(
             run_kwargs["mcp_use_user_credential"] = True
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
+        effective_approval_config = (
+            approval_config_override if has_approval_config_override else getattr(tool_obj, "approval_config", None)
+        )
         runner = tool_obj.run(**run_kwargs)
     except Exception:
         await deregister_call(tool_call_id)
@@ -2059,7 +2185,7 @@ async def process_tool_job(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=_timeout_with_approval_budget(timeout_seconds, effective_approval_config),
     )
 
 

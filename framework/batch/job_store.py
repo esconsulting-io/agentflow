@@ -117,6 +117,7 @@ def validate_async_job_access(
     required_operation: str | None = None,
     expected_agent_id: str | None = None,
     expected_conversation_id: str | None = None,
+    required_config_fields: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Validate that a job is a supported async task visible to the current user.
 
@@ -139,15 +140,20 @@ def validate_async_job_access(
     if current_user_id and owner_id and owner_id != current_user_id:
         raise PermissionError("Background task does not belong to the current user.")
     config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+    for field_name in required_config_fields:
+        value = config.get(field_name)
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise PermissionError(f"Background task is missing required metadata: {field_name}.")
     job_agent_id = config.get("agent_id")
-    if expected_agent_id and isinstance(job_agent_id, str) and job_agent_id and job_agent_id != expected_agent_id:
+    if expected_agent_id and (
+        not isinstance(job_agent_id, str) or not job_agent_id or job_agent_id != expected_agent_id
+    ):
         raise PermissionError("Background task does not belong to the current agent.")
     job_conversation_id = config.get("conversation_id")
-    if (
-        expected_conversation_id
-        and isinstance(job_conversation_id, str)
-        and job_conversation_id
-        and job_conversation_id != expected_conversation_id
+    if expected_conversation_id and (
+        not isinstance(job_conversation_id, str)
+        or not job_conversation_id
+        or job_conversation_id != expected_conversation_id
     ):
         raise PermissionError("Background task does not belong to the current conversation.")
     return metadata
@@ -1071,6 +1077,7 @@ async def list_jobs(
     tenant_id: str | None,
     status: str | None = None,
     operation: str | None = None,
+    conversation_id: str | None = None,
     offset: int = 0,
     limit: int = 100,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -1086,6 +1093,9 @@ async def list_jobs(
     if operation:
         clauses.append("metadata->>'operation' = :operation")
         params["operation"] = operation
+    if conversation_id is not None:
+        clauses.append("metadata->'config'->>'conversation_id' = :conversation_id")
+        params["conversation_id"] = conversation_id
     where_clause = " AND ".join(clauses)
 
     db = await get_database()

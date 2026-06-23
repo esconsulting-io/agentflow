@@ -12,7 +12,7 @@ from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import (
@@ -84,6 +84,17 @@ def _tool_assignments_from_metadata(metadata: dict[str, Any], subagent_id: str) 
     return list(raw_assignments)
 
 
+def _require_approval_from_metadata(agent: AgentConfig) -> bool:
+    metadata = agent.metadata or {}
+    value = metadata.get("require_approval", False)
+    if not isinstance(value, bool):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"agents.metadata.require_approval for sub-agent '{agent.id}' must be a boolean",
+        )
+    return value
+
+
 async def _set_subagent_tool_assignment_metadata(db, subagent_id: str, tool_name: str, *, assigned: bool) -> None:
     sub_agent_config = await db.get_agent(subagent_id)
     if sub_agent_config is None:
@@ -119,6 +130,7 @@ class SubAgentCreateRequest(BaseModel):
     animation_type: str | None = Field(default=None, description="Icon animation type")
     enable_planning: bool = Field(default=False, description="Enable planning capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
+    require_approval: StrictBool = Field(default=False, description="Require approval before dispatch")
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
@@ -160,6 +172,7 @@ class SubAgentUpdateRequest(BaseModel):
     animation_type: str | None = None
     enable_planning: bool | None = None
     enable_reflection: bool | None = None
+    require_approval: StrictBool | None = None
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
@@ -211,6 +224,7 @@ class SubAgentResponse(BaseModel):
     enabled: bool
     enable_planning: bool
     enable_reflection: bool
+    require_approval: bool
     voice: str
     style: str
     verbosity: str
@@ -261,6 +275,7 @@ async def _build_sub_agent_response(
         enabled=enabled,
         enable_planning=agent.enable_planning,
         enable_reflection=agent.enable_reflection,
+        require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
@@ -385,6 +400,7 @@ async def create_sub_agent(
             animation_type=request.animation_type,
             enable_planning=request.enable_planning,
             enable_reflection=request.enable_reflection,
+            require_approval=request.require_approval,
             voice=request.voice,
             style=request.style,
             verbosity=request.verbosity,
@@ -501,6 +517,7 @@ async def get_sub_agent_config(
         "verbosity": sub_config.verbosity,
         "enable_planning": sub_config.enable_planning,
         "enable_reflection": sub_config.enable_reflection,
+        "require_approval": _require_approval_from_metadata(agent),
         "max_reflection_attempts": sub_config.max_reflection_attempts,
         "knowledge_bases": kb_ids,
         "tool_count": agent.tool_count,

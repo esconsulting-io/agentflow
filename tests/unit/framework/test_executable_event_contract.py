@@ -10,7 +10,7 @@ from framework.agents.trace_phases import TracePhase
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
-from framework.utils.event_collection import collect_events_to_json
+from framework.utils.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
 from framework.utils.sse import event_to_base_dict
 
 pytestmark = pytest.mark.unit
@@ -320,6 +320,59 @@ async def test_non_stream_collection_includes_public_ui_metadata():
     assert events[0]["metadata"]["content_type"] == "json"
     assert events[0]["metadata"]["icon_color"] == "blue"
     assert events[0]["metadata"]["animation_type"] == "pulse"
+
+
+@pytest.mark.asyncio
+async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
+    class _MixedCaseReasoningTool(Executable):
+        _role = ExecutionType.TOOL
+
+        async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+            yield Event.delta(
+                call_id=context.call_id,
+                content="private reasoning",
+                metadata=EventMetadata(content_type="Reasoning"),
+                seq=context.next_seq(),
+            )
+            yield Event.delta(call_id=context.call_id, content="visible answer", seq=context.next_seq())
+
+    tool = _MixedCaseReasoningTool(name="mixed_case_reasoning_tool")
+
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            stream=False,
+            verbose=True,
+            call_id="mixed_case_reasoning",
+        )
+    ]
+
+    end_event = next(event for event in events if event.type == EventType.END)
+    assert end_event.content["result"] == "visible answer"
+
+
+def test_visible_text_delta_excludes_reasoning_channel():
+    reasoning = Event.delta(
+        call_id="call_1",
+        root_call_id="call_1",
+        content="I should think through this.",
+        metadata=EventMetadata(content_type="reasoning"),
+        seq=0,
+    )
+    visible = Event.delta(call_id="call_1", root_call_id="call_1", content="Final answer.", seq=1)
+
+    assert visible_text_delta(reasoning) is None
+    assert visible_text_delta(visible) == "Final answer."
+
+
+def test_get_end_event_result_reads_executable_result_payload():
+    event = Event.end(call_id="call_1", root_call_id="call_1", result="Final answer.", seq=2)
+
+    has_result, result = get_end_event_result(event)
+
+    assert has_result is True
+    assert result == "Final answer."
 
 
 @pytest.mark.asyncio

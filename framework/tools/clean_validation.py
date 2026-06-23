@@ -217,6 +217,19 @@ def parse_tool_input_to_args(*, tool_name: str, raw_input: Any) -> dict[str, Any
     )
 
 
+def validate_pydantic_arguments_preserving_explicit_nulls(
+    args_schema: Any,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate tool-call args while preserving fields explicitly set to null."""
+    validated_args = args_schema.model_validate(arguments)
+    updated_args = validated_args.model_dump(mode="json", exclude_none=True)
+    for field_name in validated_args.model_fields_set:
+        if getattr(validated_args, field_name, None) is None:
+            updated_args[field_name] = None
+    return updated_args
+
+
 def create_model_from_signature(
     func: Any,
     func_name: str,

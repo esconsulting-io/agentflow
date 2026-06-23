@@ -1002,9 +1002,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
 
 @pytest.mark.asyncio
 async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary(monkeypatch):
-    """Bug-bot regression: when ``content_type='reasoning'`` deltas stream but
-    the terminal payload omits ``reasoning_summary``, the streamed text used
-    to be silently lost. The reasoning_buffer fallback now preserves it."""
+    """Private reasoning deltas stay out of visible text even if metadata casing drifts."""
     agent = Agent(name="ReasoningAgent")
     context = ExecutionContext(
         call_id="call_1",
@@ -1013,10 +1011,10 @@ async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary
         message_id="message_1",
     )
 
-    reasoning_meta = EventMetadata(content_type="reasoning")
+    reasoning_meta = EventMetadata(content_type="Reasoning")
 
     async def fake_chat(**_kwargs):
-        # Two reasoning chunks — text-typed events with content_type=="reasoning".
+        # Two reasoning chunks. Treat the private channel fail-closed if casing drifts.
         yield (
             Event.delta(call_id="call_1", content="Think", root_call_id="call_1", seq=1, metadata=reasoning_meta),
             None,

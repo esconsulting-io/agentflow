@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import csv
+from datetime import datetime, timezone
 import io
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, Field
 
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import submit_uploaded_batch_file
@@ -26,6 +28,7 @@ from framework.batch.job_store import (
     list_jobs,
     mark_cancelled,
     parse_metadata_dict,
+    public_async_job_status,
 )
 from framework.batch.models import (
     CompletionRequest,
@@ -37,6 +40,7 @@ from framework.batch.models import (
 from framework.batch.provider_batches import ProviderBatchError, cancel_provider_batch
 from framework.cancellation import cancel_call
 from framework.logging.enhanced_logger import get_logger
+from framework.services.conversation_service import ConversationService
 from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
 
 router = APIRouter(
@@ -47,6 +51,57 @@ logger = get_logger()
 
 BATCH_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 1.0
 BATCH_STREAM_TERMINAL_STATUSES = ASYNC_JOB_TERMINAL_STATUSES
+BACKGROUND_SUB_AGENT_STALE_AFTER_SECONDS = 900
+
+
+class BackgroundSubAgentTaskBlocker(BaseModel):
+    """Current attention item blocking a background sub-agent task."""
+
+    kind: Literal["approval", "parent_reply"]
+    marker_id: str
+    source_id: str | None = None
+    call_id: str | None = None
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class BackgroundSubAgentTaskProjection(BaseModel):
+    """First-class product projection for a durable background sub-agent task."""
+
+    task_id: str = Field(..., description="Durable background task id")
+    kind: Literal["background_sub_agent"] = "background_sub_agent"
+    status: str = Field(..., description="Public task status")
+    raw_status: str = Field(..., description="Persisted batch job status")
+    blocked_on: BackgroundSubAgentTaskBlocker | None = None
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+    display_name: str | None = None
+    display_icon: str | None = None
+    display_icon_color: str | None = None
+    conversation_id: str | None = None
+    message_id: str | None = None
+    agent_id: str | None = None
+    parent_call_id: str | None = None
+    root_call_id: str | None = None
+    created_by_user_id: str | None = None
+    created_at: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    last_activity_at: str | None = None
+    heartbeat_age_seconds: int | None = None
+    stale: bool = False
+    error: str | None = None
+
+
+class BackgroundSubAgentTaskListResponse(BaseModel):
+    tasks: list[BackgroundSubAgentTaskProjection]
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+    next_offset: int | None = None
 
 
 def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
@@ -93,6 +148,155 @@ def _to_status_response(job: dict) -> JobStatusResponse:
         completed_at=job["completed_at"].isoformat() if job.get("completed_at") else None,
         error=job.get("error"),
         metadata=_public_metadata(job.get("metadata")),
+    )
+
+
+def _config_string(config: dict[str, Any], field_name: str) -> str | None:
+    value = config.get(field_name)
+    return value if isinstance(value, str) and value else None
+
+
+def _iso_datetime(value: Any) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _heartbeat_age_seconds(job: dict[str, Any], metadata: dict[str, Any]) -> tuple[str | None, int | None]:
+    lease_at = metadata.get("processing_lease_at")
+    parsed = (
+        _parse_datetime(lease_at) or _parse_datetime(job.get("started_at")) or _parse_datetime(job.get("created_at"))
+    )
+    if parsed is None:
+        return None, None
+    age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
+    return parsed.isoformat(), int(max(age, 0))
+
+
+def _task_blocker(marker: Any) -> BackgroundSubAgentTaskBlocker | None:
+    kind = getattr(marker, "kind", None)
+    if kind not in {"needs_approval", "needs_reply"}:
+        return None
+    value = getattr(marker, "value", None)
+    marker_value = value if isinstance(value, dict) else {}
+    return BackgroundSubAgentTaskBlocker(
+        kind="approval" if kind == "needs_approval" else "parent_reply",
+        marker_id=str(marker.id),
+        source_id=getattr(marker, "source_id", None),
+        call_id=_config_string(marker_value, "call_id"),
+        parent_call_id=_config_string(marker_value, "parent_call_id"),
+        root_call_id=_config_string(marker_value, "root_call_id"),
+        created_at=_iso_datetime(getattr(marker, "created_at", None)),
+        updated_at=_iso_datetime(getattr(marker, "updated_at", None)),
+    )
+
+
+def _task_status(raw_status: str, *, blocked_on: BackgroundSubAgentTaskBlocker | None, stale: bool) -> str:
+    if raw_status in ASYNC_JOB_TERMINAL_STATUSES:
+        return public_async_job_status(raw_status)
+    if blocked_on is not None:
+        return "waiting_for_approval" if blocked_on.kind == "approval" else "waiting_for_parent"
+    if stale:
+        return "stale"
+    return public_async_job_status(raw_status)
+
+
+async def _active_background_markers_by_job_id(
+    jobs: list[dict[str, Any]],
+    *,
+    user_id: str,
+) -> dict[str, Any]:
+    conversation_ids: set[str] = set()
+    for job in jobs:
+        metadata = parse_metadata_dict(job.get("metadata")) or {}
+        config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+        conversation_id = _config_string(config, "conversation_id")
+        if conversation_id:
+            conversation_ids.add(conversation_id)
+    if not conversation_ids:
+        return {}
+
+    marker_results = await asyncio.gather(
+        *(
+            ConversationService.list_markers(
+                conversation_id,
+                user_id=user_id,
+                state="active",
+                limit=200,
+            )
+            for conversation_id in sorted(conversation_ids)
+        ),
+        return_exceptions=True,
+    )
+    priority = {"needs_approval": 0, "needs_reply": 1}
+    markers_by_job_id: dict[str, Any] = {}
+    for result in marker_results:
+        if isinstance(result, BaseException):
+            logger.warning(f"Failed to load background sub-agent task markers: {result}")
+            continue
+        for marker in result:
+            kind = getattr(marker, "kind", None)
+            if kind not in priority:
+                continue
+            value = getattr(marker, "value", None)
+            marker_value = value if isinstance(value, dict) else {}
+            job_id = _config_string(marker_value, "job_id")
+            if not job_id:
+                continue
+            existing = markers_by_job_id.get(job_id)
+            if existing is None or priority[kind] < priority.get(getattr(existing, "kind", ""), 99):
+                markers_by_job_id[job_id] = marker
+    return markers_by_job_id
+
+
+def _to_sub_agent_task_projection(
+    job: dict[str, Any],
+    *,
+    active_marker: Any | None = None,
+) -> BackgroundSubAgentTaskProjection:
+    metadata = parse_metadata_dict(job.get("metadata")) or {}
+    config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
+    raw_status = str(job.get("status") or "unknown")
+    last_activity_at, heartbeat_age = _heartbeat_age_seconds(job, metadata)
+    stale = bool(
+        raw_status == "processing"
+        and heartbeat_age is not None
+        and heartbeat_age > BACKGROUND_SUB_AGENT_STALE_AFTER_SECONDS
+    )
+    blocked_on = _task_blocker(active_marker) if active_marker is not None else None
+    return BackgroundSubAgentTaskProjection(
+        task_id=str(job["id"]),
+        status=_task_status(raw_status, blocked_on=blocked_on, stale=stale),
+        raw_status=raw_status,
+        blocked_on=blocked_on,
+        tool_call_id=_config_string(config, "tool_call_id"),
+        tool_name=_config_string(config, "tool_name"),
+        display_name=_config_string(config, "display_name"),
+        display_icon=_config_string(config, "display_icon"),
+        display_icon_color=_config_string(config, "display_icon_color"),
+        conversation_id=_config_string(config, "conversation_id"),
+        message_id=_config_string(config, "message_id"),
+        agent_id=_config_string(config, "agent_id"),
+        parent_call_id=_config_string(config, "parent_call_id"),
+        root_call_id=_config_string(config, "root_call_id"),
+        created_by_user_id=job.get("created_by_user_id"),
+        created_at=_iso_datetime(job.get("created_at")),
+        started_at=_iso_datetime(job.get("started_at")),
+        completed_at=_iso_datetime(job.get("completed_at")),
+        last_activity_at=last_activity_at,
+        heartbeat_age_seconds=heartbeat_age,
+        stale=stale,
+        error=job.get("error"),
     )
 
 
@@ -209,6 +413,41 @@ async def list_batches(
     next_offset = cursor if cursor < total and len(jobs) > 0 else None
     return JobListResponse(
         jobs=[_to_status_response(job) for job in jobs],
+        total=total,
+        offset=offset,
+        limit=limit,
+        has_more=next_offset is not None,
+        next_offset=next_offset,
+    )
+
+
+@router.get("/sub-agent-tasks", response_model=BackgroundSubAgentTaskListResponse)
+async def list_background_sub_agent_tasks(
+    conversation_id: str | None = Query(
+        default=None,
+        min_length=1,
+        description="Optional conversation id to narrow background sub-agent tasks",
+    ),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
+    current_user: Auth0User = Depends(get_current_user),
+) -> BackgroundSubAgentTaskListResponse:
+    """List durable background sub-agent tasks as first-class task projections."""
+    if conversation_id is not None and conversation_id != conversation_id.strip():
+        raise HTTPException(status_code=400, detail="conversation_id cannot include leading or trailing whitespace")
+    jobs, total = await list_jobs(
+        user_id=current_user.auth0_user_id,
+        tenant_id=current_user.tenant_name,
+        operation="sub_agent_async",
+        conversation_id=conversation_id,
+        offset=offset,
+        limit=limit,
+    )
+    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.auth0_user_id)
+    cursor = offset + len(jobs)
+    next_offset = cursor if cursor < total and len(jobs) > 0 else None
+    return BackgroundSubAgentTaskListResponse(
+        tasks=[_to_sub_agent_task_projection(job, active_marker=markers_by_job_id.get(str(job["id"]))) for job in jobs],
         total=total,
         offset=offset,
         limit=limit,

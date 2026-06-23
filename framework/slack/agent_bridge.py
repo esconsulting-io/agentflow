@@ -8,7 +8,7 @@ from typing import Any, Protocol
 from config.settings import MAIN_AGENT_NAME
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -17,6 +17,7 @@ from framework.slack.interactive import (
     build_interrupted_notice_blocks,
 )
 from framework.slack.stream_sink import SlackStreamSink, post_slack_blocks_message, post_slack_message
+from framework.utils.event_collection import visible_text_delta
 
 logger = get_logger()
 
@@ -256,22 +257,19 @@ async def _resolve_stream(value: AsyncIterable[Any] | Awaitable[AsyncIterable[An
 
 
 def _answer_delta_text(event: Any) -> str | None:
-    if isinstance(event, str):
-        return event
+    if isinstance(event, Event):
+        return visible_text_delta(event)
     if isinstance(event, dict):
         if event.get("type") != EventType.DELTA.value:
             return None
         metadata = event.get("metadata")
-        if isinstance(metadata, dict) and metadata.get("content_type") == "reasoning":
-            return None
+        if isinstance(metadata, dict):
+            content_type = metadata.get("content_type")
+            if is_reasoning_content_type(content_type):
+                return None
         content = event.get("content")
         return content if isinstance(content, str) else None
-    if not isinstance(event, Event) or event.type != EventType.DELTA or event.content is None:
-        return None
-    content_type = getattr(event.metadata, "content_type", None)
-    if content_type == "reasoning":
-        return None
-    return event.content if isinstance(event.content, str) else None
+    return None
 
 
 def _final_text(event: Any) -> str | None:

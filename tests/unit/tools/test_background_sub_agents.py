@@ -169,6 +169,7 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
+                    "agent_id": "parent_agent",
                     "conversation_id": "conv_1",
                     "tool_call_id": "sub_call_1",
                     "tool_name": "ResearchAgent",
@@ -234,6 +235,7 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
+                    "agent_id": "parent_agent",
                     "conversation_id": "conv_1",
                     "tool_call_id": "sub_call_1",
                     "tool_name": "ResearchAgent",
@@ -370,6 +372,7 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
+                    "agent_id": "parent_agent",
                     "conversation_id": "conv_1",
                     "tool_call_id": "sub_call_1",
                     "root_call_id": "root_1",

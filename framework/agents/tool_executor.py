@@ -8,7 +8,7 @@ import dataclasses
 import json
 import os
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
 
@@ -39,6 +39,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
+from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -59,13 +60,17 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.security.redaction import redact_text, redact_value
+from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.services.execution_contract import request_part_type_for_kind
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.clean_validation import (
+    parse_tool_input_to_args,
+    validate_pydantic_arguments_preserving_explicit_nulls,
+)
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.result_summarizers import cache_large_result
@@ -109,6 +114,38 @@ def _is_live_stream_event(event: Event) -> bool:
     if metadata is None:
         return False
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+def _get_call_display_metadata(
+    *,
+    tool_obj: Any,
+    tool_args: dict[str, Any],
+) -> dict[str, Any] | None:
+    display_metadata = tool_obj.get_display_metadata()
+    get_call_display_metadata = getattr(tool_obj, "get_display_metadata_for_call", None)
+    if not callable(get_call_display_metadata):
+        return display_metadata
+    return cast(
+        dict[str, Any] | None,
+        get_call_display_metadata(tool_args=tool_args, display_metadata=display_metadata),
+    )
+
+
+def _background_display_config(display_metadata: dict[str, Any] | None) -> dict[str, str]:
+    if not display_metadata:
+        return {}
+
+    display_config: dict[str, str] = {}
+    field_map = {
+        "display_name": "display_name",
+        "icon": "display_icon",
+        "icon_color": "display_icon_color",
+    }
+    for source_key, output_key in field_map.items():
+        value = display_metadata.get(source_key)
+        if isinstance(value, str) and value:
+            display_config[output_key] = value
+    return display_config
 
 
 @contextlib.contextmanager
@@ -157,6 +194,13 @@ def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
         # define ``progress_updates``.
         return True
     return bool(progress_updates)
+
+
+def _get_effective_approval_config(tool_manager: Any, tool_obj: Any, tool_name: str) -> Any:
+    getter = getattr(tool_manager, "get_effective_approval_config", None)
+    if callable(getter):
+        return getter(tool_name)
+    return getattr(tool_obj, "approval_config", None)
 
 
 def _synthetic_progress_event(
@@ -339,21 +383,45 @@ def _record_context_error(context: ExecutionContext, op: str, exc: BaseException
     context.add_custom_metric("persistence_errors", errors)
 
 
-def _record_background_task(context: ExecutionContext, result_payload: dict[str, Any], tool_name: str) -> None:
+def _record_background_task(
+    context: ExecutionContext,
+    result_payload: dict[str, Any],
+    tool_name: str,
+    *,
+    display_metadata: dict[str, Any] | None = None,
+) -> None:
     """Surface non-blocking task handles on root END metrics."""
     tasks = context.get_custom_metrics().get("background_tasks", [])
     if not isinstance(tasks, list):
         tasks = []
-    tasks.append(
-        {
-            "task_id": result_payload.get("task_id"),
-            "tool_call_id": result_payload.get("tool_call_id"),
-            "tool_name": tool_name,
-            "status": result_payload.get("status"),
-            "mode": result_payload.get("mode"),
-        }
-    )
+    task = {
+        "task_id": result_payload.get("task_id"),
+        "tool_call_id": result_payload.get("tool_call_id"),
+        "tool_name": tool_name,
+        "status": result_payload.get("status"),
+        "mode": result_payload.get("mode"),
+    }
+    task.update(_background_display_config(display_metadata))
+    tasks.append(task)
     context.add_custom_metric("background_tasks", tasks)
+
+
+def _validate_sub_agent_modified_arguments(
+    tool_obj: Any,
+    tool_name: str,
+    modified_arguments: dict[str, Any],
+) -> dict[str, Any]:
+    try:
+        return validate_pydantic_arguments_preserving_explicit_nulls(tool_obj.args_schema, modified_arguments)
+    except ValidationError as exc:
+        raise ToolExecutionError(
+            message=redact_text(f"Approved argument changes for sub-agent '{tool_name}' are invalid: {exc}"),
+            tool_name=tool_name,
+            inputs=redact_value(modified_arguments),
+            execution_id=f"approve_{tool_name}",
+            is_retryable=False,
+            error_type="APPROVAL_ARGUMENT_VALIDATION",
+        ) from exc
 
 
 def _tool_call_function_name(tool_call: dict[str, Any]) -> str | None:
@@ -996,6 +1064,7 @@ class ToolExecutor:
         }
         if extra_config:
             config_payload.update(extra_config)
+        config_payload.update(_background_display_config(display_metadata))
         if batch.mcp_use_user_credential:
             config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
@@ -1057,7 +1126,7 @@ class ToolExecutor:
             "result": result,
             "success": status not in {"failed", "cancelled"},
         }
-        _record_background_task(context, result, tool_name)
+        _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
     async def _resume_existing_non_blocking(
@@ -1097,7 +1166,7 @@ class ToolExecutor:
             "result": result,
             "success": existing_status not in {"failed", "cancelled"},
         }
-        _record_background_task(context, result, tool_name)
+        _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
 
     async def _reserve_child_seq_block(self, context: ExecutionContext) -> tuple[int, int]:
@@ -1480,6 +1549,7 @@ class ToolExecutor:
         _start_part_coro = None
         sub_agent_setup_task: asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None = None
         terminal_error_emitted = False
+        effective_approval = None
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
 
@@ -1514,6 +1584,31 @@ class ToolExecutor:
                 raise SubAgentSetupPersistenceError([operation for operation, _error in setup_errors]) from (
                     setup_errors[0][1]
                 )
+
+        async def _handle_sub_agent_approval_if_needed() -> None:
+            if not (is_sub_agent and tool_obj is not None and effective_approval and effective_approval.enabled):
+                return
+            async for approval_event in handle_executable_approval_workflow(
+                tool_id=getattr(tool_obj, "id", tool_name),
+                tool_name=tool_name,
+                arguments=tool_args,
+                description=getattr(tool_obj, "description", None),
+                approval_config=effective_approval,
+                context=context,
+                agent_name=self.agent_name,
+                display_metadata=display_metadata,
+                validate_modified_arguments=lambda updated: _validate_sub_agent_modified_arguments(
+                    tool_obj,
+                    tool_name,
+                    updated,
+                ),
+                call_id=tool_call_id,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+            ):
+                if context.conversation_id:
+                    self._persist_foreground_interaction(approval_event, context)
+                await batch.event_queue.put(approval_event)
 
         async def _await_tool_start() -> None:
             nonlocal execution_part_started, _start_part_coro
@@ -1572,14 +1667,9 @@ class ToolExecutor:
             )
             if is_sub_agent and tool_obj is not None:
                 try:
-                    validated_sub_agent_args = tool_obj.args_schema.model_validate(tool_args)
+                    tool_args = validate_pydantic_arguments_preserving_explicit_nulls(tool_obj.args_schema, tool_args)
                 except ValidationError as exc:
                     raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
-                # Preserve explicit nulls while keeping omitted optional fields absent.
-                tool_args = validated_sub_agent_args.model_dump(mode="json", exclude_none=True)
-                for field_name in validated_sub_agent_args.model_fields_set:
-                    if getattr(validated_sub_agent_args, field_name, None) is None:
-                        tool_args[field_name] = None
                 raw_args = json.dumps(tool_args, ensure_ascii=False)
             tool_blocking = (
                 tool_args.get("blocking", True)
@@ -1589,7 +1679,11 @@ class ToolExecutor:
             if not isinstance(tool_blocking, bool):
                 raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
             if tool_obj is not None:
-                display_metadata = tool_obj.get_display_metadata()
+                display_metadata = _get_call_display_metadata(tool_obj=tool_obj, tool_args=tool_args)
+                effective_approval = apply_tool_approval_policy(
+                    tool_name,
+                    _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
+                )
                 if not is_sub_agent:
                     _require_tool_auth_policy(
                         tool_obj=tool_obj,
@@ -1619,16 +1713,11 @@ class ToolExecutor:
                 logger.warning(f"LLMObs input annotation failed for tool '{tool_name}': {_llmobs_err}")
 
             # Resolve sub-agent-vs-tool dispatch constants once. The non-blocking
-            # start event surfaces ``require_approval`` for approval-gated tools
-            # only (sub-agents are not approval-gated at the delegation boundary).
+            # start event surfaces ``require_approval`` for approval-gated
+            # executables; tools and sub-agents gate execution in the worker.
             dispatch_extra_additional_data: dict[str, Any] | None = None
-            if not tool_blocking and not is_sub_agent and tool_obj is not None:
-                effective_approval = apply_tool_approval_policy(
-                    tool_name,
-                    self.tool_manager.get_effective_approval_config(tool_name),
-                )
-                if effective_approval and effective_approval.enabled:
-                    dispatch_extra_additional_data = {"require_approval": True}
+            if not tool_blocking and tool_obj is not None and effective_approval and effective_approval.enabled:
+                dispatch_extra_additional_data = {"require_approval": True}
             dispatch = _DispatchDescriptor(
                 role="sub_agent" if is_sub_agent else "tool",
                 job_id_prefix=SUB_AGENT_ASYNC_JOB_ID_PREFIX if is_sub_agent else TOOL_ASYNC_JOB_ID_PREFIX,
@@ -1702,6 +1791,12 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
 
+            if tool_blocking and is_sub_agent:
+                await _handle_sub_agent_approval_if_needed()
+                if "blocking" in sub_agent_control_field_names:
+                    tool_args["blocking"] = tool_blocking
+                raw_args = json.dumps(tool_args, ensure_ascii=False)
+
             # Sub-agents share the tool_manager registry; dispatch through their
             # own runner so lifecycle emission is single-sourced. Each branch
             # yields one ``make_runner`` factory and one background-job
@@ -1719,6 +1814,8 @@ class ToolExecutor:
                     start_part_coro=_start_part_coro,
                     execution_part_started=execution_part_started,
                 )
+                if effective_approval and effective_approval.enabled:
+                    dispatch_extra_config["approval_config"] = effective_approval.model_dump(mode="json")
             elif tool_obj is not None:
                 make_runner, dispatch_extra_config = self._build_tool_runner(
                     batch,

@@ -397,6 +397,13 @@ class TestInitialSeqPropagation:
         """ToolExecutor non-blocking path must persist the worker dispatch payload."""
 
         class NoopSub(SubAgent):
+            def get_display_metadata(self):
+                return {
+                    "display_name": "Implementation reviewer",
+                    "icon": "cpu_chip",
+                    "icon_color": "purple",
+                }
+
             async def _do(self, _input, context, **_kwargs):
                 yield Event.delta(
                     call_id=context.call_id,
@@ -513,6 +520,9 @@ class TestInitialSeqPropagation:
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
         assert payload["verbosity"] == "low"
+        assert payload["display_name"] == "Implementation reviewer"
+        assert payload["display_icon"] == "cpu_chip"
+        assert payload["display_icon_color"] == "purple"
         assert len(setup_order) == 3
         assert setup_order[-1] == "create_job"
         assert set(setup_order[:2]) == {"start", "delegated"}

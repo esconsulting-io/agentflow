@@ -13,8 +13,10 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.tool_executor import (
     ToolExecutor,
+    _background_display_config,
     _build_non_blocking_result,
     _emit_non_blocking_start,
+    _get_call_display_metadata,
     _is_well_formed_tool_call,
     _normalize_background_status,
     _read_max_concurrent_tools_from_env,
@@ -55,6 +57,73 @@ def test_read_max_concurrent_tools_from_env(monkeypatch, raw_value, expected):
 def test_read_max_concurrent_tools_from_env_uses_default_when_missing(monkeypatch):
     monkeypatch.delenv("AGENTFLOW_MAX_CONCURRENT_TOOLS", raising=False)
     assert _read_max_concurrent_tools_from_env() == 10
+
+
+def test_get_call_display_metadata_uses_executable_hook():
+    class _CallDisplayTool:
+        def get_display_metadata(self):
+            return {"display_name": "Default Sub-Agent", "icon": "cpu_chip", "description": "Delegate"}
+
+        def get_display_metadata_for_call(self, *, tool_args, display_metadata):
+            merged = dict(display_metadata)
+            merged["display_name"] = tool_args["display_name"]
+            merged["icon_color"] = tool_args["display_color"]
+            return merged
+
+    metadata = _get_call_display_metadata(
+        tool_obj=_CallDisplayTool(),
+        tool_args={
+            "display_name": "Implementation reviewer",
+            "display_color": "purple",
+        },
+    )
+
+    assert metadata["display_name"] == "Implementation reviewer"
+    assert metadata["icon"] == "cpu_chip"
+    assert metadata["icon_color"] == "purple"
+    assert metadata["description"] == "Delegate"
+
+
+def test_get_call_display_metadata_falls_back_to_static_metadata_without_hook():
+    class _StaticDisplayTool:
+        def get_display_metadata(self):
+            return {"display_name": "Research", "icon": "magnifying_glass"}
+
+    metadata = _get_call_display_metadata(
+        tool_obj=_StaticDisplayTool(),
+        tool_args={"display_name": "Market researcher", "display_color": "purple"},
+    )
+
+    assert metadata == {"display_name": "Research", "icon": "magnifying_glass"}
+
+
+def test_background_display_config_projects_supported_display_fields():
+    config = _background_display_config(
+        {
+            "display_name": "Implementation reviewer",
+            "icon": "magnifying_glass",
+            "icon_color": "blue",
+            "description": "internal only",
+        }
+    )
+
+    assert config == {
+        "display_name": "Implementation reviewer",
+        "display_icon": "magnifying_glass",
+        "display_icon_color": "blue",
+    }
+
+
+def test_background_display_config_ignores_missing_empty_and_non_string_fields():
+    config = _background_display_config(
+        {
+            "display_name": "",
+            "icon": None,
+            "icon_color": {"name": "blue"},
+        }
+    )
+
+    assert config == {}
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +503,33 @@ def test_record_background_task_creates_and_appends():
             "mode": "non_blocking",
         },
     ]
+
+
+def test_record_background_task_includes_display_metadata():
+    ctx = _make_context()
+
+    _record_background_task(
+        ctx,
+        {"status": "queued", "task_id": "t1", "tool_call_id": "c1", "mode": "non_blocking"},
+        "DefaultSubAgent",
+        display_metadata={
+            "display_name": "Implementation reviewer",
+            "icon": "magnifying_glass",
+            "icon_color": "blue",
+        },
+    )
+
+    entry = ctx.get_custom_metrics()["background_tasks"][0]
+    assert entry == {
+        "task_id": "t1",
+        "tool_call_id": "c1",
+        "tool_name": "DefaultSubAgent",
+        "status": "queued",
+        "mode": "non_blocking",
+        "display_name": "Implementation reviewer",
+        "display_icon": "magnifying_glass",
+        "display_icon_color": "blue",
+    }
 
 
 def test_record_background_task_missing_fields_become_none():

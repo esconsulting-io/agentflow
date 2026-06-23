@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from agents import register_agent_implementations
+from config.settings import SUB_AGENT_NAMES
 from framework.agents.agent_factory import AgentFactory
 from framework.prompts import build_prompt
 
@@ -71,3 +72,8 @@ def test_rendered_prompt_matches_fixture(agent_name: str) -> None:
             f"  expected near diff: {expected[preview_start:preview_end]!r}\n"
             f"  actual near diff:   {actual[preview_start:preview_end]!r}\n"
         )
+
+
+def test_background_dispatchable_sub_agents_have_prompt_snapshots() -> None:
+    missing = sorted(set(SUB_AGENT_NAMES) - set(_AGENT_NAMES))
+    assert not missing, f"Missing rendered prompt fixture(s): {', '.join(missing)}"

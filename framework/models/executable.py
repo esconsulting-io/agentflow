@@ -36,6 +36,14 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 
+def is_reasoning_content_type(content_type: Any) -> bool:
+    """Return whether an event content type names the private reasoning channel.
+
+    Treat ASCII case drift as private rather than visible; leaking reasoning is worse than dropping malformed text.
+    """
+    return isinstance(content_type, str) and content_type.lower() == "reasoning"
+
+
 def _has_durable_assistant_message_state(context: "ExecutionContext") -> bool:
     return bool(
         context.assistant_message_state_part_id
@@ -483,6 +491,16 @@ class Executable(ABC):
             }
         return dict(self._display_metadata_cache)
 
+    def get_display_metadata_for_call(
+        self,
+        *,
+        tool_args: dict[str, Any],
+        display_metadata: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Return call-specific display metadata for timeline/event rendering."""
+        _ = tool_args
+        return display_metadata
+
     def _metadata_with_contract_fields(self, metadata: EventMetadata | None = None) -> EventMetadata:
         """Attach stable executable identity fields to public event metadata."""
         base = metadata or EventMetadata()
@@ -771,7 +789,7 @@ class Executable(ABC):
                     is_tool_called_sub_agent = (
                         self.role == ExecutionType.SUB_AGENT and context.parent_call_id is not None
                     )
-                    is_reasoning_delta = content_type == "reasoning"
+                    is_reasoning_delta = is_reasoning_content_type(content_type)
                     if is_this_call and event.type == EventType.DELTA and event.content is not None:
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:

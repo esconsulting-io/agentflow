@@ -428,6 +428,24 @@ async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database):
     assert fake_database.unassigned_tools == [("user_child", "old_tool"), ("user_child", "stale_db_tool")]
 
 
+async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+        metadata={"tool_assignments": ["kept_tool"], "color": "blue"},
+    )
+
+    await SubAgentService.update_sub_agent("user_child", {"require_approval": True})
+
+    _, updates = fake_database.updates[0]
+    assert updates["metadata"] == {
+        "tool_assignments": ["kept_tool"],
+        "color": "blue",
+        "require_approval": True,
+    }
+
+
 async def test_update_sub_agent_restores_metadata_when_tool_row_sync_fails(fake_database):
     fake_database.fail_assign_tool_name = "new_tool"
     fake_database.active_tools["user_child"] = {"kept_tool", "old_tool"}
@@ -459,8 +477,10 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         user_id="user-1",
         name="New Child",
         description="Created by the UI",
+        require_approval=True,
         tool_assignments=["kept_tool", "kept_tool", "new_tool"],
     )
 
     assert created.name == "New Child"
+    assert created.metadata["require_approval"] is True
     assert fake_database.assigned_tools == [(created.id, "kept_tool"), (created.id, "new_tool")]

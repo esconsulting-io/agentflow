@@ -3,6 +3,7 @@ Tests for reasoning continuity: reasoning event emission, response_id chaining,
 and reasoning_content passback in conversation history during tool-use.
 """
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,6 +17,7 @@ from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from tests.utils.mock_services import MockLLMService
 
 
@@ -948,6 +950,10 @@ class TestReasoningPersistence:
                 new=AsyncMock(),
             ) as mock_begin_assistant_message_state,
             patch(
+                "framework.agents.agent.enqueue_outbox_and_apply",
+                new=AsyncMock(),
+            ) as mock_enqueue_outbox_and_apply,
+            patch(
                 "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
                 new=AsyncMock(return_value=SimpleNamespace(id="durable_text")),
             ) as mock_checkpoint_assistant_message_state,
@@ -967,6 +973,7 @@ class TestReasoningPersistence:
                 enable_reflection=False,
             ):
                 pass
+            await asyncio.sleep(0)
 
         reasoning_calls = mock_record_agent_reasoning_segment.await_args_list
         completed_text_calls = [
@@ -977,8 +984,11 @@ class TestReasoningPersistence:
 
         assert len(reasoning_calls) == 1
         assert reasoning_calls[0].kwargs["content"] == "**Analyzing**\n\nThinking through the plan."
-        mock_begin_assistant_message_state.assert_awaited_once()
-        assert mock_begin_assistant_message_state.await_args.kwargs["content"].strip() == "Final"
+        mock_begin_assistant_message_state.assert_not_awaited()
+        mock_enqueue_outbox_and_apply.assert_awaited_once()
+        handler_name, begin_payload = mock_enqueue_outbox_and_apply.await_args.args
+        assert handler_name == HANDLER_RECORD_AGENT_TEXT_SEGMENT
+        assert begin_payload["content"].strip() == "Final"
         assert len(completed_text_calls) == 1
         assert completed_text_calls[0].kwargs["content"].strip() == "Final answer."
-        assert reasoning_calls[0].kwargs["seq"] < mock_begin_assistant_message_state.await_args.kwargs["seq"]
+        assert reasoning_calls[0].kwargs["seq"] < begin_payload["seq"]
