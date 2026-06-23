@@ -27,6 +27,39 @@ _IGNORED_MESSAGE_SUBTYPES = frozenset(
 
 
 @dataclass(frozen=True)
+class SlackAssistantContext:
+    """Slack assistant active context captured from assistant thread lifecycle events."""
+
+    channel_id: str
+    team_id: str | None = None
+    enterprise_id: str | None = None
+
+    def to_metadata(self) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in {
+                "channel_id": self.channel_id,
+                "team_id": self.team_id,
+                "enterprise_id": self.enterprise_id,
+            }.items()
+            if value is not None
+        }
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any] | None) -> SlackAssistantContext | None:
+        if not isinstance(value, Mapping):
+            return None
+        channel_id = _first_string(value.get("channel_id"), value.get("channel"))
+        if not channel_id:
+            return None
+        return cls(
+            channel_id=channel_id,
+            team_id=_first_string(value.get("team_id"), value.get("team")),
+            enterprise_id=_first_string(value.get("enterprise_id"), value.get("enterprise")),
+        )
+
+
+@dataclass(frozen=True)
 class SlackTurn:
     """Normalized Slack event shape consumed by the standalone Slack worker."""
 
@@ -48,6 +81,8 @@ class SlackTurn:
     event_id: str | None = None
     bot_id: str | None = None
     file_ids: tuple[str, ...] = ()
+    assistant_context: SlackAssistantContext | None = None
+    assistant_context_candidate: SlackAssistantContext | None = None
 
 
 def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
@@ -73,6 +108,8 @@ def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
         return None
 
     team_id = _resolve_team_id(payload, event)
+    if team_id is None:
+        return None
     enterprise_id = _first_string(
         event.get("enterprise"),
         event.get("enterprise_id"),
@@ -88,6 +125,7 @@ def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
     event_id = _first_string(payload.get("event_id"), envelope.get("envelope_id"))
     message_id = slack_message_id(team_id=team_id, channel_id=channel_id, message_ts=message_ts)
     origin_id = slack_origin_id(team_id=team_id, channel_id=channel_id, thread_ts=thread_ts)
+    assistant_context = _assistant_context(event, team_id=team_id, enterprise_id=enterprise_id)
 
     origin_metadata = _without_none(
         {
@@ -133,6 +171,7 @@ def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
         raw_payload=payload,
         event_id=event_id,
         file_ids=file_ids,
+        assistant_context_candidate=assistant_context,
     )
 
 
@@ -206,6 +245,31 @@ def _assistant_thread(event: Mapping[str, Any]) -> Mapping[str, Any]:
     return assistant_thread if isinstance(assistant_thread, Mapping) else {}
 
 
+def _assistant_context(
+    event: Mapping[str, Any],
+    *,
+    team_id: str,
+    enterprise_id: str | None,
+) -> SlackAssistantContext | None:
+    assistant_thread = _assistant_thread(event)
+    raw_context = assistant_thread.get("context")
+    if not isinstance(raw_context, Mapping):
+        return None
+
+    context = SlackAssistantContext.from_mapping(raw_context)
+    if context is None:
+        return None
+
+    context_team_id = context.team_id or team_id
+    if context.team_id is not None and context_team_id != team_id:
+        return None
+    return SlackAssistantContext(
+        channel_id=context.channel_id,
+        team_id=context_team_id,
+        enterprise_id=context.enterprise_id or enterprise_id,
+    )
+
+
 def _resolve_channel_id(event: Mapping[str, Any]) -> str | None:
     assistant_thread = _assistant_thread(event)
     return _first_string(
@@ -238,16 +302,13 @@ def _resolve_message_ts(event: Mapping[str, Any], thread_ts: str | None) -> str 
     )
 
 
-def _resolve_team_id(payload: Mapping[str, Any], event: Mapping[str, Any]) -> str:
-    return (
-        _first_string(
-            event.get("team"),
-            event.get("team_id"),
-            payload.get("team_id"),
-            payload.get("team"),
-            _first_authorization_value(payload, "team_id"),
-        )
-        or "unknown_team"
+def _resolve_team_id(payload: Mapping[str, Any], event: Mapping[str, Any]) -> str | None:
+    return _first_string(
+        event.get("team"),
+        event.get("team_id"),
+        payload.get("team_id"),
+        payload.get("team"),
+        _first_authorization_value(payload, "team_id"),
     )
 
 

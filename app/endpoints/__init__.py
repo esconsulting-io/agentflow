@@ -45,6 +45,7 @@ from app.endpoints.recommendations import router as recommendations_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
+from app.endpoints.slack_events import router as slack_events_router
 from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tasks import router as tasks_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
@@ -83,6 +84,7 @@ __all__ = [
     "recommendations_router",
     "settings_router",
     "slack_admin_router",
+    "slack_events_router",
     "subagents_router",
     "tasks_router",
     "tenant_provisioning_router",

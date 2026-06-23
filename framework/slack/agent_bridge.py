@@ -155,6 +155,19 @@ def build_runtime_request(
         message = "Please review the attached Slack file."
         if len(turn.file_ids) > 1:
             message = "Please review the attached Slack files."
+    slack_context: dict[str, Any] = {
+        "route": turn.route,
+        "team_id": turn.team_id,
+        "enterprise_id": turn.enterprise_id,
+        "channel_id": turn.channel_id,
+        "thread_ts": turn.thread_ts,
+        "message_ts": turn.message_ts,
+        "event_ts": turn.event_ts,
+        "user_id": turn.user_id,
+        "file_ids": list(turn.file_ids),
+    }
+    if turn.assistant_context is not None:
+        slack_context["assistant_context"] = turn.assistant_context.to_metadata()
     return SlackRuntimeRequest(
         agent_ref=agent_ref,
         message=message,
@@ -165,19 +178,7 @@ def build_runtime_request(
         origin_metadata=dict(turn.origin_metadata),
         context_refs=[dict(ref) for ref in turn.context_refs],
         attachment_ids=list(attachment_ids) if attachment_ids else None,
-        session_context={
-            "slack": {
-                "route": turn.route,
-                "team_id": turn.team_id,
-                "enterprise_id": turn.enterprise_id,
-                "channel_id": turn.channel_id,
-                "thread_ts": turn.thread_ts,
-                "message_ts": turn.message_ts,
-                "event_ts": turn.event_ts,
-                "user_id": turn.user_id,
-                "file_ids": list(turn.file_ids),
-            }
-        },
+        session_context={"slack": slack_context},
         title=f"Slack {turn.channel_id}",
         stream=False,
         regenerate_after_user_part_id=regenerate_after_user_part_id,

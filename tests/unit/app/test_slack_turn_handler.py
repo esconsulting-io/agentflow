@@ -6,8 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.slack_turn_handler import UNMAPPED_SLACK_USER_MESSAGE, SlackAgentTurnHandler, _binding_route
-from framework.slack.events import normalize_slack_event
+from app.slack_turn_handler import (
+    UNMAPPED_SLACK_USER_MESSAGE,
+    SlackAgentTurnHandler,
+    _assistant_context_ref,
+    _binding_route,
+    _replace_assistant_context_refs,
+)
+from framework.slack.events import SlackAssistantContext, normalize_slack_event
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ACTION_ID,
@@ -16,6 +22,7 @@ from framework.slack.interactive import (
     SlackRegenerateAction,
     SlackRegenerateRequest,
 )
+from framework.slack.stream_sink import SlackStreamError
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
 
@@ -24,6 +31,10 @@ class FakeSlackClient:
     def __init__(self) -> None:
         self.messages: list[dict] = []
         self.updates: list[dict] = []
+        self.conversations_info_calls: list[dict] = []
+        self.conversations: dict[str, dict] = {
+            "C999": {"id": "C999", "name": "sales", "is_channel": True, "is_private": False}
+        }
 
     async def chat_postMessage(self, **kwargs):
         self.messages.append(kwargs)
@@ -32,6 +43,14 @@ class FakeSlackClient:
     async def chat_update(self, **kwargs):
         self.updates.append(kwargs)
         return {"ok": True}
+
+    async def conversations_info(self, **kwargs):
+        self.conversations_info_calls.append(kwargs)
+        channel_id = kwargs["channel"]
+        channel = self.conversations.get(channel_id)
+        if channel is None:
+            return {"ok": False, "error": "channel_not_found"}
+        return {"ok": True, "channel": channel}
 
 
 def _regenerate_action() -> SlackRegenerateAction:
@@ -66,6 +85,33 @@ class FakeIntegrationService:
         return None
 
 
+async def test_replace_assistant_context_refs_accepts_tuple_input() -> None:
+    existing = (
+        {
+            "ref_system": "slack",
+            "relationship": "active_context",
+            "ref_id": "COLD",
+            "metadata": {"source": "assistant_context"},
+        },
+        {
+            "ref_system": "slack",
+            "relationship": "origin",
+            "ref_id": "D123",
+            "metadata": {"source": "slack_thread"},
+        },
+    )
+    replacement = {
+        "ref_system": "slack",
+        "relationship": "active_context",
+        "ref_id": "C999",
+        "metadata": {"source": "assistant_context"},
+    }
+
+    refs = _replace_assistant_context_refs(existing, replacement)
+
+    assert refs == [dict(existing[1]), replacement]
+
+
 def _message_turn():
     turn = normalize_slack_event(
         {
@@ -96,6 +142,26 @@ def _blank_assistant_turn():
                 },
                 "user_id": "U123",
                 "event_ts": "1737678000.123456",
+            },
+        }
+    )
+    assert turn is not None
+    return turn
+
+
+def _assistant_context_turn(event_type: str = "assistant_thread_context_changed"):
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": event_type,
+                "assistant_thread": {
+                    "channel_id": "D123",
+                    "thread_ts": "1737678000.123456",
+                    "context": {"channel_id": "C999", "team_id": "T123"},
+                },
+                "user_id": "U123",
+                "event_ts": "1737678001.000000",
             },
         }
     )
@@ -234,7 +300,385 @@ async def test_slack_turn_handler_does_not_claim_blank_lifecycle_turn(monkeypatc
 
     await handler.handle_turn(_blank_assistant_turn())
 
-    assert captured == {}
+    assert captured == {
+        "binding_lookup": {
+            "tenant_id": "tenant-a",
+            "slack_team_id": "T123",
+            "slack_channel_id": "D123",
+            "slack_thread_ts": "1737678000.123456",
+        }
+    }
+
+
+async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            captured["binding_lookup"] = kwargs
+            return None
+
+        async def get_or_create_thread_binding(self, **kwargs):
+            captured["created_binding"] = kwargs
+            return SimpleNamespace(conversation_id=kwargs["conversation_id"]), True
+
+    class Bridge:
+        def __init__(self, **kwargs) -> None:
+            raise AssertionError("context-only lifecycle turns must not invoke the runtime bridge")
+
+    async def resolve_agent(_agent_ref):
+        return "agent-db"
+
+    async def get_or_create_conversation_by_origin(**kwargs):
+        captured["conversation"] = kwargs
+        return SimpleNamespace(id="conv-new"), True
+
+    async def upsert_grant(**kwargs):
+        captured["grant"] = kwargs
+        return SimpleNamespace()
+
+    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr(
+        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        get_or_create_conversation_by_origin,
+    )
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    slack_client = FakeSlackClient()
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=slack_client,
+        integration_service=LinkedIntegrationService(),
+    )
+
+    await handler.handle_turn(_assistant_context_turn())
+
+    assert slack_client.conversations_info_calls == [{"channel": "C999"}]
+    assert captured["conversation"]["origin_metadata"]["assistant_context"] == {"channel_id": "C999", "team_id": "T123"}
+    active_ref = next(
+        ref for ref in captured["conversation"]["context_refs"] if ref.get("relationship") == "active_context"
+    )
+    assert active_ref == {
+        "ref_system": "slack",
+        "ref_type": "public_channel",
+        "ref_id": "C999",
+        "relationship": "active_context",
+        "label": "sales",
+        "metadata": {
+            "team_id": "T123",
+            "conversation_id": "C999",
+            "conversation_type": "public_channel",
+            "assistant_thread_channel_id": "D123",
+            "assistant_thread_ts": "1737678000.123456",
+            "assistant_thread_message_ts": "1737678000.123456",
+            "source": "assistant_context",
+            "access_checked": True,
+            "channel_name": "sales",
+        },
+    }
+    assert captured["created_binding"]["extra_metadata"] == {
+        "origin_id": "slack:T123:D123:1737678000.123456",
+        "route": "assistant_thread_context_changed",
+        "assistant_context": {"channel_id": "C999", "team_id": "T123"},
+    }
+    assert captured["grant"]["conversation_id"] == "conv-new"
+
+
+async def test_slack_turn_handler_patches_assistant_context_after_binding_claim_race(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return None
+
+        async def get_or_create_thread_binding(self, **kwargs):
+            captured["existing_binding_after_race"] = kwargs
+            return SimpleNamespace(conversation_id="conv-existing"), False
+
+        async def update_thread_binding_metadata(self, **kwargs):
+            captured["binding_update"] = kwargs
+            return SimpleNamespace(conversation_id="conv-existing")
+
+    class Bridge:
+        def __init__(self, **kwargs) -> None:
+            raise AssertionError("context-only lifecycle turns must not invoke the runtime bridge")
+
+    async def get_or_create_conversation_by_origin(**kwargs):
+        captured["conversation"] = kwargs
+        return SimpleNamespace(id="conv-new"), True
+
+    async def upsert_grant(**kwargs):
+        captured["grant"] = kwargs
+        return SimpleNamespace()
+
+    async def resolve_agent(_agent_ref):
+        return "agent-main"
+
+    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr(
+        "app.slack_turn_handler.ConversationService.get_or_create_conversation_by_origin",
+        get_or_create_conversation_by_origin,
+    )
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=FakeSlackClient(),
+        integration_service=LinkedIntegrationService(),
+    )
+
+    await handler.handle_turn(_assistant_context_turn())
+
+    assert captured["binding_update"] == {
+        "tenant_id": "tenant-a",
+        "slack_team_id": "T123",
+        "slack_channel_id": "D123",
+        "slack_thread_ts": "1737678000.123456",
+        "extra_metadata": {"assistant_context": {"channel_id": "C999", "team_id": "T123"}},
+        "last_slack_message_ts": "1737678000.123456",
+    }
+    assert captured["grant"]["conversation_id"] == "conv-existing"
+
+
+async def test_slack_turn_handler_rehydrates_stored_assistant_context_for_message(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return SimpleNamespace(
+                conversation_id="conv-slack-thread",
+                extra_metadata={
+                    "route": "message.im",
+                    "assistant_context": {"channel_id": "C999", "team_id": "T123"},
+                },
+            )
+
+        async def update_thread_binding_metadata(self, **kwargs):
+            raise AssertionError("unchanged accessible stored context should not rewrite binding metadata")
+
+    class Runtime:
+        def __init__(self, **kwargs) -> None:
+            self.last_conversation_id = None
+
+    class Bridge:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def handle_turn(self, turn, *, attachment_ids=None, conversation_id=None) -> None:
+            captured["bridge_turn"] = turn
+            captured["conversation_id"] = conversation_id
+
+    async def sync_context_refs(**kwargs):
+        captured["sync_context_refs"] = kwargs
+
+    async def upsert_grant(**kwargs):
+        return SimpleNamespace()
+
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    slack_client = FakeSlackClient()
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=slack_client,
+        integration_service=LinkedIntegrationService(),
+    )
+
+    await handler.handle_turn(_message_turn())
+
+    assert slack_client.conversations_info_calls == [{"channel": "C999"}]
+    assert captured["conversation_id"] == "conv-slack-thread"
+    bridge_turn = captured["bridge_turn"]
+    assert bridge_turn.assistant_context.channel_id == "C999"
+    assert bridge_turn.origin_metadata["assistant_context"] == {"channel_id": "C999", "team_id": "T123"}
+    assert any(ref.get("relationship") == "active_context" for ref in bridge_turn.context_refs)
+    assert captured["sync_context_refs"]["conversation_id"] == "conv-slack-thread"
+    assert any(ref.get("relationship") == "active_context" for ref in captured["sync_context_refs"]["context_refs"])
+
+
+async def test_slack_turn_handler_clears_inaccessible_stored_assistant_context(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    calls: list[str] = []
+    logs: list[dict[str, object]] = []
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return SimpleNamespace(
+                conversation_id="conv-slack-thread",
+                extra_metadata={
+                    "route": "message.im",
+                    "assistant_context": {"channel_id": "C999", "team_id": "T123"},
+                },
+            )
+
+        async def update_thread_binding_metadata(self, **kwargs):
+            calls.append("binding_update")
+            captured["binding_update"] = kwargs
+            return SimpleNamespace(conversation_id="conv-slack-thread")
+
+    class Runtime:
+        def __init__(self, **kwargs) -> None:
+            self.last_conversation_id = None
+
+    class Bridge:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        async def handle_turn(self, turn, *, attachment_ids=None, conversation_id=None) -> None:
+            captured["bridge_turn"] = turn
+
+    async def sync_context_refs(**kwargs):
+        calls.append("sync_context_refs")
+        captured["sync_context_refs"] = kwargs
+
+    async def upsert_grant(**kwargs):
+        return SimpleNamespace()
+
+    def log_info(message, *, event=None, data=None):
+        logs.append({"message": message, "event": event, "data": data})
+
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("app.slack_turn_handler.logger.info", log_info)
+
+    slack_client = FakeSlackClient()
+    slack_client.conversations = {}
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=slack_client,
+        integration_service=LinkedIntegrationService(),
+    )
+
+    await handler.handle_turn(_message_turn())
+
+    bridge_turn = captured["bridge_turn"]
+    assert bridge_turn.assistant_context is None
+    assert all(ref.get("relationship") != "active_context" for ref in bridge_turn.context_refs)
+    assert all(ref.get("relationship") != "active_context" for ref in captured["sync_context_refs"]["context_refs"])
+    assert captured["binding_update"]["extra_metadata"] == {"assistant_context": None}
+    assert calls == ["binding_update", "sync_context_refs"]
+    assert any(
+        log["event"] == "slack_assistant_context_inaccessible"
+        and log["data"]["active_channel_id"] == "C999"
+        and log["data"]["slack_error"] == "channel_not_found"
+        for log in logs
+    )
+    assert any(
+        log["event"] == "slack_assistant_context_cleared"
+        and log["data"]["active_channel_id"] == "C999"
+        and log["data"]["reason"] == "active_context_ref_unavailable"
+        for log in logs
+    )
+
+
+async def test_slack_turn_handler_does_not_sync_context_refs_when_binding_context_update_fails(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return SimpleNamespace(
+                conversation_id="conv-slack-thread",
+                extra_metadata={
+                    "route": "message.im",
+                    "assistant_context": {"channel_id": "C999", "team_id": "T123"},
+                },
+            )
+
+        async def update_thread_binding_metadata(self, **kwargs):
+            captured["binding_update"] = kwargs
+            raise RuntimeError("binding metadata write failed")
+
+    async def sync_context_refs(**kwargs):
+        raise AssertionError("context refs must not sync after binding metadata persistence fails")
+
+    async def upsert_grant(**kwargs):
+        return SimpleNamespace()
+
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    slack_client = FakeSlackClient()
+    slack_client.conversations = {}
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=slack_client,
+        integration_service=LinkedIntegrationService(),
+    )
+
+    with pytest.raises(RuntimeError, match="binding metadata write failed"):
+        await handler.handle_turn(_message_turn())
+
+    assert captured["binding_update"]["extra_metadata"] == {"assistant_context": None}
+
+
+async def test_slack_turn_handler_rejects_malformed_stored_assistant_context_before_sync(monkeypatch) -> None:
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return SimpleNamespace(
+                conversation_id="conv-slack-thread",
+                extra_metadata={
+                    "route": "message.im",
+                    "assistant_context": {"channel_id": "C999\n", "team_id": "T123"},
+                },
+            )
+
+    async def sync_context_refs(**kwargs):
+        raise AssertionError("malformed assistant context must not reach context ref sync")
+
+    async def upsert_grant(**kwargs):
+        raise AssertionError("malformed assistant context must fail before thread grants")
+
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.sync_context_refs", sync_context_refs)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    slack_client = FakeSlackClient()
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=slack_client,
+        integration_service=LinkedIntegrationService(),
+    )
+
+    with pytest.raises(ValueError, match="assistant_context.channel_id"):
+        await handler.handle_turn(_message_turn())
+
+    assert slack_client.conversations_info_calls == []
+
+
+async def test_assistant_context_ref_reraises_unexpected_slack_lookup_errors() -> None:
+    class BrokenSlackClient:
+        async def conversations_info(self, **kwargs):
+            raise RuntimeError("socket timeout")
+
+    with pytest.raises(SlackStreamError, match="socket timeout"):
+        await _assistant_context_ref(
+            slack_client=BrokenSlackClient(),
+            turn=_message_turn(),
+            context=SlackAssistantContext(channel_id="C999", team_id="T123"),
+        )
 
 
 async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkeypatch) -> None:

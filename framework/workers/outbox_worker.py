@@ -13,12 +13,11 @@ with ``FOR UPDATE SKIP LOCKED``), and in the handler registrations in
 
 from __future__ import annotations
 
+# Importing the default handlers module registers core outbox handlers at process
+# start. App-owned handlers, such as Slack HTTP callbacks, are registered by the
+# lifespan worker before polling begins.
 from framework.database.connection import set_current_tenant
 from framework.logging.enhanced_logger import get_logger
-
-# Importing the handlers module registers the streaming handlers at
-# process start — the worker picks up rows before any request handler
-# would otherwise trigger registration via the enqueue path.
 from framework.services import outbox_handlers  # noqa: F401 — side-effect import
 from framework.services.outbox_service import drain_outbox
 

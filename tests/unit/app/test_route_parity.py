@@ -15,7 +15,7 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 344 non-doc mounted routes
+The expected sets below freeze the current surface: 350 non-doc mounted routes
 (see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
 four documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
@@ -53,9 +53,13 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # "/openapi.json") when ``public_docs_enabled()`` is true, which depends on the
 # ambient ``ENVIRONMENT`` — so the total surface is environment-dependent. Pin the
 # stable, docs-independent base count here; the expected total adds the doc routes
-# only when docs are enabled (see ``_expected_total_route_count``). When you
-# intentionally add or remove a non-doc route, bump this count to match.
-EXPECTED_NON_DOC_ROUTE_COUNT = 344
+# only when docs are enabled (see ``_expected_total_route_count``). The Slack
+# HTTP Events delivery surface intentionally adds public non-doc routes:
+# POST /api/v1/slack/events, POST /api/v1/slack/interactivity, and tenant-scoped
+# equivalents under /api/v1/slack/tenants/{tenant_id}/*, plus the tenant-admin
+# Slack control-plane routes. When you intentionally add or remove a non-doc
+# route, bump this count to match.
+EXPECTED_NON_DOC_ROUTE_COUNT = 350
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

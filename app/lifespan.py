@@ -521,7 +521,10 @@ async def _run_outbox_worker() -> None:
     LLM turn's history rebuild could see a gap. Tightly bounded per-tenant
     time budget so one slow tenant can't starve the rest.
     """
+    from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
     from framework.workers.outbox_worker import poll_tenant
+
+    register_app_slack_turn_handler_factory()
 
     POLL_INTERVAL = 10
     PER_TENANT_TIMEOUT = 30

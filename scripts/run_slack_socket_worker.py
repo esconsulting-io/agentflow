@@ -13,10 +13,13 @@ import sys
 from app.slack_turn_handler import SlackAgentTurnHandler
 from config.settings import settings
 from framework.database.connection import tenant_context
+from framework.logging.enhanced_logger import get_logger
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import SlackRegenerateAction
 from framework.slack.socket_worker import run_bolt_socket_mode_worker
+
+logger = get_logger()
 
 
 def _tenant_id() -> str:
@@ -32,13 +35,27 @@ def _slack_client_factory(bot_token: str):
     return AsyncWebClient(token=bot_token)
 
 
-async def _main() -> int:
-    app_token = settings.SLACK_APP_TOKEN.strip() if isinstance(settings.SLACK_APP_TOKEN, str) else ""
-    if not app_token:
-        raise RuntimeError("SLACK_APP_TOKEN is required for the Slack Socket Mode worker.")
+def _resolve_app_token(*, tenant_id: str, tenant_app_token: str | None) -> str:
+    if tenant_app_token:
+        return tenant_app_token
+    legacy_app_token = settings.SLACK_APP_TOKEN.strip() if settings.SLACK_APP_TOKEN else None
+    if legacy_app_token:
+        logger.warning(
+            "Using deprecated SLACK_APP_TOKEN fallback for Slack Socket Mode worker",
+            event="slack_socket_worker_legacy_app_token",
+            data={"tenant_id": tenant_id},
+        )
+        return legacy_app_token
+    raise RuntimeError("Slack app token is not configured for this tenant.")
 
+
+async def _main() -> int:
     tenant_id = _tenant_id()
     integration_service = get_slack_integration_service()
+    async with tenant_context(tenant_id):
+        app_credentials = await integration_service.get_app_credentials(tenant_id=tenant_id)
+    app_token = _resolve_app_token(tenant_id=tenant_id, tenant_app_token=app_credentials.app_token)
+
     handler = SlackAgentTurnHandler(
         tenant_id=tenant_id,
         slack_client=None,

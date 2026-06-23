@@ -139,6 +139,11 @@ def test_normalizes_assistant_thread_events(event_type: str, route: str) -> None
                 "assistant_thread": {
                     "channel_id": "D123",
                     "thread_ts": "1737678000.123456",
+                    "context": {
+                        "channel_id": "C999",
+                        "team_id": "T123",
+                        "enterprise_id": "E123",
+                    },
                 },
                 "event_ts": "1737678001.000000",
                 "user_id": "U123",
@@ -155,6 +160,39 @@ def test_normalizes_assistant_thread_events(event_type: str, route: str) -> None
     assert turn.user_id == "U123"
     assert turn.text == ""
     assert turn.origin_id == "slack:T123:D123:1737678000.123456"
+    assert turn.context_refs[0]["ref_id"] == "D123"
+    assert turn.assistant_context is None
+    assert turn.assistant_context_candidate is not None
+    assert turn.assistant_context_candidate.channel_id == "C999"
+    assert turn.assistant_context_candidate.to_metadata() == {
+        "channel_id": "C999",
+        "team_id": "T123",
+        "enterprise_id": "E123",
+    }
+    assert "assistant_context" not in turn.origin_metadata
+
+
+def test_ignores_assistant_context_with_mismatched_team() -> None:
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "assistant_thread_context_changed",
+                "assistant_thread": {
+                    "channel_id": "D123",
+                    "thread_ts": "1737678000.123456",
+                    "context": {"channel_id": "C999", "team_id": "T999"},
+                },
+                "event_ts": "1737678001.000000",
+                "user_id": "U123",
+            },
+        }
+    )
+
+    assert turn is not None
+    assert turn.assistant_context is None
+    assert turn.assistant_context_candidate is None
+    assert "assistant_context" not in turn.origin_metadata
 
 
 def test_generates_deterministic_ids_for_same_slack_event() -> None:
@@ -215,6 +253,25 @@ def test_ignores_bot_authored_app_mention() -> None:
                     "bot_id": "B123",
                     "text": "<@UAPP> echo loop",
                     "thread_ts": "1737677999.000001",
+                    "ts": "1737678000.123456",
+                },
+            }
+        )
+        is None
+    )
+
+
+def test_ignores_events_without_slack_team_identity() -> None:
+    assert (
+        normalize_slack_event(
+            {
+                "event_id": "Ev123",
+                "event": {
+                    "type": "message",
+                    "channel_type": "im",
+                    "channel": "D123",
+                    "user": "U123",
+                    "text": "hello",
                     "ts": "1737678000.123456",
                 },
             }

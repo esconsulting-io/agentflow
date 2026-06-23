@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 
 import pytest
@@ -78,6 +79,41 @@ def test_default_slack_runtime_agent_is_root_agent() -> None:
 
     assert DEFAULT_SLACK_AGENT_REF == "MainAgent"
     assert request.agent_ref == "MainAgent"
+
+
+def test_build_runtime_request_includes_assistant_active_context() -> None:
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "assistant_thread_context_changed",
+                "assistant_thread": {
+                    "channel_id": "D123",
+                    "thread_ts": "1737678000.123456",
+                    "context": {"channel_id": "C999", "team_id": "T123"},
+                },
+                "event_ts": "1737678001.000000",
+                "user_id": "U123",
+            },
+        }
+    )
+    assert turn is not None
+    verified_context = turn.assistant_context_candidate
+    assert verified_context is not None
+    turn = replace(
+        turn,
+        assistant_context=verified_context,
+        assistant_context_candidate=None,
+        origin_metadata={**turn.origin_metadata, "assistant_context": verified_context.to_metadata()},
+    )
+
+    request = build_runtime_request(turn)
+
+    assert request.session_context["slack"]["channel_id"] == "D123"
+    assert request.session_context["slack"]["assistant_context"] == {
+        "channel_id": "C999",
+        "team_id": "T123",
+    }
 
 
 def test_build_runtime_request_accepts_file_only_turns() -> None:

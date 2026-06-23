@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from config.settings import settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
 from framework.services.slack_integration_service import (
+    SlackAppSettings,
+    SlackInstallationDisabledError,
     SlackInstallationNotFoundError,
+    SlackIntegrationError,
+    SlackOAuthRedirectUriError,
     get_slack_integration_service,
 )
 
@@ -27,20 +32,40 @@ async def _require_slack_admin(current_user: Auth0User = Depends(get_current_pri
     return current_user
 
 
-def _configured(value: str | None) -> bool:
-    return bool(value and value.strip())
-
-
 class SlackSettingsResponse(BaseModel):
+    client_id: str | None = None
     client_id_configured: bool
     client_secret_configured: bool
     signing_secret_configured: bool
     app_token_configured: bool
+    client_secret_last_four: str | None = None
+    signing_secret_last_four: str | None = None
+    app_token_last_four: str | None = None
     socket_mode_enabled: bool
     redirect_uri: str | None = None
+    event_request_url: str | None = None
+    interactivity_request_url: str | None = None
     bot_scopes: str | None = None
     user_scopes: str | None = None
     default_agent_ref: str
+
+
+class SlackAppSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str | None = Field(default=None, max_length=255)
+    client_secret: str | None = Field(default=None, max_length=4096)
+    signing_secret: str | None = Field(default=None, max_length=4096)
+    app_token: str | None = Field(default=None, max_length=4096)
+
+    @field_validator("client_id", "client_secret", "signing_secret", "app_token")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("Value cannot be blank.")
+        return value.strip()
 
 
 class SlackOAuthInstallUrlResponse(BaseModel):
@@ -67,16 +92,21 @@ class SaveSlackInstallationRequest(BaseModel):
     app_id: str | None = Field(default=None, max_length=64)
     bot_user_id: str | None = Field(default=None, max_length=64)
     installed_by_slack_user_id: str | None = Field(default=None, max_length=64)
-    bot_scopes: list[str] | str | None = None
-    user_scopes: list[str] | str | None = None
+    bot_scopes: list[StrictStr] | None = None
+    user_scopes: list[StrictStr] | None = None
     incoming_webhook: dict[str, Any] | None = None
 
     @field_validator("bot_scopes", "user_scopes")
     @classmethod
-    def _validate_scope_list(cls, value: list[str] | str | None) -> list[str] | str | None:
-        if value is None or isinstance(value, str):
+    def _validate_scope_list(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
             return value
-        cleaned = [scope.strip() for scope in value if isinstance(scope, str) and scope.strip()]
+        cleaned: list[str] = []
+        for scope in value:
+            stripped = scope.strip()
+            if not stripped:
+                raise ValueError("Slack scopes cannot be blank.")
+            cleaned.append(stripped)
         return cleaned
 
 
@@ -111,15 +141,33 @@ class SlackInstallationListResponse(BaseModel):
     installations: list[SlackInstallationResponse]
 
 
+class SlackInstallationTestResponse(BaseModel):
+    slack_team_id: str
+    ok: bool
+    tested_at: datetime
+    team: str | None = None
+    team_id: str | None = None
+    user_id: str | None = None
+    bot_id: str | None = None
+    error: str | None = None
+
+
 class SlackHealthResponse(BaseModel):
     status: str
     client_id_configured: bool
     client_secret_configured: bool
+    signing_secret_configured: bool
     app_token_configured: bool
     socket_mode_enabled: bool
     default_agent_ref: str
     installations_total: int
     installations_enabled: int
+    last_installation_at: datetime | None = None
+    last_event_at: datetime | None = None
+    last_event_status: str | None = None
+    last_event_error: str | None = None
+    last_tested_at: datetime | None = None
+    last_test_error: str | None = None
 
 
 class SlackUserLinkRequest(BaseModel):
@@ -147,51 +195,98 @@ class SlackUserLinkListResponse(BaseModel):
 
 
 def _installation_response(installation: SlackInstallation) -> SlackInstallationResponse:
+    row = cast(Any, installation)
     return SlackInstallationResponse(
-        id=str(installation.id),
-        slack_team_id=installation.slack_team_id,
-        slack_team_name=installation.slack_team_name,
-        slack_enterprise_id=installation.slack_enterprise_id,
-        slack_enterprise_name=installation.slack_enterprise_name,
-        app_id=installation.app_id,
-        bot_user_id=installation.bot_user_id,
-        installed_by_slack_user_id=installation.installed_by_slack_user_id,
-        installed_by_user_id=installation.installed_by_user_id,
-        bot_scopes=list(installation.bot_scopes or []),
-        user_scopes=list(installation.user_scopes or []),
-        bot_token_fingerprint=installation.bot_token_fingerprint,
-        bot_token_last_four=installation.bot_token_last_four,
-        user_token_fingerprint=installation.user_token_fingerprint,
-        user_token_last_four=installation.user_token_last_four,
-        has_bot_token=bool(installation.encrypted_bot_token),
-        has_user_token=bool(installation.encrypted_user_token),
-        is_enabled=bool(installation.is_enabled),
+        id=str(row.id),
+        slack_team_id=row.slack_team_id,
+        slack_team_name=row.slack_team_name,
+        slack_enterprise_id=row.slack_enterprise_id,
+        slack_enterprise_name=row.slack_enterprise_name,
+        app_id=row.app_id,
+        bot_user_id=row.bot_user_id,
+        installed_by_slack_user_id=row.installed_by_slack_user_id,
+        installed_by_user_id=row.installed_by_user_id,
+        bot_scopes=list(row.bot_scopes or []),
+        user_scopes=list(row.user_scopes or []),
+        bot_token_fingerprint=row.bot_token_fingerprint,
+        bot_token_last_four=row.bot_token_last_four,
+        user_token_fingerprint=row.user_token_fingerprint,
+        user_token_last_four=row.user_token_last_four,
+        has_bot_token=bool(row.encrypted_bot_token),
+        has_user_token=bool(row.encrypted_user_token),
+        is_enabled=bool(row.is_enabled),
     )
 
 
 def _user_link_response(user_link: SlackUserLink) -> SlackUserLinkResponse:
+    row = cast(Any, user_link)
     return SlackUserLinkResponse(
-        id=str(user_link.id),
-        slack_team_id=user_link.slack_team_id,
-        slack_user_id=user_link.slack_user_id,
-        auth0_user_id=user_link.auth0_user_id,
-        email=user_link.email,
-        display_name=user_link.display_name,
-        is_active=bool(user_link.is_active),
+        id=str(row.id),
+        slack_team_id=row.slack_team_id,
+        slack_user_id=row.slack_user_id,
+        auth0_user_id=row.auth0_user_id,
+        email=row.email,
+        display_name=row.display_name,
+        is_active=bool(row.is_active),
     )
+
+
+def _event_error_message(error_info: Any) -> str | None:
+    if not error_info:
+        return None
+    if isinstance(error_info, dict):
+        for key in ("message", "error", "detail"):
+            value = error_info.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return str(error_info)
+    return str(error_info)
 
 
 @router.get("/settings", response_model=SlackSettingsResponse)
 async def get_slack_settings(
-    _current_user: Auth0User = Depends(_require_slack_admin),
+    request: Request,
+    current_user: Auth0User = Depends(_require_slack_admin),
 ) -> SlackSettingsResponse:
+    app_settings = await get_slack_integration_service().get_app_settings(tenant_id=current_user.tenant_name)
+    return _settings_response(request, current_user.tenant_name, app_settings)
+
+
+@router.put("/settings", response_model=SlackSettingsResponse)
+async def save_slack_settings(
+    request_body: SlackAppSettingsRequest,
+    request: Request,
+    current_user: Auth0User = Depends(_require_slack_admin),
+) -> SlackSettingsResponse:
+    updates: dict[str, str | None] = {}
+    for field_name in ("client_id", "client_secret", "signing_secret", "app_token"):
+        if field_name in request_body.model_fields_set:
+            updates[field_name] = getattr(request_body, field_name)
+    try:
+        app_settings = await get_slack_integration_service().save_app_settings(
+            tenant_id=current_user.tenant_name,
+            updated_by_user_id=current_user.auth0_user_id,
+            **updates,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _settings_response(request, current_user.tenant_name, app_settings)
+
+
+def _settings_response(request: Request, tenant_id: str, app_settings: SlackAppSettings) -> SlackSettingsResponse:
     return SlackSettingsResponse(
-        client_id_configured=_configured(settings.SLACK_CLIENT_ID),
-        client_secret_configured=_configured(settings.SLACK_CLIENT_SECRET),
-        signing_secret_configured=_configured(settings.SLACK_SIGNING_SECRET),
-        app_token_configured=_configured(settings.SLACK_APP_TOKEN),
+        client_id=app_settings.client_id,
+        client_id_configured=app_settings.client_id_configured,
+        client_secret_configured=app_settings.client_secret_configured,
+        signing_secret_configured=app_settings.signing_secret_configured,
+        app_token_configured=app_settings.app_token_configured,
+        client_secret_last_four=app_settings.client_secret_last_four,
+        signing_secret_last_four=app_settings.signing_secret_last_four,
+        app_token_last_four=app_settings.app_token_last_four,
         socket_mode_enabled=settings.SLACK_SOCKET_MODE_ENABLED,
         redirect_uri=settings.SLACK_REDIRECT_URI,
+        event_request_url=str(request.url_for("receive_tenant_slack_event", tenant_id=tenant_id)),
+        interactivity_request_url=str(request.url_for("receive_tenant_slack_interactivity", tenant_id=tenant_id)),
         bot_scopes=settings.SLACK_BOT_SCOPES,
         user_scopes=settings.SLACK_USER_SCOPES,
         default_agent_ref=settings.SLACK_DEFAULT_AGENT_REF,
@@ -202,23 +297,46 @@ async def get_slack_settings(
 async def get_slack_health(
     current_user: Auth0User = Depends(_require_slack_admin),
 ) -> SlackHealthResponse:
-    installations = await get_slack_integration_service().list_installations(
+    service = get_slack_integration_service()
+    installations = await service.list_installations(
         tenant_id=current_user.tenant_name,
         include_disabled=True,
     )
     enabled_count = sum(1 for installation in installations if bool(installation.is_enabled))
-    configured = _configured(settings.SLACK_CLIENT_ID) and _configured(settings.SLACK_CLIENT_SECRET)
-    socket_ready = not settings.SLACK_SOCKET_MODE_ENABLED or _configured(settings.SLACK_APP_TOKEN)
-    status = "ok" if configured and socket_ready else "misconfigured"
+    app_settings = await service.get_app_settings(tenant_id=current_user.tenant_name)
+    latest_event = await service.get_latest_event_receipt(tenant_id=current_user.tenant_name)
+    user_links = await service.list_user_links(tenant_id=current_user.tenant_name)
+    last_installation = installations[0] if installations else None
+    latest_event_row = cast(Any, latest_event) if latest_event is not None else None
+    last_installation_row = cast(Any, last_installation) if last_installation is not None else None
+    latest_event_status = latest_event_row.processing_status if latest_event_row is not None else None
+    configured = (
+        app_settings.client_id_configured
+        and app_settings.client_secret_configured
+        and app_settings.signing_secret_configured
+    )
+    socket_ready = not settings.SLACK_SOCKET_MODE_ENABLED or app_settings.app_token_configured
+    status = "ok" if configured and socket_ready and enabled_count > 0 and len(user_links) > 0 else "misconfigured"
     return SlackHealthResponse(
         status=status,
-        client_id_configured=_configured(settings.SLACK_CLIENT_ID),
-        client_secret_configured=_configured(settings.SLACK_CLIENT_SECRET),
-        app_token_configured=_configured(settings.SLACK_APP_TOKEN),
+        client_id_configured=app_settings.client_id_configured,
+        client_secret_configured=app_settings.client_secret_configured,
+        signing_secret_configured=app_settings.signing_secret_configured,
+        app_token_configured=app_settings.app_token_configured,
         socket_mode_enabled=settings.SLACK_SOCKET_MODE_ENABLED,
         default_agent_ref=settings.SLACK_DEFAULT_AGENT_REF,
         installations_total=len(installations),
         installations_enabled=enabled_count,
+        last_installation_at=last_installation_row.updated_at if last_installation_row is not None else None,
+        last_event_at=latest_event_row.received_at if latest_event_row is not None else None,
+        last_event_status=latest_event_status,
+        last_event_error=(
+            _event_error_message(latest_event_row.error_info)
+            if latest_event_row is not None and latest_event_status == "failed"
+            else None
+        ),
+        last_tested_at=app_settings.last_tested_at,
+        last_test_error=app_settings.last_test_error,
     )
 
 
@@ -234,10 +352,13 @@ async def get_slack_oauth_install_url(
             admin_user_id=current_user.auth0_user_id,
             redirect_uri=redirect_uri,
         )
-        install_url = service.build_oauth_authorize_url(
+        install_url = await service.build_oauth_authorize_url(
+            tenant_id=current_user.tenant_name,
             state=resolved_state,
             redirect_uri=redirect_uri,
         )
+    except SlackOAuthRedirectUriError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return SlackOAuthInstallUrlResponse(install_url=install_url, state=resolved_state)
@@ -270,6 +391,16 @@ async def exchange_slack_oauth_code(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    installation_row = cast(Any, installation)
+    if installation_row.installed_by_slack_user_id:
+        await service.link_installing_admin(
+            tenant_id=current_user.tenant_name,
+            slack_team_id=installation_row.slack_team_id,
+            slack_user_id=installation_row.installed_by_slack_user_id,
+            auth0_user_id=current_user.auth0_user_id,
+            auth0_email=current_user.email,
+            display_name=current_user.name,
+        )
     return _installation_response(installation)
 
 
@@ -361,6 +492,34 @@ async def get_slack_installation(
     if not bool(installation.is_enabled) and not include_disabled:
         raise HTTPException(status_code=404, detail=f"Slack workspace {slack_team_id!r} is not installed.")
     return _installation_response(installation)
+
+
+@router.post("/installations/{slack_team_id}/test", response_model=SlackInstallationTestResponse)
+async def test_slack_installation(
+    slack_team_id: str,
+    current_user: Auth0User = Depends(_require_slack_admin),
+) -> SlackInstallationTestResponse:
+    try:
+        result = await get_slack_integration_service().test_installation_connection(
+            tenant_id=current_user.tenant_name,
+            slack_team_id=slack_team_id,
+        )
+    except SlackInstallationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SlackInstallationDisabledError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except SlackIntegrationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return SlackInstallationTestResponse(
+        slack_team_id=result.slack_team_id,
+        ok=result.ok,
+        tested_at=result.tested_at,
+        team=result.team,
+        team_id=result.team_id,
+        user_id=result.user_id,
+        bot_id=result.bot_id,
+        error=result.error,
+    )
 
 
 @router.get("/user-links", response_model=SlackUserLinkListResponse)

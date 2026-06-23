@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, cast, get_args
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Literal, cast, get_args, overload
 
 import httpx
 
@@ -18,7 +18,18 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge
-from framework.slack.events import SlackRoute, SlackTurn, regenerate_message_id, slack_origin_id
+from framework.slack.assistant_surface import (
+    seed_assistant_thread,
+    set_assistant_thread_status,
+    set_assistant_thread_title,
+)
+from framework.slack.events import (
+    SlackAssistantContext,
+    SlackRoute,
+    SlackTurn,
+    regenerate_message_id,
+    slack_origin_id,
+)
 from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -30,6 +41,9 @@ from framework.slack.interactive import (
     build_regenerating_notice_blocks,
 )
 from framework.slack.stream_sink import (
+    SlackStreamError,
+    _call_slack_api,
+    _ensure_ok,
     post_slack_blocks_message,
     post_slack_message,
     update_slack_blocks_message,
@@ -44,6 +58,19 @@ UNMAPPED_SLACK_USER_MESSAGE = (
 SLACK_THREAD_GRANT_SOURCE = "slack_thread"
 _SLACK_ROUTES = frozenset(get_args(SlackRoute))
 _SLACK_METADATA_STRING_MAX_LENGTH = 255
+_SLACK_ASSISTANT_CONTEXT_METADATA_KEY = "assistant_context"
+_SLACK_ASSISTANT_CONTEXT_REF_RELATIONSHIP = "active_context"
+_SLACK_ASSISTANT_CONTEXT_REF_SOURCE = "assistant_context"
+_SLACK_ASSISTANT_CONTEXT_INACCESSIBLE_ERRORS = frozenset(
+    {
+        "channel_not_found",
+        "missing_scope",
+        "method_not_supported",
+        "not_allowed_token_type",
+        "not_in_channel",
+        "unknown_method",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +102,13 @@ class _ResolvedTurnContext:
     @property
     def is_mapped(self) -> bool:
         return self.auth0_user_id is not None
+
+
+@dataclass(frozen=True)
+class _ResolvedAssistantContext:
+    turn: SlackTurn
+    had_candidate: bool
+    should_persist: bool
 
 
 class SlackAgentTurnHandler:
@@ -154,6 +188,7 @@ class SlackAgentTurnHandler:
 
     async def handle_turn(self, turn: SlackTurn) -> None:
         context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
+        await seed_assistant_thread(context.slack_client, turn)
         if not context.is_mapped:
             await post_slack_message(
                 context.slack_client,
@@ -164,9 +199,6 @@ class SlackAgentTurnHandler:
             return
         auth0_user_id = _require_mapped(context.auth0_user_id)
 
-        if not turn.text and not turn.file_ids:
-            return
-
         binding = await self._integration_service.get_thread_binding(
             tenant_id=self._tenant_id,
             slack_team_id=turn.team_id,
@@ -174,6 +206,16 @@ class SlackAgentTurnHandler:
             slack_thread_ts=turn.thread_ts,
         )
         conversation_id = str(binding.conversation_id) if binding is not None else None
+        assistant_resolution = await self._resolve_assistant_context(
+            turn=turn,
+            slack_client=context.slack_client,
+            stored_context=_assistant_context_from_binding(binding),
+        )
+        turn = assistant_resolution.turn
+        should_claim_thread = bool(turn.text or turn.file_ids or turn.assistant_context is not None)
+        if binding is None and not should_claim_thread:
+            return
+
         agent_id: str | None = None
         if binding is None or turn.file_ids:
             agent_id = await resolve_agent_db_id_by_name_or_id(self._agent_ref) or self._agent_ref
@@ -183,8 +225,19 @@ class SlackAgentTurnHandler:
                 auth0_user_id=auth0_user_id,
                 agent_id=agent_id or self._agent_ref,
             )
+        elif conversation_id is not None and assistant_resolution.had_candidate:
+            if assistant_resolution.should_persist:
+                await self._persist_thread_assistant_context(turn)
+            await ConversationService.sync_context_refs(
+                conversation_id=conversation_id,
+                context_refs=[dict(ref) for ref in turn.context_refs] or None,
+            )
         if conversation_id is not None:
             await self._grant_thread_editor(conversation_id=conversation_id, auth0_user_id=auth0_user_id)
+
+        if not turn.text and not turn.file_ids:
+            return
+        await set_assistant_thread_title(context.slack_client, turn)
 
         try:
             attachment_ids = await self._ingest_files(
@@ -205,11 +258,15 @@ class SlackAgentTurnHandler:
             return
 
         runtime = self._build_runtime(context)
-        await SlackAgentBridge(
-            runtime_service=runtime,
-            slack_client=context.slack_client,
-            agent_ref=self._agent_ref,
-        ).handle_turn(turn, attachment_ids=attachment_ids, conversation_id=conversation_id)
+        await set_assistant_thread_status(context.slack_client, turn, "is working on your request...")
+        try:
+            await SlackAgentBridge(
+                runtime_service=runtime,
+                slack_client=context.slack_client,
+                agent_ref=self._agent_ref,
+            ).handle_turn(turn, attachment_ids=attachment_ids, conversation_id=conversation_id)
+        finally:
+            await set_assistant_thread_status(context.slack_client, turn, "")
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.
@@ -316,6 +373,7 @@ class SlackAgentTurnHandler:
             channel_id=target.channel_id,
             user_part_id=target.user_part_id,
         )
+        stored_assistant_context = _assistant_context_from_binding(binding)
         turn = _regenerate_turn(
             target=target,
             text=text,
@@ -323,6 +381,14 @@ class SlackAgentTurnHandler:
             message_id=effective_message_id,
             route=_binding_route(binding),
         )
+        assistant_resolution = await self._resolve_assistant_context(
+            turn=turn,
+            slack_client=context.slack_client,
+            stored_context=stored_assistant_context,
+        )
+        turn = assistant_resolution.turn
+        if assistant_resolution.should_persist:
+            await self._persist_thread_assistant_context(turn)
         await SlackAgentBridge(
             runtime_service=runtime,
             slack_client=context.slack_client,
@@ -434,6 +500,51 @@ class SlackAgentTurnHandler:
                     attachment_ids.append(attachment_id)
         return attachment_ids or None
 
+    async def _resolve_assistant_context(
+        self,
+        *,
+        turn: SlackTurn,
+        slack_client: Any,
+        stored_context: SlackAssistantContext | None,
+    ) -> _ResolvedAssistantContext:
+        event_context = turn.assistant_context or turn.assistant_context_candidate
+        event_context_present = event_context is not None
+        candidate = event_context or stored_context
+        if candidate is None:
+            return _ResolvedAssistantContext(turn=turn, had_candidate=False, should_persist=False)
+
+        context_ref = await _assistant_context_ref(slack_client=slack_client, turn=turn, context=candidate)
+        if context_ref is None:
+            return _ResolvedAssistantContext(
+                turn=_without_assistant_context(
+                    turn,
+                    cleared_context=candidate,
+                    reason="active_context_ref_unavailable",
+                ),
+                had_candidate=True,
+                should_persist=event_context_present or stored_context is not None,
+            )
+
+        return _ResolvedAssistantContext(
+            turn=_with_assistant_context(turn, context=candidate, context_ref=context_ref),
+            had_candidate=True,
+            should_persist=event_context_present,
+        )
+
+    async def _persist_thread_assistant_context(self, turn: SlackTurn) -> None:
+        await self._integration_service.update_thread_binding_metadata(
+            tenant_id=self._tenant_id,
+            slack_team_id=turn.team_id,
+            slack_channel_id=turn.channel_id,
+            slack_thread_ts=turn.thread_ts,
+            extra_metadata={
+                _SLACK_ASSISTANT_CONTEXT_METADATA_KEY: (
+                    turn.assistant_context.to_metadata() if turn.assistant_context is not None else None
+                )
+            },
+            last_slack_message_ts=turn.message_ts,
+        )
+
     async def _claim_thread_conversation(self, turn: SlackTurn, *, auth0_user_id: str, agent_id: str) -> str:
         origin = _validated_slack_origin(turn)
         conversation, _ = await ConversationService.get_or_create_conversation_by_origin(
@@ -445,7 +556,7 @@ class SlackAgentTurnHandler:
             origin_metadata=origin.metadata,
             context_refs=[dict(ref) for ref in turn.context_refs] or None,
         )
-        binding, _ = await self._integration_service.get_or_create_thread_binding(
+        binding, created_binding = await self._integration_service.get_or_create_thread_binding(
             tenant_id=self._tenant_id,
             slack_team_id=origin.team_id,
             slack_channel_id=origin.channel_id,
@@ -453,8 +564,19 @@ class SlackAgentTurnHandler:
             conversation_id=conversation.id,
             created_by_slack_user_id=origin.user_id,
             created_by_user_id=auth0_user_id,
-            extra_metadata={"origin_id": origin.origin_id, "route": origin.route},
+            extra_metadata=_thread_binding_metadata(turn, origin),
         )
+        if not created_binding and turn.assistant_context is not None:
+            updated_binding = await self._integration_service.update_thread_binding_metadata(
+                tenant_id=self._tenant_id,
+                slack_team_id=origin.team_id,
+                slack_channel_id=origin.channel_id,
+                slack_thread_ts=origin.thread_ts,
+                extra_metadata={_SLACK_ASSISTANT_CONTEXT_METADATA_KEY: turn.assistant_context.to_metadata()},
+                last_slack_message_ts=turn.message_ts,
+            )
+            if updated_binding is not None:
+                binding = updated_binding
         return str(binding.conversation_id)
 
 
@@ -462,6 +584,220 @@ def _require_mapped(auth0_user_id: str | None) -> str:
     if auth0_user_id is None:
         raise ValueError("Slack turn context is not mapped to an AgentFlow user")
     return auth0_user_id
+
+
+async def _assistant_context_ref(
+    *,
+    slack_client: Any,
+    turn: SlackTurn,
+    context: SlackAssistantContext,
+) -> dict[str, Any] | None:
+    active_channel_id = _validated_slack_metadata_string(context.channel_id, "assistant_context.channel_id")
+    thread_channel_id = _validated_slack_metadata_string(turn.channel_id, "channel_id")
+    thread_ts = _validated_slack_metadata_string(turn.thread_ts, "thread_ts")
+    thread_message_ts = _validated_slack_metadata_string(turn.message_ts, "message_ts")
+    team_id = _validated_slack_metadata_string(context.team_id or turn.team_id, "assistant_context.team_id")
+    enterprise_id = _validated_slack_metadata_string(
+        context.enterprise_id or turn.enterprise_id,
+        "assistant_context.enterprise_id",
+        required=False,
+    )
+    try:
+        response = await _call_slack_api(slack_client, "conversations.info", channel=active_channel_id)
+        payload = _ensure_ok(response)
+    except SlackStreamError as exc:
+        slack_error = str(exc)
+        slack_error_code = _slack_error_code(slack_error)
+        if slack_error_code not in _SLACK_ASSISTANT_CONTEXT_INACCESSIBLE_ERRORS:
+            logger.exception(
+                "Slack assistant active context lookup failed unexpectedly",
+                event="slack_assistant_context_lookup_failed",
+                data={
+                    "team_id": turn.team_id,
+                    "thread_channel_id": turn.channel_id,
+                    "active_channel_id": active_channel_id,
+                    "slack_error": slack_error,
+                    "slack_error_code": slack_error_code,
+                },
+            )
+            raise
+        logger.info(
+            "Slack assistant active context is not accessible to the installed bot",
+            event="slack_assistant_context_inaccessible",
+            data={
+                "team_id": turn.team_id,
+                "thread_channel_id": turn.channel_id,
+                "active_channel_id": active_channel_id,
+                "reason": slack_error_code,
+                "slack_error": slack_error,
+                "slack_error_code": slack_error_code,
+            },
+        )
+        return None
+
+    channel = payload.get("channel")
+    if not isinstance(channel, Mapping):
+        logger.info(
+            "Slack conversations.info response omitted active context channel metadata",
+            event="slack_assistant_context_missing_channel",
+            data={
+                "team_id": turn.team_id,
+                "thread_channel_id": turn.channel_id,
+                "active_channel_id": active_channel_id,
+            },
+        )
+        return None
+
+    response_channel_id = _validated_slack_metadata_string(
+        _slack_mapping_string(channel, "id") or active_channel_id,
+        "assistant_context.response_channel_id",
+    )
+    if response_channel_id != active_channel_id:
+        logger.info(
+            "Slack conversations.info returned a different active context channel id",
+            event="slack_assistant_context_channel_mismatch",
+            data={
+                "team_id": turn.team_id,
+                "thread_channel_id": turn.channel_id,
+                "active_channel_id": active_channel_id,
+                "response_channel_id": response_channel_id,
+            },
+        )
+        return None
+
+    channel_type = _slack_assistant_context_ref_type(response_channel_id, channel)
+    channel_name = _validated_slack_metadata_string(
+        _slack_mapping_string(channel, "name"),
+        "assistant_context.channel_name",
+        required=False,
+    )
+    metadata = {
+        "team_id": team_id,
+        "enterprise_id": enterprise_id,
+        "conversation_id": response_channel_id,
+        "conversation_type": channel_type,
+        "assistant_thread_channel_id": thread_channel_id,
+        "assistant_thread_ts": thread_ts,
+        "assistant_thread_message_ts": thread_message_ts,
+        "source": _SLACK_ASSISTANT_CONTEXT_REF_SOURCE,
+        "access_checked": True,
+    }
+    if channel_name:
+        metadata["channel_name"] = channel_name
+
+    return {
+        "ref_system": "slack",
+        "ref_type": channel_type,
+        "ref_id": response_channel_id,
+        "relationship": _SLACK_ASSISTANT_CONTEXT_REF_RELATIONSHIP,
+        "label": channel_name or response_channel_id,
+        "metadata": {key: value for key, value in metadata.items() if value is not None},
+    }
+
+
+def _assistant_context_from_binding(binding: Any) -> SlackAssistantContext | None:
+    metadata = getattr(binding, "extra_metadata", None)
+    if not isinstance(metadata, Mapping):
+        return None
+    raw_context = metadata.get(_SLACK_ASSISTANT_CONTEXT_METADATA_KEY)
+    return SlackAssistantContext.from_mapping(raw_context if isinstance(raw_context, Mapping) else None)
+
+
+def _with_assistant_context(
+    turn: SlackTurn,
+    *,
+    context: SlackAssistantContext,
+    context_ref: dict[str, Any],
+) -> SlackTurn:
+    origin_metadata = dict(turn.origin_metadata)
+    origin_metadata[_SLACK_ASSISTANT_CONTEXT_METADATA_KEY] = context.to_metadata()
+    return replace(
+        turn,
+        assistant_context=context,
+        assistant_context_candidate=None,
+        origin_metadata=origin_metadata,
+        context_refs=_replace_assistant_context_refs(turn.context_refs, context_ref),
+    )
+
+
+def _without_assistant_context(
+    turn: SlackTurn,
+    *,
+    cleared_context: SlackAssistantContext,
+    reason: str,
+) -> SlackTurn:
+    origin_metadata = dict(turn.origin_metadata)
+    origin_metadata.pop(_SLACK_ASSISTANT_CONTEXT_METADATA_KEY, None)
+    logger.info(
+        "Slack assistant active context cleared",
+        event="slack_assistant_context_cleared",
+        data={
+            "team_id": turn.team_id,
+            "thread_channel_id": turn.channel_id,
+            "thread_ts": turn.thread_ts,
+            "active_channel_id": cleared_context.channel_id,
+            "reason": reason,
+        },
+    )
+    return replace(
+        turn,
+        assistant_context=None,
+        assistant_context_candidate=None,
+        origin_metadata=origin_metadata,
+        context_refs=_replace_assistant_context_refs(turn.context_refs, None),
+    )
+
+
+def _replace_assistant_context_refs(
+    context_refs: Sequence[Mapping[str, Any]],
+    context_ref: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    refs = [
+        dict(ref)
+        for ref in context_refs
+        if not (
+            ref.get("ref_system") == "slack"
+            and ref.get("relationship") == _SLACK_ASSISTANT_CONTEXT_REF_RELATIONSHIP
+            and isinstance(ref.get("metadata"), Mapping)
+            and ref["metadata"].get("source") == _SLACK_ASSISTANT_CONTEXT_REF_SOURCE
+        )
+    ]
+    if context_ref is not None:
+        refs.append(dict(context_ref))
+    return refs
+
+
+def _slack_assistant_context_ref_type(channel_id: str, channel: Mapping[str, Any]) -> str:
+    if bool(channel.get("is_im")) or channel_id.startswith("D"):
+        return "direct_message"
+    if bool(channel.get("is_mpim")) or bool(channel.get("is_group")) or bool(channel.get("is_private")):
+        return "private_channel"
+    if channel_id.startswith("G"):
+        return "private_channel"
+    if bool(channel.get("is_channel")) or channel_id.startswith("C"):
+        return "public_channel"
+    return "channel"
+
+
+def _slack_mapping_string(mapping: Mapping[str, Any], key: str) -> str | None:
+    value = mapping.get(key)
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, int):
+        return str(value)
+    return None
+
+
+def _slack_error_code(error: str) -> str:
+    _, separator, suffix = error.rpartition(":")
+    return suffix.strip() if separator else error
+
+
+def _thread_binding_metadata(turn: SlackTurn, origin: _ValidatedSlackOrigin) -> dict[str, Any]:
+    metadata: dict[str, Any] = {"origin_id": origin.origin_id, "route": origin.route}
+    if turn.assistant_context is not None:
+        metadata[_SLACK_ASSISTANT_CONTEXT_METADATA_KEY] = turn.assistant_context.to_metadata()
+    return metadata
 
 
 def _binding_route(binding: Any) -> SlackRoute:
@@ -541,6 +877,7 @@ def _validated_slack_origin(turn: SlackTurn) -> _ValidatedSlackOrigin:
     user_id = _validated_slack_metadata_string(turn.user_id, "user_id", required=False)
     bot_id = _validated_slack_metadata_string(turn.bot_id, "bot_id", required=False)
     file_ids = [_validated_slack_metadata_string(file_id, "file_ids[]") for file_id in turn.file_ids]
+    assistant_context = _validated_slack_assistant_context_metadata(turn.assistant_context, team_id=team_id)
     origin_id = slack_origin_id(team_id=team_id, channel_id=channel_id, thread_ts=thread_ts)
     if turn.origin_id != origin_id:
         raise ValueError("Slack turn origin_id does not match normalized team, channel, and thread identifiers")
@@ -560,6 +897,8 @@ def _validated_slack_origin(turn: SlackTurn) -> _ValidatedSlackOrigin:
         "bot_id": bot_id,
         "file_ids": file_ids or None,
     }
+    if assistant_context is not None:
+        metadata[_SLACK_ASSISTANT_CONTEXT_METADATA_KEY] = assistant_context
     return _ValidatedSlackOrigin(
         origin_id=origin_id,
         metadata={key: value for key, value in metadata.items() if value is not None},
@@ -589,10 +928,49 @@ def _validated_slack_channel_type(route: SlackRoute, channel_id: str, raw_channe
     raise ValueError("Slack turn origin_metadata.channel_type is not supported")
 
 
+def _validated_slack_assistant_context_metadata(
+    context: SlackAssistantContext | None,
+    *,
+    team_id: str,
+) -> dict[str, Any] | None:
+    if context is None:
+        return None
+    channel_id = _validated_slack_metadata_string(context.channel_id, "assistant_context.channel_id")
+    context_team_id = _validated_slack_metadata_string(
+        context.team_id,
+        "assistant_context.team_id",
+        required=False,
+    )
+    if context_team_id is not None and context_team_id != team_id:
+        raise ValueError("Slack turn assistant_context.team_id does not match team_id")
+    enterprise_id = _validated_slack_metadata_string(
+        context.enterprise_id,
+        "assistant_context.enterprise_id",
+        required=False,
+    )
+    return {
+        key: value
+        for key, value in {
+            "channel_id": channel_id,
+            "team_id": context_team_id or team_id,
+            "enterprise_id": enterprise_id,
+        }.items()
+        if value is not None
+    }
+
+
 def _validated_slack_route(route: str) -> SlackRoute:
     if route not in _SLACK_ROUTES:
         raise ValueError("Slack turn route is not supported")
     return cast(SlackRoute, route)
+
+
+@overload
+def _validated_slack_metadata_string(value: Any, field_name: str, *, required: Literal[True] = True) -> str: ...
+
+
+@overload
+def _validated_slack_metadata_string(value: Any, field_name: str, *, required: Literal[False]) -> str | None: ...
 
 
 def _validated_slack_metadata_string(value: Any, field_name: str, *, required: bool = True) -> str | None:

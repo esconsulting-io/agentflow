@@ -445,14 +445,15 @@ class Settings(BaseSettings):
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None
 
-    # Slack Agent OAuth / Events API
-    SLACK_CLIENT_ID: str | None = None
-    SLACK_CLIENT_SECRET: str | None = None
-    SLACK_SIGNING_SECRET: str | None = None
+    # Slack Agent OAuth / Events API. Tenant Slack app credentials are stored
+    # encrypted in tenant_integrations; SLACK_SIGNING_SECRET is only for the
+    # legacy shared callback route.
     SLACK_APP_TOKEN: str | None = None
+    SLACK_SIGNING_SECRET: str | None = None
     SLACK_REDIRECT_URI: str | None = None
     SLACK_SOCKET_MODE_ENABLED: bool = False
     SLACK_DEFAULT_AGENT_REF: str = MAIN_AGENT_NAME
+    SLACK_EVENT_TENANTS: str | None = None
     SLACK_EVENT_MAX_AGE_SECONDS: int = 300
     SLACK_SOCKET_MODE_CONCURRENCY: int = 8
     SLACK_FILE_MAX_BYTES: int = 5 * 1024 * 1024
