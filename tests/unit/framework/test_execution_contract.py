@@ -1,5 +1,11 @@
 import pytest
 
+from framework.database.base import (
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    is_trace_phase_request_part_type,
+    is_trace_phase_response_part_type,
+)
 from framework.services.execution_contract import (
     build_execution_response_part_id,
     execution_kind_for_part_type,
@@ -42,6 +48,13 @@ def test_execution_kind_part_type_mappings(kind, request_part_type, response_par
     assert execution_kind_for_part_type(request_part_type) == kind
     assert execution_kind_for_part_type(response_part_type) == kind
     validate_request_response_pair(request_part_type, response_part_type)
+
+
+def test_trace_phase_part_types_are_not_generic_execution_parts():
+    assert is_trace_phase_request_part_type("phase_request")
+    assert is_trace_phase_response_part_type("phase_response")
+    assert not is_execution_request_part_type("phase_request")
+    assert not is_execution_response_part_type("phase_response")
 
 
 def test_validate_request_response_pair_rejects_crossed_kind():

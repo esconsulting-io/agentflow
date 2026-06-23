@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from framework.agents.agent import Agent
+from framework.agents.trace_phases import is_trace_phase_event
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import ExecutionContext
@@ -164,6 +165,6 @@ async def test_enable_planning_does_not_auto_invoke_planning(monkeypatch):
 
     assert turn_loop_runs == [1], "the turn loop must run"
     assert plan_calls == [], "planning must not be auto-invoked when enable_planning is True"
-    assert events == []
+    assert [event for event in events if not is_trace_phase_event(event)] == []
     # The user turn is appended; no phantom planning artifact/event precedes the loop.
     assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "Make me a plan"}

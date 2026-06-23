@@ -2683,6 +2683,14 @@ def _resolve_request_timeout(default_timeout: int | float, request_timeout: int 
     return resolved
 
 
+def _effective_reasoning_effort(reasoning_effort: str | None, model_use_case: str | None) -> str | None:
+    if reasoning_effort is not None:
+        return reasoning_effort
+    if model_use_case == "sub_agent":
+        return None
+    return DEFAULT_CHAT_REASONING_EFFORT
+
+
 class InvalidPreviousResponseIdError(RuntimeError):
     """Raised when a stored Responses API continuation pointer is no longer valid.
 
@@ -4476,7 +4484,7 @@ class LiteLLMService:
             _omit_sampling_params("model_disallows_sampling_params")
 
         # Add reasoning parameters with model-specific mapping
-        effective_reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
+        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
 
         if effective_reasoning_effort is not None:
             # Map reasoning effort based on model capabilities via model registry
@@ -5786,13 +5794,11 @@ class LiteLLMService:
         - Output keys: response_id, reasoning_summary
 
         For models that support reasoning, Responses calls intentionally mirror
-        chat-completions defaults: omitting *reasoning_effort* sends
-        ``DEFAULT_CHAT_REASONING_EFFORT`` in the raw LiteLLM ``reasoning`` and
-        ``reasoning_effort`` kwargs. Callers that inspect those kwargs should
-        treat presence as the defaulted contract, not as an explicit user
-        override; use ``reasoning_effort="none"`` when a supported model should
-        run without provider reasoning. Models without reasoning support still
-        omit both raw kwargs.
+        chat-completions defaults for primary chat: omitting
+        *reasoning_effort* sends ``DEFAULT_CHAT_REASONING_EFFORT`` in the raw
+        LiteLLM ``reasoning`` and ``reasoning_effort`` kwargs. Sub-agent calls
+        omit reasoning params by default; pass a sub-agent reasoning override
+        when a supported model should reason.
         """
         target_model = model or self.default_model
         effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
@@ -6003,11 +6009,11 @@ class LiteLLMService:
         if extract_provider(target_model) == "openai":
             params["include"] = ["reasoning.encrypted_content"]
 
-        # Match chat-completions default reasoning behavior so the Responses
-        # path does not fall back to provider defaults. OpenAI also receives a
-        # reasoning summary request so streamed reasoning summary deltas become
-        # visible when the provider emits them.
-        effective_reasoning_effort = reasoning_effort if reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
+        # Primary chat defaults to low reasoning; sub-agent calls leave
+        # reasoning unset unless the caller provides a sub-agent override.
+        # OpenAI also receives a reasoning summary request when reasoning is
+        # enabled so streamed summary deltas become visible when emitted.
+        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
         if effective_reasoning_effort is not None:
             mapped = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
             if mapped is not None:

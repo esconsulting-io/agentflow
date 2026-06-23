@@ -194,6 +194,28 @@ class TestRemovedFieldsRejected:
         assert request.enable_planning is None
         assert request.enable_reflection is None
 
+    def test_chat_request_can_skip_reasoning_defaults_for_sub_agent_surfaces(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_user_setting_defaults(
+            request,
+            {"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}},
+            include_model=False,
+            include_reasoning_defaults=False,
+        )
+
+        assert request.reasoning_effort is None
+        assert request.reasoning_summary is None
+
+    def test_sub_agent_reasoning_default_setting_is_nullable(self):
+        from framework.services.settings_service import DEFAULT_SETTINGS
+
+        assert DEFAULT_SETTINGS["model"]["subAgentReasoningEffort"] is None
+
     def test_chat_request_rejects_invalid_selected_model_setting(self):
         request = BaseAgentRequest(
             message="Test message",

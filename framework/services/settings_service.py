@@ -65,7 +65,7 @@ DEFAULT_SETTINGS = {
         "pinnedDefaultModel": None,
         "backgroundModel": DEFAULT_TOOL_LLM_MODEL,
         "subAgentModel": DEFAULT_TOOL_LLM_MODEL,
-        "subAgentReasoningEffort": "none",
+        "subAgentReasoningEffort": None,
     },
     "tools": {"selectedTools": [], "hasExplicitToolSelection": False},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},

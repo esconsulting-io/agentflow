@@ -993,6 +993,53 @@ async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(s
 
 
 @pytest.mark.asyncio
+async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service):
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_model",
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-5-20250929")),
+        ),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = [
+            "temperature",
+            "stream",
+            "reasoning_effort",
+        ]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+        await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="anthropic/claude-sonnet-4-5-20250929",
+            temperature=0.3,
+            stream=False,
+            model_use_case="sub_agent",
+        )
+
+    call_kwargs = mock_litellm.acompletion.call_args.kwargs
+    assert "reasoning_effort" not in call_kwargs
+
+
+@pytest.mark.asyncio
 async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_reservation(service):
     mock_reserve = AsyncMock()
 

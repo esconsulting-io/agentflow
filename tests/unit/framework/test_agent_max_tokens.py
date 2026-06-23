@@ -95,6 +95,7 @@ async def test_sub_agent_llm_config_max_tokens_reaches_request():
     await _run_chat(sub_agent)
 
     assert service.create_response_calls[0]["max_tokens"] == 4096
+    assert service.create_response_calls[0]["model_use_case"] == "sub_agent"
 
 
 @pytest.mark.asyncio

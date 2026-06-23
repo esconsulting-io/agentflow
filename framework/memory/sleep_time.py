@@ -12,7 +12,13 @@ import redis.exceptions
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
-from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, SYSTEM_EVENT_PART_TYPES, MemoryData
+from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    SYSTEM_EVENT_PART_TYPES,
+    TRACE_PHASE_PART_TYPES,
+    MemoryData,
+)
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.memory_service import MemoryOperation, Scope
@@ -29,6 +35,7 @@ _FILTERED_PART_TYPES = frozenset(
         "sub_agent_request",
         "sub_agent_response",
         *SYSTEM_EVENT_PART_TYPES,
+        *TRACE_PHASE_PART_TYPES,
         AGENT_REASONING_PART_TYPE,
     }
 )

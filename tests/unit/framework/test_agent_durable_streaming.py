@@ -17,6 +17,13 @@ from tests.utils.mock_services import MockLLMService
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _stub_trace_phase_persistence(monkeypatch):
+    mock = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", mock)
+    return mock
+
+
 def _terminal_payload(
     *,
     final_response: str = "",
@@ -76,7 +83,10 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
         if maybe_result is not None:
             result = maybe_result
 
-    assert [event.content for event in events] == ["hel", "lo"]
+    visible_events = [
+        event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, str)
+    ]
+    assert visible_events == ["hel", "lo"]
     assert result is not None
     assert result.content == "hello"
     # The non-terminal streaming begin is routed through the outbox so a hard
@@ -150,11 +160,68 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
         if maybe_result is not None:
             result = maybe_result
 
-    assert [event.content for event in events] == [progress_payload, "done"]
-    assert events[0].metadata.content_type == "artifact_progress"
-    assert events[0].metadata.additional_data["live_output"] is True
+    visible_events = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and (
+            isinstance(event.content, str)
+            or (isinstance(event.content, dict) and event.content.get("type") == "artifact_progress")
+        )
+    ]
+    assert [event.content for event in visible_events] == [progress_payload, "done"]
+    assert visible_events[0].metadata.content_type == "artifact_progress"
+    assert visible_events[0].metadata.additional_data["live_output"] is True
     assert result is not None
     assert result.content == "done"
+
+
+@pytest.mark.asyncio
+async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch, _stub_trace_phase_persistence):
+    agent = Agent(name="ReasoningAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+
+    async def fake_chat(**_kwargs):
+        yield (
+            Event.delta(
+                call_id="call_1",
+                content="thinking",
+                root_call_id="call_1",
+                metadata=EventMetadata(content_type="reasoning"),
+                seq=2,
+            ),
+            None,
+        )
+        yield Event.delta(call_id="call_1", content="answer", root_call_id="call_1", seq=3), None
+        yield None, _terminal_payload(final_response="answer", reasoning_summary="thinking")
+
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+
+    events = []
+    async for event, _maybe_result in agent._process_chat_turn(context):
+        if event is not None:
+            events.append(event)
+
+    phase_starts = [
+        event
+        for event in events
+        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
+    ]
+    phase_names = [event.content["name"] for event in phase_starts]
+
+    assert phase_names == ["reasoning_output", "text_output"]
+    assert phase_starts[0].metadata.additional_data["call_type"] == "phase"
+    assert phase_starts[0].metadata.show_in_timeline is False
+    persisted_phase_seqs = [call.kwargs["seq"] for call in _stub_trace_phase_persistence.await_args_list]
+    assert persisted_phase_seqs == [4, 6]
+    assert not {2, 3}.intersection(persisted_phase_seqs)
 
 
 @pytest.mark.asyncio
@@ -672,7 +739,7 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
     assert len(part_ids) == 2
     assert part_ids[0] != part_ids[1]
     assert part_ids[0].startswith("seg_stream_text_0_")
-    assert part_ids[1].startswith("seg_stream_text_1_")
+    assert part_ids[1].startswith("seg_stream_text_3_")
     assert [result.durable_text_part_id for result in results] == part_ids
 
 

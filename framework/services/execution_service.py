@@ -13,6 +13,8 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, s
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
+    TRACE_PHASE_REQUEST_PART_TYPE,
+    TRACE_PHASE_RESPONSE_PART_TYPE,
     ConversationPartData,
     ExecutionMetricData,
     json_object_arg,
@@ -472,6 +474,156 @@ class ExecutionService:
             updates,
             bump_conversation_activity=True,
             bump_replay_version=stream_state != "streaming",
+        )
+
+    @staticmethod
+    async def record_trace_phase(
+        *,
+        conversation_id: str,
+        call_id: str,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        phase_name: str,
+        label: str,
+        seq: int,
+        response_seq: int | None = None,
+        started_at: datetime,
+        completed_at: datetime,
+        input_data: dict[str, Any] | None = None,
+        output_data: dict[str, Any] | None = None,
+        error_info: dict[str, Any] | None = None,
+        status: str = "completed",
+        display_metadata: dict[str, Any] | None = None,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConversationPartData:
+        """Persist a completed diagnostic phase as trace-only request/response rows."""
+        validate_execution_status(status)
+        if not is_terminal_status(status):
+            raise ValueError(f"Trace phase persistence requires a terminal status, got {status!r}")
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ValueError("conversation_id must be a non-empty string")
+        if not isinstance(call_id, str) or not call_id:
+            raise ValueError("call_id must be a non-empty string")
+        if parent_call_id is not None and (not isinstance(parent_call_id, str) or not parent_call_id):
+            raise ValueError("parent_call_id must be a non-empty string when provided")
+        if root_call_id is not None and (not isinstance(root_call_id, str) or not root_call_id):
+            raise ValueError("root_call_id must be a non-empty string when provided")
+        if not isinstance(phase_name, str) or not phase_name:
+            raise ValueError("phase_name must be a non-empty string")
+        if not isinstance(label, str) or not label:
+            raise ValueError("label must be a non-empty string")
+
+        request_seq = _optional_seq_arg(seq)
+        if request_seq is None:
+            raise ValueError("seq is required")
+        response_seq_value = _optional_seq_arg(response_seq)
+        if response_seq_value is None:
+            response_seq_value = request_seq + 1
+        if response_seq_value <= request_seq:
+            raise ValueError("response_seq must be greater than seq")
+        started = _database_datetime(started_at, "started_at") or utc_now_naive()
+        completed = _database_datetime(completed_at, "completed_at") or utc_now_naive()
+        request_input = json_object_arg(input_data, "input_data")
+        response_output = json_object_arg(output_data, "output_data")
+        phase_extra_metadata = json_object_arg(extra_metadata, "extra_metadata")
+        phase_display_metadata = json_object_arg(display_metadata, "display_metadata")
+        duration_ms = max(0, int((completed - started).total_seconds() * 1000))
+        metadata = {
+            **phase_extra_metadata,
+            "content_type": "json",
+            "show_in_timeline": False,
+            "show_in_panel": False,
+            "trace_phase": True,
+            "phase_name": phase_name,
+        }
+        display = {
+            **phase_display_metadata,
+            "label": label,
+            "display_name": label,
+            "content_type": "json",
+            "show_in_timeline": False,
+            "show_in_panel": False,
+        }
+
+        db = await get_database()
+        request_updates = {
+            "part_type": TRACE_PHASE_REQUEST_PART_TYPE,
+            "seq": request_seq,
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "tool_name": phase_name,
+            "input_data": request_input,
+            "status": status,
+            "display_metadata": display,
+            "extra_metadata": metadata,
+            "started_at": started,
+            "completed_at": completed,
+            "duration_ms": duration_ms,
+        }
+        existing_request = await db.update_conversation_part(
+            call_id,
+            request_updates,
+            bump_conversation_activity=False,
+            bump_replay_version=False,
+        )
+        if existing_request is None:
+            await db.create_conversation_part(
+                ConversationPartData(
+                    id=call_id,
+                    conversation_id=conversation_id,
+                    part_type=TRACE_PHASE_REQUEST_PART_TYPE,
+                    seq=request_seq,
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    root_call_id=root_call_id,
+                    tool_name=phase_name,
+                    input_data=request_input,
+                    status=status,
+                    started_at=started,
+                    completed_at=completed,
+                    duration_ms=duration_ms,
+                    display_metadata=display,
+                    extra_metadata=metadata,
+                )
+            )
+
+        response_part_id = build_execution_response_part_id(call_id)
+        existing_response = await db.update_conversation_part(
+            response_part_id,
+            {
+                "seq": response_seq_value,
+                "output_data": response_output,
+                "error_info": error_info,
+                "status": status,
+                "completed_at": completed,
+                "duration_ms": duration_ms,
+                "extra_metadata": metadata,
+            },
+            bump_conversation_activity=True,
+            bump_replay_version=True,
+        )
+        if existing_response is not None:
+            return existing_response
+
+        return await db.create_conversation_part(
+            ConversationPartData(
+                id=response_part_id,
+                conversation_id=conversation_id,
+                part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
+                seq=response_seq_value,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                tool_name=phase_name,
+                output_data=response_output,
+                error_info=error_info,
+                status=status,
+                started_at=completed,
+                completed_at=completed,
+                duration_ms=duration_ms,
+                extra_metadata=metadata,
+            )
         )
 
     @staticmethod

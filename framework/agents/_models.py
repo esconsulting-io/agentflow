@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager
     from framework.agents.tool_executor import ToolExecutor
     from framework.execution.runtime_context import RuntimeContext
+    from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
 
 
@@ -183,6 +184,7 @@ class _RunState:
     turn_state: TurnState
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
+    trace_events: list["Event"] = dataclasses.field(default_factory=list)
     mcp_use_user_credential: bool = False
     skip_initial_pending_injection_check: bool = False
     # Set when a per-attempt refinement-event part failed to persist. The

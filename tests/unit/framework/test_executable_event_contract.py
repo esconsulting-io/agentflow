@@ -2,9 +2,11 @@ import ast
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.trace_phases import TracePhase
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
@@ -28,6 +30,37 @@ class _SimpleTool(Executable):
         )
 
 
+class _SimpleAgent(Executable):
+    _role = ExecutionType.AGENT
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        yield Event.delta(
+            call_id=context.call_id,
+            content="ok",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            seq=context.next_seq(),
+        )
+
+
+class _NestedTracePhaseTool(Executable):
+    _role = ExecutionType.TOOL
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        yield Event.start(
+            call_id="hidden_nested_lifecycle",
+            name="hidden_nested_lifecycle",
+            role=ExecutionType.TOOL,
+            input={},
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            seq=context.next_seq(),
+        )
+        phase = TracePhase.start(context, "inner_phase", "Inner phase")
+        yield phase.start_event()
+        yield phase.end_event(context)
+
+
 @pytest.mark.asyncio
 async def test_executable_events_include_stable_identity_metadata():
     tool = _SimpleTool(name="contract_tool")
@@ -42,7 +75,7 @@ async def test_executable_events_include_stable_identity_metadata():
         )
     ]
 
-    end_event = next(event for event in events if event.type == EventType.END)
+    end_event = next(event for event in events if event.type == EventType.END and event.call_id == "tool_contract")
     delta_event = next(event for event in events if event.type == EventType.DELTA)
     assert delta_event.metadata is not None
     assert delta_event.metadata.content_type == "reasoning"
@@ -62,6 +95,34 @@ async def test_executable_events_include_stable_identity_metadata():
     assert serialized["metadata"]["role"] == "tool"
     assert serialized["metadata"]["call_type"] == "tool"
     assert serialized["metadata"]["executable_type"] == "tool"
+
+
+@pytest.mark.asyncio
+async def test_nested_trace_phase_events_emit_without_verbose_lifecycle_noise():
+    tool = _NestedTracePhaseTool(name="trace_phase_visibility_tool")
+
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            stream=True,
+            verbose=False,
+            call_id="trace_phase_visibility",
+        )
+    ]
+
+    assert "hidden_nested_lifecycle" not in {event.call_id for event in events}
+
+    phase_events = [
+        event
+        for event in events
+        if event.metadata
+        and event.metadata.additional_data
+        and event.metadata.additional_data.get("trace_phase") is True
+        and event.metadata.additional_data.get("phase_name") == "inner_phase"
+    ]
+    assert [event.type for event in phase_events] == [EventType.START, EventType.END]
+    assert all(event.parent_call_id == "trace_phase_visibility" for event in phase_events)
 
 
 @pytest.mark.asyncio
@@ -149,6 +210,98 @@ async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypa
     assert annotate_calls == ["annotate"]
     assert events[-1].type == EventType.END
     assert events[-1].content["result"] is None
+
+
+@pytest.mark.asyncio
+async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    agent = _SimpleAgent(name="finalize_phase_agent")
+
+    events = [
+        event
+        async for event in agent.run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="finalize_phase",
+            conversation_id="conv_1",
+        )
+    ]
+
+    phase_starts = [
+        event
+        for event in events
+        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
+    ]
+    phase_ends = [
+        event
+        for event in events
+        if event.type == EventType.END and isinstance(event.content, dict) and event.content.get("success") is True
+    ]
+    terminal_end_index = max(index for index, event in enumerate(events) if event.call_id == "finalize_phase")
+    phase_start_index = events.index(phase_starts[0])
+    phase_end_index = events.index(phase_ends[0])
+
+    assert [event.content["name"] for event in phase_starts] == ["finalize_execution"]
+    assert phase_starts[0].parent_call_id == "finalize_phase"
+    assert phase_starts[0].metadata.show_in_timeline is False
+    assert phase_start_index < phase_end_index < terminal_end_index
+    assert record_trace_phase.await_args.kwargs["phase_name"] == "finalize_execution"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    tool = _SimpleTool(name="finalize_phase_tool")
+
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="finalize_phase_tool",
+            conversation_id="conv_1",
+        )
+    ]
+
+    phase_events = [
+        event
+        for event in events
+        if event.metadata
+        and event.metadata.additional_data
+        and event.metadata.additional_data.get("trace_phase") is True
+        and event.metadata.additional_data.get("phase_name") == "finalize_execution"
+    ]
+    assert phase_events == []
+    assert record_trace_phase.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_finalize_execution_trace_persistence_failure_does_not_block_terminal_end(monkeypatch):
+    record_trace_phase = AsyncMock(side_effect=RuntimeError("trace db unavailable"))
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+
+    agent = _SimpleAgent(name="finalize_phase_agent")
+
+    events = [
+        event
+        async for event in agent.run(
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="finalize_phase_persist_failure",
+            conversation_id="conv_1",
+        )
+    ]
+
+    assert record_trace_phase.await_count == 1
+    assert events[-1].type == EventType.END
+    assert events[-1].call_id == "finalize_phase_persist_failure"
 
 
 @pytest.mark.asyncio

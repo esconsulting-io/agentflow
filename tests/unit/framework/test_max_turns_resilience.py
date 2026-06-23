@@ -19,6 +19,7 @@ durable-row idempotency, not a re-implementation.
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,6 +33,7 @@ from framework.agents._models import (
 from framework.agents.agent import Agent, _segment_part_id
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.agents.sub_agent import SubAgent
+from framework.agents.trace_phases import TracePhase, is_trace_phase_event
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
@@ -68,6 +70,37 @@ def _run_state(*, max_turns: int) -> _RunState:
     )
 
 
+@pytest.mark.asyncio
+async def test_do_persists_pre_turn_trace_events(monkeypatch):
+    agent = Agent(
+        name="TracePersistenceAgent",
+        llm_service=SimpleNamespace(),
+        enable_planning=False,
+        enable_reflection=False,
+        max_turns=0,
+    )
+    context = _context()
+    phase = TracePhase.start(context, "prepare_request_context", "Prepare request context")
+    trace_events = [phase.start_event(), phase.end_event(context, result={"ready": True})]
+    run_state = _run_state(max_turns=0)
+    run_state.trace_events = trace_events
+
+    async def _prepare_run(**_kwargs):  # noqa: ANN003
+        return run_state
+
+    persist_trace_phase_completion = AsyncMock()
+    monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
+    monkeypatch.setattr("framework.agents.agent.persist_trace_phase_completion", persist_trace_phase_completion)
+
+    events = [event async for event in agent._do("summarize tasks", context, max_turns=0)]
+
+    assert events == trace_events
+    assert [call.args for call in persist_trace_phase_completion.await_args_list] == [
+        (context, trace_events[0]),
+        (context, trace_events[1]),
+    ]
+
+
 @pytest.fixture
 def captured_persist(monkeypatch):
     """Substitute the persistence boundary; record (phase_text, content)."""
@@ -95,7 +128,7 @@ async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
-    assert events == []
+    assert [event for event in events if not is_trace_phase_event(event)] == []
     assert run_state.turn_state.turn == 0
     assert run_state.turn_state.completed is False
 
@@ -134,7 +167,7 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
 
     events = [event async for event in agent._do("do the work", context, max_turns=0, enable_planning=True)]
 
-    assert events == []
+    assert [event for event in events if not is_trace_phase_event(event)] == []
     # Fresh user turn appended with no DB seq yet → no ``_seq`` key.
     assert context.conversation_history[-1] == {"role": MessageRole.USER, "content": "do the work"}
     assert SEQ_KEY not in context.conversation_history[-1]
@@ -666,6 +699,53 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     # The pre-tool preamble is flushed to the live stream, so the forced-final
     # fallback must treat it as already streamed.
     assert run_state.turn_state.last_assistant_content_streamed is True
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
+    agent = Agent(name="TraceDispatchAgent", enable_planning=False, enable_reflection=False, max_turns=3)
+    context = _context()
+    run_state = _run_state(max_turns=3)
+
+    async def _empty_executor(*_args, **_kwargs):
+        if False:
+            yield None
+
+    run_state.executor = SimpleNamespace(execute=_empty_executor)
+    monkeypatch.setattr(
+        Agent,
+        "memory_manager",
+        property(lambda _self: SimpleNamespace(config=SimpleNamespace(compaction_threshold_pct=100.0))),
+    )
+
+    turn_result = ChatTurnResult(
+        content="",
+        tool_calls=[{"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+        reasoning="",
+        content_start_seq=context.next_seq(),
+        reasoning_start_seq=None,
+    )
+
+    events = [
+        event
+        async for event in agent._dispatch_tool_calls(
+            context=context,
+            run_state=run_state,
+            turn_result=turn_result,
+            buffered_events=[],
+        )
+    ]
+    phase_events = [event for event in events if is_trace_phase_event(event)]
+
+    assert [event.type for event in phase_events] == [EventType.START, EventType.END]
+    assert phase_events[0].content == {
+        "name": "dispatch_tool_calls",
+        "role": "phase",
+        "input": {"tool_call_count": 1, "tool_names": ["lookup"]},
+    }
+    assert phase_events[0].parent_call_id == context.call_id
+    assert phase_events[1].content["success"] is True
+    assert phase_events[1].content["result"] == {"tool_call_count": 1, "forwarded_event_count": 0}
 
 
 @pytest.mark.asyncio

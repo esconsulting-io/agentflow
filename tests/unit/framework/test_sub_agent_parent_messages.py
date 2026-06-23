@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +16,7 @@ from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import message_seq, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
 
 
 def _sub_agent_context() -> ExecutionContext:
@@ -73,6 +74,13 @@ def reserved_seq_blocks(monkeypatch):
     return blocks
 
 
+@pytest.fixture(autouse=True)
+def trace_phase_persistence(monkeypatch):
+    record_trace_phase = AsyncMock()
+    monkeypatch.setattr("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    return record_trace_phase
+
+
 async def _collect_outcomes(sub_agent: SubAgent, context: ExecutionContext, run_state: _RunState, seen: set[str]):
     outcomes = []
     async for _event, outcome in sub_agent._run_turn(
@@ -83,6 +91,26 @@ async def _collect_outcomes(sub_agent: SubAgent, context: ExecutionContext, run_
         if outcome is not None:
             outcomes.append(outcome)
     return outcomes
+
+
+async def _collect_events_and_outcomes(
+    sub_agent: SubAgent,
+    context: ExecutionContext,
+    run_state: _RunState,
+    seen: set[str],
+):
+    events = []
+    outcomes = []
+    async for event, outcome in sub_agent._run_turn(
+        context=context,
+        run_state=run_state,
+        seen_injection_ids=seen,
+    ):
+        if event is not None:
+            events.append(event)
+        if outcome is not None:
+            outcomes.append(outcome)
+    return events, outcomes
 
 
 @pytest.mark.asyncio
@@ -121,6 +149,95 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
 
     assert outcomes == [TurnOutcome.COMPLETED]
     assert context.get_custom_metrics()["pending_injections_initial_skip"] is True
+
+
+@pytest.mark.asyncio
+async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_phase_persistence):
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+
+    async def _get_pending_injections(**_kwargs):
+        return []
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Task complete.",
+                tool_calls=[],
+                reasoning="looked up task state",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=context.next_seq(),
+            ),
+        )
+
+    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, seen=set())
+
+    phase_starts = [
+        event.content["name"]
+        for event in events
+        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
+    ]
+    persisted_phase_names = [call.kwargs["phase_name"] for call in trace_phase_persistence.await_args_list]
+
+    assert outcomes == [TurnOutcome.COMPLETED]
+    assert "persist_final_response" in phase_starts
+    assert "persist_final_response" in persisted_phase_names
+
+
+@pytest.mark.asyncio
+async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch, trace_phase_persistence):
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    sleep = AsyncMock()
+
+    async def _get_pending_injections(**_kwargs):
+        return []
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="",
+                tool_calls=[],
+                reasoning="reasoned but produced no answer",
+                content_start_seq=None,
+                reasoning_start_seq=context.next_seq(),
+            ),
+        )
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr("framework.agents.agent.asyncio.sleep", sleep)
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, seen=set())
+
+    phase_starts = [
+        event.content["name"]
+        for event in events
+        if event.type == EventType.START and isinstance(event.content, dict) and event.content.get("role") == "phase"
+    ]
+    persisted_phase_names = [call.kwargs["phase_name"] for call in trace_phase_persistence.await_args_list]
+
+    assert outcomes == [TurnOutcome.CONTINUE]
+    assert "empty_response_retry" in phase_starts
+    assert "empty_response_retry" in persisted_phase_names
+    sleep.assert_awaited_once_with(0.25)
 
 
 @pytest.mark.asyncio
@@ -218,7 +335,9 @@ async def test_parent_message_reply_reserves_fresh_continuation_seq_block(monkey
     assert outcomes == [TurnOutcome.CONTINUE]
     assert reserved_seq_blocks == [("conv_1", None, 1000)]
     assert assistant_start_seqs == [1000]
-    assert context.seq_counter == 1001
+    # Assistant content consumes 1000; the persisted final-response trace phase
+    # owns the following start/end seqs.
+    assert context.seq_counter == 1003
 
 
 @pytest.mark.asyncio

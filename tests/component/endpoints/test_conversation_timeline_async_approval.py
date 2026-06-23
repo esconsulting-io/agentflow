@@ -85,6 +85,215 @@ def test_timeline_projects_async_tool_approval_event():
 
 
 @pytest.mark.core
+def test_timeline_rehydrates_trace_phase_rows_as_hidden_phase_events():
+    started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
+    completed = datetime(2026, 6, 22, 12, 0, 2, 500000, tzinfo=timezone.utc)
+    parts = [
+        _part("user", 0, content="Summarize my tasks"),
+        _part("agent_text", 1, content="Here are your tasks.", call_id="a_trace"),
+        _part(
+            "phase_request",
+            2,
+            call_id="a_trace:phase:2:stream_model_response",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="stream_model_response",
+            status="completed",
+            input_data={"model": "openai/gpt-5.4"},
+            started_at=started,
+            completed_at=completed,
+            duration_ms=2500,
+            display_metadata={
+                "label": "Stream model response",
+                "display_name": "Stream model response",
+                "content_type": "json",
+                "show_in_timeline": False,
+                "show_in_panel": False,
+            },
+            extra_metadata={
+                "trace_phase": True,
+                "phase_name": "stream_model_response",
+                "role": "phase",
+                "call_type": "phase",
+                "executable_type": "phase",
+                "executable_name": "stream_model_response",
+                "label": "Stream model response",
+            },
+        ),
+        _part(
+            "phase_response",
+            3,
+            part_id="a_trace:phase:2:stream_model_response__response",
+            call_id="a_trace:phase:2:stream_model_response",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="stream_model_response",
+            status="completed",
+            output_data={"result": {"tool_call_count": 1}, "duration": 2.5, "success": True},
+            completed_at=completed,
+            duration_ms=2500,
+            extra_metadata={
+                "trace_phase": True,
+                "phase_name": "stream_model_response",
+                "role": "phase",
+                "call_type": "phase",
+                "executable_type": "phase",
+                "executable_name": "stream_model_response",
+                "label": "Stream model response",
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_trace")], attachments=None)
+    assistant = next(m for m in messages if m.get("role") == "assistant")
+    events = assistant.get("unifiedEvents") or []
+
+    phase_start = next(
+        e for e in events if e.get("type") == "start" and e.get("call_id") == "a_trace:phase:2:stream_model_response"
+    )
+    phase_end = next(
+        e for e in events if e.get("type") == "end" and e.get("call_id") == "a_trace:phase:2:stream_model_response"
+    )
+
+    assert phase_start["call_type"] == "phase"
+    assert phase_start["metadata"]["show_in_timeline"] is False
+    assert phase_start["metadata"]["display_name"] == "Stream model response"
+    assert phase_start["metadata"]["trace_phase"] is True
+    assert phase_start["metadata"]["phase_name"] == "stream_model_response"
+    assert phase_end["call_type"] == "phase"
+    assert phase_end["display_config"]["duration_ms"] == 2500
+    assert phase_end["metadata"]["trace_phase"] is True
+    assert phase_end["metadata"]["phase_name"] == "stream_model_response"
+
+
+@pytest.mark.core
+def test_timeline_requires_phase_name_for_trace_phase_metadata():
+    started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
+    completed = datetime(2026, 6, 22, 12, 0, 1, tzinfo=timezone.utc)
+    parts = [
+        _part("user", 0, content="Summarize my tasks"),
+        _part("agent_text", 1, content="Here are your tasks.", call_id="a_trace"),
+        _part(
+            "phase_request",
+            2,
+            call_id="a_trace:phase:2:stream_model_response",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="stream_model_response",
+            status="completed",
+            started_at=started,
+            completed_at=completed,
+            duration_ms=1000,
+            display_metadata={
+                "display_name": "Stream model response",
+                "content_type": "json",
+                "show_in_timeline": False,
+                "show_in_panel": False,
+            },
+            extra_metadata={
+                "trace_phase": True,
+                "call_type": "phase",
+            },
+        ),
+        _part(
+            "phase_response",
+            3,
+            part_id="a_trace:phase:2:stream_model_response__response",
+            call_id="a_trace:phase:2:stream_model_response",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="stream_model_response",
+            status="completed",
+            output_data={"result": {}, "duration": 1, "success": True},
+            completed_at=completed,
+            duration_ms=1000,
+            extra_metadata={
+                "trace_phase": True,
+                "call_type": "phase",
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_trace")], attachments=None)
+    assistant = next(m for m in messages if m.get("role") == "assistant")
+    events = assistant.get("unifiedEvents") or []
+
+    phase_start = next(
+        e for e in events if e.get("type") == "start" and e.get("call_id") == "a_trace:phase:2:stream_model_response"
+    )
+    phase_end = next(
+        e for e in events if e.get("type") == "end" and e.get("call_id") == "a_trace:phase:2:stream_model_response"
+    )
+
+    assert phase_start["call_type"] == "phase"
+    assert "trace_phase" not in phase_start["metadata"]
+    assert "phase_name" not in phase_start["metadata"]
+    assert phase_end["call_type"] == "phase"
+    assert "trace_phase" not in phase_end["metadata"]
+    assert "phase_name" not in phase_end["metadata"]
+
+
+@pytest.mark.core
+def test_timeline_root_agent_bounds_include_trace_phase_rows_before_text():
+    phase_started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
+    phase_completed = datetime(2026, 6, 22, 12, 0, 4, tzinfo=timezone.utc)
+    text_started = datetime(2026, 6, 22, 12, 0, 5, tzinfo=timezone.utc)
+    text_completed = datetime(2026, 6, 22, 12, 0, 6, tzinfo=timezone.utc)
+    parts = [
+        _part("user", 0, content="Summarize my tasks"),
+        _part(
+            "agent_text",
+            10,
+            content="Here are your tasks.",
+            call_id="a_trace",
+            started_at=text_started,
+            completed_at=text_completed,
+        ),
+        _part(
+            "phase_request",
+            2,
+            call_id="a_trace:phase:2:build_model_request",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="build_model_request",
+            status="completed",
+            started_at=phase_started,
+            completed_at=phase_completed,
+            duration_ms=4000,
+            display_metadata={
+                "display_name": "Build model request",
+                "content_type": "json",
+                "show_in_timeline": False,
+                "show_in_panel": False,
+            },
+        ),
+        _part(
+            "phase_response",
+            3,
+            part_id="a_trace:phase:2:build_model_request__response",
+            call_id="a_trace:phase:2:build_model_request",
+            parent_call_id="a_trace",
+            root_call_id="a_trace",
+            tool_name="build_model_request",
+            status="completed",
+            output_data={"result": {"message_count": 4}, "duration": 4, "success": True},
+            completed_at=phase_completed,
+            duration_ms=4000,
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("a_trace")], attachments=None)
+    assistant = next(m for m in messages if m.get("role") == "assistant")
+    events = assistant.get("unifiedEvents") or []
+    root_start = next(e for e in events if e.get("type") == "start" and e.get("call_id") == "a_trace")
+    root_end = next(e for e in events if e.get("type") == "end" and e.get("call_id") == "a_trace")
+
+    assert root_start["timestamp"] == phase_started.isoformat()
+    assert root_end["timestamp"] == text_completed.isoformat()
+    assert root_end["display_config"]["duration_ms"] == 6000
+
+
+@pytest.mark.core
 def test_timeline_projects_nested_tool_approval_into_main_timeline():
     parts = [
         _part("user", 0, content="Send the customer update"),

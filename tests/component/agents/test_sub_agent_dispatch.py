@@ -469,6 +469,93 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_effort_over_defaults():
 
 
 @pytest.mark.asyncio
+async def test_dispatch_does_not_inherit_parent_reasoning_effort_by_default():
+    master = Agent(name="ParentReasoningMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="DefaultReasoningSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_default_reasoning_1",
+            "type": "function",
+            "function": {
+                "name": "DefaultReasoningSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            params=LLMCallOverrides(reasoning_effort="low"),
+        )
+    ]
+
+    assert any(event.type == EventType.END and event.call_id == "tc_default_reasoning_1" for event in events)
+    assert sub.run_kwargs["reasoning_effort"] is None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_sub_agent_reasoning_effort_setting_when_present():
+    master = Agent(name="SubAgentReasoningMaster", description="t")
+    sub = _CaptureRunKwargsSubAgent(name="ConfiguredReasoningSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_configured_reasoning_1",
+            "type": "function",
+            "function": {
+                "name": "ConfiguredReasoningSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [
+        event
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            params=LLMCallOverrides(reasoning_effort="low"),
+            request_context=RuntimeContext(sub_agent_reasoning_effort="medium"),
+        )
+    ]
+
+    assert any(event.type == EventType.END and event.call_id == "tc_configured_reasoning_1" for event in events)
+    assert sub.run_kwargs["reasoning_effort"] == "medium"
+
+
+@pytest.mark.asyncio
 async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
     """The actual parent tool-call path must not feed sub-agent reasoning back as tool output."""
     master = Agent(name="ReasoningDispatchMaster", description="t")

@@ -912,6 +912,8 @@ class ConversationPart(Base):
             "'tool_response', "
             "'sub_agent_request', "
             "'sub_agent_response', "
+            "'phase_request', "
+            "'phase_response', "
             "'system_event'"
             ")",
             name="check_part_type",

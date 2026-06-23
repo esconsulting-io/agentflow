@@ -10,13 +10,15 @@ lifespan, so it must still complete — just not on the response path.
 
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.async_tasks import drain_background_tasks
 
 pytestmark = pytest.mark.unit
@@ -201,3 +203,62 @@ async def test_final_metrics_failure_is_recorded_not_raised(monkeypatch):
             "error_message": "db unavailable",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
+    agent = Agent(name="MetricsAgentTrace")
+    context = ExecutionContext(
+        call_id="call_trace",
+        root_call_id="call_trace",
+        conversation_id="conv_trace",
+        message_id="message_trace",
+    )
+    close = Mock()
+    record_trace_phase = AsyncMock()
+
+    async def fake_prepare_run(**_kwargs):
+        run_state = _minimal_run_state(execution_start=time.perf_counter() - 0.1)
+        run_state.llmobs_handle = SimpleNamespace(span=object(), close=close)
+        run_state.turn_state.turn = 1
+        return run_state
+
+    async def fake_run_turn_loop(*, context, run_state):  # noqa: ARG001
+        yield Event.delta(call_id="call_trace", content="answer", root_call_id="call_trace", seq=1)
+
+    async def fast_log_execution_metrics(**_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        fast_log_execution_metrics,
+    )
+    monkeypatch.setattr(
+        "framework.agents.trace_phases.ExecutionService.record_trace_phase",
+        record_trace_phase,
+    )
+    monkeypatch.setattr("framework.agents.agent.annotate_llmobs_span", lambda **_kwargs: None)
+    monkeypatch.setattr(agent, "_prepare_run", fake_prepare_run)
+    monkeypatch.setattr(agent, "_run_turn_loop", fake_run_turn_loop)
+    monkeypatch.setattr(agent, "_ensure_initialized", lambda: None)
+    agent._llm_service = object()
+
+    events = [event async for event in agent._do("hi", context)]
+
+    phase_events = [
+        event
+        for event in events
+        if isinstance(event.content, dict) and event.content.get("name") == "close_agent_observability"
+    ]
+    answer_index = next(index for index, event in enumerate(events) if event.content == "answer")
+    phase_start_index = events.index(phase_events[0])
+
+    assert close.call_count == 1
+    assert len(phase_events) == 1
+    assert phase_events[0].type == EventType.START
+    assert phase_start_index > answer_index
+    assert any(
+        event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == {"turns": 1}
+        for event in events
+    )
+    assert record_trace_phase.await_args.kwargs["phase_name"] == "close_agent_observability"

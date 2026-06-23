@@ -1,0 +1,290 @@
+"""Diagnostic phase events for agent execution traces."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from framework.database.base import json_object_arg
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.security.redaction import redact_text
+from framework.services.execution_service import ExecutionService
+
+TRACE_PHASE_ROLE = "phase"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _duration_seconds(started_at: datetime, ended_at: datetime) -> float:
+    return max(0.0, (ended_at - started_at).total_seconds())
+
+
+def _phase_metadata(name: str, label: str) -> EventMetadata:
+    return EventMetadata(
+        display_name=label,
+        content_type="json",
+        show_in_timeline=False,
+        show_in_panel=False,
+        additional_data={
+            "label": label,
+            "role": TRACE_PHASE_ROLE,
+            "call_type": TRACE_PHASE_ROLE,
+            "executable_type": TRACE_PHASE_ROLE,
+            "executable_name": name,
+            "trace_phase": True,
+            "phase_name": name,
+        },
+    )
+
+
+@dataclass(frozen=True)
+class TracePhase:
+    """A start/end pair representing one internal runtime phase."""
+
+    call_id: str
+    name: str
+    label: str
+    parent_call_id: str | None
+    root_call_id: str | None
+    started_at: datetime
+    start_seq: int
+    input_data: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def start(
+        cls,
+        context: ExecutionContext,
+        name: str,
+        label: str,
+        *,
+        input_data: dict[str, Any] | None = None,
+        parent_call_id: str | None = None,
+    ) -> TracePhase:
+        start_seq = context.next_seq()
+        safe_name = name.replace(" ", "_")
+        return cls(
+            call_id=f"{context.call_id}:phase:{start_seq}:{safe_name}",
+            name=name,
+            label=label,
+            parent_call_id=parent_call_id if parent_call_id is not None else context.call_id,
+            root_call_id=context.root_call_id,
+            started_at=_now(),
+            start_seq=start_seq,
+            input_data=dict(json_object_arg(input_data, "input_data")),
+        )
+
+    def start_event(self) -> Event:
+        return Event(
+            type=EventType.START,
+            call_id=self.call_id,
+            parent_call_id=self.parent_call_id,
+            root_call_id=self.root_call_id,
+            content={"name": self.name, "role": TRACE_PHASE_ROLE, "input": self.input_data},
+            metadata=_phase_metadata(self.name, self.label),
+            timestamp=self.started_at,
+            seq=self.start_seq,
+        )
+
+    def end_event(
+        self,
+        context: ExecutionContext,
+        *,
+        result: dict[str, Any] | None = None,
+        success: bool = True,
+        error_type: str | None = None,
+        error_message: str | None = None,
+        ended_at: datetime | None = None,
+    ) -> Event:
+        completed_at = ended_at or _now()
+        payload: dict[str, Any] = {
+            "started_at": self.started_at.isoformat(),
+            "start_seq": self.start_seq,
+            "input": self.input_data,
+            "result": dict(json_object_arg(result, "result")),
+            "duration": _duration_seconds(self.started_at, completed_at),
+            "success": success,
+        }
+        if error_type:
+            payload["error_type"] = error_type
+        if error_message:
+            payload["error_message"] = redact_text(error_message)
+
+        if context.seq_counter <= self.start_seq:
+            context.seq_counter = self.start_seq + 1
+
+        return Event(
+            type=EventType.END,
+            call_id=self.call_id,
+            parent_call_id=self.parent_call_id,
+            root_call_id=self.root_call_id,
+            content=payload,
+            metadata=_phase_metadata(self.name, self.label),
+            timestamp=completed_at,
+            seq=context.next_seq(),
+        )
+
+
+def is_trace_phase_event(event: Event) -> bool:
+    return bool(
+        event.metadata and event.metadata.additional_data and event.metadata.additional_data.get("trace_phase") is True
+    )
+
+
+def _parse_event_datetime(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+async def persist_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
+    """Persist a completed phase event for timeline rehydration without affecting execution flow."""
+    if event.type != EventType.END or not context.conversation_id or not is_trace_phase_event(event):
+        return
+    if not isinstance(event.content, dict):
+        return
+
+    phase_name = event.metadata.additional_data.get("phase_name")
+    if not isinstance(phase_name, str) or not phase_name:
+        return
+    label = event.metadata.display_name or event.metadata.additional_data.get("label")
+    if not isinstance(label, str) or not label:
+        return
+    started_at = event.content.get("started_at")
+    start_seq = event.content.get("start_seq")
+    end_seq = event.seq if type(event.seq) is int else None
+    if not isinstance(started_at, str) or type(start_seq) is not int or event.timestamp is None:
+        return
+    parsed_started_at = _parse_event_datetime(started_at)
+    if parsed_started_at is None:
+        return
+
+    input_data = event.content.get("input")
+    if not isinstance(input_data, dict):
+        return
+    result_data = event.content.get("result")
+    if not isinstance(result_data, dict):
+        return
+
+    success = event.content.get("success")
+    if type(success) is not bool:
+        return
+    error_info = None
+    if not success:
+        error_info = {
+            "error_type": event.content.get("error_type") or "TracePhaseError",
+            "error_message": event.content.get("error_message") or "Trace phase failed.",
+        }
+
+    await ExecutionService.record_trace_phase(
+        conversation_id=context.conversation_id,
+        call_id=event.call_id,
+        parent_call_id=event.parent_call_id,
+        root_call_id=event.root_call_id,
+        phase_name=phase_name,
+        label=label,
+        seq=start_seq,
+        response_seq=end_seq,
+        started_at=parsed_started_at,
+        completed_at=event.timestamp,
+        input_data=input_data,
+        output_data={
+            "result": result_data,
+            "duration": event.content.get("duration"),
+            "success": success,
+        },
+        error_info=error_info,
+        status="completed" if success else "failed",
+        display_metadata={
+            "label": label,
+            "display_name": label,
+            "content_type": "json",
+            "show_in_timeline": False,
+            "show_in_panel": False,
+        },
+        extra_metadata={
+            "role": TRACE_PHASE_ROLE,
+            "call_type": TRACE_PHASE_ROLE,
+            "executable_type": TRACE_PHASE_ROLE,
+            "executable_name": phase_name,
+            "trace_phase": True,
+            "phase_name": phase_name,
+        },
+    )
+
+
+def completed_phase_events(
+    context: ExecutionContext,
+    *,
+    name: str,
+    label: str,
+    started_at: datetime | None,
+    ended_at: datetime | None,
+    start_seq: int | None,
+    result: dict[str, Any] | None = None,
+) -> list[Event]:
+    if started_at is None or ended_at is None or type(start_seq) is not int:
+        return []
+
+    if context.seq_counter <= start_seq:
+        context.seq_counter = start_seq + 1
+    phase_start_seq = context.next_seq()
+    phase = TracePhase(
+        call_id=f"{context.call_id}:phase:{phase_start_seq}:{name.replace(' ', '_')}",
+        name=name,
+        label=label,
+        parent_call_id=context.call_id,
+        root_call_id=context.root_call_id,
+        started_at=started_at,
+        start_seq=phase_start_seq,
+        input_data={},
+    )
+    return [
+        phase.start_event(),
+        phase.end_event(context, result=result, ended_at=ended_at),
+    ]
+
+
+@dataclass
+class TracePhaseRecorder:
+    """Collect phase events for work that finishes before streaming starts."""
+
+    context: ExecutionContext
+    events: list[Event] = field(default_factory=list)
+
+    @contextmanager
+    def capture(
+        self,
+        name: str,
+        label: str,
+        *,
+        input_data: dict[str, Any] | None = None,
+        result: dict[str, Any] | None = None,
+    ) -> Iterator[None]:
+        phase = TracePhase.start(self.context, name, label, input_data=input_data)
+        success = True
+        error_type: str | None = None
+        error_message: str | None = None
+        try:
+            yield
+        except Exception as exc:
+            success = False
+            error_type = type(exc).__name__
+            error_message = redact_text(str(exc))
+            raise
+        finally:
+            self.events.append(phase.start_event())
+            self.events.append(
+                phase.end_event(
+                    self.context,
+                    result=result,
+                    success=success,
+                    error_type=error_type,
+                    error_message=error_message,
+                )
+            )

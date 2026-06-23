@@ -622,6 +622,9 @@ class Executable(ABC):
         terminal_metrics: ExecutionMetrics | None = None
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
+        finalization_started_at: datetime | None = None
+        finalization_completed_at: datetime | None = None
+        finalization_start_seq: int | None = None
 
         # Function-local imports keep the executable module lightweight during startup.
         from framework.execution.runtime_context import RuntimeContext
@@ -717,12 +720,17 @@ class Executable(ABC):
                     event_additional_data = getattr(event.metadata, "additional_data", None) or {}
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
+                    is_trace_phase_event = event_additional_data.get("trace_phase") is True
 
                     # Determine if this event should be yielded to the client
                     should_yield = False
 
                     if is_user_interaction_event:
                         # Approval/question events always emit
+                        should_yield = True
+                    elif is_nested_call and is_trace_phase_event:
+                        # Hidden diagnostic spans power trace waterfalls without
+                        # exposing nested lifecycle noise in the visible timeline.
                         should_yield = True
                     elif is_nested_call and is_live_output_event:
                         # Nested live progress/result output is public even when
@@ -952,6 +960,9 @@ class Executable(ABC):
             return
 
         finally:
+            finalization_started_at = datetime.now(timezone.utc)
+            finalization_start_seq = context.seq_counter
+
             # Only deregister if we registered (not using parent's token)
             if owns_registration:
                 await deregister_call(call_id)
@@ -1112,7 +1123,29 @@ class Executable(ABC):
                 else:
                     terminal_metrics = None
 
+            finalization_completed_at = datetime.now(timezone.utc)
+
         if success:
+            if (
+                self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                and finalization_started_at is not None
+                and finalization_completed_at is not None
+            ):
+                from framework.agents.trace_phases import completed_phase_events, persist_trace_phase_completion
+
+                for trace_event in completed_phase_events(
+                    context,
+                    name="finalize_execution",
+                    label="Finalize execution",
+                    started_at=finalization_started_at,
+                    ended_at=finalization_completed_at,
+                    start_seq=finalization_start_seq,
+                    result={"success": success},
+                ):
+                    with contextlib.suppress(Exception):
+                        await persist_trace_phase_completion(context, trace_event)
+                    yield trace_event
+
             end_event = Event.end(
                 call_id=call_id,
                 result=final_result,

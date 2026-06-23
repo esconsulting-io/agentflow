@@ -234,6 +234,7 @@ def _apply_user_setting_defaults(
     user_settings: dict[str, Any],
     *,
     include_model: bool,
+    include_reasoning_defaults: bool = True,
 ) -> None:
     """Apply persisted per-user chat defaults unless the request overrides them."""
     if include_model and not request.model:
@@ -241,15 +242,16 @@ def _apply_user_setting_defaults(
         if selected_model is not None:
             request.model = normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
 
-    general_settings = user_settings.get("general", {})
-    if request.reasoning_effort is None:
-        settings_effort = general_settings.get("reasoningEffort")
-        if settings_effort is not None:
-            request.reasoning_effort = settings_effort
-    if request.reasoning_summary is None:
-        settings_summary = general_settings.get("reasoningSummary")
-        if settings_summary is not None:
-            request.reasoning_summary = settings_summary
+    if include_reasoning_defaults:
+        general_settings = user_settings.get("general", {})
+        if request.reasoning_effort is None:
+            settings_effort = general_settings.get("reasoningEffort")
+            if settings_effort is not None:
+                request.reasoning_effort = settings_effort
+        if request.reasoning_summary is None:
+            settings_summary = general_settings.get("reasoningSummary")
+            if settings_summary is not None:
+                request.reasoning_summary = settings_summary
 
 
 def _apply_main_agent_personalization(

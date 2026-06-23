@@ -594,7 +594,7 @@ async def run_sub_agent_directly(
                 lock_ttl_sec=request_lock_ttl_sec,
             )
 
-        _apply_user_setting_defaults(request, user_settings, include_model=False)
+        _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
 
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(

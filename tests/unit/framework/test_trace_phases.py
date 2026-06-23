@@ -1,0 +1,75 @@
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from framework.agents.trace_phases import TracePhase, completed_phase_events, persist_trace_phase_completion
+from framework.models.executable import ExecutionContext
+
+pytestmark = pytest.mark.unit
+
+
+def test_completed_phase_events_rejects_bool_start_seq():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+
+    events = completed_phase_events(
+        context,
+        name="text_output",
+        label="Text output",
+        started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+        ended_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+        start_seq=True,  # type: ignore[arg-type]
+    )
+
+    assert events == []
+
+
+def test_trace_phase_start_rejects_non_object_input_data():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+
+    with pytest.raises(ValueError, match="input_data must be a JSON object"):
+        TracePhase.start(
+            context,
+            "build_prompt",
+            "Build prompt",
+            input_data=[],  # type: ignore[arg-type]
+        )
+
+
+def test_trace_phase_end_rejects_non_object_result():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_prompt", "Build prompt")
+
+    with pytest.raises(ValueError, match="result must be a JSON object"):
+        phase.end_event(
+            context,
+            result=[],  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phase_completion_skips_malformed_event_payload():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_prompt", "Build prompt")
+    event = phase.end_event(context, result={"message_count": 1})
+    event.content["input"] = []  # type: ignore[index]
+
+    record_trace_phase = AsyncMock()
+    with patch("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+        await persist_trace_phase_completion(context, event)
+
+    record_trace_phase.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phase_completion_skips_missing_phase_name():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_prompt", "Build prompt")
+    event = phase.end_event(context, result={"message_count": 1})
+    event.metadata.additional_data.pop("phase_name")
+
+    record_trace_phase = AsyncMock()
+    with patch("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+        await persist_trace_phase_completion(context, event)
+
+    record_trace_phase.assert_not_awaited()

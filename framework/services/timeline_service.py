@@ -20,11 +20,22 @@ from framework.database.base import (
     ConversationPartData,
     is_execution_request_part_type,
     is_execution_response_part_type,
+    is_trace_phase_request_part_type,
+    is_trace_phase_response_part_type,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
+
+
+def _is_timeline_execution_request_part_type(part_type: str | None) -> bool:
+    return is_execution_request_part_type(part_type) or is_trace_phase_request_part_type(part_type)
+
+
+def _is_timeline_execution_response_part_type(part_type: str | None) -> bool:
+    return is_execution_response_part_type(part_type) or is_trace_phase_response_part_type(part_type)
+
 
 _REFLECTION_METADATA_KEYS = (
     "reflection_adequate",
@@ -37,6 +48,16 @@ _REFLECTION_METADATA_KEYS = (
     "reflection_verdict_missing",
     "reflection_rejected_count",
     "reflection_event_persist_failed",
+)
+
+_TRACE_PHASE_METADATA_KEYS = (
+    "trace_phase",
+    "phase_name",
+    "role",
+    "call_type",
+    "executable_type",
+    "executable_name",
+    "label",
 )
 
 
@@ -55,6 +76,16 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -
         return output_data
     cache_id = cached.get("cache_id")
     return {**summary, **({"cache_id": cache_id} if cache_id else {})}
+
+
+def _trace_phase_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Return diagnostic phase identity fields for hydrated timeline events."""
+    if not isinstance(extra_metadata, dict) or extra_metadata.get("trace_phase") is not True:
+        return {}
+    phase_name = extra_metadata.get("phase_name")
+    if not isinstance(phase_name, str) or not phase_name:
+        return {}
+    return {key: extra_metadata[key] for key in _TRACE_PHASE_METADATA_KEYS if key in extra_metadata}
 
 
 def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -213,7 +244,11 @@ class TimelineBuilder:
                 self._root_parts.append(p)
             else:
                 self._children_by_parent.setdefault(p.parent_call_id, []).append(p)
-            if is_execution_response_part_type(p.part_type) and isinstance(p.call_id, str) and p.call_id.strip():
+            if (
+                _is_timeline_execution_response_part_type(p.part_type)
+                and isinstance(p.call_id, str)
+                and p.call_id.strip()
+            ):
                 self._response_parts_by_call_id[p.call_id] = p
 
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
@@ -310,6 +345,7 @@ class TimelineBuilder:
                     "show_in_timeline": dm.get("show_in_timeline", True),
                     "show_in_panel": dm.get("show_in_panel", False),
                     "source_type": dm.get("source_type"),
+                    **_trace_phase_metadata(ep.extra_metadata),
                 },
                 "timestamp": ep.started_at.isoformat() if ep.started_at else None,
                 "call_type": call_type,
@@ -422,7 +458,7 @@ class TimelineBuilder:
                         }
                     )
                     seq_cursor += 1
-                elif is_execution_request_part_type(child.part_type):
+                elif _is_timeline_execution_request_part_type(child.part_type):
                     nested_events, seq_cursor = self._build_tool_events(child, start_seq_override=seq_cursor)
                     events.extend(nested_events)
                 elif child.part_type in SYSTEM_EVENT_PART_TYPES:
@@ -636,7 +672,7 @@ class TimelineBuilder:
         exec_parts: list[ConversationPartData] = []
         if not has_background_agent:
             exec_parts = self._children_by_parent.get(root_call_id, []) if root_call_id else []
-            exec_parts = [p for p in exec_parts if is_execution_request_part_type(p.part_type)]
+            exec_parts = [p for p in exec_parts if _is_timeline_execution_request_part_type(p.part_type)]
 
         unified_events = self._build_unified_events(
             root_call_id,
@@ -721,6 +757,7 @@ class TimelineBuilder:
         """Build the unifiedEvents array for an assistant message."""
         unified_events: list[dict[str, Any]] = []
         has_execution = bool(exec_parts)
+        root_started_at, root_completed_at, root_duration_ms = self._root_agent_bounds(all_agent_parts, exec_parts)
 
         # Agent START event
         if root_call_id and (has_execution or len(all_agent_parts) > 1):
@@ -737,7 +774,9 @@ class TimelineBuilder:
                     "root_call_id": root_call_id,
                     "content": {},
                     "metadata": {"display_name": "Assistant"},
-                    "timestamp": first_part.started_at.isoformat() if first_part.started_at else None,
+                    "timestamp": root_started_at.isoformat()
+                    if root_started_at
+                    else (first_part.started_at.isoformat() if first_part.started_at else None),
                     "call_type": "agent",
                     "call_name": "Assistant",
                     "seq": agent_start_seq,
@@ -809,24 +848,63 @@ class TimelineBuilder:
             else:
                 terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
                 terminal_content = {"result": full_content}
-            unified_events.append(
-                {
-                    "type": "end",
-                    "call_id": root_call_id,
-                    "parent_call_id": None,
-                    "root_call_id": root_call_id,
-                    "content": terminal_content,
-                    "metadata": terminal_metadata,
-                    "timestamp": last_agent.started_at.isoformat() if last_agent.started_at else None,
-                    "call_type": "agent",
-                    "call_name": "Assistant",
-                    "seq": agent_end_seq,
-                }
-            )
+            terminal_event: dict[str, Any] = {
+                "type": "end",
+                "call_id": root_call_id,
+                "parent_call_id": None,
+                "root_call_id": root_call_id,
+                "content": terminal_content,
+                "metadata": terminal_metadata,
+                "timestamp": root_completed_at.isoformat()
+                if root_completed_at
+                else (last_agent.started_at.isoformat() if last_agent.started_at else None),
+                "call_type": "agent",
+                "call_name": "Assistant",
+                "seq": agent_end_seq,
+            }
+            if root_duration_ms is not None:
+                terminal_event["display_config"] = {"duration_ms": root_duration_ms}
+            unified_events.append(terminal_event)
 
         # Sort by seq for deterministic ordering
         unified_events.sort(key=lambda e: (e.get("seq", 0), 0 if e.get("type") == "start" else 1))
         return unified_events
+
+    def _root_agent_bounds(
+        self,
+        all_agent_parts: list[ConversationPartData],
+        exec_parts: list[ConversationPartData],
+    ) -> tuple[datetime | None, datetime | None, int | None]:
+        """Return persisted root-agent timing that covers visible text plus execution rows."""
+        start_candidates = [self._timeline_datetime(part.started_at) for part in all_agent_parts if part.started_at]
+        start_candidates.extend(self._timeline_datetime(part.started_at) for part in exec_parts if part.started_at)
+
+        end_candidates = [
+            self._timeline_datetime(completed)
+            for part in all_agent_parts
+            if (completed := (part.completed_at or part.started_at)) is not None
+        ]
+        for part in exec_parts:
+            response_part = (
+                self._response_parts_by_call_id.get(part.call_id)
+                if isinstance(part.call_id, str) and part.call_id.strip()
+                else None
+            )
+            terminal_part = response_part or part
+            completed = terminal_part.completed_at or terminal_part.started_at or part.completed_at or part.started_at
+            if completed is not None:
+                end_candidates.append(self._timeline_datetime(completed))
+
+        started_at = min(start_candidates) if start_candidates else None
+        completed_at = max(end_candidates) if end_candidates else None
+        duration_ms = None
+        if started_at is not None and completed_at is not None:
+            duration_ms = max(0, int((completed_at - started_at).total_seconds() * 1000))
+        return started_at, completed_at, duration_ms
+
+    @staticmethod
+    def _timeline_datetime(value: datetime) -> datetime:
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
     def _resolve_assistant_metadata(
         self,
@@ -876,6 +954,7 @@ class TimelineBuilder:
                 "content_type": dm.get("content_type"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": terminal_part.completed_at.isoformat(),
             "call_type": call_type,
@@ -900,6 +979,7 @@ class TimelineBuilder:
                 "display_name": display_label,
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
             if (terminal_part.completed_at or terminal_part.started_at)
@@ -931,6 +1011,7 @@ class TimelineBuilder:
                 "display_name": "Cancelled",
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()
             if (terminal_part.completed_at or terminal_part.started_at)
@@ -962,9 +1043,12 @@ class TimelineBuilder:
             ts_getter = getattr(value, "timestamp", None)
             if callable(ts_getter):
                 try:
-                    ts = float(ts_getter())
+                    raw_ts = ts_getter()
                 except (TypeError, ValueError):
                     continue
+                if not isinstance(raw_ts, (int, float)):
+                    continue
+                ts = float(raw_ts)
                 if ts > 0:
                     return int(ts * 1000)
         return 0
@@ -997,6 +1081,8 @@ class TimelineBuilder:
             return "sub_agent"
         if part_type in {"tool_request", "tool_response"}:
             return "tool"
+        if part_type in {"phase_request", "phase_response"}:
+            return "phase"
         if part_type in AGENT_TRANSCRIPT_PART_TYPES:
             return "agent"
         return part_type

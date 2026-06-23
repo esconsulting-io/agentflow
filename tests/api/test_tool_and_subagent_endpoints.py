@@ -347,14 +347,24 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
         assert resp.status_code == 200
         data = resp.json()
         assert "events" in data and isinstance(data["events"], list)
-        # Should include an END event for the wrapper
-        end_events = [e for e in data["events"] if e.get("type") == "end"]
-        assert end_events, "expected at least one end event"
         # Runtime call_id is server-generated; events for this run share the
         # same server-side call_id rather than echoing a client-supplied one.
-        runtime_call_id = end_events[0].get("call_id")
+        root_start = next(e for e in data["events"] if e.get("type") == "start" and not e.get("parent_call_id"))
+        runtime_call_id = root_start.get("call_id")
         assert isinstance(runtime_call_id, str) and runtime_call_id.startswith("subagent_")
-        assert all(e.get("call_id") == runtime_call_id for e in data["events"] if e.get("type") != "delta")
+        # Should include an END event for the wrapper
+        end_events = [e for e in data["events"] if e.get("type") == "end" and e.get("call_id") == runtime_call_id]
+        assert end_events, "expected at least one end event"
+        root_lifecycle_events = [
+            e
+            for e in data["events"]
+            if e.get("type") != "delta" and e.get("metadata", {}).get("trace_phase") is not True
+        ]
+        non_root_lifecycle_events = [e for e in root_lifecycle_events if e.get("call_id") != runtime_call_id]
+        assert not non_root_lifecycle_events, non_root_lifecycle_events
+        trace_phase_events = [e for e in data["events"] if e.get("metadata", {}).get("trace_phase") is True]
+        assert trace_phase_events
+        assert all(e.get("parent_call_id") == runtime_call_id for e in trace_phase_events)
         assert len(user_parts) == 1
         assert user_parts[0]["conversation_id"] == "conv_subagent01"
         assert user_parts[0]["part_id"] == "m1"
@@ -1391,7 +1401,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_forwards_reasoning_effort_override(test_registry, monkeypatch):
+async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_override(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent forwards llm overrides")
     sub = OverrideCapturingSubAgent()
     master.register_sub_agent(sub)
@@ -1416,6 +1426,14 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 11
 
+    class _MockSettingsService:
+        async def get_settings(self, user_id: str):  # noqa: ARG002
+            return {"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}}
+
+    async def _mock_get_settings_service():
+        return _MockSettingsService()
+
+    monkeypatch.setattr(request_preparation_module, "get_settings_service", _mock_get_settings_service)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
@@ -1429,6 +1447,22 @@ async def test_subagent_run_direct_forwards_reasoning_effort_override(test_regis
     OverrideCapturingSubAgent.captured_tool_overrides = {}
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        default_resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            json={
+                "message": "hi",
+                "conversation_id": "c_override_default",
+                "message_id": "m_override_default",
+                "stream": False,
+                "verbose": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert default_resp.status_code == 200
+        assert OverrideCapturingSubAgent.captured_kwargs.get("reasoning_effort") is None
+
+        OverrideCapturingSubAgent.captured_kwargs = {}
+        OverrideCapturingSubAgent.captured_tool_overrides = {}
         payload = {
             "message": "hi",
             "conversation_id": "c_override_forward",

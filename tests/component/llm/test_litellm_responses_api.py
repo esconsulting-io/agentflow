@@ -2794,6 +2794,38 @@ class TestCreateResponse:
             assert call_kwargs["reasoning_effort"] == "low"
 
     @pytest.mark.asyncio
+    async def test_sub_agent_no_reasoning_effort_omits_reasoning_params(self):
+        """Unset sub-agent reasoning stays unset instead of inheriting chat defaults."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_sub_agent_default", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                model_use_case="sub_agent",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert "reasoning" not in call_kwargs
+            assert "reasoning_effort" not in call_kwargs
+
+    @pytest.mark.asyncio
     async def test_no_reasoning_effort_omits_reasoning_params_for_non_reasoning_model(self):
         """The old omission contract still applies when the target model has no reasoning support."""
         service = LiteLLMService()

@@ -637,6 +637,165 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
 
 
 @pytest.mark.asyncio
+async def test_record_trace_phase_persists_strict_request_and_response_rows(mock_db):
+    async def _echo(part):
+        return part
+
+    mock_db.update_conversation_part.side_effect = [None, None]
+    mock_db.create_conversation_part.side_effect = _echo
+    started_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    completed_at = datetime(2026, 4, 26, 12, 0, 1, 250000, tzinfo=timezone.utc)
+
+    result = await ExecutionService.record_trace_phase(
+        conversation_id="conv_1",
+        call_id="call_1:phase:10:build_prompt",
+        parent_call_id="call_1",
+        root_call_id="call_1",
+        phase_name="build_prompt",
+        label="Build prompt",
+        seq=10,
+        response_seq=11,
+        started_at=started_at,
+        completed_at=completed_at,
+        input_data={"scope": "root"},
+        output_data={"message_count": 4},
+        display_metadata={
+            "icon": "clock",
+            "label": "Wrong label",
+            "show_in_panel": True,
+        },
+        extra_metadata={
+            "agent_name": "MainAgent",
+            "phase_name": "wrong_phase",
+            "show_in_timeline": True,
+            "trace_phase": False,
+        },
+    )
+
+    request_part = mock_db.create_conversation_part.await_args_list[0].args[0]
+    response_part = mock_db.create_conversation_part.await_args_list[1].args[0]
+
+    assert request_part.seq == 10
+    assert request_part.input_data == {"scope": "root"}
+    assert request_part.display_metadata["icon"] == "clock"
+    assert request_part.display_metadata["label"] == "Build prompt"
+    assert request_part.display_metadata["display_name"] == "Build prompt"
+    assert request_part.display_metadata["show_in_panel"] is False
+    assert request_part.extra_metadata["trace_phase"] is True
+    assert request_part.extra_metadata["phase_name"] == "build_prompt"
+    assert request_part.extra_metadata["show_in_timeline"] is False
+    assert request_part.extra_metadata["agent_name"] == "MainAgent"
+    assert response_part.seq == 11
+    assert response_part.output_data == {"message_count": 4}
+    assert response_part.duration_ms == 1250
+    assert result == response_part
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_empty_identity_fields(mock_db):
+    base_kwargs = {
+        "conversation_id": "conv_1",
+        "call_id": "call_1:phase:10:build_prompt",
+        "parent_call_id": "call_1",
+        "root_call_id": "call_1",
+        "phase_name": "build_prompt",
+        "label": "Build prompt",
+        "seq": 10,
+        "started_at": datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+        "completed_at": datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+    }
+
+    for field_name in ("conversation_id", "call_id", "phase_name", "label"):
+        with pytest.raises(ValueError, match=f"{field_name} must be a non-empty string"):
+            await ExecutionService.record_trace_phase(**{**base_kwargs, field_name: ""})
+
+    for field_name in ("parent_call_id", "root_call_id"):
+        with pytest.raises(ValueError, match=f"{field_name} must be a non-empty string when provided"):
+            await ExecutionService.record_trace_phase(**{**base_kwargs, field_name: ""})
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_response_seq_not_after_request_seq(mock_db):
+    with pytest.raises(ValueError, match="response_seq must be greater than seq"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=10,
+            response_seq=10,
+            started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+        )
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_bool_seq(mock_db):
+    with pytest.raises(ValueError, match="seq must be an int"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=True,  # type: ignore[arg-type]
+            started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+        )
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_non_object_payloads(mock_db):
+    with pytest.raises(ValueError, match="input_data must be a JSON object"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=10,
+            started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+            input_data=[],  # type: ignore[arg-type]
+        )
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_string_started_at(mock_db):
+    with pytest.raises(ValueError, match="started_at must be a datetime"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=10,
+            started_at="2026-04-26T12:00:00",  # type: ignore[arg-type]
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+        )
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_record_interaction_event_persists_timeline_projection(mock_db):
     async def _echo(part):
         return part

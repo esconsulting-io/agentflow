@@ -1315,8 +1315,6 @@ class ToolExecutor:
             sa_reasoning_effort = (
                 batch.request_context.sub_agent_reasoning_effort if batch.request_context is not None else None
             )
-        if sa_reasoning_effort is None:
-            sa_reasoning_effort = batch.params.reasoning_effort
         sa_temperature = tool_args.get("temperature") if "temperature" in sub_agent_control_field_names else None
         sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
         sa_voice_override = tool_args.get("voice") if "voice" in sub_agent_control_field_names else None

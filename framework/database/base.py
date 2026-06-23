@@ -445,6 +445,9 @@ AGENT_REASONING_PART_TYPE = "agent_reasoning"
 AGENT_TRANSCRIPT_PART_TYPES = {AGENT_TEXT_PART_TYPE, AGENT_REASONING_PART_TYPE}
 SYSTEM_EVENT_PART_TYPE = "system_event"
 SYSTEM_EVENT_PART_TYPES = frozenset({SYSTEM_EVENT_PART_TYPE})
+TRACE_PHASE_REQUEST_PART_TYPE = "phase_request"
+TRACE_PHASE_RESPONSE_PART_TYPE = "phase_response"
+TRACE_PHASE_PART_TYPES = frozenset({TRACE_PHASE_REQUEST_PART_TYPE, TRACE_PHASE_RESPONSE_PART_TYPE})
 CONVERSATION_PART_TYPES = frozenset(
     {
         "user",
@@ -454,6 +457,8 @@ CONVERSATION_PART_TYPES = frozenset(
         "tool_response",
         "sub_agent_request",
         "sub_agent_response",
+        TRACE_PHASE_REQUEST_PART_TYPE,
+        TRACE_PHASE_RESPONSE_PART_TYPE,
         SYSTEM_EVENT_PART_TYPE,
     }
 )
@@ -465,6 +470,8 @@ ConversationPartType: TypeAlias = Literal[
     "tool_response",
     "sub_agent_request",
     "sub_agent_response",
+    "phase_request",
+    "phase_response",
     "system_event",
 ]
 CONVERSATION_PART_STATUSES = frozenset(
@@ -554,6 +561,14 @@ def is_execution_request_part_type(part_type: str | None) -> bool:
 
 def is_execution_response_part_type(part_type: str | None) -> bool:
     return part_type is not None and part_type in EXECUTION_RESPONSE_PART_TYPES
+
+
+def is_trace_phase_request_part_type(part_type: str | None) -> bool:
+    return part_type == TRACE_PHASE_REQUEST_PART_TYPE
+
+
+def is_trace_phase_response_part_type(part_type: str | None) -> bool:
+    return part_type == TRACE_PHASE_RESPONSE_PART_TYPE
 
 
 def response_part_type_for_request(part_type: str) -> str:
