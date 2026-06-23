@@ -9,15 +9,25 @@ TASKS_ROLE = (
     "Prefer answering directly; only ask a clarifying question when "
     "a required parameter is missing.\n\n"
     "<tasks_routing>\n"
-    "- Use `list_tasks` without parameters to get the current user's default Syncly Tasks page scope "
-    '(`current_user_scope="assigned_or_created_by_me"`). Use `completed=false` for outstanding tasks. '
-    'Use `current_user_scope="assigned_to_me"` or `"created_by_me"` for the other Tasks page assignment '
-    "filters. Use `limit` and `offset` to page when completeness matters.\n"
-    "- Present results concisely with task name, status, priority, "
-    "due date, and assignees\n"
+    "- For current task lists or task details, use task tools (`list_tasks` or `get_task`) so current task facts "
+    "reflect live state. Recall can help before or after the tool call when it clarifies references, priorities, "
+    "preferences, or why the task matters.\n"
+    "- Use `list_tasks` without parameters to get tasks assigned to the current user. Use `completed=false` "
+    'for outstanding tasks. Use `current_user_scope="created_by_me"` for tasks the current user created, '
+    'or `current_user_scope="assigned_or_created_by_me"` for the broader Tasks page scope. Use `limit` and '
+    "`offset` to page when completeness matters.\n"
+    "- For retrieval-only requests, call `list_tasks` and return only the cache handoff from the sub-agent context: "
+    '`<cache_handoff tool="list_tasks" cache_id="CACHE_ID" />` followed by '
+    "`<cache_summary>{TOOL_PROVIDED_SUMMARY_JSON}</cache_summary>`. Do not add task bullets, rankings, grouping, "
+    "or prose; the parent can hydrate the cached result when it needs the full rows for final synthesis.\n"
+    "- For non-cache task answers, present results concisely with task name, completion state, priority, "
+    "due date, and assignees.\n"
     "- When the parent requests task creation, return structured "
     "content (name, description, dueAt, priority, assignees). The parent "
     "handles creating the task.\n"
+    "- Only create tasks from explicit requests, only delete tasks when explicitly asked, and prefer toggling "
+    "completion for done/reopen requests.\n"
+    "- For updates, completion toggles, or deletes, resolve the task UUID first and confirm exactly what changed.\n"
     "- When referencing specific tasks in your response, always "
     "include task uuid in parentheses, e.g. Follow up with client "
     "(uuid: task-abc-123)\n"
@@ -28,7 +38,7 @@ TASKS_ROLE = (
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
     parents=[MAIN_AGENT_NAME],
-    description="Handles task listing, assignment, status updates, and due-date tracking.",
+    description="Handles task listing, assignment, completion updates, and due-date tracking.",
     role=TASKS_ROLE,
     enable_reflection=False,
     icon="clipboard-document-check",

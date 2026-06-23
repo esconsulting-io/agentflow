@@ -9,8 +9,11 @@ import asyncio
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.utils.core_account_status import is_core_account_unprovisioned, remember_core_account_unprovisioned
+from framework.utils.graphql_errors import has_graphql_error_code
 
 logger = get_logger()
 
@@ -48,6 +51,12 @@ query GetOwnedAccounts($query: GetOwnedAccountsQuery) {
 }"""
 
 
+def _is_no_account_graphql_error(error: ToolError) -> bool:
+    if error.error_type not in {"GRAPHQL_HTTP_ERROR", "GRAPHQL_ERRORS"}:
+        return False
+    return has_graphql_error_code(error, "NO_ACCOUNT_FOUND")
+
+
 async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     """Fetch user/org context entirely via GraphQL.
 
@@ -61,8 +70,17 @@ async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     gql = await get_graphql_client()
     if gql is None:
         return None
+    if await is_core_account_unprovisioned():
+        return None
 
-    me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer, idempotent=True)
+    try:
+        me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer, idempotent=True)
+    except ToolError as exc:
+        if _is_no_account_graphql_error(exc):
+            await remember_core_account_unprovisioned()
+            logger.info("Skipping CRM context because the current user is not provisioned in Core")
+            return None
+        raise
     me = (me_data or {}).get("me")
     if not isinstance(me, dict) or not _safe_str(me.get("userId")).strip():
         return None
@@ -183,6 +201,7 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
     name="crm_context",
     agents=[MAIN_AGENT_NAME, "RecordsAgent"],
     ttl=1800,
+    agent_cache_scope="shared",
 )
 async def render() -> str:
     data = await _fetch_crm_user_context_data()

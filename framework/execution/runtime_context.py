@@ -36,8 +36,10 @@ class RuntimeContext:
     db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
     context_blocks_injected: list[str] = field(default_factory=list)
+    prepared_runtime_prompt_block_names: list[str] = field(default_factory=list)
     user_prompt_prefix_blocks: list[str] = field(default_factory=list)
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
+    preparation_timings_ms: dict[str, float] = field(default_factory=dict)
     goal_mode_active: bool = False
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
 
@@ -69,6 +71,7 @@ class RuntimeContext:
         self.set_db_prompt_block_rows(self.db_prompt_block_rows)
         self.set_context_snapshots(self.context_snapshots)
         self.set_context_blocks_injected(self.context_blocks_injected)
+        self.set_prepared_runtime_prompt_block_names(self.prepared_runtime_prompt_block_names)
         self.user_prompt_prefix_blocks = _clean_string_list(
             self.user_prompt_prefix_blocks,
             "user_prompt_prefix_blocks",
@@ -76,6 +79,10 @@ class RuntimeContext:
         self.user_prompt_reminder_blocks = _clean_string_list(
             self.user_prompt_reminder_blocks,
             "user_prompt_reminder_blocks",
+        )
+        self.preparation_timings_ms = _number_mapping_copy(
+            self.preparation_timings_ms,
+            "preparation_timings_ms",
         )
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.set_agent_response_preferences(self.agent_response_preferences)
@@ -127,8 +134,10 @@ class RuntimeContext:
             "db_prompt_block_rows",
             "context_snapshots",
             "context_blocks_injected",
+            "prepared_runtime_prompt_block_names",
             "user_prompt_prefix_blocks",
             "user_prompt_reminder_blocks",
+            "preparation_timings_ms",
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))
@@ -186,6 +195,30 @@ class RuntimeContext:
     def set_context_blocks_injected(self, block_names: list[str]) -> None:
         self.context_blocks_injected = _clean_string_list(block_names, "context_blocks_injected")
 
+    def set_prepared_runtime_prompt_block_names(self, block_names: list[str]) -> None:
+        self.prepared_runtime_prompt_block_names = list(
+            dict.fromkeys(_clean_string_list(block_names, "prepared_runtime_prompt_block_names"))
+        )
+
+    def strip_prepared_prompt_state(self) -> None:
+        """Remove agent-prepared prompt state before reusing context for another agent."""
+        prepared = set(self.prepared_runtime_prompt_block_names)
+        if prepared:
+            self.replace_runtime_prompt_blocks(
+                {name: content for name, content in self.runtime_prompt_blocks.items() if name not in prepared}
+            )
+            self.set_context_blocks_injected([name for name in self.context_blocks_injected if name not in prepared])
+            prepared_tags = {f"<{name}>" for name in prepared}
+            self.user_prompt_prefix_blocks = _exclude_prompt_blocks_by_opening_tag(
+                self.user_prompt_prefix_blocks,
+                prepared_tags,
+            )
+            self.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
+                self.user_prompt_reminder_blocks,
+                prepared_tags,
+            )
+        self.set_prepared_runtime_prompt_block_names([])
+
     def prompt_config_for(self, agent_id: str | None) -> dict[str, Any] | None:
         if not agent_id:
             return None
@@ -205,6 +238,10 @@ _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in field
 def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:
     if value:
         payload[key] = value
+
+
+def _exclude_prompt_blocks_by_opening_tag(blocks: list[str], opening_tags: set[str]) -> list[str]:
+    return [block for block in blocks if not any(block.strip().startswith(tag) for tag in opening_tags)]
 
 
 def _optional_string(value: Any, field_name: str) -> str | None:
@@ -317,6 +354,16 @@ def _nested_mapping_copy(value: Any, field_name: str) -> dict[str, dict[str, Any
             raise ValueError(f"Runtime context field '{field_name}.{key}' must be an object")
         nested[key] = _mapping_copy(item, f"{field_name}.{key}")
     return nested
+
+
+def _number_mapping_copy(value: Any, field_name: str) -> dict[str, float]:
+    raw = _mapping_copy(value, field_name)
+    copied: dict[str, float] = {}
+    for key, item in raw.items():
+        if isinstance(item, bool) or not isinstance(item, int | float):
+            raise ValueError(f"Runtime context field '{field_name}.{key}' must be a number")
+        copied[key] = float(item)
+    return copied
 
 
 def _snapshot_mapping(value: Any, field_name: str) -> dict[str, dict[str, str] | None]:

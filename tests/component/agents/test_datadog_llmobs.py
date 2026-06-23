@@ -130,6 +130,15 @@ class _FakeToolManager:
     def has_approval_override(self, _tool_name: str) -> bool:
         return False
 
+    def get_approval_override(self, _tool_name: str):
+        return None
+
+    def has_execution_timeout_override(self, _tool_name: str) -> bool:
+        return False
+
+    def get_execution_timeout_override(self, _tool_name: str) -> float:
+        raise KeyError(_tool_name)
+
 
 class _RootExecutable(Executable):
     _role = ExecutionType.AGENT
@@ -297,7 +306,10 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
         patch("framework.agents.tool_executor.cache_large_result", new=AsyncMock(return_value=None)),
         patch("framework.agents.tool_executor.fire_and_forget", new=fake_fire_and_forget),
         patch("framework.services.execution_service.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.services.execution_service.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch(
+            "framework.agents.tool_executor.enqueue_outbox",
+            new=AsyncMock(return_value="outbox-row-success"),
+        ),
     ):
         _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
 

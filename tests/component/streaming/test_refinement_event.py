@@ -29,6 +29,7 @@ from framework.agents._models import (
     _RunState,
 )
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 
@@ -617,6 +618,12 @@ async def test_refinement_event_payload_shape():
             durable_rows[part_id]["reflection_rejection"] = reflection_rejection
         return SimpleNamespace(id=part_id)
 
+    async def _enqueue_begin(_handler: str, payload: dict[str, Any]) -> None:
+        await _begin(
+            part_id=payload["part_id"],
+            content=payload.get("content", ""),
+        )
+
     events: list[Event] = []
     with (
         patch(
@@ -624,6 +631,7 @@ async def test_refinement_event_payload_shape():
             new_callable=AsyncMock,
             return_value=None,
         ) as record_agent_text_segment,
+        patch("framework.agents.agent.enqueue_outbox_and_apply", new=_enqueue_begin),
         patch("framework.agents.agent.ExecutionService.begin_assistant_message_state", new=_begin),
         patch("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", new=_checkpoint),
         patch("framework.agents.agent.ExecutionService.supersede_assistant_message_state", new=_supersede),
@@ -910,7 +918,7 @@ class _NullToolExecutor:
 
 def _dispatch_run_state() -> _RunState:
     return _RunState(
-        request_context=SimpleNamespace(),
+        request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
         executor=_NullToolExecutor(),
         params=LLMCallOverrides(),

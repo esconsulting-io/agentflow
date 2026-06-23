@@ -78,6 +78,12 @@ def safe_increment(metric: str, tags: list[str] | None = None) -> None:
         MetricsClient.get().increment(metric, tags=tags)
 
 
+def safe_histogram(metric: str, value: float, tags: list[str] | None = None) -> None:
+    """Fire-and-forget histogram emission for hot-path latency timings."""
+    with contextlib.suppress(Exception):
+        MetricsClient.get().histogram(metric, value, tags=tags)
+
+
 @cache
 def _cached_metrics_client() -> MetricsClient:
     """Process-wide ``MetricsClient`` factory.

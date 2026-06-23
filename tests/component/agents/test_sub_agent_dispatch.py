@@ -21,6 +21,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
+from framework.context.tool_context import clear_context, get_agent_id, set_full_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -105,6 +106,61 @@ class _CaptureRunKwargsSubAgent(SubAgent):
             result=input,
             parent_call_id=kwargs.get("parent_call_id"),
             root_call_id=kwargs.get("root_call_id"),
+        )
+
+
+class _ContextCapturingToolSubAgent(SubAgent):
+    seen_do_agent_id: str | None = None
+    seen_tool_agent_id: str | None = None
+
+    def __init__(self, name: str = "ContextCapturingSub"):
+        super().__init__(name=name, description="Captures agent context in a sub-agent wrapper and child tool")
+        self.config.id = "child-agent-id"
+        self._db_agent_id = "child-agent-id"
+        self.register_tool(
+            Tool(
+                name="capture_child_agent_context",
+                description="Capture the current agent id",
+                func=self._capture_tool_context,
+            )
+        )
+
+    async def _capture_tool_context(self) -> str:
+        type(self).seen_tool_agent_id = get_agent_id()
+        return type(self).seen_tool_agent_id or "<missing>"
+
+    async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
+        type(self).seen_do_agent_id = get_agent_id()
+        executor = ToolExecutor(
+            tool_manager=self.tool_manager,
+            memory_manager=self.memory_manager,
+            agent_name=self.name,
+            agent_id=self._db_agent_id,
+            allowed_tool_names={"capture_child_agent_context"},
+        )
+        tool_calls = [
+            {
+                "id": "tc_capture_context_tool",
+                "type": "function",
+                "function": {
+                    "name": "capture_child_agent_context",
+                    "arguments": "{}",
+                },
+            }
+        ]
+        async for event in executor.execute(
+            tool_calls=tool_calls,
+            context=context,
+            content="",
+            request_context=kwargs.get("request_context"),
+        ):
+            yield event
+        yield Event.delta(
+            call_id=context.call_id,
+            content="done",
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
         )
 
 
@@ -344,6 +400,60 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     # The sub-agent's END event must appear on the tool_call id.
     ends = [e for e in events if e.type == EventType.END and e.call_id == "tc_dispatch_1"]
     assert ends, "Sub-agent dispatch must surface an END event under the tool_call id"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
+    clear_context()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a", agent_id="parent-agent-id")
+    _ContextCapturingToolSubAgent.seen_do_agent_id = None
+    _ContextCapturingToolSubAgent.seen_tool_agent_id = None
+
+    master = Agent(name="ContextDispatchMaster", description="t")
+    master.config.id = "parent-agent-id"
+    master._db_agent_id = "parent-agent-id"
+    sub = _ContextCapturingToolSubAgent(name="ContextDispatchSub")
+    master.register_sub_agent(sub)
+
+    tool_calls = [
+        {
+            "id": "tc_context_dispatch_1",
+            "type": "function",
+            "function": {
+                "name": "ContextDispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("dispatch_parent"),
+        stream=True,
+        verbose=True,
+        conversation_history=[],
+    )
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id=master._db_agent_id,
+    )
+
+    try:
+        events = [
+            event
+            async for event in executor.execute(
+                tool_calls=tool_calls,
+                context=context,
+                content="",
+                request_context=RuntimeContext(),
+            )
+        ]
+    finally:
+        clear_context()
+
+    assert any(event.type == EventType.END and event.call_id == "tc_context_dispatch_1" for event in events)
+    assert _ContextCapturingToolSubAgent.seen_do_agent_id == "child-agent-id"
+    assert _ContextCapturingToolSubAgent.seen_tool_agent_id == "child-agent-id"
 
 
 @pytest.mark.asyncio

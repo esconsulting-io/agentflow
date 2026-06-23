@@ -186,6 +186,7 @@ class _RunState:
     execution_start: float
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
     mcp_use_user_credential: bool = False
+    allowed_artifact_types: frozenset[str] | None = None
     skip_initial_pending_injection_check: bool = False
     # Set when a per-attempt refinement-event part failed to persist. The
     # final-part ``reflection_history`` is the authoritative audit trail, so a

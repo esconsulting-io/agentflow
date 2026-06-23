@@ -220,6 +220,13 @@ class TestTenantToolState:
 
         return TenantToolState()
 
+    @pytest.fixture(autouse=True)
+    def _stub_tool_discovery(self, monkeypatch):
+        monkeypatch.setattr(
+            "framework.tools.discovery.import_tool_modules",
+            lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
+        )
+
     def test_user_tools_require_active_assignment(self, tool_state):
         """User-created tools are tenant-owned and only load for active assignment rows."""
         tool_a = _make_mock_tool("tool_a")
@@ -424,8 +431,8 @@ class TestTenantToolState:
                 tool_registry._tool_target_agents.update(original_targets)
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_does_not_reactivate_existing_inactive_assignment(self, tool_state):
-        """Code-declared tool targets insert active rows but preserve explicit inactive conflicts."""
+    async def test_decorator_sync_preserves_explicit_inactive_assignment(self, tool_state):
+        """Code-declared tool targets recover sync-pruned rows but preserve explicit inactive conflicts."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -495,7 +502,10 @@ class TestTenantToolState:
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
         assert "VALUES (:agent_id, :tool_name, '{}'::jsonb, true)" in agent_tool_inserts[0]
-        assert "ON CONFLICT (agent_id, tool_name) DO NOTHING" in agent_tool_inserts[0]
+        assert "ON CONFLICT (agent_id, tool_name) DO UPDATE SET" in agent_tool_inserts[0]
+        assert "agent_tools.config->>'disabled_reason'" in agent_tool_inserts[0]
+        assert "IN ('moved_from_decorator_target', 'removed_from_code')" in agent_tool_inserts[0]
+        assert "ELSE agent_tools.is_active" in agent_tool_inserts[0]
         tool_upserts = [sql for sql, _ in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql]
         assert tool_upserts
         assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upserts[0]
@@ -569,7 +579,7 @@ class TestTenantToolState:
                 tool_registry._tool_target_agents.clear()
                 tool_registry._tool_target_agents.update(original_targets)
 
-        prune_statements = [sql for sql in db.session.executions if "UPDATE agent_tools SET is_active = false" in sql]
+        prune_statements = [sql for sql in db.session.executions if "UPDATE agent_tools" in sql]
         assert prune_statements == []
 
 
@@ -746,6 +756,7 @@ class TestTenantAgnosticStartup:
             patch.dict("os.environ", {}, clear=True),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
+            patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
         ):
@@ -786,6 +797,7 @@ class TestTenantAgnosticStartup:
             ),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
+            patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
         ):
@@ -817,6 +829,7 @@ class TestTenantAgnosticStartup:
             ),
             patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
+            patch("framework.content_validation.validate_and_summarize"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),

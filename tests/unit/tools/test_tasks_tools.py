@@ -43,6 +43,7 @@ def test_task_tool_schemas_expose_bounds() -> None:
     assert list_schema["properties"]["offset"]["minimum"] == 0
     assert list_schema["properties"]["limit"]["default"] == tasks_tools.DEFAULT_TASK_LIMIT
     assert list_schema["properties"]["limit"]["maximum"] == tasks_tools.MAX_TASK_LIMIT
+    assert list_schema["properties"]["current_user_scope"]["default"] == tasks_tools.DEFAULT_TASK_LIST_SCOPE
     assert set(list_schema["properties"]["current_user_scope"]["enum"]) == set(tasks_tools.ALLOWED_TASK_USER_SCOPES)
     assert "assignee_user_ids" not in list_schema["properties"]
     assert "created_by_user_ids" not in list_schema["properties"]
@@ -167,7 +168,6 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
             "limit": 200,
             "completed": False,
             "assignees": ["user-1"],
-            "createdBy": ["user-1"],
             "uuids": ["task-1", "task-2"],
             "sorting": {"field": "priority", "order": "asc"},
         }
@@ -175,7 +175,7 @@ async def test_list_tasks_forwards_pagination_sorting_and_uuid_filter(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_defaults_to_current_user_assigned_or_created_scope(monkeypatch):
+async def test_list_tasks_defaults_to_current_user_assigned_scope(monkeypatch):
     captured = _stub_execute_graphql(
         monkeypatch,
         {"tasks": {"data": [], "pagination": {"total": 0, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT}}},
@@ -190,7 +190,6 @@ async def test_list_tasks_defaults_to_current_user_assigned_or_created_scope(mon
             "limit": tasks_tools.DEFAULT_TASK_LIMIT,
             "completed": False,
             "assignees": ["user-1"],
-            "createdBy": ["user-1"],
         }
     }
 

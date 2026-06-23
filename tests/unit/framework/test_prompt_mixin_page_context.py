@@ -213,6 +213,47 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         "selected_context": "<selected>enabled by config</selected>",
         "automatic_context": "<automatic>always included</automatic>",
     }
+    assert set(prepared.prepared_runtime_prompt_block_names) == {"selected_context", "automatic_context"}
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_agent():
+    host = _MixinHost()
+    host.name = "TasksAgent"
+    host.role = ExecutionType.SUB_AGENT
+    host._db_agent_id = "TasksAgent"
+
+    prepared = await host._prepare_request_context(
+        RuntimeContext(
+            runtime_prompt_blocks={
+                "page": "<page_context>Tasks page</page_context>",
+                "available_knowledge_bases": "<available_knowledge_bases>MainAgent KBs</available_knowledge_bases>",
+                "background_delegation": "<background_delegation>MainAgent-only</background_delegation>",
+            },
+            prepared_runtime_prompt_block_names=[
+                "available_knowledge_bases",
+                "background_delegation",
+            ],
+            user_prompt_prefix_blocks=[
+                "<available_knowledge_bases>MainAgent-only prefix</available_knowledge_bases>",
+                "<request_hint>keep me</request_hint>",
+            ],
+            user_prompt_reminder_blocks=[
+                "<background_delegation>MainAgent-only reminder</background_delegation>",
+                "<goal_mode>keep me</goal_mode>",
+            ],
+            context_snapshots={"TasksAgent": {}},
+        ),
+        ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
+    )
+
+    assert prepared.runtime_prompt_blocks == {
+        "page": "<page_context>Tasks page</page_context>",
+    }
+    assert prepared.context_blocks_injected == ["page"]
+    assert prepared.prepared_runtime_prompt_block_names == []
+    assert prepared.user_prompt_prefix_blocks == ["<request_hint>keep me</request_hint>"]
+    assert prepared.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
 
 
 @pytest.mark.asyncio
@@ -341,6 +382,7 @@ async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix(
     assert prepared.user_prompt_prefix_blocks == [
         "<turn_evidence>\nselected account facts\n</turn_evidence>",
     ]
+    assert prepared.prepared_runtime_prompt_block_names == ["turn_evidence"]
 
 
 @pytest.mark.asyncio
@@ -384,6 +426,7 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
     assert prepared.user_prompt_reminder_blocks == [
         "<overridden_context>\ncontext\n</overridden_context>",
     ]
+    assert prepared.prepared_runtime_prompt_block_names == ["overridden_context"]
 
 
 @pytest.mark.asyncio

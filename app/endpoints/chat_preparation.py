@@ -2,6 +2,7 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
+import time
 from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
@@ -42,7 +43,7 @@ from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
-from framework.observability.metrics import safe_increment
+from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
@@ -115,6 +116,17 @@ _CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
 
 
 _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS = 3
+
+
+_CHAT_PREPARATION_TIMING_METRIC = "chat_preparation.duration_ms"
+
+
+def _emit_preparation_timing(name: str, duration_ms: float, *, surface: str) -> None:
+    safe_histogram(
+        _CHAT_PREPARATION_TIMING_METRIC,
+        duration_ms,
+        tags=[f"step:{name}", f"surface:{surface}"],
+    )
 
 
 class _UserMessageSeqCollision(Exception):
@@ -1012,12 +1024,30 @@ async def _prepare_agent_chat_run(
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
+    preparation_start = time.perf_counter()
+    preparation_timings_ms: dict[str, float] = {}
     model_message = request.message
+
+    def record_preparation_timing(name: str, started_at: float) -> None:
+        duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
+        preparation_timings_ms[name] = duration_ms
+        _emit_preparation_timing(name, duration_ms, surface=gather_label)
+
+    async def timed_preparation_step(name: str, awaitable):
+        step_start = time.perf_counter()
+        try:
+            return await awaitable
+        finally:
+            record_preparation_timing(name, step_start)
+
+    def create_preparation_task(name: str, awaitable) -> asyncio.Task[Any]:
+        return asyncio.create_task(timed_preparation_step(name, awaitable), name=f"{gather_label}_{name}")
 
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
     if not is_new_conversation and not request.regenerate_after_user_part_id:
+        step_start = time.perf_counter()
         await _with_timeout(
             agent_chat_runtime.auto_skip_pending_question_requests(
                 conversation_id=conversation_id,
@@ -1027,9 +1057,11 @@ async def _prepare_agent_chat_run(
             None,
             timeout_label("auto_skip_pending_questions"),
         )
+        record_preparation_timing("auto_skip_pending_questions", step_start)
 
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-    history_task = asyncio.create_task(
+    history_task = create_preparation_task(
+        "history",
         _rebuild_chat_history_for_request(
             request=request,
             agent=agent,
@@ -1038,10 +1070,11 @@ async def _prepare_agent_chat_run(
             is_new_conversation=is_new_conversation,
             origin_type=origin_type,
             current_user=current_user,
-        )
+        ),
     )
 
-    file_contents_task = asyncio.create_task(
+    file_contents_task = create_preparation_task(
+        "attachments",
         gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
@@ -1049,7 +1082,7 @@ async def _prepare_agent_chat_run(
                 request,
                 attachment_metadata,
             ),
-        )
+        ),
     )
 
     async def _image_contents_for_kb_search() -> list[dict[str, Any]] | None:
@@ -1105,7 +1138,8 @@ async def _prepare_agent_chat_run(
     kb_search_awaitable = (
         _search_kb_with_authorized_history() if defer_kb_search_until_history else _kb_search_with_timeout(None)
     )
-    context_refs_task = asyncio.create_task(
+    context_refs_task = create_preparation_task(
+        "context_refs",
         _with_timeout(
             _resolve_context_refs_best_effort(
                 request.context_refs,
@@ -1124,10 +1158,11 @@ async def _prepare_agent_chat_run(
                 else [],
             ),
             timeout_label("context_refs"),
-        )
+        ),
     )
-    kb_search_task = asyncio.create_task(kb_search_awaitable)
-    archival_recall_task = asyncio.create_task(
+    kb_search_task = create_preparation_task("kb_search", kb_search_awaitable)
+    archival_recall_task = create_preparation_task(
+        "archival_recall",
         recall_archival_for_memory_policy(
             memory_policy=request.memory_policy,
             user_id=current_user.auth0_user_id,
@@ -1135,9 +1170,10 @@ async def _prepare_agent_chat_run(
             agent_id=agent_db_id,
             timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
             label=f"{gather_label} archival_recall",
-        )
+        ),
     )
-    conversation_recall_task = asyncio.create_task(
+    conversation_recall_task = create_preparation_task(
+        "conversation_recall",
         recall_conversations_for_memory_policy(
             memory_policy=request.memory_policy,
             user_id=current_user.auth0_user_id,
@@ -1145,10 +1181,11 @@ async def _prepare_agent_chat_run(
             query=model_message,
             timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
             label=f"{gather_label} conversation_recall",
-        )
+        ),
     )
-    user_profile_task = asyncio.create_task(
-        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile"))
+    user_profile_task = create_preparation_task(
+        "user_profile",
+        _with_timeout(_fetch_user_profile(), _GATHER_TIMEOUT_USER_PROFILE, {}, timeout_label("user_profile")),
     )
     pre_llm_tasks = [
         history_task,
@@ -1159,21 +1196,23 @@ async def _prepare_agent_chat_run(
         conversation_recall_task,
         user_profile_task,
     ]
-    all_db_prompt_blocks_task = asyncio.create_task(
+    all_db_prompt_blocks_task = create_preparation_task(
+        "prompt_block_rows",
         _with_timeout_tracked(
             load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             [],
             timeout_label("prompt_block_rows"),
-        )
+        ),
     )
-    prompt_configs_task = asyncio.create_task(
+    prompt_configs_task = create_preparation_task(
+        "prompt_configs",
         _with_timeout_tracked(
             _load_prompt_configs(current_user.auth0_user_id),
             _GATHER_TIMEOUT_PROMPT_CONFIGS,
             {},
             "prompt_configs",
-        )
+        ),
     )
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[
@@ -1190,7 +1229,7 @@ async def _prepare_agent_chat_run(
             db_prompt_blocks=all_db_prompt_blocks_outcome.value,
         )
 
-    prompt_blocks_task = asyncio.create_task(_build_prompt_block_sources_after_dependencies())
+    prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
     (
         conv_history_result,
         file_contents,
@@ -1266,6 +1305,7 @@ async def _prepare_agent_chat_run(
     )
 
     if request.memory_policy is not None and conversation_recall_matches:
+        step_start = time.perf_counter()
         conversation_recall_body = await format_conversation_recall_best_effort(
             conversation_recall_matches,
             max_total_chars=request.memory_policy.conversation_max_chars,
@@ -1273,6 +1313,7 @@ async def _prepare_agent_chat_run(
             timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
             label=f"{gather_label} format_conversation_recall",
         )
+        record_preparation_timing("format_conversation_recall", step_start)
     else:
         conversation_recall_body = None
 
@@ -1296,6 +1337,7 @@ async def _prepare_agent_chat_run(
         image_detail=request.image_detail,
         has_images=has_images,
     )
+    step_start = time.perf_counter()
     request_context = _build_request_context(
         current_user=current_user,
         agent_name=agent.name,
@@ -1305,6 +1347,7 @@ async def _prepare_agent_chat_run(
         prompt_configs=prompt_configs,
         session_context=request.session_context,
     )
+    record_preparation_timing("build_request_context", step_start)
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
@@ -1340,10 +1383,12 @@ async def _prepare_agent_chat_run(
     )
     active_goal_snapshot = None
     if _conversation_has_active_goal_projection(conversation):
+        step_start = time.perf_counter()
         active_goal_snapshot = await _add_active_goal_runtime_prompt_block(
             request_context,
             conversation_id=conversation_id,
         )
+        record_preparation_timing("active_goal", step_start)
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
         request_context=request_context,
@@ -1356,6 +1401,7 @@ async def _prepare_agent_chat_run(
     request_context.set_db_prompt_block_rows(all_db_prompt_blocks)
     request_context.set_context_snapshots(context_snapshot_map)
 
+    step_start = time.perf_counter()
     initial_seq = await _reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
@@ -1366,6 +1412,9 @@ async def _prepare_agent_chat_run(
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
     )
+    record_preparation_timing("persist_user_message", step_start)
+    record_preparation_timing("total", preparation_start)
+    request_context.preparation_timings_ms = preparation_timings_ms
     return ChatRunPreparation(
         agent_input=agent_input,
         capability_query=model_message,

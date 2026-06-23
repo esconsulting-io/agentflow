@@ -1,14 +1,19 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from framework.execution.request_preparation import (
     _build_request_context,
+    _fetch_user_profile,
     _render_page_context,
     _render_selection_context,
 )
 from framework.execution.runtime_context import RuntimeContext
+from framework.utils.shared_cache import SharedCache
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -46,6 +51,80 @@ def test_build_request_context_keeps_supported_sub_agent_model():
     assert context.sub_agent_model == "openai/gpt-5.4-mini"
 
 
+class _ProfileGraphQLClient:
+    def __init__(self, error: ToolError) -> None:
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def execute(self, operation_name: str, query: str, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append({"operation_name": operation_name, "query": query, **kwargs})
+        raise self.error
+
+
+def _profile_no_account_error() -> ToolError:
+    return ToolError(
+        "GraphQL error (403): This account is not provisioned for this tenant.",
+        tool_name="graphql_client",
+        details={
+            "operation": "MeProfile",
+            "http_status": 403,
+            "response": {
+                "errors": [
+                    {
+                        "message": "This account is not provisioned for this tenant.",
+                        "extensions": {"code": "NO_ACCOUNT_FOUND"},
+                    }
+                ],
+                "data": {"me": None},
+            },
+        },
+        is_retryable=False,
+        error_type="GRAPHQL_HTTP_ERROR",
+    )
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.execution.request_preparation as request_preparation
+    import framework.services.graphql_client as graphql_client
+    import framework.utils.core_account_status as core_account_status
+
+    clear_context()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
+    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
+    monkeypatch.setattr(
+        request_preparation,
+        "_user_profile_cache",
+        SharedCache(cache_name="user_profile_test", ttl_sec=60),
+    )
+    monkeypatch.setattr(
+        core_account_status,
+        "_core_no_account_cache",
+        SharedCache(cache_name="core_no_account_test", ttl_sec=60),
+    )
+    fake_client = _ProfileGraphQLClient(_profile_no_account_error())
+
+    async def get_fake_graphql_client() -> _ProfileGraphQLClient:
+        return fake_client
+
+    monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
+
+    try:
+        assert await _fetch_user_profile() == {}
+        monkeypatch.setattr(
+            request_preparation,
+            "_user_profile_cache",
+            SharedCache(cache_name="user_profile_test_cleared", ttl_sec=60),
+        )
+        assert await _fetch_user_profile() == {}
+    finally:
+        clear_context()
+
+    assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
+
+
 def test_build_request_context_rejects_whitespace_repaired_sub_agent_model():
     with pytest.raises(ValueError, match="leading or trailing whitespace"):
         _build_request_context(
@@ -72,7 +151,9 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
         ]
     )
     context.set_context_snapshots({"MainAgent": {"company_context": "<company>Acme</company>"}, "timeout": None})
+    context.set_prepared_runtime_prompt_block_names(["company_context"])
     context.set_agent_response_preferences({"voice": "warm"})
+    context.preparation_timings_ms = {"history": 12, "prompt_blocks": 34.5}
     copied = context.copy()
     restored = RuntimeContext.from_payload(context.to_payload())
 
@@ -91,7 +172,36 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     assert restored.db_prompt_block_rows == copied.db_prompt_block_rows
     assert context.context_snapshots["MainAgent"] == {"company_context": "<company>Acme</company>"}
     assert context.context_snapshots["timeout"] is None
+    assert restored.prepared_runtime_prompt_block_names == ["company_context"]
     assert context.agent_response_preferences == {"voice": "warm"}
+    assert restored.preparation_timings_ms == {"history": 12.0, "prompt_blocks": 34.5}
+
+
+def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
+    context = RuntimeContext(
+        runtime_prompt_blocks={
+            "page": "<page>x</page>",
+            "company_context": "<company>MainAgent-only</company>",
+        },
+        context_blocks_injected=["page", "company_context"],
+        prepared_runtime_prompt_block_names=["company_context"],
+        user_prompt_prefix_blocks=[
+            "<company_context>MainAgent-only</company_context>",
+            "<request_hint>keep</request_hint>",
+        ],
+        user_prompt_reminder_blocks=[
+            "<company_context>MainAgent-only reminder</company_context>",
+            "<goal_mode>keep</goal_mode>",
+        ],
+    )
+
+    context.strip_prepared_prompt_state()
+
+    assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
+    assert context.context_blocks_injected == ["page"]
+    assert context.prepared_runtime_prompt_block_names == []
+    assert context.user_prompt_prefix_blocks == ["<request_hint>keep</request_hint>"]
+    assert context.user_prompt_reminder_blocks == ["<goal_mode>keep</goal_mode>"]
 
 
 def test_runtime_context_serializes_tool_approval_policies():
@@ -141,6 +251,9 @@ def test_runtime_context_from_payload_rejects_malformed_nested_values():
                 }
             }
         )
+
+    with pytest.raises(ValueError, match="preparation_timings_ms.history.*number"):
+        RuntimeContext.from_payload({"preparation_timings_ms": {"history": "12"}})
 
 
 def test_runtime_context_constructor_enforces_same_contract():

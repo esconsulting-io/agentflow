@@ -607,3 +607,17 @@ class TestShippedSkillsHaveTags:
         assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
         assert "create_html_canvas" in skill.body
         assert "create_motion_html_canvas" in skill.body
+
+    def test_redundant_tasks_playbook_is_not_shipped_as_on_demand_skill(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
+        by_name = {skill.name: skill for skill in skills}
+
+        assert "tasks-agent-playbook" not in by_name
+        assert sorted(name for name, skill in by_name.items() if "agent-playbook" in skill.tags) == [
+            "emails-agent-playbook",
+            "meetings-agent-playbook",
+            "records-agent-playbook",
+            "snowflake-agent-playbook",
+        ]

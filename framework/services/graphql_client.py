@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 from dotenv import dotenv_values, load_dotenv
@@ -24,6 +25,7 @@ from framework.exceptions import ToolError
 from framework.security.redaction import redact_text, redact_value
 
 logger = logging.getLogger(__name__)
+telemetry_logger = logging.getLogger("agent_framework")
 
 # Connect/write/pool kept tight (5s) since GraphQL endpoints are inside the
 # tenant network. Read tolerates slow resolvers (30s) without freezing the
@@ -351,6 +353,33 @@ class GraphQLClient:
             headers.update(extra_headers)
 
         logger.info(f"GraphQL request: {operation_name} (profile={profile or 'default'}, url={prof.base_url})")
+        request_start = time.perf_counter()
+        attempt_count = 0
+
+        def _emit_graphql_telemetry(status_code: int | None, *, success: bool) -> int:
+            duration_ms = int((time.perf_counter() - request_start) * 1000)
+            status_tag = str(status_code) if status_code is not None else "none"
+            telemetry_logger.info(
+                f"GraphQL response: {operation_name} "
+                f"status={status_tag} duration_ms={duration_ms} attempts={attempt_count} auth_path={auth_path}"
+            )
+            try:
+                from framework.observability.metrics import MetricsClient
+
+                tags = [
+                    f"operation:{operation_name or 'anonymous'}",
+                    f"profile:{profile or 'default'}",
+                    f"auth_path:{auth_path}",
+                    f"status:{status_tag}",
+                    f"success:{str(success).lower()}",
+                    f"idempotent:{str(idempotent).lower()}",
+                ]
+                metrics = MetricsClient.get()
+                metrics.histogram("graphql.request.duration_ms", duration_ms, tags=tags)
+                metrics.increment("graphql.request.count", tags=tags)
+            except Exception:  # noqa: BLE001 - telemetry must not affect GraphQL execution
+                pass
+            return duration_ms
 
         def _wait(retry_state: RetryCallState) -> float:
             # Honor Retry-After verbatim when the prior attempt produced a
@@ -380,6 +409,7 @@ class GraphQLClient:
                 reraise=False,
             ):
                 with attempt:
+                    attempt_count = attempt.retry_state.attempt_number
                     # Per-request ``timeout`` only overrides the *read*
                     # deadline so callers can run long-tail queries; passing
                     # a scalar to ``post(timeout=...)`` would replace ALL
@@ -403,6 +433,7 @@ class GraphQLClient:
                 if outcome is not None and not outcome.failed:
                     attempt.retry_state.set_result(response)
         except httpx.HTTPError as exc:
+            duration_ms = _emit_graphql_telemetry(None, success=False)
             # Non-retryable httpx errors (e.g. ``DecodingError``, ``InvalidURL``)
             # bypass tenacity's retry filter and surface here directly. They
             # were never retried — keep the ``GRAPHQL_HTTP_ERROR`` label that
@@ -416,6 +447,9 @@ class GraphQLClient:
                     "operation": operation_name,
                     "profile": profile or "default",
                     "url": prof.base_url,
+                    "duration_ms": duration_ms,
+                    "attempts": attempt_count,
+                    "auth_path": auth_path,
                 },
                 is_retryable=False,
                 error_type="GRAPHQL_HTTP_ERROR",
@@ -424,6 +458,7 @@ class GraphQLClient:
             last = exc.last_attempt
             if last.failed:
                 inner = last.exception()
+                duration_ms = _emit_graphql_telemetry(None, success=False)
                 logger.error(f"HTTP error during GraphQL request after retries: {inner}")
                 raise GraphQLClientError(
                     message=f"GraphQL request failed after {_RETRY_MAX_ATTEMPTS} attempt(s): {inner}",
@@ -431,10 +466,13 @@ class GraphQLClient:
                         "operation": operation_name,
                         "profile": profile or "default",
                         "url": prof.base_url,
+                        "duration_ms": duration_ms,
+                        "auth_path": auth_path,
                     },
                     attempts=_RETRY_MAX_ATTEMPTS,
                 ) from inner
             response = last.result()
+            duration_ms = _emit_graphql_telemetry(response.status_code, success=False)
             logger.error(
                 f"GraphQL retry exhausted with retryable status={response.status_code} operation_name={operation_name}",
             )
@@ -453,11 +491,14 @@ class GraphQLClient:
                     "profile": profile or "default",
                     "url": prof.base_url,
                     "response": redacted_error_body,
+                    "duration_ms": duration_ms,
+                    "auth_path": auth_path,
                 },
                 attempts=_RETRY_MAX_ATTEMPTS,
                 last_status=response.status_code,
             ) from exc
 
+        graphql_duration_ms = _emit_graphql_telemetry(response.status_code, success=response.status_code == 200)
         if response.status_code != 200:
             try:
                 error_body: Any = response.json()
@@ -521,6 +562,9 @@ class GraphQLClient:
                     "url": prof.base_url,
                     "response": redacted_error_body,
                     "http_status": response.status_code,
+                    "duration_ms": graphql_duration_ms,
+                    "attempts": attempt_count,
+                    "auth_path": auth_path,
                 },
                 is_retryable=False,
                 error_type="GRAPHQL_HTTP_ERROR",

@@ -175,6 +175,10 @@ def _format_count_label(total: int, singular: str) -> str:
     return f"{total} {singular}s"
 
 
+def _non_negative_int_or_default(value: Any, default: int) -> int:
+    return value if type(value) is int and value >= 0 else default
+
+
 def _summarize_records(result: dict) -> dict:
     summary = summarize_record_list(result, "records")
     if "object_types" in result:
@@ -199,21 +203,105 @@ def _summarize_meetings(result: dict) -> dict:
     return summarize_record_list(result, "meetings")
 
 
+def _summarize_task_facets(data: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    priority_counts: dict[str, int] = {}
+    completion_counts = {"completed": 0, "outstanding": 0}
+    due_date_counts = {"with_due_date": 0, "without_due_date": 0}
+    for task in data:
+        priority = task.get("priority")
+        if isinstance(priority, str) and priority.strip():
+            key = priority.strip()
+            priority_counts[key] = priority_counts.get(key, 0) + 1
+        completed_at = task.get("completedAt")
+        if isinstance(completed_at, str) and completed_at.strip():
+            completion_counts["completed"] += 1
+        else:
+            completion_counts["outstanding"] += 1
+        due_at = task.get("dueAt")
+        if isinstance(due_at, str) and due_at.strip():
+            due_date_counts["with_due_date"] += 1
+        else:
+            due_date_counts["without_due_date"] += 1
+    return {
+        "completion_counts": completion_counts,
+        "priority_counts": priority_counts,
+        "due_date_counts": due_date_counts,
+    }
+
+
+def _task_assignee_preview(task: dict[str, Any]) -> list[dict[str, Any]]:
+    assignees = task.get("assignees")
+    if not isinstance(assignees, list):
+        return []
+
+    preview: list[dict[str, Any]] = []
+    for assignee in assignees[:5]:
+        if not isinstance(assignee, dict):
+            continue
+        item = {
+            key: assignee.get(key)
+            for key in ("userId", "email", "firstName", "lastName")
+            if assignee.get(key) is not None
+        }
+        if item:
+            preview.append(item)
+    return preview
+
+
+def _task_record_preview(task: dict[str, Any]) -> dict[str, Any] | None:
+    record = task.get("record")
+    if not isinstance(record, dict):
+        return None
+    preview = {
+        key: record.get(key)
+        for key in ("uuid", "id", "name", "accountName", "type", "recordType")
+        if record.get(key) is not None
+    }
+    return preview or None
+
+
+def _task_preview(data: list[dict[str, Any]], *, limit: int = 10) -> list[dict[str, Any]]:
+    preview: list[dict[str, Any]] = []
+    for task in data[:limit]:
+        item = {key: task.get(key) for key in ("name", "completedAt", "dueAt", "priority") if key in task}
+        uuid = task.get("uuid")
+        if isinstance(uuid, str) and uuid.strip():
+            item = {"uuid": uuid.strip(), **item}
+        assignees = _task_assignee_preview(task)
+        if assignees:
+            item["assignees"] = assignees
+        record = _task_record_preview(task)
+        if record:
+            item["record"] = record
+        if item:
+            preview.append(item)
+    return preview
+
+
 def _summarize_tasks(result: dict) -> dict:
     pagination = extract_task_pagination(result)
     data = extract_task_rows(result)
     task_uuids = extract_task_uuids(result)
-    try:
-        total = int(pagination.get("total", len(data) or len(task_uuids)))
-    except (TypeError, ValueError):
-        total = len(data) or len(task_uuids)
+    row_count = len(data) or len(task_uuids)
+    total = _non_negative_int_or_default(pagination.get("total"), row_count)
+    offset = _non_negative_int_or_default(pagination.get("offset"), 0)
+    limit = _non_negative_int_or_default(pagination.get("limit"), row_count)
+    returned = row_count
     return {
         "title": "Tasks",
         "subtitle": _format_count_label(total, "task"),
         "total": total,
+        "page": {
+            "offset": offset,
+            "limit": limit,
+            "returned": returned,
+            "has_more": offset + returned < total,
+        },
         "fields": list(data[0].keys()) if data else [],
-        "preview": data[:3],
+        "preview": _task_preview(data),
         "task_uuids": task_uuids,
+        **_summarize_task_facets(data),
+        "usage": 'Use the returned cache_id for task details or a <tasks_table ref="CACHE_ID" /> artifact.',
     }
 
 
@@ -373,7 +461,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
     "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
     "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
-    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM, cache_threshold=ALWAYS_CACHE),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),

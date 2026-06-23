@@ -15,7 +15,7 @@ from pydantic import ValidationError
 import pytest
 
 import app.endpoints.chat_preparation as chat_preparation_endpoint
-from app.endpoints.execution import _apply_user_setting_defaults
+from app.endpoints.execution import _apply_direct_sub_agent_setting_defaults, _apply_user_setting_defaults
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
@@ -194,7 +194,7 @@ class TestRemovedFieldsRejected:
         assert request.enable_planning is None
         assert request.enable_reflection is None
 
-    def test_chat_request_can_skip_reasoning_defaults_for_sub_agent_surfaces(self):
+    def test_chat_request_applies_reasoning_defaults_from_user_settings(self):
         request = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
@@ -203,9 +203,77 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}},
+            {"general": {"reasoningEffort": "low", "reasoningSummary": "concise"}},
+            include_model=False,
+        )
+
+        assert request.reasoning_effort == "low"
+        assert request.reasoning_summary == "concise"
+
+    def test_direct_sub_agent_request_can_skip_reasoning_defaults_from_user_settings(self):
+        user_settings = {"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}}
+        request_without_overrides = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_user_setting_defaults(
+            request_without_overrides,
+            user_settings,
             include_model=False,
             include_reasoning_defaults=False,
+        )
+
+        assert request_without_overrides.reasoning_effort is None
+        assert request_without_overrides.reasoning_summary is None
+
+        request_with_overrides = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            reasoning_effort="medium",
+            reasoning_summary="auto",
+        )
+
+        _apply_user_setting_defaults(
+            request_with_overrides,
+            user_settings,
+            include_model=False,
+            include_reasoning_defaults=False,
+        )
+
+        assert request_with_overrides.reasoning_effort == "medium"
+        assert request_with_overrides.reasoning_summary == "auto"
+
+    def test_direct_sub_agent_request_defaults_reasoning_from_sub_agent_settings(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_direct_sub_agent_setting_defaults(
+            request,
+            {
+                "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
+                "model": {"subAgentReasoningEffort": "none"},
+            },
+        )
+
+        assert request.reasoning_effort == "none"
+        assert request.reasoning_summary is None
+
+    def test_direct_sub_agent_request_preserves_null_reasoning_without_sub_agent_setting(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_direct_sub_agent_setting_defaults(
+            request,
+            {"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}},
         )
 
         assert request.reasoning_effort is None
@@ -229,6 +297,24 @@ class TestRemovedFieldsRejected:
                 {"model": {"selectedModel": "null"}},
                 include_model=True,
             )
+
+    def test_chat_preparation_timing_emits_bounded_histogram(self, monkeypatch):
+        histogram_calls: list[tuple[str, float, list[str] | None]] = []
+
+        def record_histogram(metric: str, value: float, tags: list[str] | None = None) -> None:
+            histogram_calls.append((metric, value, tags))
+
+        monkeypatch.setattr(chat_preparation_endpoint, "safe_histogram", record_histogram)
+
+        chat_preparation_endpoint._emit_preparation_timing("persist_user_message", 12.3, surface="direct_sub_agent")
+
+        assert histogram_calls == [
+            (
+                "chat_preparation.duration_ms",
+                12.3,
+                ["step:persist_user_message", "surface:direct_sub_agent"],
+            )
+        ]
 
     @pytest.mark.asyncio
     async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):

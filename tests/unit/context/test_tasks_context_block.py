@@ -85,7 +85,7 @@ async def test_render_returns_wrapped_counts_when_both_succeed(
     assert {call["operation_name"] for call in captured["calls"]} == {"TasksQuery"}
     assert all(
         (call["variables"] or {}).get("query", {}).get("assignees") == ["user-1"]
-        and (call["variables"] or {}).get("query", {}).get("createdBy") == ["user-1"]
+        and "createdBy" not in (call["variables"] or {}).get("query", {})
         and (call["variables"] or {}).get("query", {}).get("limit") == 1
         for call in captured["calls"]
     )
@@ -137,7 +137,6 @@ async def test_overdue_query_uses_before_operator(monkeypatch: pytest.MonkeyPatc
             "offset": 0,
             "limit": 1,
             "assignees": ["user-1"],
-            "createdBy": ["user-1"],
             "dueAt": "2026-03-31T22:29:50.000Z",
             "dueAtOperator": "before",
         }

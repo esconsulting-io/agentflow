@@ -11,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from app.endpoints.chat_preparation import _prepare_agent_chat_run
 from app.endpoints.execution import (
     _acquire_request_lock_and_slot,
-    _apply_user_setting_defaults,
+    _apply_direct_sub_agent_setting_defaults,
     _build_runtime_kwargs,
     _conversation_creation_payload_from_request,
     _ensure_runtime_call_id_available,
@@ -594,7 +594,7 @@ async def run_sub_agent_directly(
                 lock_ttl_sec=request_lock_ttl_sec,
             )
 
-        _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
+        _apply_direct_sub_agent_setting_defaults(request, user_settings)
 
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(

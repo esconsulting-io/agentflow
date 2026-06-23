@@ -113,6 +113,18 @@ def test_direct_import_falls_back_to_function_name():
     assert prompt_block_registry.get_block("direct_import_block") is not None
 
 
+def test_decorator_preserves_agent_cache_scope():
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry
+
+    @prompt_block(name="shared_agent_cache_block", agents=["MainAgent"], agent_cache_scope="shared")
+    async def render() -> str:
+        return "hi"
+
+    reg = prompt_block_registry.get_block("shared_agent_cache_block")
+    assert reg is not None
+    assert reg.agent_cache_scope == "shared"
+
+
 def test_prompt_block_rejects_string_agents_form():
     from framework.prompts.block_registry import prompt_block
 

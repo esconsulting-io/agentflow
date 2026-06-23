@@ -31,7 +31,7 @@ MAX_TASK_ID_CHARS = 128
 MAX_TASK_DATE_CHARS = 64
 MAX_TASK_ASSIGNEES = 50
 MAX_TASK_UUID_FILTERS = 100
-DEFAULT_TASK_LIMIT = 22
+DEFAULT_TASK_LIMIT = 25
 MAX_TASK_LIMIT = 200
 MAX_TASK_ORDER = 1_000_000
 MAX_LINEAR_ISSUE_SOURCE_URL_CHARS = 2048
@@ -62,7 +62,8 @@ ALLOWED_TASK_USER_SCOPES: tuple[TaskUserScope, ...] = (
     "assigned_to_me",
     "created_by_me",
 )
-DEFAULT_TASK_USER_SCOPE: TaskUserScope = "assigned_or_created_by_me"
+DEFAULT_TASK_LIST_SCOPE: TaskUserScope = "assigned_to_me"
+DEFAULT_TASK_VISIBILITY_SCOPE: TaskUserScope = "assigned_or_created_by_me"
 
 TaskName = Annotated[str, Field(min_length=1, max_length=MAX_TASK_NAME_CHARS)]
 TaskDescription = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DESCRIPTION_CHARS)]
@@ -242,7 +243,7 @@ def _visible_task_query(uuid: str, *, tool_name: str) -> dict[str, Any]:
         "offset": 0,
         "limit": 1,
         "uuids": [uuid],
-        **_current_user_scope_filters(DEFAULT_TASK_USER_SCOPE, tool_name=tool_name),
+        **_current_user_scope_filters(DEFAULT_TASK_VISIBILITY_SCOPE, tool_name=tool_name),
     }
 
 
@@ -835,7 +836,7 @@ async def _require_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any]:
     label="Create Task",
     description=(
         "Create a new task in Syncly with optional details like description, due date, "
-        "and assignees. Returns the created task object with id, name, status, and other fields."
+        "and assignees. Returns the created task object with uuid, name, completedAt, and other fields."
     ),
     tags=["tasks", "create", "graphql"],
     group="Tasks",
@@ -1080,8 +1081,8 @@ async def create_linear_issue(
     label="Get Task",
     description=(
         "Get detailed information about a specific task by UUID when it is visible in the current user's "
-        "Syncly Tasks page scope. Returns the task with id, name, status, dueAt, assignees, linked records, "
-        "and meeting."
+        "Syncly Tasks page scope. Returns the task with uuid, name, completedAt, dueAt, assignees, linked "
+        "records, and meeting."
     ),
     tags=["tasks", "read", "graphql"],
     group="Tasks",
@@ -1296,10 +1297,10 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
     name="list_tasks",
     label="List Tasks",
     description=(
-        "Retrieve tasks from Syncly. By default, returns the first page from the current user's Tasks page "
-        "(tasks assigned to or created by the current user). Use current_user_scope to choose assigned-only, "
-        "or created-only. Use completed=false to filter for outstanding tasks. "
-        "Returns paginated tasks. Each task has uuid, name, status, dueAt, priority, and assignees."
+        "Retrieve tasks from Syncly. By default, returns the first page of tasks assigned to the current user. "
+        "Use current_user_scope to choose assigned-only, created-only, or assigned-or-created. "
+        "Use completed=false to filter for outstanding tasks. "
+        "Returns paginated tasks. Each task has uuid, name, completedAt, dueAt, priority, and assignees."
     ),
     tags=["tasks", "list", "graphql"],
     group="Tasks",
@@ -1307,7 +1308,7 @@ async def toggle_task(uuid: TaskId) -> dict[str, Any]:
 )
 async def list_tasks(
     completed: bool | None = None,
-    current_user_scope: TaskUserScope = DEFAULT_TASK_USER_SCOPE,
+    current_user_scope: TaskUserScope = DEFAULT_TASK_LIST_SCOPE,
     task_uuids: TaskUuidFilters | None = None,
     meeting_uuid: TaskId | None = None,
     account_id: TaskId | None = None,
@@ -1332,9 +1333,8 @@ async def list_tasks(
 
     Args:
         completed: Filter by completion status. false=incomplete, true=completed, null=all.
-        current_user_scope: Current-user assignment scope matching the Syncly Tasks page. Defaults to
-            "assigned_or_created_by_me". Use "assigned_to_me" or "created_by_me" for narrower current-user
-            filters.
+        current_user_scope: Current-user assignment scope. Defaults to "assigned_to_me". Use "created_by_me" or
+            "assigned_or_created_by_me" when the caller asks for tasks they created or the broader Tasks page scope.
         task_uuids: Restrict to an exact set of task UUIDs. Intersects with all other filters.
         meeting_uuid: Filter to tasks linked to a specific meeting.
         account_id: Filter to tasks linked to a specific account.
@@ -1346,7 +1346,7 @@ async def list_tasks(
         sort_field: Field to sort by: name, createdAt, record, dueDate, or priority.
         sort_order: Sort direction. For priority, asc means high -> medium -> low.
         offset: Pagination offset.
-        limit: Page size. Defaults to 22 and must be between 1 and 200.
+        limit: Page size. Defaults to 25 and must be between 1 and 200.
     """
     tool_name = "list_tasks"
     completed = _validate_optional_bool(completed, field_name="completed", tool_name=tool_name)

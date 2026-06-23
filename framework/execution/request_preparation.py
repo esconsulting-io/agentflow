@@ -4,12 +4,15 @@ from html import escape
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
+from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
+from framework.utils.core_account_status import is_core_account_unprovisioned, remember_core_account_unprovisioned
+from framework.utils.graphql_errors import has_graphql_error_code
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -81,6 +84,9 @@ async def _fetch_user_profile() -> dict[str, Any]:
         if isinstance(cached, dict):
             return dict(cached)
 
+    if await is_core_account_unprovisioned():
+        return {}
+
     try:
         from framework.services.graphql_client import get_graphql_client
 
@@ -108,6 +114,15 @@ async def _fetch_user_profile() -> dict[str, Any]:
         if cache_key:
             await _user_profile_cache.set(cache_key, profile)
         return profile
+    except ToolError as exc:
+        if has_graphql_error_code(exc, "NO_ACCOUNT_FOUND"):
+            await remember_core_account_unprovisioned()
+            if cache_key:
+                await _user_profile_cache.set(cache_key, {})
+            logger.info("Skipping user profile context because the current user is not provisioned in Core")
+            return {}
+        logger.debug("Failed to load user profile", exc_info=True)
+        return {}
     except Exception:  # noqa: BLE001
         logger.debug("Failed to load user profile", exc_info=True)
         return {}

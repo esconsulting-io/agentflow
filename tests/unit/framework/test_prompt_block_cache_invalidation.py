@@ -447,6 +447,70 @@ async def test_legacy_multi_section_wrapped_block_is_not_nested():
 
 
 @pytest.mark.asyncio
+async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkeypatch: pytest.MonkeyPatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    calls = 0
+
+    async def builder() -> str:
+        nonlocal calls
+        calls += 1
+        return f"value-{calls}"
+
+    reg._register(
+        PromptBlockRegistration(
+            name="shared_context",
+            agents=["Agent", "OtherAgent"],
+            builder=builder,
+            ttl=300,
+            agent_cache_scope="shared",
+        )
+    )
+
+    first = await reg.build_blocks("Agent")
+    second = await reg.build_blocks("OtherAgent")
+
+    assert first == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
+    assert second == {"shared_context": "<shared_context>\nvalue-1\n</shared_context>"}
+    assert calls == 1
+    assert _cache_key("tenant-a:user-1:_:shared_context") in reg._cache
+    assert _cache_key("tenant-a:user-1:Agent:shared_context") not in reg._cache
+    assert _cache_key("tenant-a:user-1:OtherAgent:shared_context") not in reg._cache
+
+
+@pytest.mark.asyncio
+async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytest.MonkeyPatch):
+    _disable_distributed_cache(monkeypatch)
+    reg = _fresh_registry()
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    calls = 0
+
+    async def builder() -> str:
+        nonlocal calls
+        calls += 1
+        return f"value-{calls}"
+
+    reg._register(
+        PromptBlockRegistration(
+            name="agent_context",
+            agents=["Agent", "OtherAgent"],
+            builder=builder,
+            ttl=300,
+        )
+    )
+
+    first = await reg.build_blocks("Agent")
+    second = await reg.build_blocks("OtherAgent")
+
+    assert first == {"agent_context": "<agent_context>\nvalue-1\n</agent_context>"}
+    assert second == {"agent_context": "<agent_context>\nvalue-2\n</agent_context>"}
+    assert calls == 2
+    assert _cache_key("tenant-a:user-1:Agent:agent_context") in reg._cache
+    assert _cache_key("tenant-a:user-1:OtherAgent:agent_context") in reg._cache
+
+
+@pytest.mark.asyncio
 async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     reg = _fresh_registry()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")

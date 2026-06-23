@@ -350,6 +350,7 @@ class ArtifactMiddleware:
         message_id: str,
         *,
         expand_cache_refs: bool = True,
+        allowed_artifact_types: set[str] | frozenset[str] | None = None,
         force_streaming_artifact_types: set[str] | frozenset[str] | None = None,
     ):
         """Initialize the middleware.
@@ -361,6 +362,9 @@ class ArtifactMiddleware:
                 Set to False for sub-agent streams so cache refs pass through
                 intact to the parent agent and are only expanded in the
                 client-facing stream.
+            allowed_artifact_types: Artifact type names this stream is allowed
+                to create or surface. ``None`` preserves legacy behavior for
+                non-agent callers that do not have an assigned artifact catalog.
             force_streaming_artifact_types: Artifact types this middleware
                 instance should stream even when the global artifact catalog does
                 not expose them as LLM-authored streaming XML artifacts. This is
@@ -370,7 +374,9 @@ class ArtifactMiddleware:
         self.conversation_id = conversation_id
         self.message_id = message_id
         self.expand_cache_refs = expand_cache_refs
+        self.allowed_artifact_types = frozenset(allowed_artifact_types) if allowed_artifact_types is not None else None
         self.force_streaming_artifact_types = frozenset(force_streaming_artifact_types or ())
+        self._allowed_tag_open_pattern: re.Pattern | None = None
         self.buffer = ""
         self.in_tag = False  # True when buffering inside a tag
         self.tag_type: str | None = None  # The current tag type being buffered
@@ -429,6 +435,53 @@ class ArtifactMiddleware:
         # ``None`` means the lookup ran and the artifact was not found (LLM
         # hallucinated the id) — distinct from "not yet looked up".
         self._resolved_artifact_refs: dict[str, ArtifactData | None] = {}
+
+    def _known_artifact_types(self) -> set[str]:
+        return get_artifact_types() | set(self.force_streaming_artifact_types)
+
+    def _artifact_type_is_allowed(self, artifact_type: str | None) -> bool:
+        if not artifact_type:
+            return False
+        if artifact_type in self.force_streaming_artifact_types:
+            return True
+        return self.allowed_artifact_types is None or artifact_type in self.allowed_artifact_types
+
+    def _can_handle_artifact_type(self, artifact_type: str | None) -> bool:
+        return bool(
+            artifact_type
+            and artifact_type in self._known_artifact_types()
+            and self._artifact_type_is_allowed(artifact_type)
+        )
+
+    def _buffered_tags(self) -> set[str]:
+        tags = set(_get_buffered_tags()) | set(self.force_streaming_artifact_types)
+        if self.allowed_artifact_types is None:
+            return tags
+        artifact_tags = self._known_artifact_types()
+        return {tag for tag in tags if tag not in artifact_tags or self._artifact_type_is_allowed(tag)}
+
+    def _tag_open_pattern(self) -> re.Pattern | None:
+        if self.allowed_artifact_types is None and not self.force_streaming_artifact_types:
+            return _get_tag_open_pattern()
+        if self._allowed_tag_open_pattern is None:
+            buffered_tags = self._buffered_tags()
+            if not buffered_tags:
+                return None
+            self._allowed_tag_open_pattern = re.compile(
+                r"<(" + "|".join(sorted(re.escape(tag) for tag in buffered_tags)) + r")(?:\s+[^>]*)?>"
+            )
+        return self._allowed_tag_open_pattern
+
+    def _log_artifact_not_allowed(self, artifact_type: str | None, *, event: str) -> None:
+        logger.warning(
+            f"Artifact type {artifact_type!r} is not available to this agent; ignoring stream artifact tag",
+            event=event,
+            data={
+                "artifact_type": artifact_type,
+                "conversation_id": self.conversation_id,
+                "message_id": self.message_id,
+            },
+        )
 
     def drain_live_stream_payloads(self) -> list[dict[str, Any]]:
         """Return and clear live stream payloads produced while processing chunks."""
@@ -579,10 +632,15 @@ class ArtifactMiddleware:
         fetch_tasks: list[tuple[int, str, str, re.Match, asyncio.Task]] = []
         prefetched: dict[int, Any] = {}
         invalid_refs: set[int] = set()
+        unauthorized_refs: set[int] = set()
         for i, match in enumerate(matches):
             if self._is_position_inside_markdown_code(match.start()):
                 continue
             tag_name = match.group(1)
+            if tag_name in self._known_artifact_types() and not self._artifact_type_is_allowed(tag_name):
+                self._log_artifact_not_allowed(tag_name, event="artifact.cache_ref.unauthorized_type")
+                unauthorized_refs.add(i)
+                continue
             cache_id = match.group(3)
             if RESULT_CACHE_ID_PATTERN.fullmatch(cache_id) is None:
                 logger.warning(
@@ -628,7 +686,7 @@ class ArtifactMiddleware:
         for i, match in enumerate(matches):
             parts.append(self.buffer[last_end : match.start()])
 
-            if i in invalid_refs:
+            if i in invalid_refs or i in unauthorized_refs:
                 pass
             elif i not in fetched:
                 parts.append(match.group(0))
@@ -650,7 +708,7 @@ class ArtifactMiddleware:
                     data_json = _json_for_xml(data, attr=True)
                     parts.append(f"<table{attr_str} data='{data_json}' />")
                 else:
-                    is_artifact_type = tag_name in get_artifact_types()
+                    is_artifact_type = tag_name in self._known_artifact_types()
                     if tag_name == "tasks_table":
                         data = _tasks_table_payload_from_cache_ref(data)
                     if is_artifact_type and isinstance(data, dict):
@@ -760,6 +818,16 @@ class ArtifactMiddleware:
                             data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
                         )
                         # Drop the tag entirely — surrounding prose is preserved.
+                    elif not self._artifact_type_is_allowed(artifact.artifact_type):
+                        logger.warning(
+                            f"Artifact ref {artifact_id} has type {artifact.artifact_type}, which is unavailable",
+                            event="artifact.ref.unauthorized_type",
+                            data={
+                                "artifact_id": artifact_id,
+                                "artifact_type": artifact.artifact_type,
+                                "conversation_id": self.conversation_id,
+                            },
+                        )
                     else:
                         parts.append(self._render_artifact_ref_marker(artifact))
 
@@ -1015,7 +1083,8 @@ class ArtifactMiddleware:
         prefix = "".join(accumulated)
 
         # Check if we have an opening tag for content-bearing tags
-        match = self._find_first_match_outside_markdown_code(_get_tag_open_pattern())
+        tag_open_pattern = self._tag_open_pattern()
+        match = self._find_first_match_outside_markdown_code(tag_open_pattern) if tag_open_pattern is not None else None
 
         if match:
             # Found an opening tag — start buffering
@@ -1032,7 +1101,7 @@ class ArtifactMiddleware:
             self._advance_markdown_code_context(output)
 
             # Streaming artifact tags become visible immediately with an in-progress marker.
-            if tag_type in get_artifact_types():
+            if tag_type in self._known_artifact_types():
                 try:
                     output += await self._emit_streaming_artifact_marker_if_needed(tag_start)
                 except ValueError as exc:
@@ -1059,7 +1128,7 @@ class ArtifactMiddleware:
         if partial_open_with_attrs_match:
             partial_tag_type = partial_open_with_attrs_match.group(1)
             if (
-                partial_tag_type in _get_buffered_tags() or partial_tag_type == ARTIFACT_REF_TAG_NAME
+                partial_tag_type in self._buffered_tags() or partial_tag_type == ARTIFACT_REF_TAG_NAME
             ) and not self._is_position_inside_markdown_code(partial_open_with_attrs_match.start()):
                 output = self.buffer[: partial_open_with_attrs_match.start()]
                 self.buffer = self.buffer[partial_open_with_attrs_match.start() :]
@@ -1176,18 +1245,15 @@ class ArtifactMiddleware:
     def _should_buffer_partial_tag(self, partial_tag: str) -> bool:
         return self._partial_opener_text_is_viable(partial_tag)
 
-    @staticmethod
-    def _is_buffered_tag_prefix(partial_name: str) -> bool:
+    def _is_buffered_tag_prefix(self, partial_name: str) -> bool:
         if ARTIFACT_REF_TAG_NAME.startswith(partial_name):
             return True
-        return any(tag.startswith(partial_name) for tag in _get_buffered_tags())
+        return any(tag.startswith(partial_name) for tag in self._buffered_tags())
 
-    @staticmethod
-    def _partial_tag_candidates() -> set[str]:
-        return _get_buffered_tags() | {ARTIFACT_REF_TAG_NAME}
+    def _partial_tag_candidates(self) -> set[str]:
+        return self._buffered_tags() | {ARTIFACT_REF_TAG_NAME}
 
-    @staticmethod
-    def _partial_opener_text_is_viable(text: str) -> bool:
+    def _partial_opener_text_is_viable(self, text: str) -> bool:
         """Return True only while ``text`` can still become a buffered tag.
 
         A prefix like ``<b`` is viable because ``badge`` starts with ``b``.
@@ -1208,7 +1274,7 @@ class ArtifactMiddleware:
             return False
 
         tag_name = name_match.group(0)
-        candidates = ArtifactMiddleware._partial_tag_candidates()
+        candidates = self._partial_tag_candidates()
         if name_match.end() == len(body):
             return any(candidate.startswith(tag_name) for candidate in candidates)
 
@@ -1380,7 +1446,7 @@ class ArtifactMiddleware:
                 tag_xml = await self._resolve_magazine_payload(tag_xml)
 
             # Determine how to handle based on tag type
-            if self.tag_type in get_artifact_types():
+            if self.tag_type in self._known_artifact_types():
                 # Artifact: finalize streaming artifact, or create/update on close.
                 try:
                     if self._is_streaming_artifact() and self.active_artifact_id:
@@ -2055,6 +2121,7 @@ class ArtifactMiddleware:
     def _is_streaming_artifact(self) -> bool:
         return bool(
             self.tag_type
+            and self._artifact_type_is_allowed(self.tag_type)
             and (
                 self.tag_type in get_streaming_artifact_types() or self.tag_type in self.force_streaming_artifact_types
             )
@@ -2181,7 +2248,7 @@ class ArtifactMiddleware:
             extra_state={"failure_reason": failure_reason},
             stream_status=stream_status,
         )
-        if self.tag_type in get_artifact_types():
+        if self._can_handle_artifact_type(self.tag_type):
             output = error_marker
         else:
             output = self._unemitted_current_ui_tag_buffer() + self._synthesize_close_tag()
@@ -2278,6 +2345,9 @@ class ArtifactMiddleware:
 
         artifact_type = self.tag_type
         if not artifact_type:
+            return ""
+        if not self._artifact_type_is_allowed(artifact_type):
+            self._log_artifact_not_allowed(artifact_type, event="artifact.stream.unauthorized_type")
             return ""
 
         initial_state: dict[str, Any] = {"stream_status": "in_progress"}
@@ -2412,6 +2482,9 @@ class ArtifactMiddleware:
         await self._await_partial_artifact_write()
         if not self.tag_type:
             raise ValueError("Artifact tag type is required before create/update")
+        if not self._artifact_type_is_allowed(self.tag_type):
+            self._log_artifact_not_allowed(self.tag_type, event="artifact.create.unauthorized_type")
+            return artifact_xml
 
         stream_status_to_emit = self._normalize_stream_status(stream_status) if stream_status else "complete"
         should_assert_stream_transition = self._is_streaming_artifact() and (

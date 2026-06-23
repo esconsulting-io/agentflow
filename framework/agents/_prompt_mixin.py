@@ -281,9 +281,12 @@ class PromptMixin:
         """
         prepare_start = time.perf_counter()
         ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        if context.parent_call_id:
+            ctx.strip_prepared_prompt_state()
         bind_resource_scopes_from_request_context(ctx)
         ctx.replace_runtime_prompt_blocks(ctx.runtime_prompt_blocks)
         blocks = dict(ctx.runtime_prompt_blocks)
+        prepared_runtime_prompt_block_names: list[str] = []
 
         cache_hit = False
         prompt_config = self._get_runtime_prompt_configuration(ctx)
@@ -370,8 +373,19 @@ class PromptMixin:
                 prompt_block_overrides=agent_prompt_block_overrides,
             )
             ctx.replace_runtime_prompt_blocks(blocks)
+            previous_runtime_block_names = set(ctx.runtime_prompt_blocks)
             add_registered_prompt_block_groups_to_request_context(ctx, routed_blocks)
             blocks = ctx.runtime_prompt_blocks
+            routed_entries = (
+                *routed_blocks.system_blocks,
+                *routed_blocks.user_prefix_blocks,
+                *routed_blocks.user_reminder_blocks,
+            )
+            prepared_runtime_prompt_block_names = [
+                block_name
+                for _order, block_name, _content in sorted(routed_entries)
+                if block_name not in previous_runtime_block_names or block_name not in blocks
+            ]
         except (ValueError, TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
@@ -379,6 +393,7 @@ class PromptMixin:
             context.add_custom_metric("prompt_block_registry_failed", True)
 
         ctx.replace_runtime_prompt_blocks(blocks)
+        ctx.set_prepared_runtime_prompt_block_names(prepared_runtime_prompt_block_names)
 
         # Surface which dynamic blocks were injected — useful for debugging
         # "why doesn't the agent know about X?" Persisted via execution metrics.

@@ -58,6 +58,8 @@ from framework.agents.trace_phases import (
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
+    get_agent_id,
+    get_agent_name,
     get_tenant_id,
     set_agent_id,
     set_agent_name,
@@ -412,6 +414,31 @@ class Agent(PromptMixin, Executable):
             self._register_capability_tools()
             self._initialized = True
 
+    def _agent_context_id(self) -> str | None:
+        return getattr(self, "_db_agent_id", None) or self.config.id
+
+    def _bind_agent_context(self) -> None:
+        set_agent_id(self._agent_context_id())
+        set_agent_name(self.name)
+
+    async def run(self, input: str, **kwargs: Any) -> AsyncIterator[Event]:
+        """Bind this agent's context for the full execution.
+
+        Sub-agent subclasses wrap ``_do`` to add progress or custom behavior, so
+        binding only inside ``Agent._do`` lets those wrappers inherit the parent
+        dispatch task's agent context. Bind at ``run`` entry so child tools resolve
+        the child agent's resources, then restore the caller's context afterward.
+        """
+        previous_agent_id = get_agent_id()
+        previous_agent_name = get_agent_name()
+        self._bind_agent_context()
+        try:
+            async for event in super().run(input=input, **kwargs):
+                yield event
+        finally:
+            set_agent_id(previous_agent_id)
+            set_agent_name(previous_agent_name)
+
     def _register_capability_tools(self) -> None:
         """Register built-in capability tools when their flags are set.
 
@@ -583,6 +610,17 @@ class Agent(PromptMixin, Executable):
         if not self._db_agent_id:
             return []
         return await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
+
+    async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
+        """Return artifact type names this agent may emit for the current request scope."""
+        if not self._db_agent_id:
+            return None
+        artifacts = await list_artifacts(
+            db=await get_database(),
+            agent_id=self._db_agent_id,
+            scope=request_context.artifacts,
+        )
+        return frozenset(artifact.name for artifact in artifacts if artifact.is_available)
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -819,6 +857,7 @@ class Agent(PromptMixin, Executable):
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
+        allowed_artifact_types: frozenset[str] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
 
@@ -1068,6 +1107,7 @@ class Agent(PromptMixin, Executable):
                     context.conversation_id,
                     msg_id_for_artifacts,
                     expand_cache_refs=(context.depth == 0),
+                    allowed_artifact_types=allowed_artifact_types,
                 )
                 artifact_middleware_ref = artifact_middleware
 
@@ -1431,6 +1471,7 @@ class Agent(PromptMixin, Executable):
         system_messages: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
+        allowed_artifact_types: frozenset[str] | None = None,
         durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
@@ -1609,6 +1650,7 @@ class Agent(PromptMixin, Executable):
                 system_messages=system_messages,
                 tools=tools,
                 injection_invariants=injection_invariants,
+                allowed_artifact_types=allowed_artifact_types,
             ):
                 if payload is not None:
                     saw_terminal_payload = True
@@ -1847,8 +1889,7 @@ class Agent(PromptMixin, Executable):
             raise ValueError("mcp_use_user_credential must be a boolean")
         execution_start = time.perf_counter()
 
-        set_agent_id(self.config.id)
-        set_agent_name(self.name)
+        self._bind_agent_context()
 
         try:
             _ = self.llm_service
@@ -2008,6 +2049,8 @@ class Agent(PromptMixin, Executable):
         injected = request_context.context_blocks_injected
         if injected:
             context.add_custom_metric("context_blocks_injected", injected)
+        if request_context.preparation_timings_ms:
+            context.add_custom_metric("chat_preparation_timings_ms", request_context.preparation_timings_ms)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
         # Each rebuilt message carries its source part seq under ``_seq``.
@@ -2169,6 +2212,9 @@ class Agent(PromptMixin, Executable):
             # pieces (datetime block + latest-user target).
             # See _inject_runtime_context_into_messages.
             injection_invariants = self._resolve_runtime_context_invariants(request_context)
+            allowed_artifact_types = (
+                await self._resolve_allowed_artifact_types(request_context) if context.conversation_id else None
+            )
             prompt_result["system_message_count"] = len(cached_system_messages)
             prompt_result["tool_count"] = len(cached_tools)
 
@@ -2232,6 +2278,7 @@ class Agent(PromptMixin, Executable):
                 turn_state=TurnState(),
                 llmobs_handle=llmobs_handle,
                 execution_start=execution_start,
+                allowed_artifact_types=allowed_artifact_types,
                 trace_events=trace_recorder.events,
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
             )
@@ -2394,6 +2441,7 @@ class Agent(PromptMixin, Executable):
                 system_messages=run_state.system_messages,
                 tools=run_state.tools,
                 injection_invariants=run_state.injection_invariants,
+                allowed_artifact_types=run_state.allowed_artifact_types,
             ):
                 if event is not None:
                     if will_reflect:
@@ -3134,6 +3182,7 @@ class Agent(PromptMixin, Executable):
                     system_messages=[],
                     tools=run_state.tools,
                     injection_invariants=run_state.injection_invariants,
+                    allowed_artifact_types=run_state.allowed_artifact_types,
                 ):
                     if event is not None:
                         yield event

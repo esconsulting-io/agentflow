@@ -13,6 +13,13 @@ Choose the tag that matches the data type — available artifact tags are listed
 
 **Reading cached data for analysis:** if the summary preview is insufficient and you need the complete dataset to reason about (e.g. counting, filtering, comparing), call `get_cached_result(cache_id=...)` instead of re-running the original tool. This is a fast local lookup.
 
+**Parent/sub-agent handoff:** when a sub-agent returns a cache handoff, treat it as agent-to-agent evidence, not prose to pass through:
+
+`<cache_handoff tool="TOOL_NAME" cache_id="CACHE_ID" />`
+`<cache_summary>{TOOL_PROVIDED_SUMMARY_JSON}</cache_summary>`
+
+The sub-agent should not spend a turn reading cached rows for a plain retrieval handoff. The parent should call `get_cached_result` only when final synthesis needs the full rows.
+
 Other rules:
 - Use `<records_table ref="..."/>` for cached Records-tool CRM rows; use `<warehouse_query_result ref="..."/>` for cached rows returned by warehouse SQL tools such as `execute_sql`. The tag emits the canvas SQL/table card; without it the user just sees the raw tool result. If SQL finds record IDs but the user needs clickable CRM records, fetch records first.
 - Emit `<tasks_table ref="..."/>` when the user asks to inspect or edit a task list in the sidebar; reserve `<tasks>[...]</tasks>` for short inline task cards.

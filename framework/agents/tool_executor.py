@@ -2,7 +2,7 @@
 """ToolExecutor — concurrent tool execution + event streaming for Agent."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import contextlib
 import dataclasses
 import json
@@ -32,8 +32,12 @@ from framework.context.tool_context import (
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     ensure_request_cache,
+    get_agent_id,
+    get_agent_name,
     get_tenant_id,
     get_user_id,
+    set_agent_id,
+    set_agent_name,
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
@@ -105,6 +109,23 @@ def _is_live_stream_event(event: Event) -> bool:
     if metadata is None:
         return False
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+@contextlib.contextmanager
+def _runner_agent_context(executable: Any) -> Iterator[None]:
+    bind_agent_context = getattr(executable, "_bind_agent_context", None)
+    if not callable(bind_agent_context):
+        yield
+        return
+
+    previous_agent_id = get_agent_id()
+    previous_agent_name = get_agent_name()
+    bind_agent_context()
+    try:
+        yield
+    finally:
+        set_agent_id(previous_agent_id)
+        set_agent_name(previous_agent_name)
 
 
 def _should_persist_interaction_event(
@@ -1312,9 +1333,9 @@ class ToolExecutor:
             execution_part_started=execution_part_started,
         )
 
-        # The model control is intentionally hidden from the LLM-facing
-        # sub-agent schema. Honor only user/request-level defaults or the parent
-        # run override here.
+        # LLM-routing controls that are hidden from the LLM-facing sub-agent
+        # schema are honored only from user/request-level defaults or the
+        # parent run override here.
         sa_model_override = (
             _sub_agent_model_override(
                 batch.request_context.sub_agent_model if batch.request_context is not None else None,
@@ -1459,6 +1480,8 @@ class ToolExecutor:
         _start_part_coro = None
         sub_agent_setup_task: asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None = None
         terminal_error_emitted = False
+        tool_result_ready_time: float | None = None
+        result_cache_duration_ms: int | None = None
 
         async def _emit_terminal_error_once(event: Event) -> None:
             # A single call_id must yield at most one terminal ERROR. Both the
@@ -1491,6 +1514,18 @@ class ToolExecutor:
                 raise SubAgentSetupPersistenceError([operation for operation, _error in setup_errors]) from (
                     setup_errors[0][1]
                 )
+
+        async def _await_tool_start() -> None:
+            nonlocal execution_part_started, _start_part_coro
+            if _start_part_coro is None:
+                return
+            try:
+                await _start_part_coro
+                execution_part_started = True
+            except Exception as e:  # noqa: BLE001 — surfaced through the caller's error path when requested
+                _record_context_error(context, "ExecutionService.start_execution_part", e)
+            finally:
+                _start_part_coro = None
 
         try:
             # Defense-in-depth: ``execute()`` already filters malformed calls
@@ -1760,12 +1795,14 @@ class ToolExecutor:
                 terminal_event_seen = False
                 while True:
                     try:
-                        event = await await_with_cancellation(
-                            _runner_iter.__anext__(),
-                            cancellation_token=context.cancellation_token,
-                            call_id=tool_call_id or context.call_id,
-                            timeout=_event_timeout,
-                        )
+                        runner_context = _runner_agent_context(tool_obj) if is_sub_agent else contextlib.nullcontext()
+                        with runner_context:
+                            event = await await_with_cancellation(
+                                _runner_iter.__anext__(),
+                                cancellation_token=context.cancellation_token,
+                                call_id=tool_call_id or context.call_id,
+                                timeout=_event_timeout,
+                            )
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
@@ -1869,16 +1906,19 @@ class ToolExecutor:
                     )
 
             # Record result
+            tool_result_ready_time = time.perf_counter()
             is_error_result = isinstance(final_result, dict) and "error_message" in final_result
             llm_result = final_result if final_result is not None else ""
 
             cached_summary = None
             if not is_error_result and isinstance(llm_result, dict):
+                cache_start = time.perf_counter()
                 cached_summary = await cache_large_result(
                     result=llm_result,
                     tool_name=tool_name,
                     conversation_id=context.conversation_id,
                 )
+                result_cache_duration_ms = int((time.perf_counter() - cache_start) * 1000)
 
             batch.tool_results[tool_call_id] = {
                 "tool_name": tool_name,
@@ -1888,6 +1928,7 @@ class ToolExecutor:
             }
 
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
+            tool_result_ready_time = time.perf_counter()
             safe_call_id = tool_call_id or context.call_id
 
             error_result: dict[str, Any] = {
@@ -2028,14 +2069,7 @@ class ToolExecutor:
                     logger.warning(f"LLMObs span close failed for tool '{tool_name}': {_llmobs_err}")
 
             await _await_sub_agent_setup()
-            if _start_part_coro is not None:
-                try:
-                    await _start_part_coro
-                    execution_part_started = True
-                except Exception as e:  # noqa: BLE001 — start persistence errors are surfaced through tool output
-                    _record_context_error(context, "ExecutionService.start_execution_part", e)
-                finally:
-                    _start_part_coro = None
+            await _await_tool_start()
 
             if context.conversation_id and tool_call_id and execution_part_started:
                 try:
@@ -2044,9 +2078,18 @@ class ToolExecutor:
                             terminal_part_seq = context.next_seq()
                         if tool_call_id in batch.tool_request_part_seqs:
                             batch.tool_response_part_seqs[tool_call_id] = terminal_part_seq
-                        cached_meta = None
+                        tool_timing_ms: dict[str, int | bool] = {
+                            "before_result_cache": int(
+                                ((tool_result_ready_time or time.perf_counter()) - tool_start_time) * 1000
+                            ),
+                            "total_before_persistence": int((time.perf_counter() - tool_start_time) * 1000),
+                        }
+                        if result_cache_duration_ms is not None:
+                            tool_timing_ms["result_cache"] = result_cache_duration_ms
+                            tool_timing_ms["result_cache_written"] = cached_summary is not None
+                        cached_meta = {"tool_timing_ms": tool_timing_ms}
                         if cached_summary is not None:
-                            cached_meta = {"cached_tool_result": cached_summary}
+                            cached_meta["cached_tool_result"] = cached_summary
                         # Outbox the write so it survives a process kill between
                         # tool completion and DB commit. ``terminal_part_seq`` only
                         # orders the live SSE event above; it is deliberately NOT

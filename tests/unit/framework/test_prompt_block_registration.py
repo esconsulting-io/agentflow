@@ -62,6 +62,19 @@ class TestPromptBlockMetadataDefaults:
 
         assert not _is_same_prompt_block_source(user_scoped, tenant_scoped)
 
+    def test_same_source_comparison_includes_agent_cache_scope(self):
+        async def builder() -> str:
+            return "value"
+
+        agent_scoped = PromptBlockRegistration(name="context", builder=builder, agent_cache_scope="agent")
+        shared_scoped = PromptBlockRegistration(name="context", builder=builder, agent_cache_scope="shared")
+
+        assert not _is_same_prompt_block_source(agent_scoped, shared_scoped)
+
+    def test_invalid_agent_cache_scope_raises(self):
+        with pytest.raises(ValueError, match="Invalid agent_cache_scope"):
+            PromptBlockRegistration(name="x", agent_cache_scope="global")  # type: ignore[arg-type]
+
 
 class TestTTLValidation:
     def test_valid_ttls_accepted(self):

@@ -172,6 +172,15 @@ class TenantToolState:
         tenant registry state is loaded or invalidated.
         """
         from framework.registry import tool_registry
+        from framework.tools.discovery import import_tool_modules
+
+        discovery = import_tool_modules("tools", raise_on_failure=raise_on_error)
+        if discovery.failed_modules:
+            logger.warning(
+                "Skipping decorator tool sync because tool discovery was incomplete",
+                data={"failed_modules": discovery.failed_modules},
+            )
+            return 0
 
         with tool_registry._lock:
             all_targets = dict(tool_registry._tool_target_agents)
@@ -292,7 +301,25 @@ class TenantToolState:
                             text("""
                                 INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
                                 VALUES (:agent_id, :tool_name, '{}'::jsonb, true)
-                                ON CONFLICT (agent_id, tool_name) DO NOTHING
+                                ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                                    config = CASE
+                                        WHEN agent_tools.config->>'disabled_reason'
+                                            IN ('moved_from_decorator_target', 'removed_from_code')
+                                        THEN agent_tools.config - 'disabled_reason'
+                                        ELSE agent_tools.config
+                                    END,
+                                    is_active = CASE
+                                        WHEN agent_tools.config->>'disabled_reason'
+                                            IN ('moved_from_decorator_target', 'removed_from_code')
+                                        THEN true
+                                        ELSE agent_tools.is_active
+                                    END,
+                                    updated_at = CASE
+                                        WHEN agent_tools.config->>'disabled_reason'
+                                            IN ('moved_from_decorator_target', 'removed_from_code')
+                                        THEN CURRENT_TIMESTAMP
+                                        ELSE agent_tools.updated_at
+                                    END
                             """),
                             {"agent_id": agent_id, "tool_name": tool_name},
                         )
@@ -310,7 +337,15 @@ class TenantToolState:
                     if valid_agent_ids:
                         result = await session.execute(
                             text("""
-                                UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                                UPDATE agent_tools
+                                SET is_active = false,
+                                    updated_at = CURRENT_TIMESTAMP,
+                                    config = jsonb_set(
+                                        COALESCE(config, '{}'::jsonb),
+                                        '{disabled_reason}',
+                                        '"moved_from_decorator_target"'::jsonb,
+                                        true
+                                    )
                                 WHERE tool_name = :tool_name AND is_active = true
                                   AND agent_id::text NOT IN (
                                     SELECT unnest(CAST(:valid_ids AS text[]))
@@ -327,7 +362,15 @@ class TenantToolState:
                     else:
                         result = await session.execute(
                             text("""
-                                UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                                UPDATE agent_tools
+                                SET is_active = false,
+                                    updated_at = CURRENT_TIMESTAMP,
+                                    config = jsonb_set(
+                                        COALESCE(config, '{}'::jsonb),
+                                        '{disabled_reason}',
+                                        '"moved_from_decorator_target"'::jsonb,
+                                        true
+                                    )
                                 WHERE tool_name = :tool_name AND is_active = true
                                   AND tool_name IN (
                                     SELECT name FROM tools WHERE name = :tool_name AND is_system_tool = true
@@ -372,7 +415,15 @@ class TenantToolState:
 
                     result = await session.execute(
                         text("""
-                            UPDATE agent_tools SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                            UPDATE agent_tools
+                            SET is_active = false,
+                                updated_at = CURRENT_TIMESTAMP,
+                                config = jsonb_set(
+                                    COALESCE(config, '{}'::jsonb),
+                                    '{disabled_reason}',
+                                    '"removed_from_code"'::jsonb,
+                                    true
+                                )
                             WHERE is_active = true AND tool_name = ANY(:stale_names)
                         """),
                         {"stale_names": stale_names},

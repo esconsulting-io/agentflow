@@ -49,7 +49,7 @@ logger = get_logger()
 _SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
     {"model", "temperature", "reasoning_effort", "blocking", "voice", "style", "verbosity"}
 )
-_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model"})
+_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning_effort"})
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:

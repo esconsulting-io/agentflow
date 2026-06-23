@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from framework.context.tool_context import clear_context, set_tenant_context
-from framework.observability.metrics import MetricsClient
+from framework.observability.metrics import MetricsClient, safe_histogram
 
 pytestmark = pytest.mark.unit
 
@@ -55,3 +55,13 @@ def test_metrics_client_omits_tenant_tag_when_context_is_absent():
     client.increment("requests", tags=["route:/ready"])
 
     statsd.increment.assert_called_once_with("requests", 1, tags=["route:/ready"])
+
+
+def test_safe_histogram_swallows_metrics_client_errors(monkeypatch):
+    class _BrokenMetricsClient:
+        def histogram(self, *_args, **_kwargs):
+            raise RuntimeError("statsd unavailable")
+
+    monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
+
+    safe_histogram("latency", 1.2, tags=["route:/ready"])

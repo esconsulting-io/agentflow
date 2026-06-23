@@ -254,6 +254,19 @@ def _apply_user_setting_defaults(
                 request.reasoning_summary = settings_summary
 
 
+def _apply_direct_sub_agent_setting_defaults(
+    request: Any,
+    user_settings: dict[str, Any],
+) -> None:
+    """Apply defaults for direct sub-agent chat without inheriting main-chat reasoning."""
+    _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
+
+    if request.reasoning_effort is None:
+        sub_agent_reasoning_effort = user_settings.get("model", {}).get("subAgentReasoningEffort")
+        if sub_agent_reasoning_effort is not None:
+            request.reasoning_effort = sub_agent_reasoning_effort
+
+
 def _apply_main_agent_personalization(
     request: Any,
     personalization_data: dict[str, str] | None,

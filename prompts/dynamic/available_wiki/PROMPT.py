@@ -97,6 +97,7 @@ def _render_xml(
     category="capabilities",
     configurable=True,
     ttl=300,
+    agent_cache_scope="shared",
 )
 async def render() -> str:
     user_id = get_user_id()

@@ -400,7 +400,8 @@ async def test_internal_auth_tool_requires_internal_token(monkeypatch):
     ]
 
     try:
-        events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
+        with patch("framework.tools.auth.get_internal_api_token", return_value=""):
+            events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
     finally:
         clear_context()
 

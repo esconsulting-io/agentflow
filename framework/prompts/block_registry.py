@@ -48,6 +48,7 @@ PromptBlockType = Literal["static", "dynamic"]
 PromptMode = Literal["cached", "real_time"]
 PromptScope = Literal["conversation", "turn"]
 PromptBlockCacheScope = Literal["user", "tenant"]
+PromptBlockAgentCacheScope = Literal["agent", "shared"]
 BlockBuilder = Callable[..., Coroutine[Any, Any, str | None]]
 ScopeKeyGetter = Callable[[], str]
 
@@ -56,6 +57,7 @@ _VALID_MESSAGES: frozenset[str] = frozenset(get_args(PromptMessage))
 _VALID_MODES: frozenset[str] = frozenset(get_args(PromptMode))
 _VALID_SCOPES: frozenset[str] = frozenset(get_args(PromptScope))
 _VALID_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockCacheScope))
+_VALID_AGENT_CACHE_SCOPES: frozenset[str] = frozenset(get_args(PromptBlockAgentCacheScope))
 _PROMPT_BLOCK_TAG_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _DEFAULT_TTL_SEC = 300
 _MAX_TTL_SEC = 3600
@@ -289,6 +291,13 @@ class PromptBlockRegistration:
     without returning stale content for a differently-scoped call. Cannot be
     combined with ``no_cache=True`` (registration raises)."""
     cache_scope: PromptBlockCacheScope = "user"
+    agent_cache_scope: PromptBlockAgentCacheScope = "agent"
+    """Whether this block's cache entry is agent-specific.
+
+    Use ``"shared"`` only for builders whose output is independent of the
+    requesting agent. Blocks that bind ``agent_id`` or include agent-scoped
+    memory/catalogs must keep the default ``"agent"`` scope.
+    """
 
     def __post_init__(self) -> None:
         self.name = _validate_prompt_block_tag_name(self.name)
@@ -307,6 +316,11 @@ class PromptBlockRegistration:
             raise ValueError(
                 f"Invalid cache_scope {self.cache_scope!r} for block {self.name!r}. "
                 f"Expected one of: {sorted(_VALID_CACHE_SCOPES)}"
+            )
+        if self.agent_cache_scope not in _VALID_AGENT_CACHE_SCOPES:
+            raise ValueError(
+                f"Invalid agent_cache_scope {self.agent_cache_scope!r} for block {self.name!r}. "
+                f"Expected one of: {sorted(_VALID_AGENT_CACHE_SCOPES)}"
             )
         if self.message is None:
             self.message = "user" if self.scope == "turn" else "system"
@@ -693,12 +707,13 @@ class PromptBlockRegistry:
         if not user_id and reg.cache_scope == "user":
             return None
         cache_user_id = "_" if reg.cache_scope == "tenant" else user_id
+        cache_agent_name = "_" if reg.agent_cache_scope == "shared" else agent_name
         tenant_id = get_tenant_id() or "_"
         if reg.scope_key is None:
             return PromptBlockCacheKey(
                 tenant_id=tenant_id,
                 user_id=cache_user_id,
-                agent_name=agent_name,
+                agent_name=cache_agent_name,
                 block_name=reg.name,
             )
         try:
@@ -709,7 +724,7 @@ class PromptBlockRegistry:
         return PromptBlockCacheKey(
             tenant_id=tenant_id,
             user_id=cache_user_id,
-            agent_name=agent_name,
+            agent_name=cache_agent_name,
             block_name=reg.name,
             scope_key=extra or None,
         )
@@ -1064,6 +1079,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         and existing.enabled == incoming.enabled
         and existing.no_cache == incoming.no_cache
         and existing.cache_scope == incoming.cache_scope
+        and existing.agent_cache_scope == incoming.agent_cache_scope
     )
 
 
@@ -1174,6 +1190,7 @@ def prompt_block(
     scope_key: ScopeKeyGetter | None = None,
     configurable: bool = False,
     cache_scope: PromptBlockCacheScope = "user",
+    agent_cache_scope: PromptBlockAgentCacheScope = "agent",
 ) -> Callable[[BlockBuilder], BlockBuilder]:
     """Decorator to register an async function as a prompt block.
 
@@ -1192,6 +1209,11 @@ def prompt_block(
 
     ``configurable=True`` surfaces the block in the prompt configuration UI
     so admins can toggle it per-agent.
+
+    ``agent_cache_scope="shared"`` lets explicitly safe user/request-scoped
+    builders reuse one cache entry across agents in the same tenant/user/scope.
+    Keep the default ``"agent"`` for builders that depend on agent identity,
+    agent-scoped memory, assigned catalogs, or per-agent permissions.
 
     Usage::
 
@@ -1227,6 +1249,7 @@ def prompt_block(
             scope_key=scope_key,
             configurable=configurable,
             cache_scope=cache_scope,
+            agent_cache_scope=agent_cache_scope,
         )
         prompt_block_registry._register(registration)
         return fn

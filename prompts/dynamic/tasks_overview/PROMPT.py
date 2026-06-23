@@ -1,6 +1,6 @@
 """Tasks overview context block.
 
-Provides a lightweight summary of the user's outstanding and overdue tasks.
+Provides a lightweight summary of the user's assigned outstanding and overdue tasks.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ def _current_user_task_query() -> dict[str, object]:
         "offset": 0,
         "limit": 1,
         "assignees": [user_id],
-        "createdBy": [user_id],
     }
 
 
@@ -41,9 +40,10 @@ def _current_user_task_query() -> dict[str, object]:
     name="tasks_overview",
     agents=[MAIN_AGENT_NAME, "TasksAgent"],
     ttl=300,
+    agent_cache_scope="shared",
 )
 async def render() -> str:
-    """Outstanding and overdue task counts for the current user."""
+    """Outstanding and overdue task counts assigned to the current user."""
     base_query = _current_user_task_query()
     return await pipeline(
         sources={
