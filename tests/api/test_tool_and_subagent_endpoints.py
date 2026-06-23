@@ -682,7 +682,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_rejects_regenerate_marker(test_registry):
+async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent regenerate guard")
     sub = MinimalSubAgent()
     master.register_sub_agent(sub)
@@ -694,6 +694,31 @@ async def test_subagent_run_direct_rejects_regenerate_marker(test_registry):
 
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
+    captured_regenerate_target: list[str | None] = []
+
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id=sub._db_agent_id or "Mini")
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
+        return None
+
+    async def _mock_prepare_agent_chat_run(**kwargs):
+        request = kwargs["request"]
+        captured_regenerate_target.append(request.regenerate_after_user_part_id)
+        return chat_preparation_endpoints.ChatRunPreparation(
+            agent_input=request.message,
+            capability_query=request.message,
+            request_context=RuntimeContext(),
+            conversation_history=[],
+            preloaded_last_response=None,
+            should_auto_title=False,
+            schedule_memory=False,
+            initial_seq=12,
+        )
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(direct_run_endpoints, "_prepare_agent_chat_run", _mock_prepare_agent_chat_run)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -709,8 +734,8 @@ async def test_subagent_run_direct_rejects_regenerate_marker(test_registry):
             headers={"Authorization": "Bearer test-token"},
         )
 
-    assert resp.status_code == 400
-    assert "main chat endpoint" in resp.json()["detail"]
+    assert resp.status_code == 200
+    assert captured_regenerate_target == ["part-user-1"]
 
 
 @pytest.mark.asyncio

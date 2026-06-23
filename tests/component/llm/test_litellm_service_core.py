@@ -2363,11 +2363,13 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
         _optb_boundary(_side_effect) as mock_litellm,
     ):
+        response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model="openai/gpt-5.4",
             temperature=0.7,
             stream=True,
+            response_metadata=response_metadata,
         )
         await stream.aclose()
 
@@ -2382,7 +2384,60 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
         assert call.kwargs["num_retries"] == 0
         assert "stream_timeout" not in call.kwargs
 
+    open_diagnostics = response_metadata["_trace_diagnostics"]["open_model_stream"]
+    assert open_diagnostics["fields"]["retry_attempt_count"] == 3
+    assert open_diagnostics["fields"]["retry_backoff_ms"] >= 0
+    span_names = [span["name"] for span in open_diagnostics["spans"]]
+    assert span_names.count("provider_stream_open") == 3
+    assert span_names.count("llm_semaphore_wait") == 3
+
     # Slot fully released after success path completes.
+    await _assert_semaphore_permits(service._llm_semaphore, 1)
+
+
+@pytest.mark.asyncio
+async def test_create_chat_completion_stream_records_response_diagnostics(service):
+    async def _stream():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", reasoning_content=None, tool_calls=None))],
+            model="openai/gpt-5.4",
+        )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
+            model="openai/gpt-5.4",
+        )
+
+    async def _side_effect(**_kwargs):
+        return _stream()
+
+    with (
+        _optb_boundary(_side_effect) as mock_litellm,
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+    ):
+        response_metadata: dict[str, object] = {}
+        stream = await service.create_chat_completion(
+            messages=[{"role": "user", "content": "hi"}],
+            model="openai/gpt-5.4",
+            temperature=0.7,
+            stream=True,
+            response_metadata=response_metadata,
+        )
+        chunks = [chunk async for chunk in stream]
+
+    assert len(chunks) == 2
+    assert mock_litellm.acompletion.await_count == 1
+
+    diagnostics = response_metadata["_trace_diagnostics"]
+    assert "open_model_stream" in diagnostics
+    stream_fields = diagnostics["stream_model_response"]["fields"]
+    assert stream_fields["operation"] == "chat_completion"
+    assert stream_fields["effective_model"] == "openai/gpt-5.4"
+    assert stream_fields["provider_chunk_count"] == 2
+    assert stream_fields["emitted_chunk_count"] == 2
+    assert stream_fields["stream_consumption_ms"] >= 0
+
     await _assert_semaphore_permits(service._llm_semaphore, 1)
 
 

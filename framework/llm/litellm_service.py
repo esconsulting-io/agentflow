@@ -264,6 +264,9 @@ class ResponseMetadata(TypedDict, total=False):
       ``response.completed``; underscore-prefixed so it is treated as an
       internal channel between ``create_response`` and the streaming-metrics
       wrapper (``_wrap_stream_with_metrics``) rather than a public field.
+    - ``_trace_diagnostics`` (output): internal latency breakdown consumed by
+      the agent trace phase emitter. Contains only timings and non-secret
+      request shape fields.
     """
 
     previous_response_id: str
@@ -271,6 +274,117 @@ class ResponseMetadata(TypedDict, total=False):
     reasoning_summary: str
     reasoning_items: dict[str, Any]
     _usage: dict[str, int]
+    _trace_diagnostics: dict[str, Any]
+
+
+_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
+_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
+
+
+def _diagnostics_section(response_metadata: dict[str, Any] | None, section: str) -> dict[str, Any] | None:
+    if response_metadata is None:
+        return None
+    diagnostics = response_metadata.setdefault(_TRACE_DIAGNOSTICS_KEY, {})
+    if not isinstance(diagnostics, dict):
+        diagnostics = {}
+        response_metadata[_TRACE_DIAGNOSTICS_KEY] = diagnostics
+    section_payload = diagnostics.setdefault(section, {"fields": {}, "spans": []})
+    if not isinstance(section_payload, dict):
+        section_payload = {"fields": {}, "spans": []}
+        diagnostics[section] = section_payload
+    section_payload.setdefault("fields", {})
+    section_payload.setdefault("spans", [])
+    return section_payload
+
+
+def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: str, **fields: Any) -> None:
+    section_payload = _diagnostics_section(response_metadata, section)
+    if section_payload is None:
+        return
+    existing = section_payload.get("fields")
+    if not isinstance(existing, dict):
+        existing = {}
+        section_payload["fields"] = existing
+    for key, value in fields.items():
+        if value is not None:
+            existing[key] = value
+
+
+def _start_diagnostic_span(
+    response_metadata: dict[str, Any] | None,
+    section: str,
+    name: str,
+    label: str,
+    *,
+    input_data: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    section_payload = _diagnostics_section(response_metadata, section)
+    if section_payload is None:
+        return None
+    return {
+        "name": name,
+        "label": label,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "input": dict(input_data or {}),
+        "_started_perf": time.perf_counter(),
+        "_section_payload": section_payload,
+    }
+
+
+def _finish_diagnostic_span(
+    span: dict[str, Any] | None,
+    *,
+    success: bool = True,
+    error: BaseException | None = None,
+    result: dict[str, Any] | None = None,
+) -> None:
+    if span is None:
+        return
+    completed_at = datetime.now(timezone.utc)
+    started_perf = span.pop("_started_perf", None)
+    section_payload = span.pop("_section_payload", None)
+    duration_seconds = time.perf_counter() - started_perf if isinstance(started_perf, float) else 0.0
+    span["completed_at"] = completed_at.isoformat()
+    span["duration_ms"] = int(max(0.0, duration_seconds) * 1000)
+    span["success"] = success
+    if error is not None:
+        span["error_type"] = type(error).__name__
+        span["error_message"] = redact_text(str(error))
+    if result is not None:
+        span["result"] = result
+    elif "result" not in span:
+        span["result"] = {}
+    if not isinstance(section_payload, dict):
+        return
+    spans = section_payload.get("spans")
+    if not isinstance(spans, list):
+        spans = []
+        section_payload["spans"] = spans
+    spans.append(span)
+
+
+@contextlib.contextmanager
+def _diagnostic_span(
+    response_metadata: dict[str, Any] | None,
+    section: str,
+    name: str,
+    label: str,
+    *,
+    input_data: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
+) -> Iterator[dict[str, Any] | None]:
+    span = _start_diagnostic_span(response_metadata, section, name, label, input_data=input_data)
+    if span is None:
+        yield None
+        return
+    try:
+        yield span
+    except BaseException as exc:
+        _finish_diagnostic_span(span, success=False, error=exc)
+        raise
+    else:
+        _finish_diagnostic_span(span, result=dict(result) if result is not None else None)
 
 
 class LLMProtocolError(RuntimeError):
@@ -509,6 +623,25 @@ def _thinking_tag_partial_suffix_length(text: str, tag: str) -> int:
 class _ThinkingTagSplit:
     public_text: str
     reasoning_text: str
+
+
+@dataclass(frozen=True)
+class _StreamUsageTokens:
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_creation_tokens: int
+    reasoning_tokens: int
+
+
+@dataclass(frozen=True)
+class _StreamAccountingResult:
+    input_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    total_cost: float | None
+    input_cost: float | None
+    output_cost: float | None
 
 
 class _ThinkingTagSplitter:
@@ -3658,7 +3791,11 @@ class LiteLLMService:
         return _ManagedStream(stream, cleanup, on_unstarted_close=on_unstarted_close)
 
     @contextlib.asynccontextmanager
-    async def _llm_stream_slot(self) -> AsyncIterator[_StreamSlotHandle]:
+    async def _llm_stream_slot(
+        self,
+        *,
+        response_metadata: dict[str, Any] | None = None,
+    ) -> AsyncIterator[_StreamSlotHandle]:
         """Acquire an LLM concurrency slot for a streaming open, releasing it
         exactly once.
 
@@ -3676,7 +3813,13 @@ class LiteLLMService:
         semaphore. This is the single source of truth for the precise
         slot-ownership handoff across both paths.
         """
-        await self._llm_semaphore.acquire()
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "llm_semaphore_wait",
+            "LLM semaphore wait",
+        ):
+            await self._llm_semaphore.acquire()
         handle = _StreamSlotHandle()
         try:
             yield handle
@@ -3714,6 +3857,8 @@ class LiteLLMService:
     async def _open_stream_with_retry(
         self,
         open_fn: Callable[[], Awaitable[Any]],
+        *,
+        response_metadata: dict[str, Any] | None = None,
     ) -> Any:
         """Retry the streaming-open seam through the single jittered layer.
 
@@ -3735,10 +3880,351 @@ class LiteLLMService:
           in the retry set, so they propagate immediately with their typed
           identity intact (preserving the #42 public-contract exceptions).
         """
-        return await RetryManager.execute_with_retry(
-            open_fn,
-            self._interactive_open_retry_config(),
+        attempts = 0
+        attempt_elapsed = 0.0
+        total_started = time.perf_counter()
+
+        async def _instrumented_open() -> Any:
+            nonlocal attempts, attempt_elapsed
+            attempts += 1
+            attempt_started = time.perf_counter()
+            try:
+                return await open_fn()
+            finally:
+                attempt_elapsed += max(0.0, time.perf_counter() - attempt_started)
+
+        try:
+            return await RetryManager.execute_with_retry(
+                _instrumented_open,
+                self._interactive_open_retry_config(),
+            )
+        finally:
+            total_elapsed = max(0.0, time.perf_counter() - total_started)
+            _set_diagnostic_fields(
+                response_metadata,
+                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                retry_attempt_count=attempts,
+                retry_backoff_ms=int(max(0.0, total_elapsed - attempt_elapsed) * 1000),
+            )
+
+    async def _extract_stream_usage_tokens(
+        self,
+        *,
+        response_metadata: dict[str, Any],
+        last_chunk_usage: Any,
+        messages: list[dict],
+        collected_content: list[str],
+        collected_reasoning: list[str],
+        tool_call_slots: dict[int | str, dict[str, Any]],
+        model: str,
+        completed: bool,
+        tenant_id: str | None,
+    ) -> _StreamUsageTokens:
+        provider_usage = response_metadata.get("_usage")
+        if provider_usage:
+            return _StreamUsageTokens(
+                input_tokens=provider_usage["input_tokens"],
+                output_tokens=provider_usage["output_tokens"],
+                cache_read_tokens=provider_usage["cache_read_tokens"],
+                cache_creation_tokens=provider_usage["cache_creation_tokens"],
+                reasoning_tokens=provider_usage["reasoning_tokens"],
+            )
+        if last_chunk_usage:
+            cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(last_chunk_usage)
+            return _StreamUsageTokens(
+                input_tokens=getattr(last_chunk_usage, "prompt_tokens", 0),
+                output_tokens=getattr(last_chunk_usage, "completion_tokens", 0),
+                cache_read_tokens=cache_read_tokens,
+                cache_creation_tokens=cache_creation_tokens,
+                reasoning_tokens=_extract_reasoning_tokens(last_chunk_usage),
+            )
+        if not self.enable_token_counting or not messages:
+            return _StreamUsageTokens(0, 0, 0, 0, 0)
+
+        output_text = _join_completion_text(collected_content, collected_reasoning, tool_call_slots)
+        try:
+            input_tokens, output_tokens = await asyncio.to_thread(
+                _count_stream_fallback_tokens,
+                model=model,
+                messages=messages,
+                output_text=output_text,
+            )
+        except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
+            logger.error(
+                "Fallback token counting failed on streaming turn",
+                event="llm.stream.fallback_token_counting_failed",
+                data={"model": model, "tenant_id": tenant_id, "error": str(e)},
+            )
+            if completed:
+                raise StreamTokenCountingError(model) from e
+            return _StreamUsageTokens(0, 0, 0, 0, 0)
+        return _StreamUsageTokens(input_tokens, output_tokens, 0, 0, 0)
+
+    async def _record_stream_usage_accounting(
+        self,
+        *,
+        response_metadata: dict[str, Any],
+        last_chunk_usage: Any,
+        messages: list[dict],
+        collected_content: list[str],
+        collected_reasoning: list[str],
+        tool_call_slots: dict[int | str, dict[str, Any]],
+        model: str,
+        observed_model: str,
+        context: Any,
+        reasoning_effort: str | None,
+        service_tier: str | None,
+        llmobs_operation: str,
+        tenant_id: str | None,
+        model_use_case: str,
+        completed: bool,
+        stream_error_type: str | None,
+        stream_start: float,
+        first_token_time: float | None,
+    ) -> _StreamAccountingResult:
+        usage_cost_span = _start_diagnostic_span(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            "usage_cost_accounting",
+            "Usage/cost accounting",
+            input_data={"model": model, "operation": llmobs_operation},
         )
+        input_cost: float | None = None
+        output_cost: float | None = None
+        usage_input_cost = 0.0
+        cached_cost = 0.0
+        cache_write_cost = 0.0
+        total_cost: float | None = None
+        pricing_version = get_pricing_version()
+        pricing_basis: dict[str, Any] = {}
+        cost_accounting_failed = False
+        try:
+            tokens = await self._extract_stream_usage_tokens(
+                response_metadata=response_metadata,
+                last_chunk_usage=last_chunk_usage,
+                messages=messages,
+                collected_content=collected_content,
+                collected_reasoning=collected_reasoning,
+                tool_call_slots=tool_call_slots,
+                model=model,
+                completed=completed,
+                tenant_id=tenant_id,
+            )
+            total_tokens = tokens.input_tokens + tokens.output_tokens
+
+            if self.enable_cost_tracking and total_tokens > 0 and model:
+                non_cached_input = max(
+                    0,
+                    tokens.input_tokens - tokens.cache_read_tokens - tokens.cache_creation_tokens,
+                )
+                breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
+                    model_name=observed_model,
+                    requested_model_name=model,
+                    input_tokens=non_cached_input,
+                    output_tokens=tokens.output_tokens,
+                    cached_tokens=tokens.cache_read_tokens,
+                    cache_write_tokens=tokens.cache_creation_tokens,
+                    service_tier=service_tier,
+                )
+                if cost_accounting_failed:
+                    logger.warning(
+                        f"Streaming cost accounting fell back for provider model '{observed_model}' "
+                        f"requested as '{model}'",
+                        event="llm.cost_computation.pricing_missing",
+                        data={"model": observed_model, "requested_model": model, "tenant_id": tenant_id},
+                    )
+                    if breakdown is None:
+                        raise ModelPricingMissingError(observed_model)
+                if breakdown is not None:
+                    input_cost = (
+                        breakdown["input_cost_usd"] + breakdown["cached_cost_usd"] + breakdown["cache_write_cost_usd"]
+                    )
+                    usage_input_cost = breakdown["input_cost_usd"]
+                    output_cost = breakdown["output_cost_usd"]
+                    cached_cost = breakdown["cached_cost_usd"]
+                    cache_write_cost = breakdown["cache_write_cost_usd"]
+                    total_cost = breakdown["total_cost_usd"]
+                    pricing_version = breakdown["pricing_version"]
+                    pricing_basis = breakdown["pricing_basis"]
+
+            await _record_llm_usage_event(
+                tenant_id=tenant_id,
+                context=context,
+                model=model,
+                input_tokens=int(tokens.input_tokens or 0),
+                output_tokens=int(tokens.output_tokens or 0),
+                cached_tokens=int(tokens.cache_read_tokens or 0),
+                cache_write_tokens=int(tokens.cache_creation_tokens or 0),
+                reasoning_tokens=int(tokens.reasoning_tokens or 0),
+                input_cost_usd=float(usage_input_cost),
+                output_cost_usd=float(output_cost or 0.0),
+                cached_cost_usd=float(cached_cost),
+                cache_write_cost_usd=float(cache_write_cost),
+                total_cost_usd=float(total_cost or 0.0),
+                pricing_version=pricing_version,
+                pricing_basis=pricing_basis,
+                duration_ms=int((time.perf_counter() - stream_start) * 1000),
+                success=completed,
+                error_type=stream_error_type,
+                metadata={
+                    "operation": llmobs_operation,
+                    "stream": True,
+                    "reasoning_effort": reasoning_effort,
+                    "model_use_case": model_use_case,
+                },
+            )
+
+            await _record_spend_after_usage(
+                tenant_id=tenant_id,
+                user_id=_resolve_usage_user_id(context),
+                cost=total_cost,
+                model=model,
+                operation=llmobs_operation,
+            )
+
+            if completed and context is not None and hasattr(context, "add_llm_metrics"):
+                self._record_context_metrics(
+                    context,
+                    model=model,
+                    input_tokens=tokens.input_tokens,
+                    output_tokens=tokens.output_tokens,
+                    total_tokens=total_tokens,
+                    cost=total_cost or 0.0,
+                    reasoning_effort=reasoning_effort,
+                    label="streaming",
+                    cache_read_tokens=tokens.cache_read_tokens,
+                    cache_creation_tokens=tokens.cache_creation_tokens,
+                )
+
+            stream_histograms: dict[str, float] = {
+                "llm.input_tokens": tokens.input_tokens,
+                "llm.output_tokens": tokens.output_tokens,
+                "llm.cache_read_tokens": tokens.cache_read_tokens,
+                "llm.cache_creation_tokens": tokens.cache_creation_tokens,
+            }
+            if total_cost is not None:
+                stream_histograms["llm.cost"] = total_cost
+            if first_token_time is not None:
+                stream_histograms["llm.ttft_seconds"] = first_token_time - stream_start
+            if tokens.input_tokens > 0:
+                stream_histograms["llm.cache_hit_ratio"] = tokens.cache_read_tokens / tokens.input_tokens
+            stream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
+            _emit_llm_histograms_async(model=model, histograms=stream_histograms, counters=stream_counters)
+
+            if _supports_anthropic_prompt_cache(model):
+                _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
+        except BaseException as accounting_exc:
+            _finish_diagnostic_span(usage_cost_span, success=False, error=accounting_exc)
+            raise
+
+        _finish_diagnostic_span(
+            usage_cost_span,
+            result={
+                "input_tokens": int(tokens.input_tokens or 0),
+                "output_tokens": int(tokens.output_tokens or 0),
+                "reasoning_tokens": int(tokens.reasoning_tokens or 0),
+                "total_cost": float(total_cost or 0.0),
+                "cost_accounting_failed": cost_accounting_failed,
+            },
+        )
+        return _StreamAccountingResult(
+            input_tokens=tokens.input_tokens,
+            output_tokens=tokens.output_tokens,
+            reasoning_tokens=tokens.reasoning_tokens,
+            total_cost=total_cost,
+            input_cost=input_cost,
+            output_cost=output_cost,
+        )
+
+    def _finalize_stream_llmobs(
+        self,
+        *,
+        response_metadata: dict[str, Any],
+        completed: bool,
+        llmobs_span: LLMObsSpanHandle | None,
+        llmobs_input_data: list[dict[str, Any]] | None,
+        llmobs_model_provider: str | None,
+        llmobs_operation: str,
+        llmobs_reasoning_summary: str | None,
+        collected_content: list[str],
+        collected_reasoning: list[str],
+        tool_call_slots: dict[int | str, dict[str, Any]],
+        model: str,
+        stream: bool,
+        first_token_time: float | None,
+        stream_start: float,
+        accounting: _StreamAccountingResult,
+    ) -> None:
+        if llmobs_span is None:
+            return
+
+        llmobs_finalization_span = _start_diagnostic_span(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            "llmobs_finalization",
+            "LLMObs finalization",
+            input_data={"model": model, "operation": llmobs_operation},
+        )
+        llmobs_finalization_error: BaseException | None = None
+        try:
+            try:
+                if completed:
+                    output_text = "".join(collected_content) if collected_content else None
+                    reasoning_text = (
+                        llmobs_reasoning_summary
+                        or response_metadata.get("reasoning_summary")
+                        or "".join(collected_reasoning)
+                        or None
+                    )
+                    for slot in tool_call_slots.values():
+                        slot["function"]["name"] = "".join(slot.pop("_name_parts", []))
+                        slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
+                    collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
+                    annotate_llmobs_span(
+                        span=llmobs_span.span,
+                        input_data=llmobs_input_data,
+                        output_data=build_output_data(
+                            content=output_text,
+                            reasoning_summary=reasoning_text,
+                            tool_calls=collected_tool_calls or None,
+                        ),
+                        metadata={
+                            "model_name": model,
+                            "model_provider": llmobs_model_provider,
+                            "operation": llmobs_operation,
+                        },
+                        metrics=build_metrics(
+                            input_tokens=accounting.input_tokens,
+                            output_tokens=accounting.output_tokens,
+                            total_cost=accounting.total_cost,
+                            input_cost=accounting.input_cost,
+                            output_cost=accounting.output_cost,
+                            time_to_first_token=(
+                                first_token_time - stream_start if first_token_time is not None else None
+                            ),
+                        ),
+                        tags={
+                            "llm.model": model,
+                            "llm.stream": str(stream),
+                            "llm.operation": llmobs_operation,
+                        },
+                    )
+            except BaseException as exc:
+                llmobs_finalization_error = exc
+                raise
+        finally:
+            try:
+                finish_llm_span(llmobs_span)
+            except BaseException as exc:
+                if llmobs_finalization_error is None:
+                    llmobs_finalization_error = exc
+                raise
+            finally:
+                _finish_diagnostic_span(
+                    llmobs_finalization_span,
+                    success=llmobs_finalization_error is None,
+                    error=llmobs_finalization_error,
+                )
 
     async def _wrap_stream_with_metrics(
         self,
@@ -3769,8 +4255,11 @@ class LiteLLMService:
         (surfaced via response_metadata["_usage"]) rather than manual counting.
         This avoids blocking the first token on expensive token_counter calls.
         """
+        if response_metadata is None:
+            response_metadata = {}
         first_token_time = None
         stream_start = request_start or time.perf_counter()
+        stream_iteration_start = time.perf_counter()
         last_chunk_usage = None
         collected_content: list[str] = []
         collected_reasoning: list[str] = []
@@ -3795,6 +4284,37 @@ class LiteLLMService:
         strip_next_public_text_after_thinking = False
         last_stream_chunk_for_protocol_gate = None
         logged_thinking_tag_split = False
+        provider_chunk_count = 0
+        emitted_chunk_count = 0
+        adapter_processing_seconds = 0.0
+        stream_exception: BaseException | None = None
+        first_chunk_wait_span = _start_diagnostic_span(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            "first_chunk_wait",
+            "First chunk wait",
+            input_data={"model": model, "operation": llmobs_operation},
+        )
+        provider_stream_span = _start_diagnostic_span(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            "provider_stream_duration",
+            "Provider stream duration",
+            input_data={"model": model, "operation": llmobs_operation},
+        )
+        _set_diagnostic_fields(
+            response_metadata,
+            _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            operation=llmobs_operation,
+            effective_model=model,
+            service_tier=service_tier,
+            reasoning_effort=reasoning_effort,
+            stream=True,
+        )
+
+        def _record_adapter_processing(started_at: float) -> None:
+            nonlocal adapter_processing_seconds
+            adapter_processing_seconds += max(0.0, time.perf_counter() - started_at)
 
         # ``asyncio.wait_for`` around ``create_response`` only bounds stream
         # *opening*. Once the provider starts streaming, a wedged connection
@@ -3830,6 +4350,14 @@ class LiteLLMService:
                     )
                 except StopAsyncIteration:
                     break
+                provider_chunk_count += 1
+                adapter_processing_started = time.perf_counter()
+                if not seen_first_chunk:
+                    _finish_diagnostic_span(
+                        first_chunk_wait_span,
+                        result={"chunk_received": True, "provider_chunk_count": provider_chunk_count},
+                    )
+                    first_chunk_wait_span = None
                 seen_first_chunk = True
                 last_stream_chunk_for_protocol_gate = chunk
 
@@ -3982,16 +4510,23 @@ class LiteLLMService:
                     flushed_content = public_text_gate.flush()
                     if flushed_content:
                         collected_content.append(flushed_content)
+                        _record_adapter_processing(adapter_processing_started)
+                        emitted_chunk_count += 1
                         yield self._make_stream_chunk(content=flushed_content)
+                        adapter_processing_started = time.perf_counter()
 
                 if suppress_withheld_content_chunk and not usage:
+                    _record_adapter_processing(adapter_processing_started)
                     continue
 
+                _record_adapter_processing(adapter_processing_started)
+                emitted_chunk_count += 1
                 yield chunk
 
             flushed_content = public_text_gate.flush()
             if flushed_content:
                 collected_content.append(flushed_content)
+                emitted_chunk_count += 1
                 yield self._make_stream_chunk(content=flushed_content)
 
             if thinking_tag_splitter.inside_thinking:
@@ -4012,215 +4547,77 @@ class LiteLLMService:
                 flushed_content = f"{released_content}{public_text_gate.flush()}"
                 if flushed_content:
                     collected_content.append(flushed_content)
+                    emitted_chunk_count += 1
                     yield self._make_stream_chunk(content=flushed_content)
             if trailing_split.reasoning_text:
                 collected_reasoning.append(trailing_split.reasoning_text)
+                emitted_chunk_count += 1
                 yield self._make_stream_chunk(reasoning_content=trailing_split.reasoning_text)
 
             completed = True
         except OperationCancelled as exc:
             stream_error_type = type(exc).__name__
+            stream_exception = exc
             raise
         except StreamIdleTimeout as exc:
             # Preserve the typed timeout (don't mask it as a generic
             # RuntimeError) so callers can tell a provider stall apart from
             # other stream failures. Cleanup still runs in ``finally``.
             stream_error_type = type(exc).__name__
+            stream_exception = exc
             logger.error(f"Streaming stalled for model '{model}': {_redact_provider_diagnostic(exc)}")
             raise
         except Exception as stream_error:
             stream_error_type = type(stream_error).__name__
+            stream_exception = stream_error
             logger.error(f"Streaming failed for model '{model}': {_redact_provider_diagnostic(stream_error)}")
             raise
         finally:
             await _close_async_resource(stream_iter)
-
-            # Extract usage from the response.completed event (set by _adapt_responses_stream).
-            provider_usage = (response_metadata or {}).get("_usage")
-            cache_read_tokens = 0
-            cache_creation_tokens = 0
-            reasoning_tokens = 0
-            if provider_usage:
-                input_tokens = provider_usage["input_tokens"]
-                output_tokens = provider_usage["output_tokens"]
-                cache_read_tokens = provider_usage["cache_read_tokens"]
-                cache_creation_tokens = provider_usage["cache_creation_tokens"]
-                reasoning_tokens = provider_usage["reasoning_tokens"]
-            elif last_chunk_usage:
-                # LiteLLM chat-completions Usage object: OpenAI naming
-                # (``prompt_tokens`` / ``completion_tokens``). The Responses
-                # API path stores its own usage in ``_usage`` above.
-                input_tokens = getattr(last_chunk_usage, "prompt_tokens", 0)
-                output_tokens = getattr(last_chunk_usage, "completion_tokens", 0)
-                cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(last_chunk_usage)
-                reasoning_tokens = _extract_reasoning_tokens(last_chunk_usage)
-            else:
-                input_tokens = 0
-                output_tokens = 0
-                if self.enable_token_counting and messages:
-                    # Fallback only fires when the provider sent no usage
-                    # info. Count both the prompt (input) and the accumulated
-                    # completion (output) so output cost is recorded — counting
-                    # input alone zeroes the entire turn's output spend.
-                    # tiktoken encoding can take 50-200ms for long contexts, so
-                    # run it off the event loop to keep the stream's finally
-                    # block from blocking the generator's close on a slow count.
-                    output_text = _join_completion_text(collected_content, collected_reasoning, tool_call_slots)
-                    try:
-                        input_tokens, output_tokens = await asyncio.to_thread(
-                            _count_stream_fallback_tokens,
-                            model=model,
-                            messages=messages,
-                            output_text=output_text,
-                        )
-                    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-                        # A completed turn whose tokens we can't count would be
-                        # silently booked as input=0/output=0/cost=0. Surface it
-                        # instead of burying a real turn as zero-cost. When the
-                        # stream itself errored (completed is False) we're inside
-                        # the finally of an in-flight exception, so don't mask it.
-                        logger.error(
-                            "Fallback token counting failed on streaming turn",
-                            event="llm.stream.fallback_token_counting_failed",
-                            data={"model": model, "tenant_id": tenant_id, "error": str(e)},
-                        )
-                        if completed:
-                            raise StreamTokenCountingError(model) from e
-
-            total_tokens = input_tokens + output_tokens
-
-            total_cost: float | None = None
-            input_cost: float | None = None
-            output_cost: float | None = None
-            usage_input_cost = 0.0
-            cached_cost = 0.0
-            cache_write_cost = 0.0
-            pricing_version = get_pricing_version()
-            pricing_basis: dict[str, Any] = {}
-            cost_accounting_failed = False
-            if self.enable_cost_tracking and total_tokens > 0 and model:
-                # compute_cost wants the *non-cached* input token count —
-                # provider usage reports cache_read / cache_creation as
-                # subsets of prompt_tokens. Subtracting avoids billing
-                # cached reads at the full input rate.
-                non_cached_input = max(0, input_tokens - cache_read_tokens - cache_creation_tokens)
-                breakdown, cost_accounting_failed = _cost_breakdown_with_requested_floor(
-                    model_name=observed_model,
-                    requested_model_name=model,
-                    input_tokens=non_cached_input,
-                    output_tokens=output_tokens,
-                    cached_tokens=cache_read_tokens,
-                    cache_write_tokens=cache_creation_tokens,
-                    service_tier=service_tier,
+            if first_chunk_wait_span is not None:
+                _finish_diagnostic_span(
+                    first_chunk_wait_span,
+                    success=stream_exception is None,
+                    error=stream_exception,
+                    result={"chunk_received": False, "provider_chunk_count": provider_chunk_count},
                 )
-                if cost_accounting_failed:
-                    logger.warning(
-                        f"Streaming cost accounting fell back for provider model '{observed_model}' "
-                        f"requested as '{model}'",
-                        event="llm.cost_computation.pricing_missing",
-                        data={"model": observed_model, "requested_model": model, "tenant_id": tenant_id},
-                    )
-                    if breakdown is None:
-                        raise ModelPricingMissingError(observed_model)
-                if breakdown is not None:
-                    # Roll cached-read and cache-write into input_cost so the
-                    # `input_cost + output_cost == total_cost` invariant
-                    # downstream dashboards rely on stays intact. All three
-                    # are input-side charges, just priced differently.
-                    input_cost = (
-                        breakdown["input_cost_usd"] + breakdown["cached_cost_usd"] + breakdown["cache_write_cost_usd"]
-                    )
-                    usage_input_cost = breakdown["input_cost_usd"]
-                    output_cost = breakdown["output_cost_usd"]
-                    cached_cost = breakdown["cached_cost_usd"]
-                    cache_write_cost = breakdown["cache_write_cost_usd"]
-                    total_cost = breakdown["total_cost_usd"]
-                    pricing_version = breakdown["pricing_version"]
-                    pricing_basis = breakdown["pricing_basis"]
-
-            await _record_llm_usage_event(
-                tenant_id=tenant_id,
-                context=context,
-                model=model,
-                input_tokens=int(input_tokens or 0),
-                output_tokens=int(output_tokens or 0),
-                cached_tokens=int(cache_read_tokens or 0),
-                cache_write_tokens=int(cache_creation_tokens or 0),
-                reasoning_tokens=int(reasoning_tokens or 0),
-                input_cost_usd=float(usage_input_cost),
-                output_cost_usd=float(output_cost or 0.0),
-                cached_cost_usd=float(cached_cost),
-                cache_write_cost_usd=float(cache_write_cost),
-                total_cost_usd=float(total_cost or 0.0),
-                pricing_version=pricing_version,
-                pricing_basis=pricing_basis,
-                duration_ms=int((time.perf_counter() - stream_start) * 1000),
+            _finish_diagnostic_span(
+                provider_stream_span,
                 success=completed,
-                error_type=stream_error_type,
-                metadata={
-                    "operation": llmobs_operation,
-                    "stream": True,
-                    "reasoning_effort": reasoning_effort,
-                    "model_use_case": model_use_case,
+                error=None if completed else stream_exception,
+                result={
+                    "provider_chunk_count": provider_chunk_count,
+                    "emitted_chunk_count": emitted_chunk_count,
                 },
             )
 
-            await _record_spend_after_usage(
-                tenant_id=tenant_id,
-                user_id=_resolve_usage_user_id(context),
-                cost=total_cost,
+            accounting = await self._record_stream_usage_accounting(
+                response_metadata=response_metadata,
+                last_chunk_usage=last_chunk_usage,
+                messages=messages,
+                collected_content=collected_content,
+                collected_reasoning=collected_reasoning,
+                tool_call_slots=tool_call_slots,
                 model=model,
-                operation=llmobs_operation,
+                observed_model=observed_model,
+                context=context,
+                reasoning_effort=reasoning_effort,
+                service_tier=service_tier,
+                llmobs_operation=llmobs_operation,
+                tenant_id=tenant_id,
+                model_use_case=model_use_case,
+                completed=completed,
+                stream_error_type=stream_error_type,
+                stream_start=stream_start,
+                first_token_time=first_token_time,
             )
-
-            if completed and context is not None and hasattr(context, "add_llm_metrics"):
-                self._record_context_metrics(
-                    context,
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=total_tokens,
-                    cost=total_cost or 0.0,
-                    reasoning_effort=reasoning_effort,
-                    label="streaming",
-                    cache_read_tokens=cache_read_tokens,
-                    cache_creation_tokens=cache_creation_tokens,
-                )
-
-            # Emit cache-token counters unconditionally so dashboards can
-            # chart zero-hit streams too — a turn that returns 0 cached
-            # tokens is a cache miss and worth graphing.
-            stream_histograms: dict[str, float] = {
-                "llm.input_tokens": input_tokens,
-                "llm.output_tokens": output_tokens,
-                "llm.cache_read_tokens": cache_read_tokens,
-                "llm.cache_creation_tokens": cache_creation_tokens,
-            }
-            if total_cost is not None:
-                stream_histograms["llm.cost"] = total_cost
-            if first_token_time is not None:
-                stream_histograms["llm.ttft_seconds"] = first_token_time - stream_start
-            if input_tokens > 0:
-                stream_histograms["llm.cache_hit_ratio"] = cache_read_tokens / input_tokens
-            stream_counters = {"llm.cost_accounting.failed": 1} if cost_accounting_failed else None
-            _emit_llm_histograms_async(model=model, histograms=stream_histograms, counters=stream_counters)
-
-            # Anthropic prompt-cache hit/miss classification for W2.7.
-            # The histograms above graph raw token *amounts*; the counter
-            # below gives per-response hit/miss/partial classification
-            # mirroring ``kb_registry._emit_cache_metric``. Gate on
-            # ``_supports_anthropic_prompt_cache`` so we don't pollute the counter
-            # with OpenAI / xAI responses that have no comparable
-            # ``cache_creation_input_tokens`` semantics.
-            if _supports_anthropic_prompt_cache(model):
-                _emit_anthropic_cache_metric(model, cache_read_tokens, cache_creation_tokens)
 
             try:
                 if span is not None:
-                    span.set_tag("llm.input_tokens", input_tokens)
-                    span.set_tag("llm.output_tokens", output_tokens)
-                    if total_cost is not None:
-                        span.set_tag("llm.cost", total_cost)
+                    span.set_tag("llm.input_tokens", accounting.input_tokens)
+                    span.set_tag("llm.output_tokens", accounting.output_tokens)
+                    if accounting.total_cost is not None:
+                        span.set_tag("llm.cost", accounting.total_cost)
                     if first_token_time is not None:
                         span.set_tag("llm.ttft_seconds", first_token_time - stream_start)
                 if span_cm is not None:
@@ -4228,52 +4625,38 @@ class LiteLLMService:
             except (ConnectionError, TimeoutError, ValueError, RuntimeError):
                 pass
 
-            if llmobs_span is not None and completed:
-                try:
-                    output_text = "".join(collected_content) if collected_content else None
-                    reasoning_text = (
-                        llmobs_reasoning_summary
-                        or (response_metadata or {}).get("reasoning_summary")
-                        or "".join(collected_reasoning)
-                        or None
-                    )
-                    for slot in tool_call_slots.values():
-                        slot["function"]["name"] = "".join(slot.pop("_name_parts", []))
-                        slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
-                    collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
-                    annotate_llmobs_span(
-                        span=llmobs_span.span,
-                        input_data=llmobs_input_data,
-                        output_data=build_output_data(
-                            content=output_text,
-                            reasoning_summary=reasoning_text,
-                            tool_calls=collected_tool_calls or None,
-                        ),
-                        metadata={
-                            "model_name": model,
-                            "model_provider": llmobs_model_provider,
-                            "operation": llmobs_operation,
-                        },
-                        metrics=build_metrics(
-                            input_tokens=input_tokens,
-                            output_tokens=output_tokens,
-                            total_cost=total_cost,
-                            input_cost=input_cost,
-                            output_cost=output_cost,
-                            time_to_first_token=(
-                                (first_token_time - stream_start) if first_token_time is not None else None
-                            ),
-                        ),
-                        tags={
-                            "llm.model": model,
-                            "llm.stream": str(stream),
-                            "llm.operation": llmobs_operation,
-                        },
-                    )
-                finally:
-                    finish_llm_span(llmobs_span)
-            elif llmobs_span is not None:
-                finish_llm_span(llmobs_span)
+            self._finalize_stream_llmobs(
+                response_metadata=response_metadata,
+                completed=completed,
+                llmobs_span=llmobs_span,
+                llmobs_input_data=llmobs_input_data,
+                llmobs_model_provider=llmobs_model_provider,
+                llmobs_operation=llmobs_operation,
+                llmobs_reasoning_summary=llmobs_reasoning_summary,
+                collected_content=collected_content,
+                collected_reasoning=collected_reasoning,
+                tool_call_slots=tool_call_slots,
+                model=model,
+                stream=stream,
+                first_token_time=first_token_time,
+                stream_start=stream_start,
+                accounting=accounting,
+            )
+
+            _set_diagnostic_fields(
+                response_metadata,
+                _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                provider_chunk_count=provider_chunk_count,
+                emitted_chunk_count=emitted_chunk_count,
+                output_chunk_count=emitted_chunk_count,
+                input_tokens=int(accounting.input_tokens or 0),
+                output_tokens=int(accounting.output_tokens or 0),
+                reasoning_tokens=int(accounting.reasoning_tokens or 0),
+                total_tokens=int((accounting.input_tokens or 0) + (accounting.output_tokens or 0)),
+                total_cost=float(accounting.total_cost or 0.0),
+                adapter_processing_ms=int(adapter_processing_seconds * 1000),
+                stream_consumption_ms=int(max(0.0, time.perf_counter() - stream_iteration_start) * 1000),
+            )
 
     async def create_chat_completion(
         self,
@@ -4300,6 +4683,7 @@ class LiteLLMService:
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
+        response_metadata: ResponseMetadata | None = None,
     ) -> Any:
         """
         Create chat completions using LiteLLM with tenant-aware API key injection.
@@ -4323,6 +4707,8 @@ class LiteLLMService:
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
+        if response_metadata is None:
+            response_metadata = {}
 
         # Resolve + price BEFORE reserving capacity. If the BYO policy remaps
         # to an unpriced model (or `resolve_tenant_model` raises), we'd
@@ -4332,12 +4718,30 @@ class LiteLLMService:
         resolved_model = _resolved_model
         requires_pricing_check = resolved_model is None
         if resolved_model is None:
-            resolved_model = await resolve_tenant_model(
-                tenant_id,
-                target_model,
-                allow_fallback=allow_model_policy_fallback,
-                require_vision=require_vision_model,
-            )
+            requested_model = target_model
+            with _diagnostic_span(
+                response_metadata,
+                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                "model_policy",
+                "Model policy",
+                input_data={
+                    "requested_model": requested_model,
+                    "allow_fallback": allow_model_policy_fallback,
+                    "require_vision": require_vision_model,
+                },
+            ) as model_policy_span:
+                resolved_model = await resolve_tenant_model(
+                    tenant_id,
+                    target_model,
+                    allow_fallback=allow_model_policy_fallback,
+                    require_vision=require_vision_model,
+                )
+                if model_policy_span is not None:
+                    model_policy_span["result"] = {
+                        "requested_model": requested_model,
+                        "effective_model": resolved_model.model,
+                        "fallback_applied": resolved_model.model != requested_model,
+                    }
             target_model = resolved_model.model
         target_model = resolved_model.model
         target_spec = get_model_spec(target_model)
@@ -4352,6 +4756,16 @@ class LiteLLMService:
             )
         if requires_pricing_check and self.enable_cost_tracking:
             _require_model_pricing(target_model)
+        _set_diagnostic_fields(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            operation="chat_completion",
+            effective_model=target_model,
+            model_provider=get_model_provider(target_model),
+            service_tier=service_tier_for_model(service_tier, target_model),
+            model_use_case=model_use_case,
+            stream=stream,
+        )
 
         # Heal a stale shared httpx if it's been closed (the OpenAI client library's
         # ``AsyncOpenAI.close()`` call cascades into our shared client). The
@@ -4558,11 +4972,22 @@ class LiteLLMService:
                 if send_reasoning_effort:
                     litellm_params["reasoning_effort"] = mapped_effort
 
-        credential_params = await _resolve_litellm_credentials_with_governance(
-            tenant_id,
-            context=context,
-            target_model=target_model,
-        )
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "credential_capacity_reservation",
+            "Credential/capacity reservation",
+        ) as governance_span:
+            credential_params = await _resolve_litellm_credentials_with_governance(
+                tenant_id,
+                context=context,
+                target_model=target_model,
+            )
+            if governance_span is not None:
+                governance_span["result"] = {
+                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
+                    "capacity_reserved": bool(tenant_id),
+                }
         litellm_params.update(credential_params.params)
         litellm_params = _strip_unsupported_litellm_params(litellm_params, model_name=target_model)
 
@@ -4608,16 +5033,35 @@ class LiteLLMService:
             _llm_span_tags["llm.omitted_sampling_params"] = omitted_sampling_params_csv
             _llm_span_tags["llm.sampling_omission_reason"] = sampling_params_omission_reason
 
-        _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
-            target_model=target_model,
-            normalized_messages=normalized_messages,
-            stream=stream,
-            tool_choice=tool_choice if tools else None,
-            tools=tools,
-            reasoning_effort=effective_reasoning_effort,
-            reasoning_summary=None,
-            tag_operation="chat_completion",
-            prompt_operation="create_chat_completion",
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "llmobs_setup",
+            "LLMObs setup",
+        ) as llmobs_setup_span:
+            _cc_model_provider, _cc_llmobs_prompt, _cc_llmobs_input_data, _cc_llmobs_tags = _llmobs_setup(
+                target_model=target_model,
+                normalized_messages=normalized_messages,
+                stream=stream,
+                tool_choice=tool_choice if tools else None,
+                tools=tools,
+                reasoning_effort=effective_reasoning_effort,
+                reasoning_summary=None,
+                tag_operation="chat_completion",
+                prompt_operation="create_chat_completion",
+            )
+            if llmobs_setup_span is not None:
+                llmobs_setup_span["result"] = {
+                    "payload_capture_enabled": bool(_cc_llmobs_prompt or _cc_llmobs_input_data),
+                    "tag_count": len(_cc_llmobs_tags),
+                }
+        _set_diagnostic_fields(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            effective_model=target_model,
+            service_tier=effective_service_tier,
+            reasoning_effort=sent_reasoning_effort,
+            tool_count=len(litellm_params.get("tools", []) or []),
         )
         _cc_llmobs_metadata = {
             "model_name": target_model,
@@ -4642,21 +5086,27 @@ class LiteLLMService:
             _llm_span = _llm_span_cm.__enter__()
             try:
                 with annotation_context(prompt=_cc_llmobs_prompt):
-                    _cc_llmobs_span_handle = start_llm_span(
-                        name="llm",
-                        ml_app=resolve_ml_app(use_service_fallback=False),
-                        model_name=target_model,
-                        model_provider=_cc_model_provider,
-                        input_data=_cc_llmobs_input_data,
-                        metadata=_cc_llmobs_metadata,
-                        tags=_cc_llmobs_tags,
-                    )
-                    annotate_llmobs_span(
-                        span=_cc_llmobs_span_handle.span,
-                        input_data=_cc_llmobs_input_data,
-                        metadata=_cc_llmobs_metadata,
-                        tags=_cc_llmobs_tags,
-                    )
+                    with _diagnostic_span(
+                        response_metadata,
+                        _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                        "llmobs_stream_setup",
+                        "LLMObs stream setup",
+                    ):
+                        _cc_llmobs_span_handle = start_llm_span(
+                            name="llm",
+                            ml_app=resolve_ml_app(use_service_fallback=False),
+                            model_name=target_model,
+                            model_provider=_cc_model_provider,
+                            input_data=_cc_llmobs_input_data,
+                            metadata=_cc_llmobs_metadata,
+                            tags=_cc_llmobs_tags,
+                        )
+                        annotate_llmobs_span(
+                            span=_cc_llmobs_span_handle.span,
+                            input_data=_cc_llmobs_input_data,
+                            metadata=_cc_llmobs_metadata,
+                            tags=_cc_llmobs_tags,
+                        )
 
                     async def _open_chat_stream() -> Any:
                         # One open attempt. The slot lives entirely inside this
@@ -4667,11 +5117,18 @@ class LiteLLMService:
                         # ``num_retries=0`` makes litellm's internal retry a
                         # no-op — this is the single retry owner for the
                         # interactive path (no stacking, jittered backoff).
-                        async with self._llm_stream_slot() as _slot:
-                            result = await litellm.acompletion(
-                                **litellm_params,
-                                num_retries=0,
-                            )
+                        async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
+                            with _diagnostic_span(
+                                response_metadata,
+                                _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                                "provider_stream_open",
+                                "Provider stream open",
+                                input_data={"operation": "chat_completion", "model": target_model},
+                            ):
+                                result = await litellm.acompletion(
+                                    **litellm_params,
+                                    num_retries=0,
+                                )
 
                             request_duration = time.perf_counter() - request_start
                             # This is provider stream-open latency, not TTFT; keep it out of llm.ttft_seconds.
@@ -4690,6 +5147,7 @@ class LiteLLMService:
                                 stream,
                                 request_start,
                                 reasoning_effort=litellm_params.get("reasoning_effort"),
+                                response_metadata=response_metadata,
                                 span=_llm_span,
                                 span_cm=_llm_span_cm,
                                 llmobs_span=_cc_llmobs_span_handle,
@@ -4719,7 +5177,10 @@ class LiteLLMService:
                                 on_unstarted_close=_cleanup_unstarted_chat_stream,
                             )
 
-                    return await self._open_stream_with_retry(_open_chat_stream)
+                    return await self._open_stream_with_retry(
+                        _open_chat_stream,
+                        response_metadata=response_metadata,
+                    )
             except (asyncio.CancelledError, Exception) as e:
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 with contextlib.suppress(Exception):
@@ -5808,12 +6269,33 @@ class LiteLLMService:
         if tenant_id is None:
             tenant_id = get_tenant_id()
 
-        resolved_model = await resolve_tenant_model(
-            tenant_id,
-            target_model,
-            allow_fallback=allow_model_policy_fallback,
-            require_vision=require_vision_model,
-        )
+        if response_metadata is None:
+            response_metadata = {}
+
+        requested_model = target_model
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "model_policy",
+            "Model policy",
+            input_data={
+                "requested_model": requested_model,
+                "allow_fallback": allow_model_policy_fallback,
+                "require_vision": require_vision_model,
+            },
+        ) as model_policy_span:
+            resolved_model = await resolve_tenant_model(
+                tenant_id,
+                target_model,
+                allow_fallback=allow_model_policy_fallback,
+                require_vision=require_vision_model,
+            )
+            if model_policy_span is not None:
+                model_policy_span["result"] = {
+                    "requested_model": requested_model,
+                    "effective_model": resolved_model.model,
+                    "fallback_applied": resolved_model.model != requested_model,
+                }
         target_model = resolved_model.model
         # Guard pricing for *every* model entering create_response, not
         # just chainable ones. Non-chainable providers fall through to
@@ -5826,6 +6308,17 @@ class LiteLLMService:
         # pricing, and the downstream `compute_cost` uses the resolved name.
         if self.enable_cost_tracking:
             _require_model_pricing(target_model)
+        _set_diagnostic_fields(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            operation="responses_api",
+            requested_model=requested_model,
+            effective_model=target_model,
+            model_provider=get_model_provider(target_model),
+            service_tier=service_tier_for_model(service_tier, target_model),
+            model_use_case=model_use_case,
+            stream=stream,
+        )
 
         # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock)
         # use chat completions: LiteLLM's Responses→chat bridge drops
@@ -5863,169 +6356,195 @@ class LiteLLMService:
                 require_vision_model=False,
                 request_timeout=effective_request_timeout,
                 _resolved_model=resolved_model,
+                response_metadata=response_metadata,
             )
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         install_shared_http_client(_litellm_any)
 
-        if response_metadata is None:
-            response_metadata = {}
         previous_response_id = response_metadata.get("previous_response_id")
 
-        normalized_messages: list[dict[str, Any]] = []
-        for i, msg in enumerate(messages):
-            if not isinstance(msg, dict):
-                raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "input_tool_conversion",
+            "Input/tool conversion",
+            input_data={"message_count": len(messages), "tool_count": len(tools or [])},
+        ) as conversion_span:
+            normalized_messages: list[dict[str, Any]] = []
+            for i, msg in enumerate(messages):
+                if not isinstance(msg, dict):
+                    raise ValueError(f"Message {i} must be a dictionary, got {type(msg)}: {msg}")
 
-            role = msg.get("role")
-            if not role:
-                raise ValueError(f"Message {i} missing required 'role' field: {msg}")
+                role = msg.get("role")
+                if not role:
+                    raise ValueError(f"Message {i} missing required 'role' field: {msg}")
 
-            if hasattr(role, "value"):
-                role = role.value  # type: ignore[assignment]
+                if hasattr(role, "value"):
+                    role = role.value  # type: ignore[assignment]
 
-            if not isinstance(role, str):
-                raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
+                if not isinstance(role, str):
+                    raise ValueError(f"Message {i} role must be string, got {type(role)}: {role}")
 
-            normalized_message = dict(msg)
-            normalized_message["role"] = role
-            if role != "user" and "name" in normalized_message:
-                normalized_message.pop("name", None)
-            # Internal hydration-retention marker on parent-agent continuation
-            # injections; never a provider field.
-            normalized_message.pop(INJECTED_CONTINUATION_KEY, None)
-            normalized_messages.append(normalized_message)
+                normalized_message = dict(msg)
+                normalized_message["role"] = role
+                if role != "user" and "name" in normalized_message:
+                    normalized_message.pop("name", None)
+                # Internal hydration-retention marker on parent-agent continuation
+                # injections; never a provider field.
+                normalized_message.pop(INJECTED_CONTINUATION_KEY, None)
+                normalized_messages.append(normalized_message)
 
-        # Build input: minimal continuation for server-side state, full history otherwise
-        use_previous = previous_response_id and self._supports_previous_response_id(target_model)
-        if use_previous:
-            pending_messages = self._messages_after_last_assistant(normalized_messages)
-            self._assert_pending_tool_history_carries_tools(pending_messages, tools, target_model)
-            if pending_messages:
-                api_input: Any = self._messages_to_responses_input(pending_messages, model=target_model)
+            # Build input: minimal continuation for server-side state, full history otherwise
+            use_previous = previous_response_id and self._supports_previous_response_id(target_model)
+            if use_previous:
+                pending_messages = self._messages_after_last_assistant(normalized_messages)
+                self._assert_pending_tool_history_carries_tools(pending_messages, tools, target_model)
+                if pending_messages:
+                    api_input: Any = self._messages_to_responses_input(pending_messages, model=target_model)
+                else:
+                    latest_user_content = self._latest_user_content(normalized_messages)
+                    if latest_user_content is None:
+                        raise ValueError(
+                            "previous_response_id requires either undelivered trailing messages or a latest user "
+                            "message"
+                        )
+                    api_input = [
+                        {
+                            "type": "message",
+                            "role": "user",
+                            "content": _normalize_responses_input_content(latest_user_content, target_model),
+                        }
+                    ]
             else:
-                latest_user_content = self._latest_user_content(normalized_messages)
-                if latest_user_content is None:
-                    raise ValueError(
-                        "previous_response_id requires either undelivered trailing messages or a latest user message"
-                    )
-                api_input = [
-                    {
-                        "type": "message",
-                        "role": "user",
-                        "content": _normalize_responses_input_content(latest_user_content, target_model),
-                    }
-                ]
-        else:
-            self._assert_pending_tool_history_carries_tools(normalized_messages, tools, target_model)
-            api_input = self._messages_to_responses_input(normalized_messages, model=target_model)
+                self._assert_pending_tool_history_carries_tools(normalized_messages, tools, target_model)
+                api_input = self._messages_to_responses_input(normalized_messages, model=target_model)
 
-        # Anthropic prompt caching on the Responses path: tag the developer
-        # (system) role item with an ephemeral cache_control marker so
-        # multi-turn conversations hit the server-side cache on turn 2+, and
-        # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) tag the last stable message
-        # from the prior turn so the entire conversation history up to turn
-        # N-1 is cached too. LiteLLM's Responses→Anthropic bridge forwards
-        # cache_control markers into the Messages API request. No-op for
-        # non-Anthropic providers and no-op when ``previous_response_id``
-        # chains state server-side instead (OpenAI/xAI).
-        if not use_previous:
-            api_input = _apply_anthropic_prompt_cache(api_input, target_model)
-            api_input = _apply_anthropic_prior_turn_cache(api_input, target_model)
+            # Anthropic prompt caching on the Responses path: tag the developer
+            # (system) role item with an ephemeral cache_control marker so
+            # multi-turn conversations hit the server-side cache on turn 2+, and
+            # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) tag the last stable message
+            # from the prior turn so the entire conversation history up to turn
+            # N-1 is cached too. LiteLLM's Responses→Anthropic bridge forwards
+            # cache_control markers into the Messages API request. No-op for
+            # non-Anthropic providers and no-op when ``previous_response_id``
+            # chains state server-side instead (OpenAI/xAI).
+            if not use_previous:
+                api_input = _apply_anthropic_prompt_cache(api_input, target_model)
+                api_input = _apply_anthropic_prior_turn_cache(api_input, target_model)
 
-        params: dict[str, Any] = {
-            "model": target_model,
-            "input": api_input,
-            "stream": stream,
-            "timeout": effective_request_timeout,
-        }
+            params: dict[str, Any] = {
+                "model": target_model,
+                "input": api_input,
+                "stream": stream,
+                "timeout": effective_request_timeout,
+            }
 
-        if temperature is not None:
-            temperature = normalize_temperature_for_model(target_model, temperature)
+            if temperature is not None:
+                temperature = normalize_temperature_for_model(target_model, temperature)
 
-        spec = get_model_spec(target_model)
-        has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
-        if has_variable_temperature:
-            params["temperature"] = temperature
+            spec = get_model_spec(target_model)
+            has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
+            if has_variable_temperature:
+                params["temperature"] = temperature
 
-        if use_previous:
-            params["previous_response_id"] = previous_response_id
+            if use_previous:
+                params["previous_response_id"] = previous_response_id
 
-        if tools:
-            # Convert OpenAI chat-completions tool shape to Responses-API
-            # shape, then mark the last entry with Anthropic ``cache_control``
-            # so the tools array is cached as a single stable prefix when
-            # talking to Claude via LiteLLM's Responses → Anthropic bridge.
-            # No-op for non-Anthropic providers.
-            params["tools"] = _apply_anthropic_tool_cache(
-                self._tools_to_responses_format(tools),
-                target_model,
+            if tools:
+                # Convert OpenAI chat-completions tool shape to Responses-API
+                # shape, then mark the last entry with Anthropic ``cache_control``
+                # so the tools array is cached as a single stable prefix when
+                # talking to Claude via LiteLLM's Responses → Anthropic bridge.
+                # No-op for non-Anthropic providers.
+                params["tools"] = _apply_anthropic_tool_cache(
+                    self._tools_to_responses_format(tools),
+                    target_model,
+                )
+                if tool_choice:
+                    params["tool_choice"] = tool_choice
+
+            params.update(
+                _optional_generation_params(
+                    max_tokens=max_tokens,
+                    top_p=top_p,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
+                    stop=stop,
+                    seed=seed,
+                    max_tokens_key="max_output_tokens",
+                )
             )
-            if tool_choice:
-                params["tool_choice"] = tool_choice
 
-        params.update(
-            _optional_generation_params(
-                max_tokens=max_tokens,
-                top_p=top_p,
-                frequency_penalty=frequency_penalty,
-                presence_penalty=presence_penalty,
-                stop=stop,
-                seed=seed,
-                max_tokens_key="max_output_tokens",
+            text_params: dict[str, Any] = {}
+            if response_format is not None:
+                _require_supported_response_format(response_format, target_model)
+                text_params["format"] = to_responses_text_format(response_format)
+            mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
+            if mapped_verbosity is not None:
+                text_params["verbosity"] = mapped_verbosity
+            if text_params:
+                params["text"] = text_params
+
+            effective_service_tier = service_tier_for_model(service_tier, target_model)
+            if effective_service_tier is not None:
+                params["service_tier"] = effective_service_tier
+
+            # ``store`` controls whether OpenAI retains the response for
+            # ``previous_response_id`` chaining. Omit it by default so provider
+            # behavior remains compatible; set LLM_RESPONSES_STORE explicitly when
+            # a deployment needs to force retention on or off.
+            if store is not None:
+                params["store"] = store
+            elif (env_store := os.getenv("LLM_RESPONSES_STORE")) is not None and env_store.strip():
+                params["store"] = env_store.strip().lower() in {"1", "true", "yes", "on"}
+
+            # Ask OpenAI for the opaque encrypted reasoning blob on every
+            # response so the agent can persist it per turn and replay it on a
+            # later non-chained rebuild (stale previous_response_id, interrupted
+            # turn). Chained continuations never replay — the server already
+            # holds the reasoning state. xAI also chains via
+            # previous_response_id but does not document encrypted reasoning
+            # round-trip, so it is gated out.
+            if extract_provider(target_model) == "openai":
+                params["include"] = ["reasoning.encrypted_content"]
+
+            # Primary chat defaults to low reasoning; sub-agent calls leave
+            # reasoning unset unless the caller provides a sub-agent override.
+            # OpenAI also receives a reasoning summary request when reasoning is
+            # enabled so streamed summary deltas become visible when emitted.
+            effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
+            if effective_reasoning_effort is not None:
+                mapped = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
+                if mapped is not None:
+                    effective_summary = reasoning_summary or "auto"
+                    params["reasoning"] = {"effort": mapped, "summary": effective_summary}
+                    params["reasoning_effort"] = mapped
+            if conversion_span is not None:
+                conversion_span["result"] = {
+                    "message_count": len(normalized_messages),
+                    "input_item_count": len(api_input) if isinstance(api_input, list) else 1,
+                    "tool_count": len(params.get("tools", []) or []),
+                    "uses_previous_response_id": bool(use_previous),
+                    "has_response_format": response_format is not None,
+                }
+
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "credential_capacity_reservation",
+            "Credential/capacity reservation",
+        ) as governance_span:
+            credential_params = await _resolve_litellm_credentials_with_governance(
+                tenant_id,
+                context=context,
+                target_model=target_model,
             )
-        )
-
-        text_params: dict[str, Any] = {}
-        if response_format is not None:
-            _require_supported_response_format(response_format, target_model)
-            text_params["format"] = to_responses_text_format(response_format)
-        mapped_verbosity = map_text_verbosity_for_model(verbosity, target_model)
-        if mapped_verbosity is not None:
-            text_params["verbosity"] = mapped_verbosity
-        if text_params:
-            params["text"] = text_params
-
-        effective_service_tier = service_tier_for_model(service_tier, target_model)
-        if effective_service_tier is not None:
-            params["service_tier"] = effective_service_tier
-
-        # ``store`` controls whether OpenAI retains the response for
-        # ``previous_response_id`` chaining. Omit it by default so provider
-        # behavior remains compatible; set LLM_RESPONSES_STORE explicitly when
-        # a deployment needs to force retention on or off.
-        if store is not None:
-            params["store"] = store
-        elif (env_store := os.getenv("LLM_RESPONSES_STORE")) is not None and env_store.strip():
-            params["store"] = env_store.strip().lower() in {"1", "true", "yes", "on"}
-
-        # Ask OpenAI for the opaque encrypted reasoning blob on every
-        # response so the agent can persist it per turn and replay it on a
-        # later non-chained rebuild (stale previous_response_id, interrupted
-        # turn). Chained continuations never replay — the server already
-        # holds the reasoning state. xAI also chains via
-        # previous_response_id but does not document encrypted reasoning
-        # round-trip, so it is gated out.
-        if extract_provider(target_model) == "openai":
-            params["include"] = ["reasoning.encrypted_content"]
-
-        # Primary chat defaults to low reasoning; sub-agent calls leave
-        # reasoning unset unless the caller provides a sub-agent override.
-        # OpenAI also receives a reasoning summary request when reasoning is
-        # enabled so streamed summary deltas become visible when emitted.
-        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
-        if effective_reasoning_effort is not None:
-            mapped = map_reasoning_effort_for_model(effective_reasoning_effort, target_model)
-            if mapped is not None:
-                effective_summary = reasoning_summary or "auto"
-                params["reasoning"] = {"effort": mapped, "summary": effective_summary}
-                params["reasoning_effort"] = mapped
-
-        credential_params = await _resolve_litellm_credentials_with_governance(
-            tenant_id,
-            context=context,
-            target_model=target_model,
-        )
+            if governance_span is not None:
+                governance_span["result"] = {
+                    "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
+                    "capacity_reserved": bool(tenant_id),
+                }
         params.update(credential_params.params)
         params = _strip_unsupported_litellm_params(
             params,
@@ -6038,15 +6557,35 @@ class LiteLLMService:
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = params.get("reasoning_effort")
-        llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
-            target_model=target_model,
-            normalized_messages=normalized_messages,
-            stream=stream,
-            tool_choice=tool_choice,
-            tools=tools,
+        with _diagnostic_span(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            "llmobs_setup",
+            "LLMObs setup",
+        ) as llmobs_setup_span:
+            llmobs_model_provider, llmobs_prompt, llmobs_input_data, llmobs_tags = _llmobs_setup(
+                target_model=target_model,
+                normalized_messages=normalized_messages,
+                stream=stream,
+                tool_choice=tool_choice,
+                tools=tools,
+                reasoning_effort=sent_reasoning_effort,
+                reasoning_summary=reasoning_summary,
+                tag_operation="responses_api",
+            )
+            if llmobs_setup_span is not None:
+                llmobs_setup_span["result"] = {
+                    "payload_capture_enabled": bool(llmobs_prompt or llmobs_input_data),
+                    "tag_count": len(llmobs_tags),
+                }
+        _set_diagnostic_fields(
+            response_metadata,
+            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+            effective_model=target_model,
+            service_tier=effective_service_tier,
             reasoning_effort=sent_reasoning_effort,
-            reasoning_summary=reasoning_summary,
-            tag_operation="responses_api",
+            uses_previous_response_id=bool(previous_response_id),
+            tool_count=len(params.get("tools", []) or []),
         )
         llmobs_span_handle: LLMObsSpanHandle | None = None
         _resp_span_cm = None
@@ -6321,31 +6860,37 @@ class LiteLLMService:
             )
             _resp_span = _resp_span_cm.__enter__()
             with annotation_context(prompt=llmobs_prompt):
-                llmobs_span_handle = start_llm_span(
-                    name="llm",
-                    ml_app=resolve_ml_app(use_service_fallback=False),
-                    model_name=target_model,
-                    model_provider=llmobs_model_provider,
-                    input_data=llmobs_input_data,
-                    metadata={
-                        "model_name": target_model,
-                        "model_provider": llmobs_model_provider,
-                        "stream": stream,
-                        "operation": "responses_api",
-                    },
-                    tags=llmobs_tags,
-                )
-                annotate_llmobs_span(
-                    span=llmobs_span_handle.span,
-                    input_data=llmobs_input_data,
-                    metadata={
-                        "model_name": target_model,
-                        "model_provider": llmobs_model_provider,
-                        "stream": stream,
-                        "operation": "responses_api",
-                    },
-                    tags=llmobs_tags,
-                )
+                with _diagnostic_span(
+                    response_metadata,
+                    _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                    "llmobs_stream_setup",
+                    "LLMObs stream setup",
+                ):
+                    llmobs_span_handle = start_llm_span(
+                        name="llm",
+                        ml_app=resolve_ml_app(use_service_fallback=False),
+                        model_name=target_model,
+                        model_provider=llmobs_model_provider,
+                        input_data=llmobs_input_data,
+                        metadata={
+                            "model_name": target_model,
+                            "model_provider": llmobs_model_provider,
+                            "stream": stream,
+                            "operation": "responses_api",
+                        },
+                        tags=llmobs_tags,
+                    )
+                    annotate_llmobs_span(
+                        span=llmobs_span_handle.span,
+                        input_data=llmobs_input_data,
+                        metadata={
+                            "model_name": target_model,
+                            "model_provider": llmobs_model_provider,
+                            "stream": stream,
+                            "operation": "responses_api",
+                        },
+                        tags=llmobs_tags,
+                    )
 
                 async def _open_responses_stream() -> Any:
                     # One open attempt; slot scoped to this ``async with``.
@@ -6357,11 +6902,18 @@ class LiteLLMService:
                     # BadRequest-class error (not in the retry set), so it
                     # propagates immediately and the outer handler maps it to
                     # the typed ``InvalidPreviousResponseIdError`` unchanged.
-                    async with self._llm_stream_slot() as _slot:
-                        raw_stream = await _litellm_any.aresponses(
-                            **params,
-                            num_retries=0,
-                        )
+                    async with self._llm_stream_slot(response_metadata=response_metadata) as _slot:
+                        with _diagnostic_span(
+                            response_metadata,
+                            _OPEN_MODEL_STREAM_DIAGNOSTIC,
+                            "provider_stream_open",
+                            "Provider stream open",
+                            input_data={"operation": "responses_api", "model": target_model},
+                        ):
+                            raw_stream = await _litellm_any.aresponses(
+                                **params,
+                                num_retries=0,
+                            )
 
                         request_duration = time.perf_counter() - request_start
                         logger.info(
@@ -6424,7 +6976,10 @@ class LiteLLMService:
                             on_unstarted_close=_cleanup_unstarted_responses_stream,
                         )
 
-                return await self._open_stream_with_retry(_open_responses_stream)
+                return await self._open_stream_with_retry(
+                    _open_responses_stream,
+                    response_metadata=response_metadata,
+                )
         except (asyncio.CancelledError, Exception) as e:
             redacted_exc_info = _redacted_provider_exc_info(e)
             if _resp_span_cm is not None:

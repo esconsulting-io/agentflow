@@ -505,11 +505,6 @@ async def run_sub_agent_directly(
         )
 
         sub_agent = await require_sub_agent(agent, subagent_id)
-        if request.regenerate_after_user_part_id:
-            raise HTTPException(
-                status_code=400,
-                detail="regenerate_after_user_part_id is only supported by the main chat endpoint.",
-            )
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
@@ -583,10 +578,10 @@ async def run_sub_agent_directly(
         # into the same conversation tables as chat, so without the guard two
         # concurrent submits with DIFFERENT message_ids to one conversation
         # both pass the per-turn request lock and stream two interleaved
-        # assistant answers into the same thread. Regenerate is already
-        # rejected for this endpoint above, and brand-new conversations cannot
-        # yet have a concurrent turn.
-        if not is_new_conversation:
+        # assistant answers into the same thread. Regenerate supersedes the
+        # previous turn through the shared preparation path, and brand-new
+        # conversations cannot yet have a concurrent turn.
+        if not request.regenerate_after_user_part_id and not is_new_conversation:
             await _guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
@@ -640,7 +635,7 @@ async def run_sub_agent_directly(
             # Mirror the chat path: a duplicate-part retry that loses the DB
             # insert race replays the already-accepted turn's terminal payload
             # instead of surfacing a raw 409.
-            if not _is_duplicate_user_message_error(exc):
+            if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
                 raise
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is None:

@@ -125,12 +125,86 @@ DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME})
+_LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
+_OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
+_STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
     seq_value = "none" if seq is None else str(seq)
     digest = hashlib.sha256(f"{context.call_id}:{segment}:{seq_value}".encode()).hexdigest()[:16]
     return f"seg_{segment}_{seq_value}_{digest}"
+
+
+def _parse_trace_diagnostic_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _trace_diagnostic_section(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
+    diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
+    if not isinstance(diagnostics, dict):
+        return {}
+    section = diagnostics.get(section_name)
+    return section if isinstance(section, dict) else {}
+
+
+def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
+    fields = _trace_diagnostic_section(response_metadata, section_name).get("fields")
+    return dict(fields) if isinstance(fields, dict) else {}
+
+
+def _trace_diagnostic_phase_events(
+    context: ExecutionContext,
+    *,
+    parent_phase: TracePhase,
+    response_metadata: dict[str, Any],
+    section_name: str,
+) -> list[Event]:
+    spans = _trace_diagnostic_section(response_metadata, section_name).get("spans")
+    if not isinstance(spans, list):
+        return []
+
+    events: list[Event] = []
+    for item in spans:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        label = item.get("label")
+        started_at = _parse_trace_diagnostic_datetime(item.get("started_at"))
+        completed_at = _parse_trace_diagnostic_datetime(item.get("completed_at"))
+        if not isinstance(name, str) or not name or not isinstance(label, str) or not label:
+            continue
+        if started_at is None or completed_at is None:
+            continue
+
+        start_seq = context.next_seq()
+        phase = TracePhase(
+            call_id=f"{parent_phase.call_id}:detail:{start_seq}:{name.replace(' ', '_')}",
+            name=name,
+            label=label,
+            parent_call_id=parent_phase.call_id,
+            root_call_id=context.root_call_id,
+            started_at=started_at,
+            start_seq=start_seq,
+            input_data=item.get("input") if isinstance(item.get("input"), dict) else {},
+        )
+        events.append(phase.start_event())
+        events.append(
+            phase.end_event(
+                context,
+                result=item.get("result") if isinstance(item.get("result"), dict) else {},
+                success=item.get("success") is not False,
+                error_type=item.get("error_type") if isinstance(item.get("error_type"), str) else None,
+                error_message=item.get("error_message") if isinstance(item.get("error_message"), str) else None,
+                ended_at=completed_at,
+            )
+        )
+    return events
 
 
 class AgentStreamEventError(RuntimeError):
@@ -1005,7 +1079,7 @@ class Agent(PromptMixin, Executable):
         # ``aclosing`` guarantees the stream is closed exactly once on every
         # exit (``aclose`` is idempotent), making slot ownership symmetric
         # with the service-side guard.
-        open_stream_phase = TracePhase.start(context, "open_model_stream", "Open model stream")
+        open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Open model stream")
         yield open_stream_phase.start_event(), None
         open_stream_result = {"attempts": 1}
         try:
@@ -1017,7 +1091,10 @@ class Agent(PromptMixin, Executable):
             open_stream_result["attempts"] = 2
             open_stream_result["recovered_stale_response_id"] = True
             await chain.handle_stale_id_error(e)
+            trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
             response_metadata.clear()
+            if isinstance(trace_diagnostics, dict):
+                response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
             stream_generator = await asyncio.wait_for(
                 self.llm_service.create_response(**create_response_kwargs),
                 timeout=self._llm_timeout,
@@ -1042,7 +1119,10 @@ class Agent(PromptMixin, Executable):
                 # the synthesized summary has none. Strip it at the LLM boundary.
                 context.conversation_history = recovered_history
                 create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+                trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
                 response_metadata.clear()
+                if isinstance(trace_diagnostics, dict):
+                    response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
                 stream_generator = await asyncio.wait_for(
                     self.llm_service.create_response(**create_response_kwargs),
                     timeout=self._llm_timeout,
@@ -1067,10 +1147,20 @@ class Agent(PromptMixin, Executable):
                 )
                 raise
         except Exception as exc:
+            for diagnostic_event in _trace_diagnostic_phase_events(
+                context,
+                parent_phase=open_stream_phase,
+                response_metadata=response_metadata,
+                section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
+            ):
+                yield diagnostic_event, None
             yield (
                 open_stream_phase.end_event(
                     context,
-                    result=open_stream_result,
+                    result={
+                        **open_stream_result,
+                        **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
+                    },
                     success=False,
                     error_type=type(exc).__name__,
                     error_message=str(exc),
@@ -1078,15 +1168,32 @@ class Agent(PromptMixin, Executable):
                 None,
             )
             raise
-        yield open_stream_phase.end_event(context, result=open_stream_result), None
+        for diagnostic_event in _trace_diagnostic_phase_events(
+            context,
+            parent_phase=open_stream_phase,
+            response_metadata=response_metadata,
+            section_name=_OPEN_MODEL_STREAM_DIAGNOSTIC,
+        ):
+            yield diagnostic_event, None
+        yield (
+            open_stream_phase.end_event(
+                context,
+                result={
+                    **open_stream_result,
+                    **_trace_diagnostic_fields(response_metadata, _OPEN_MODEL_STREAM_DIAGNOSTIC),
+                },
+            ),
+            None,
+        )
 
-        model_stream_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+        model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
         yield model_stream_phase.start_event(), None
         async with contextlib.aclosing(stream_generator):
             content_buffer = ""  # raw LLM output (logging/debugging)
             processed_buffer = ""  # visible output after artifact marker extraction
             tool_calls_buffer = {}
             reasoning_content_buffer = ""
+            agent_artifact_processing_seconds = 0.0
             # Anthropic thinking blocks: replay verbatim next turn to keep
             # extended thinking enabled. LiteLLM streams them as text-deltas
             # then a signature-only delta — accumulate text, flush on signature
@@ -1169,7 +1276,14 @@ class Agent(PromptMixin, Executable):
                         # Process through artifact middleware if available
                         if artifact_middleware:
                             try:
-                                processed_content = await artifact_middleware.process_chunk(delta.content)
+                                artifact_processing_started = time.perf_counter()
+                                try:
+                                    processed_content = await artifact_middleware.process_chunk(delta.content)
+                                finally:
+                                    agent_artifact_processing_seconds += max(
+                                        0.0,
+                                        time.perf_counter() - artifact_processing_started,
+                                    )
                             except (ValueError, TypeError, RuntimeError) as middleware_exc:
                                 logger.warning("Artifact middleware failed, falling back to raw content", exc_info=True)
                                 # Three rescue outcomes — each path keeps the user from losing visible tokens:
@@ -1178,7 +1292,14 @@ class Agent(PromptMixin, Executable):
                                 #                    appending raw would double-emit and break downstream parsers
                                 #   rescue → ""    → middleware drained earlier; current chunk is legit raw content
                                 try:
-                                    rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
+                                    artifact_processing_started = time.perf_counter()
+                                    try:
+                                        rescue_output = await artifact_middleware.rescue_on_exception(middleware_exc)
+                                    finally:
+                                        agent_artifact_processing_seconds += max(
+                                            0.0,
+                                            time.perf_counter() - artifact_processing_started,
+                                        )
                                 except (ValueError, TypeError, RuntimeError):
                                     logger.warning("Artifact middleware rescue failed", exc_info=True)
                                     rescue_output = delta.content
@@ -1242,7 +1363,14 @@ class Agent(PromptMixin, Executable):
                 # cancel/timeout semantics (and #44's teardown) are unchanged.
                 if artifact_middleware is not None:
                     try:
-                        rescue_output = await artifact_middleware.rescue_on_exception(stream_exc)
+                        artifact_processing_started = time.perf_counter()
+                        try:
+                            rescue_output = await artifact_middleware.rescue_on_exception(stream_exc)
+                        finally:
+                            agent_artifact_processing_seconds += max(
+                                0.0,
+                                time.perf_counter() - artifact_processing_started,
+                            )
                         async for processed_event in _emit_processed_artifact_content(rescue_output):
                             yield processed_event, None
                         for live_event in _drain_artifact_live_stream_events():
@@ -1262,7 +1390,11 @@ class Agent(PromptMixin, Executable):
             # any exception escaping here points at a persistence/rescue bug —
             # let it propagate instead of silently discarding the artifact.
             if artifact_middleware:
-                final_content = await artifact_middleware.flush()
+                artifact_processing_started = time.perf_counter()
+                try:
+                    final_content = await artifact_middleware.flush()
+                finally:
+                    agent_artifact_processing_seconds += max(0.0, time.perf_counter() - artifact_processing_started)
                 if final_content:
                     async for processed_event in _emit_processed_artifact_content(final_content):
                         yield processed_event, None
@@ -1295,13 +1427,23 @@ class Agent(PromptMixin, Executable):
 
             reasoning_summary = completed_summary or reasoning_content_buffer or None
 
+            stream_diagnostic_fields = _trace_diagnostic_fields(response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC)
+            for diagnostic_event in _trace_diagnostic_phase_events(
+                context,
+                parent_phase=model_stream_phase,
+                response_metadata=response_metadata,
+                section_name=_STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+            ):
+                yield diagnostic_event, None
             yield (
                 model_stream_phase.end_event(
                     context,
                     result={
+                        **stream_diagnostic_fields,
                         "content_characters": len(processed_buffer),
                         "reasoning_characters": len(reasoning_summary or ""),
                         "tool_call_count": len(tool_calls_list),
+                        "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
                     },
                 ),
                 None,

@@ -200,6 +200,94 @@ async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
     return None
 
 
+def test_diagnostic_span_preserves_result_set_inside_context():
+    response_metadata: dict[str, Any] = {}
+
+    with litellm_service._diagnostic_span(
+        response_metadata,
+        "open_model_stream",
+        "model_policy",
+        "Model policy",
+    ) as span:
+        assert span is not None
+        span["result"] = {"effective_model": "openai/gpt-5.4"}
+
+    [recorded_span] = response_metadata["_trace_diagnostics"]["open_model_stream"]["spans"]
+    assert recorded_span["result"] == {"effective_model": "openai/gpt-5.4"}
+
+
+def test_diagnostic_span_allows_missing_response_metadata():
+    with litellm_service._diagnostic_span(None, "open_model_stream", "model_policy", "Model policy") as span:
+        assert span is None
+
+
+@pytest.mark.asyncio
+async def test_wrap_stream_with_metrics_records_trace_diagnostics():
+    async def text_stream():
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Hello", reasoning_content=None, tool_calls=None),
+                    finish_reason=None,
+                )
+            ],
+            model="openai/gpt-5.4",
+        )
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            model="openai/gpt-5.4",
+        )
+
+    service = LiteLLMService()
+    service.enable_cost_tracking = False
+    response_metadata: dict[str, Any] = {}
+
+    with (
+        patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
+        patch.object(litellm_service, "_record_spend_after_usage", new=_async_noop),
+        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+    ):
+        wrapped = service._wrap_stream_with_metrics(
+            stream_generator=text_stream(),
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/gpt-5.4",
+            context=None,
+            stream=True,
+            reasoning_effort="low",
+            response_metadata=response_metadata,
+            tenant_id="tenant-a",
+            service_tier="default",
+            llmobs_operation="responses_api",
+            model_use_case="agent",
+        )
+        chunks = [chunk async for chunk in wrapped]
+
+    assert len(chunks) == 2
+    stream_diagnostics = response_metadata["_trace_diagnostics"]["stream_model_response"]
+    expected_fields = {
+        "operation": "responses_api",
+        "effective_model": "openai/gpt-5.4",
+        "service_tier": "default",
+        "reasoning_effort": "low",
+        "stream": True,
+        "provider_chunk_count": 2,
+        "emitted_chunk_count": 2,
+        "output_chunk_count": 2,
+        "input_tokens": 7,
+        "output_tokens": 3,
+        "reasoning_tokens": 0,
+        "total_tokens": 10,
+        "total_cost": 0.0,
+    }
+    assert expected_fields.items() <= stream_diagnostics["fields"].items()
+    assert stream_diagnostics["fields"]["adapter_processing_ms"] >= 0
+    assert stream_diagnostics["fields"]["stream_consumption_ms"] >= 0
+    span_names = [span["name"] for span in stream_diagnostics["spans"]]
+    assert span_names == ["first_chunk_wait", "provider_stream_duration", "usage_cost_accounting"]
+    assert all(span["success"] is True for span in stream_diagnostics["spans"])
+
+
 @pytest.mark.asyncio
 async def test_wrap_stream_serializes_streamed_tool_call_once():
     """A tool call streamed over many argument deltas serializes exactly once.

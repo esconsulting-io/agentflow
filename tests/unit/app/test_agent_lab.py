@@ -11,6 +11,7 @@ from app.endpoints.agent_lab import (
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
     AgentLabTarget,
+    AgentLabUpdateMessageLaneRequest,
     _agent_lab_targets,
     _cleanup_agent_lab_conversations,
     _conversation_to_session,
@@ -21,12 +22,14 @@ from app.endpoints.agent_lab import (
     create_agent_lab_session,
     list_agent_lab_sessions,
     list_agent_lab_targets,
+    update_agent_lab_message_lane,
 )
 from framework.database.base import (
     AGENT_LAB_LANE_ORIGIN_TYPE,
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ORIGIN_TYPES,
     ConversationData,
+    ConversationPartData,
 )
 from framework.database.migration_models import Conversation
 from framework.models.agent_models import AgentConfig
@@ -694,6 +697,102 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
 
     assert exc_info.value.status_code == 400
     add_system_event_part.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
+    now = datetime.utcnow()
+    session = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={"agent_lab": {"targets": [], "lanes": []}},
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    part = ConversationPartData(
+        id="labmsg_existing",
+        conversation_id="conv_lab",
+        part_type="system_event",
+        seq=7,
+        content="Compare these",
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": None,
+            "custom": "preserved",
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "conv_lane_main",
+                    "message_id": "labmsg_existing_0",
+                },
+                {
+                    "target_id": "agent-research",
+                    "conversation_id": "conv_lane_research",
+                    "message_id": "labmsg_existing_1",
+                },
+            ],
+        },
+    )
+    add_system_event_part = AsyncMock()
+    info = Mock()
+
+    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
+        assert session_id == "conv_lab"
+        assert user_id == "auth0|user"
+        assert access_level == "editor"
+        return session
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_part", AsyncMock(return_value=part)
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr("app.endpoints.agent_lab.logger.info", info)
+
+    response = await update_agent_lab_message_lane(
+        AgentLabUpdateMessageLaneRequest(message_id="labmsg_existing_0_retry"),
+        "conv_lab",
+        "labmsg_existing",
+        "agent-main",
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    assert response.lane.message_id == "labmsg_existing_0_retry"
+    add_system_event_part.assert_awaited_once()
+    call_kwargs = add_system_event_part.await_args.kwargs
+    assert call_kwargs["conversation_id"] == "conv_lab"
+    assert call_kwargs["content"] == "Compare these"
+    assert call_kwargs["part_id"] == "labmsg_existing"
+    metadata = call_kwargs["extra_metadata"]
+    assert metadata["custom"] == "preserved"
+    assert metadata["message_id"] == "labmsg_existing"
+    assert metadata["lanes"] == [
+        {
+            "target_id": "agent-main",
+            "conversation_id": "conv_lane_main",
+            "message_id": "labmsg_existing_0_retry",
+        },
+        {
+            "target_id": "agent-research",
+            "conversation_id": "conv_lane_research",
+            "message_id": "labmsg_existing_1",
+        },
+    ]
+    info.assert_called_once_with(
+        "Updated Agent Lab message lane: labmsg_existing/agent-main",
+        event="agent_lab_message_lane_updated",
+        data={
+            "session_id": "conv_lab",
+            "message_id": "labmsg_existing",
+            "target_id": "agent-main",
+            "lane_message_id": "labmsg_existing_0_retry",
+            "user_id": "auth0|user",
+        },
+    )
 
 
 @pytest.mark.asyncio

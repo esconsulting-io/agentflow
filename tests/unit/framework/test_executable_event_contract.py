@@ -1,11 +1,13 @@
 import ast
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
@@ -123,6 +125,43 @@ async def test_nested_trace_phase_events_emit_without_verbose_lifecycle_noise():
     ]
     assert [event.type for event in phase_events] == [EventType.START, EventType.END]
     assert all(event.parent_call_id == "trace_phase_visibility" for event in phase_events)
+
+
+def test_trace_diagnostic_phase_events_nest_under_parent_phase():
+    context = ExecutionContext(call_id="agent_trace", root_call_id="agent_trace")
+    parent_phase = TracePhase.start(context, "stream_model_response", "Stream model response")
+    started_at = datetime.now(timezone.utc)
+    completed_at = started_at + timedelta(milliseconds=25)
+
+    events = _trace_diagnostic_phase_events(
+        context,
+        parent_phase=parent_phase,
+        response_metadata={
+            "_trace_diagnostics": {
+                "stream_model_response": {
+                    "spans": [
+                        {
+                            "name": "first_chunk_wait",
+                            "label": "First chunk wait",
+                            "started_at": started_at.isoformat(),
+                            "completed_at": completed_at.isoformat(),
+                            "input": {"model": "openai/gpt-5.4"},
+                            "result": {"chunk_received": True},
+                            "success": True,
+                        }
+                    ]
+                }
+            }
+        },
+        section_name="stream_model_response",
+    )
+
+    assert [event.type for event in events] == [EventType.START, EventType.END]
+    assert all(event.parent_call_id == parent_phase.call_id for event in events)
+    assert all(event.root_call_id == "agent_trace" for event in events)
+    assert events[0].metadata.additional_data["phase_name"] == "first_chunk_wait"
+    assert events[0].metadata.display_name == "First chunk wait"
+    assert events[1].content["result"] == {"chunk_received": True}
 
 
 @pytest.mark.asyncio

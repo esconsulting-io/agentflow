@@ -170,6 +170,23 @@ class AgentLabCreateMessageResponse(BaseModel):
     message: AgentLabMessage
 
 
+class AgentLabUpdateMessageLaneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str
+
+    @field_validator("message_id")
+    @classmethod
+    def validate_message_id(cls, value: str) -> str:
+        return _validate_exact_string(value, "message_id")
+
+
+class AgentLabUpdateMessageLaneResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lane: AgentLabMessageLane
+
+
 def _iso(value: datetime | None) -> str:
     if value is None:
         return datetime.now(timezone.utc).isoformat()
@@ -590,3 +607,72 @@ async def create_agent_lab_message(
             lanes=lane_messages,
         )
     )
+
+
+@router.patch(
+    "/sessions/{session_id}/messages/{message_id}/lanes/{target_id}",
+    response_model=AgentLabUpdateMessageLaneResponse,
+)
+async def update_agent_lab_message_lane(
+    request: AgentLabUpdateMessageLaneRequest,
+    session_id: str = Path(..., description="Agent Lab session conversation ID"),
+    message_id: str = Path(..., description="Agent Lab message ID"),
+    target_id: str = Path(..., description="Agent Lab target ID"),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> AgentLabUpdateMessageLaneResponse:
+    await _require_agent_lab_session(session_id, current_user.auth0_user_id, access_level="editor")
+    part = await ConversationService.get_conversation_part(message_id)
+    if part is None or part.conversation_id != session_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
+
+    metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
+    if metadata.get(_AGENT_LAB_EVENT_KEY) != _AGENT_LAB_MESSAGE_EVENT:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
+
+    raw_lanes = metadata.get("lanes")
+    lanes = [AgentLabMessageLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
+    updated_lanes: list[AgentLabMessageLane] = []
+    updated_lane: AgentLabMessageLane | None = None
+    for lane in lanes:
+        if lane.target_id != target_id:
+            updated_lanes.append(lane)
+            continue
+        updated_lane = AgentLabMessageLane(
+            target_id=lane.target_id,
+            conversation_id=lane.conversation_id,
+            message_id=request.message_id,
+        )
+        updated_lanes.append(updated_lane)
+
+    if updated_lane is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Agent Lab lane '{target_id}' not found for message '{message_id}'",
+        )
+
+    stored_message_id = metadata.get("message_id")
+    if not isinstance(stored_message_id, str) or not stored_message_id:
+        stored_message_id = part.id
+
+    await ConversationService.add_system_event_part(
+        conversation_id=session_id,
+        content=part.content or "",
+        part_id=message_id,
+        extra_metadata={
+            **metadata,
+            "message_id": stored_message_id,
+            "lanes": [lane.model_dump() for lane in updated_lanes],
+        },
+    )
+    logger.info(
+        f"Updated Agent Lab message lane: {message_id}/{target_id}",
+        event="agent_lab_message_lane_updated",
+        data={
+            "session_id": session_id,
+            "message_id": message_id,
+            "target_id": target_id,
+            "lane_message_id": request.message_id,
+            "user_id": current_user.auth0_user_id,
+        },
+    )
+    return AgentLabUpdateMessageLaneResponse(lane=updated_lane)
