@@ -395,6 +395,27 @@ async def test_complete_execution_part_omits_extra_metadata_when_unset(mock_db):
     assert "extra_metadata" not in mock_db.complete_execution_part_atomic.call_args.kwargs["response_updates"]
 
 
+@pytest.mark.asyncio
+async def test_complete_execution_part_recovers_supplied_seq_collision(mock_db):
+    mock_db.complete_execution_part_atomic = AsyncMock(side_effect=[_seq_collision_error(), "persisted"])
+
+    result = await ExecutionService.complete_execution_part(
+        "call_1",
+        output_data={"answer": 42},
+        status="completed",
+        seq=10,
+        extra_metadata={"cached": True},
+    )
+
+    assert result == "persisted"
+    assert mock_db.complete_execution_part_atomic.await_count == 2
+    first_call, second_call = mock_db.complete_execution_part_atomic.await_args_list
+    assert first_call.kwargs["response_updates"]["seq"] == 10
+    assert "seq" not in second_call.kwargs["response_updates"]
+    assert second_call.kwargs["response_updates"]["output_data"] == {"answer": 42}
+    assert second_call.kwargs["response_updates"]["extra_metadata"] == {"cached": True}
+
+
 # ---------------------------------------------------------------------------
 # record_agent_text_segment
 # ---------------------------------------------------------------------------
@@ -443,7 +464,13 @@ async def test_record_agent_text_segment_uses_supplied_part_id(mock_db):
 
     assert result.id == "fixed_part_id"
     assert result.status == "completed"
-    assert result.extra_metadata == {"origin": "test"}
+    assert result.display_metadata["display_name"] == "Text output"
+    assert result.display_metadata["content_type"] == "text"
+    assert result.extra_metadata == {
+        "origin": "test",
+        "trace_transcript": True,
+        "trace_phase_name": "text_output",
+    }
 
 
 @pytest.mark.asyncio
@@ -542,7 +569,13 @@ async def test_record_agent_reasoning_segment_persists_with_completed_timestamp(
     assert result.id == "reasoning_1"
     assert result.part_type == AGENT_REASONING_PART_TYPE
     assert result.content == "Reasoning summary."
-    assert result.extra_metadata == {"show_in_timeline": False}
+    assert result.display_metadata["display_name"] == "Reasoning output"
+    assert result.display_metadata["content_type"] == "reasoning"
+    assert result.extra_metadata == {
+        "show_in_timeline": False,
+        "trace_transcript": True,
+        "trace_phase_name": "reasoning_output",
+    }
     assert result.started_at == started_at.replace(tzinfo=None)
     assert result.completed_at == completed_at.replace(tzinfo=None)
 
@@ -592,8 +625,11 @@ async def test_begin_assistant_message_state_creates_streaming_agent_part(mock_d
     assert result.part_type == AGENT_TEXT_PART_TYPE
     assert result.content == "hello"
     assert result.status == "streaming"
+    assert result.display_metadata["display_name"] == "Text output"
     assert result.extra_metadata["stream_state"] == "streaming"
     assert result.extra_metadata["partial"] is True
+    assert result.extra_metadata["trace_transcript"] is True
+    assert result.extra_metadata["trace_phase_name"] == "text_output"
 
 
 @pytest.mark.asyncio
@@ -626,7 +662,10 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
     updates = mock_db.update_conversation_part.call_args.args[1]
     assert updates["content"] == "partial"
     assert updates["status"] == "failed_partial"
+    assert updates["display_metadata"]["display_name"] == "Text output"
     assert updates["error_info"] == {"error_type": "TimeoutError", "error_message": "timed out"}
+    assert updates["extra_metadata"]["trace_transcript"] is True
+    assert updates["extra_metadata"]["trace_phase_name"] == "text_output"
     assert updates["extra_metadata"]["is_error"] is True
     assert updates["completed_at"] is not None
 
@@ -689,6 +728,43 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     assert response_part.output_data == {"message_count": 4}
     assert response_part.duration_ms == 1250
     assert result == response_part
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_recovers_seq_collision(mock_db):
+    async def _create(part):
+        create_calls.append(part)
+        if len(create_calls) == 1:
+            raise _seq_collision_error()
+        return part
+
+    create_calls: list[ConversationPartData] = []
+    mock_db.update_conversation_part.side_effect = [None, None]
+    mock_db.create_conversation_part.side_effect = _create
+    mock_db.get_conversation_part.return_value = None
+    mock_db.reserve_conversation_part_seq_block.return_value = 50
+    started_at = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    completed_at = datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc)
+
+    result = await ExecutionService.record_trace_phase(
+        conversation_id="conv_1",
+        call_id="call_1:phase:10:build_prompt",
+        parent_call_id="call_1",
+        root_call_id="call_1",
+        phase_name="build_prompt",
+        label="Build prompt",
+        seq=10,
+        response_seq=11,
+        started_at=started_at,
+        completed_at=completed_at,
+    )
+
+    assert [part.seq for part in create_calls] == [10, 50, 51]
+    assert create_calls[1].part_type == "phase_request"
+    assert create_calls[2].part_type == "phase_response"
+    assert result == create_calls[2]
+    mock_db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1")
+    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1)
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,6 @@ from typing import Any
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
-from framework.exceptions import ToolError
 from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
@@ -52,35 +51,13 @@ def test_build_request_context_keeps_supported_sub_agent_model():
 
 
 class _ProfileGraphQLClient:
-    def __init__(self, error: ToolError) -> None:
-        self.error = error
+    def __init__(self, response: dict[str, Any]) -> None:
+        self.response = response
         self.calls: list[dict[str, Any]] = []
 
     async def execute(self, operation_name: str, query: str, **kwargs: Any) -> dict[str, Any]:
         self.calls.append({"operation_name": operation_name, "query": query, **kwargs})
-        raise self.error
-
-
-def _profile_no_account_error() -> ToolError:
-    return ToolError(
-        "GraphQL error (403): This account is not provisioned for this tenant.",
-        tool_name="graphql_client",
-        details={
-            "operation": "MeProfile",
-            "http_status": 403,
-            "response": {
-                "errors": [
-                    {
-                        "message": "This account is not provisioned for this tenant.",
-                        "extensions": {"code": "NO_ACCOUNT_FOUND"},
-                    }
-                ],
-                "data": {"me": None},
-            },
-        },
-        is_retryable=False,
-        error_type="GRAPHQL_HTTP_ERROR",
-    )
+        return self.response
 
 
 @pytest.mark.asyncio
@@ -104,7 +81,7 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
         "_core_no_account_cache",
         SharedCache(cache_name="core_no_account_test", ttl_sec=60),
     )
-    fake_client = _ProfileGraphQLClient(_profile_no_account_error())
+    fake_client = _ProfileGraphQLClient({"me": None})
 
     async def get_fake_graphql_client() -> _ProfileGraphQLClient:
         return fake_client

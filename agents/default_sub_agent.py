@@ -1,3 +1,4 @@
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -175,10 +176,21 @@ class DefaultSubAgent(SubAgent):
     ) -> DefaultSubAgentInput:
         if isinstance(message, str):
             try:
-                parsed = DefaultSubAgentInput.model_validate_json(message)
-            except ValidationError:
+                parsed_args = DefaultSubAgentInput.model_validate_json(message)
+            except ValidationError as exc:
                 if message.lstrip().startswith("{"):
-                    raise
+                    try:
+                        stripped_message = self._strip_control_fields_from_json(message)
+                    except json.JSONDecodeError:
+                        raise exc from None
+                    parsed = DefaultSubAgentInput.model_validate_json(stripped_message)
+                    return DefaultSubAgentInput(
+                        instructions=instructions if instructions is not None else parsed.instructions,
+                        message=parsed.message,
+                        display_name=parsed.display_name,
+                        display_color=parsed.display_color,
+                        tool_scope=tool_scope if tool_scope is not None else parsed.tool_scope,
+                    )
                 return DefaultSubAgentInput(
                     instructions=_require_instructions(instructions),
                     message=message,
@@ -186,11 +198,11 @@ class DefaultSubAgent(SubAgent):
                 )
             else:
                 return DefaultSubAgentInput(
-                    instructions=instructions if instructions is not None else parsed.instructions,
-                    message=parsed.message,
-                    display_name=parsed.display_name,
-                    display_color=parsed.display_color,
-                    tool_scope=tool_scope if tool_scope is not None else parsed.tool_scope,
+                    instructions=instructions if instructions is not None else parsed_args.instructions,
+                    message=parsed_args.message,
+                    display_name=parsed_args.display_name,
+                    display_color=parsed_args.display_color,
+                    tool_scope=tool_scope if tool_scope is not None else parsed_args.tool_scope,
                 )
 
         return DefaultSubAgentInput(
@@ -198,3 +210,10 @@ class DefaultSubAgent(SubAgent):
             message=_require_message(message),
             tool_scope=tool_scope if tool_scope is not None else "parent_tools",
         )
+
+    def _strip_control_fields_from_json(self, message: str) -> str:
+        raw_payload = json.loads(message)
+        if not isinstance(raw_payload, dict):
+            return message
+        payload = {key: value for key, value in raw_payload.items() if key not in self.control_field_names}
+        return json.dumps(payload, ensure_ascii=False)

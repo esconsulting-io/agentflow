@@ -224,7 +224,7 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
     loaded: list[tuple[str, Any]] = []
     for sub_agent_id, result in zip(sub_agent_ids, results, strict=False):
         if isinstance(result, BaseException):
-            logger.warning(f"Could not preload prompt blocks for sub-agent {sub_agent_id!r}: {result}")
+            logger.warning(f"Could not load sub-agent {sub_agent_id!r} for prompt-block preload: {result}")
             continue
         if result is not None:
             loaded.append((sub_agent_id, result))
@@ -265,45 +265,6 @@ async def _build_prompt_block_sources_for_agent(
     except Exception as exc:  # noqa: BLE001 - prompt blocks are non-critical pre-LLM context
         logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
         return None, fallback_db_prompt_blocks
-
-
-async def _build_prompt_block_sources_for_agent_and_children(
-    agent: Any,
-    *,
-    prompt_configs: Any,
-    preload_only: bool,
-    label: str,
-    db_prompt_blocks: list[dict[str, Any]],
-) -> tuple[tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]]:
-    root_source = await _build_prompt_block_sources_for_agent(
-        agent,
-        prompt_configs=prompt_configs,
-        preload_only=preload_only,
-        label=label,
-        db_prompt_blocks=db_prompt_blocks,
-    )
-    child_agents = await _load_child_sub_agents(agent)
-    if not child_agents:
-        return root_source, []
-
-    child_tasks = [
-        asyncio.create_task(
-            _build_prompt_block_sources_for_agent(
-                sub_agent,
-                prompt_configs=prompt_configs,
-                preload_only=preload_only,
-                label=f"{label}:{sub_agent.name}",
-                db_prompt_blocks=db_prompt_blocks,
-            )
-        )
-        for _sub_agent_id, sub_agent in child_agents
-    ]
-    child_results = await asyncio.gather(*child_tasks)
-    child_snapshots = [
-        (sub_agent, sub_agent_id, child_source[0])
-        for (sub_agent_id, sub_agent), child_source in zip(child_agents, child_results, strict=False)
-    ]
-    return root_source, child_snapshots
 
 
 async def _persist_user_message(
@@ -1215,13 +1176,11 @@ async def _prepare_agent_chat_run(
         ),
     )
 
-    async def _build_prompt_block_sources_after_dependencies() -> tuple[
-        tuple[Any, list[dict[str, Any]]], list[tuple[Any, str, Any]]
-    ]:
+    async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:
         prompt_configs_outcome, all_db_prompt_blocks_outcome = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
-        return await _build_prompt_block_sources_for_agent_and_children(
+        return await _build_prompt_block_sources_for_agent(
             agent,
             prompt_configs=prompt_configs_outcome.value,
             preload_only=False,
@@ -1260,8 +1219,7 @@ async def _prepare_agent_chat_run(
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
     schedule_memory = not _resolve_automated_turn(request, conversation_origin_type)
-    root_prompt_block_sources, child_prompt_block_sources = prompt_block_sources  # type: ignore[misc]
-    context_blocks_snapshot, db_prompt_blocks = root_prompt_block_sources
+    context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
     all_entities = context_resolution.entities
     kb_results = kb_search.results
     # The root agent's registered-block snapshot is ``None`` only when the
@@ -1290,7 +1248,6 @@ async def _prepare_agent_chat_run(
         agent,
         request_agent_id,
         context_blocks_snapshot,
-        registered_agent_snapshots=child_prompt_block_sources,
     )
 
     if request.attachment_ids and not file_contents:

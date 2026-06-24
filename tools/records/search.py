@@ -59,6 +59,7 @@ SEARCH_BUILTIN_FIELD_METADATA: dict[RecordObjectType, list[dict[str, Any]]] = {
         {"name": "ownerUserIds", "label": "Owner User IDs", "type": "keyword"},
         {"name": "parentAccountId", "label": "Parent Account ID", "type": "keyword"},
         {"name": "childAccountIds", "label": "Child Account IDs", "type": "keyword"},
+        {"name": "createdAt", "label": "Created At", "type": "datetime"},
         {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
     ],
     "contacts": [
@@ -91,6 +92,7 @@ SEARCH_BUILTIN_FIELD_METADATA: dict[RecordObjectType, list[dict[str, Any]]] = {
             "searchPath": "accountName",
             "sortPath": "accountName.keyword",
         },
+        {"name": "createdAt", "label": "Created At", "type": "datetime"},
         {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
     ],
     "opportunities": [
@@ -126,6 +128,7 @@ SEARCH_BUILTIN_FIELD_METADATA: dict[RecordObjectType, list[dict[str, Any]]] = {
         },
         {"name": "isClosed", "label": "Is Closed", "type": "boolean"},
         {"name": "isWon", "label": "Is Won", "type": "boolean"},
+        {"name": "createdAt", "label": "Created At", "type": "datetime"},
         {"name": "updatedAt", "label": "Updated At", "type": "datetime"},
     ],
 }
@@ -219,8 +222,23 @@ _COMMON_TAIL = [
     ("metrics_aggregated", "metricsAggregated"),
     ("initiatives", "initiatives"),
     ("engagement_scores", "engagementScores"),
+    ("created_at", "createdAt"),
     ("updated_at", "updatedAt"),
 ]
+
+
+def _search_builtin_name_aliases(object_type: RecordObjectType) -> dict[str, str]:
+    aliases = {
+        alias: target
+        for alias, target in [*_SEARCH_FIELDS[object_type], *_COMMON_TAIL]
+        if isinstance(target, str) and target
+    }
+    aliases["createddate"] = "createdAt"
+    aliases["lastmodifieddate"] = "updatedAt"
+    if object_type == "accounts":
+        aliases["name"] = "accountName"
+    return aliases
+
 
 _DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
     "accounts": [
@@ -360,6 +378,7 @@ def _resolve_filter_path(
 def _translate_field_filter(
     raw_filter: dict[str, Any],
     *,
+    object_type: RecordObjectType,
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
@@ -379,6 +398,7 @@ def _translate_field_filter(
     resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         field_name,
         _field_kind_from_filter(raw_filter),
+        object_type=object_type,
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
@@ -518,6 +538,7 @@ def _resolve_sorting_config(
     sort_field_kind: str | None,
     sort_order: str | None,
     *,
+    object_type: RecordObjectType,
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
@@ -529,6 +550,7 @@ def _resolve_sorting_config(
     resolved_field_name, field_kind, field_metadata = _resolve_search_field(
         sort_field,
         sort_field_kind,
+        object_type=object_type,
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
@@ -644,6 +666,7 @@ async def _build_search_input(
         translated_filters = [
             _translate_field_filter(
                 raw_filter,
+                object_type=object_type,
                 field_mappings=field_mappings,
                 object_definition=object_definition,
                 tool_name=tool_name,
@@ -656,6 +679,7 @@ async def _build_search_input(
         sort_field,
         sort_field_kind,
         sort_order,
+        object_type=object_type,
         field_mappings=field_mappings,
         object_definition=object_definition,
         tool_name=tool_name,
@@ -788,6 +812,7 @@ def _resolve_search_field(
     field_name: str,
     field_kind: str | None,
     *,
+    object_type: RecordObjectType,
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
@@ -797,6 +822,10 @@ def _resolve_search_field(
 
     mapping = find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
     builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
+    if builtin_field is None:
+        alias_target = _search_builtin_name_aliases(object_type).get(normalized_field_name.lower())
+        if alias_target:
+            builtin_field = _find_builtin_field_or_none(object_definition, field_name=alias_target)
 
     if explicit_kind == "metric":
         if not mapping or not _is_metric_mapping(mapping):

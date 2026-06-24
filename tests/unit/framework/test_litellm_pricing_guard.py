@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -539,6 +540,58 @@ async def test_create_batch_completion_returns_success_when_provider_returns_dri
     assert result["content"] == "ok"
     assert result["cost"] is None  # graceful degradation for unknown model name
     assert result["model"] == "gpt-4o-2024-08-06"
+
+
+async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
+    from framework.llm import litellm_service
+    from framework.llm.litellm_service import LiteLLMService
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.enable_cost_tracking = False
+    svc.enable_token_counting = False
+    response_metadata = {
+        "_usage": {
+            "input_tokens": 1000,
+            "output_tokens": 25,
+            "cache_read_tokens": 750,
+            "cache_creation_tokens": 0,
+            "reasoning_tokens": 3,
+        }
+    }
+
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+        patch("framework.llm.litellm_service._record_spend_after_usage", new=AsyncMock()),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+    ):
+        await svc._record_stream_usage_accounting(
+            response_metadata=response_metadata,
+            last_chunk_usage=None,
+            messages=[],
+            collected_content=["ok"],
+            collected_reasoning=[],
+            tool_call_slots={},
+            model="openai/gpt-5.4",
+            observed_model="openai/gpt-5.4",
+            context=None,
+            reasoning_effort="low",
+            service_tier=None,
+            llmobs_operation="responses_api",
+            tenant_id="tenant-a",
+            model_use_case="primary",
+            completed=True,
+            stream_error_type=None,
+            stream_start=time.perf_counter(),
+            first_token_time=None,
+        )
+
+    spans = response_metadata[litellm_service._TRACE_DIAGNOSTICS_KEY]["stream_model_response"]["spans"]
+    usage_span = next(span for span in spans if span["name"] == "usage_cost_accounting")
+    assert usage_span["result"]["input_tokens"] == 1000
+    assert usage_span["result"]["cache_read_tokens"] == 750
+    assert usage_span["result"]["cache_creation_tokens"] == 0
+    assert usage_span["result"]["cache_hit_ratio"] == 0.75
+    assert usage_span["result"]["reasoning_tokens"] == 3
 
 
 async def test_create_batch_completion_redacts_provider_error_details():

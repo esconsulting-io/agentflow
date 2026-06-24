@@ -19,8 +19,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from framework.context.tool_context import clear_context, set_agent_name
 from framework.llm import service_tier as service_tier_module
-from framework.llm.litellm_service import LiteLLMService
+from framework.llm.litellm_service import LiteLLMService, _openai_prompt_cache_key
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import (
     _resolve_service_tier,
@@ -98,6 +99,42 @@ def test_service_tier_for_model_uses_provider_capability():
     assert service_tier_for_model("priority", "openai/gpt-5.4") == "priority"
     assert service_tier_for_model("flex", "xai/grok-4") == "flex"
     assert service_tier_for_model("priority", "anthropic/claude-sonnet-4-20250514") is None
+
+
+def test_openai_prompt_cache_key_is_bounded_and_hashed():
+    key = _openai_prompt_cache_key(
+        model="openai/gpt-5.4",
+        tenant_id="tenant-with-a-long-identifier",
+        agent_name="Main Agent",
+        model_use_case="agent",
+    )
+
+    assert key is not None
+    assert len(key) <= 64
+    assert key.startswith("af:")
+    assert "tenant-with-a-long-identifier" not in key
+    assert key.endswith(":main-agent:agent")
+    assert (
+        _openai_prompt_cache_key(
+            model="gpt-5.4",
+            tenant_id="tenant-with-a-long-identifier",
+            agent_name="Main Agent",
+            model_use_case="agent",
+        )
+        is not None
+    )
+
+
+def test_openai_prompt_cache_key_omits_non_openai_models():
+    assert (
+        _openai_prompt_cache_key(
+            model="anthropic/claude-sonnet-4-20250514",
+            tenant_id="tenant-a",
+            agent_name="MainAgent",
+            model_use_case="agent",
+        )
+        is None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +237,42 @@ async def test_create_response_forwards_service_tier_and_store():
 
 
 @pytest.mark.asyncio
+async def test_create_response_forwards_openai_prompt_cache_key():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    try:
+        set_agent_name("MainAgent")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            ),
+            _patched_response_call(captured_params),
+        ):
+            await svc.create_response(
+                messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=1.0,
+                stream=True,
+                context=context,
+                tenant_id="tenant-a",
+                model_use_case="agent",
+            )
+    finally:
+        clear_context()
+
+    assert captured_params.get("prompt_cache_key") == _openai_prompt_cache_key(
+        model="openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        model_use_case="agent",
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_response_maps_response_format_and_verbosity_to_text_param():
     svc = _make_service()
 
@@ -299,6 +372,40 @@ async def test_create_chat_completion_forwards_service_tier():
 
 
 @pytest.mark.asyncio
+async def test_create_chat_completion_forwards_openai_prompt_cache_key():
+    svc = _make_service()
+
+    captured_kwargs: dict = {}
+
+    try:
+        set_agent_name("MainAgent")
+        with (
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_model",
+                new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
+            ),
+            _patched_chat_completion(captured_kwargs),
+        ):
+            await svc.create_chat_completion(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=False,
+                tenant_id="tenant-a",
+                model_use_case="agent",
+            )
+    finally:
+        clear_context()
+
+    assert captured_kwargs.get("prompt_cache_key") == _openai_prompt_cache_key(
+        model="openai/gpt-5.4",
+        tenant_id="tenant-a",
+        agent_name="MainAgent",
+        model_use_case="agent",
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_chat_completion_omits_service_tier_for_unsupported_provider():
     svc = _make_service()
 
@@ -314,6 +421,7 @@ async def test_create_chat_completion_omits_service_tier_for_unsupported_provide
         )
 
     assert "service_tier" not in captured_kwargs
+    assert "prompt_cache_key" not in captured_kwargs
 
 
 @pytest.mark.asyncio

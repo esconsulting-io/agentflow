@@ -56,6 +56,54 @@ async def test_default_sub_agent_applies_dynamic_instructions_and_no_tools_scope
     assert "<delegated_instructions>" in (request_context.system_prompt_override or "")
 
 
+@pytest.mark.asyncio
+async def test_default_sub_agent_strips_runtime_controls_from_structured_payload(monkeypatch):
+    sub_agent = DefaultSubAgent()
+    captured: dict[str, object] = {}
+
+    async def _capture_run(input, **kwargs):
+        captured["input"] = input
+        captured.update(kwargs)
+        yield Event.end(call_id=kwargs["call_id"], result="done")
+
+    monkeypatch.setattr(sub_agent, "run", _capture_run)
+
+    payload = {
+        "instructions": "Summarize only the relevant facts.",
+        "message": "Review my calendar context.",
+        "temperature": 0.2,
+        "voice": "professional",
+        "style": "bullet-pointed",
+        "verbosity": "high",
+        "blocking": True,
+    }
+
+    events = [
+        event
+        async for event in sub_agent.execute_as_tool(
+            message=json.dumps(payload),
+            call_id="delegate_with_controls",
+            temperature=0.2,
+            voice="professional",
+            style="bullet-pointed",
+            verbosity="high",
+            blocking=True,
+        )
+    ]
+
+    assert events[-1].content["result"] == "done"
+    assert captured["input"] == "Review my calendar context."
+    assert captured["temperature"] == 0.2
+    assert captured["verbosity"] == "high"
+    request_context = captured["request_context"]
+    assert isinstance(request_context, RuntimeContext)
+    assert request_context.agent_response_preferences == {
+        "voice": "professional",
+        "style": "bullet-pointed",
+        "verbosity": "high",
+    }
+
+
 def test_default_sub_agent_rejects_per_call_display_icon():
     with pytest.raises(ValueError):
         DefaultSubAgentInput(

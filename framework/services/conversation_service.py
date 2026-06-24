@@ -1062,8 +1062,8 @@ class ConversationService:
                     UPDATE conversation_runs
                     SET status = :run_status,
                         updated_at = :now
-                    WHERE :run_id IS NOT NULL
-                      AND id = :run_id
+                    WHERE CAST(:run_id AS text) IS NOT NULL
+                      AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
                     RETURNING id
                 )
@@ -1102,8 +1102,8 @@ class ConversationService:
                     UPDATE conversation_runs
                     SET status = :run_status,
                         updated_at = :now
-                    WHERE :run_id IS NOT NULL
-                      AND id = :run_id
+                    WHERE CAST(:run_id AS text) IS NOT NULL
+                      AND id = CAST(:run_id AS text)
                       AND conversation_id = :conversation_id
                     RETURNING id
                 )

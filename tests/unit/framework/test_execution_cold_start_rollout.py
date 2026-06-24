@@ -390,27 +390,17 @@ def test_workflow_updated_context_rejects_padded_node_key():
 
 
 @pytest.mark.asyncio
-async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
-
-    child_agent = SimpleNamespace(name="RecordsAgent", _db_agent_id="records-db-id")
-
+async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
     class _ParentAgent:
         name = "MainAgent"
         _db_agent_id = "main-db-id"
-
-        def list_sub_agent_ids(self):
-            return ["records-db-id"]
-
-        async def get_sub_agent(self, sub_agent_id):
-            assert sub_agent_id == "records-db-id"
-            return child_agent
 
     async def _fake_build_registered_prompt_blocks(agent_name, **_kwargs):
         return {f"{agent_name}_context": f"<{agent_name}_context />"}, [{"name": agent_name}]
 
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
 
-    root_source, child_sources = await prep_mod._build_prompt_block_sources_for_agent_and_children(
+    root_source = await prep_mod._build_prompt_block_sources_for_agent(
         _ParentAgent(),
         prompt_configs={},
         preload_only=False,
@@ -419,7 +409,6 @@ async def test_prompt_block_sources_include_child_snapshots(monkeypatch):
     )
 
     assert root_source == ({"MainAgent_context": "<MainAgent_context />"}, [{"name": "MainAgent"}])
-    assert child_sources == [(child_agent, "records-db-id", {"RecordsAgent_context": "<RecordsAgent_context />"})]
 
 
 @pytest.mark.asyncio

@@ -36,6 +36,18 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 _CONVERSATION_PART_SEQ_CONSTRAINT = "idx_cp_conversation_seq"
+_AGENT_TRANSCRIPT_TRACE_CONFIG = {
+    AGENT_TEXT_PART_TYPE: {
+        "phase_name": "text_output",
+        "label": "Text output",
+        "content_type": "text",
+    },
+    AGENT_REASONING_PART_TYPE: {
+        "phase_name": "reasoning_output",
+        "label": "Reasoning output",
+        "content_type": "reasoning",
+    },
+}
 
 
 def _database_datetime(value: datetime | None, field_name: str) -> datetime | None:
@@ -52,6 +64,25 @@ def _optional_seq_arg(seq: int | None) -> int | None:
     if type(seq) is not int:
         raise ValueError("seq must be an int")
     return seq
+
+
+def _agent_transcript_display_metadata(part_type: str) -> dict[str, Any]:
+    config = _AGENT_TRANSCRIPT_TRACE_CONFIG[part_type]
+    return {
+        "label": config["label"],
+        "display_name": config["label"],
+        "content_type": config["content_type"],
+        "show_in_panel": False,
+    }
+
+
+def _agent_transcript_extra_metadata(part_type: str, extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    config = _AGENT_TRANSCRIPT_TRACE_CONFIG[part_type]
+    return {
+        **json_object_arg(extra_metadata, "extra_metadata"),
+        "trace_transcript": True,
+        "trace_phase_name": config["phase_name"],
+    }
 
 
 def _is_conversation_part_seq_collision(exc: IntegrityError) -> bool:
@@ -307,15 +338,28 @@ class ExecutionService:
         if extra_metadata is not None:
             response_updates["extra_metadata"] = json_object_arg(extra_metadata, "extra_metadata")
 
-        complete_kwargs: dict[str, Any] = {
-            "request_part_id": part_id,
-            "response_part_id": response_part_id,
-            "request_updates": request_updates,
-            "response_updates": response_updates,
-        }
-        if session is not None:
-            complete_kwargs["session"] = session
-        return await db.complete_execution_part_atomic(**complete_kwargs)
+        async def _complete(updates: dict[str, Any]) -> ConversationPartData | None:
+            complete_kwargs: dict[str, Any] = {
+                "request_part_id": part_id,
+                "response_part_id": response_part_id,
+                "request_updates": request_updates,
+                "response_updates": updates,
+            }
+            if session is not None:
+                complete_kwargs["session"] = session
+            return await db.complete_execution_part_atomic(**complete_kwargs)
+
+        try:
+            return await _complete(response_updates)
+        except IntegrityError as exc:
+            if response_seq is None or not _is_conversation_part_seq_collision(exc):
+                raise
+            recovered_response_updates = {key: value for key, value in response_updates.items() if key != "seq"}
+            logger.warning(
+                "ExecutionService.complete_execution_part recovered from duplicate conversation seq "
+                f"by letting the atomic completion reserve a fresh response seq for part_id={part_id!r}"
+            )
+            return await _complete(recovered_response_updates)
 
     @staticmethod
     async def record_agent_text_segment(
@@ -349,7 +393,8 @@ class ExecutionService:
                 root_call_id=root_call_id,
                 started_at=_database_datetime(started_at, "started_at") or utc_now_naive(),
                 completed_at=_database_datetime(completed_at, "completed_at"),
-                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
+                display_metadata=_agent_transcript_display_metadata(AGENT_TEXT_PART_TYPE),
+                extra_metadata=_agent_transcript_extra_metadata(AGENT_TEXT_PART_TYPE, extra_metadata),
                 status=status,
                 reflection_forced_final=reflection_forced_final,
                 reflection_rejected_count=reflection_rejected_count,
@@ -389,7 +434,8 @@ class ExecutionService:
                 root_call_id=root_call_id,
                 started_at=persisted_started_at,
                 completed_at=persisted_completed_at,
-                extra_metadata=json_object_arg(extra_metadata, "extra_metadata"),
+                display_metadata=_agent_transcript_display_metadata(AGENT_REASONING_PART_TYPE),
+                extra_metadata=_agent_transcript_extra_metadata(AGENT_REASONING_PART_TYPE, extra_metadata),
             ),
             operation="record_agent_reasoning_segment",
             session=session,
@@ -446,15 +492,19 @@ class ExecutionService:
     ) -> ConversationPartData | None:
         """Update the durable streaming assistant row with the latest state."""
         db = await get_database()
-        metadata: dict[str, Any] = {
-            "content_type": "text",
-            "stream_state": stream_state,
-            "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
-            **json_object_arg(extra_metadata, "extra_metadata"),
-        }
+        metadata: dict[str, Any] = _agent_transcript_extra_metadata(
+            AGENT_TEXT_PART_TYPE,
+            {
+                "content_type": "text",
+                "stream_state": stream_state,
+                "partial": stream_state in {"streaming", "failed_partial", "cancelled_partial"},
+                **json_object_arg(extra_metadata, "extra_metadata"),
+            },
+        )
         updates: dict[str, Any] = {
             "content": content,
             "status": stream_state,
+            "display_metadata": _agent_transcript_display_metadata(AGENT_TEXT_PART_TYPE),
             "extra_metadata": metadata,
         }
         if reflection_forced_final is not None:
@@ -567,8 +617,9 @@ class ExecutionService:
             bump_conversation_activity=False,
             bump_replay_version=False,
         )
+        persisted_request_seq = request_seq
         if existing_request is None:
-            await db.create_conversation_part(
+            request_part = await _create_conversation_part_with_seq_recovery(
                 ConversationPartData(
                     id=call_id,
                     conversation_id=conversation_id,
@@ -585,10 +636,16 @@ class ExecutionService:
                     duration_ms=duration_ms,
                     display_metadata=display,
                     extra_metadata=metadata,
-                )
+                ),
+                operation="ExecutionService.record_trace_phase.request",
             )
+            persisted_request_seq = request_part.seq
+        else:
+            persisted_request_seq = existing_request.seq
 
         response_part_id = build_execution_response_part_id(call_id)
+        if response_seq_value <= persisted_request_seq:
+            response_seq_value = persisted_request_seq + 1
         existing_response = await db.update_conversation_part(
             response_part_id,
             {
@@ -606,7 +663,7 @@ class ExecutionService:
         if existing_response is not None:
             return existing_response
 
-        return await db.create_conversation_part(
+        return await _create_conversation_part_with_seq_recovery(
             ConversationPartData(
                 id=response_part_id,
                 conversation_id=conversation_id,
@@ -623,7 +680,8 @@ class ExecutionService:
                 completed_at=completed,
                 duration_ms=duration_ms,
                 extra_metadata=metadata,
-            )
+            ),
+            operation="ExecutionService.record_trace_phase.response",
         )
 
     @staticmethod

@@ -9,6 +9,7 @@ query.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from framework.context.tool_context import ensure_request_cache
@@ -72,9 +73,11 @@ query GetRecordFields($targetTableName: String!, $objectType: String!) {{
 """
 
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+FieldMappingsCacheValue = list[dict[str, Any]] | asyncio.Task[list[dict[str, Any]]]
+RecordMetadataCacheValue = RecordMetadata | asyncio.Task[RecordMetadata]
 
 
-def _ensure_field_mappings_cache() -> dict[str, list[dict[str, Any]]]:
+def _ensure_field_mappings_cache() -> dict[str, FieldMappingsCacheValue]:
     request_cache = ensure_request_cache()
     cache = request_cache.get("record_field_mappings")
     if not isinstance(cache, dict):
@@ -83,7 +86,7 @@ def _ensure_field_mappings_cache() -> dict[str, list[dict[str, Any]]]:
     return cache
 
 
-def _ensure_record_metadata_cache() -> dict[str, RecordMetadata]:
+def _ensure_record_metadata_cache() -> dict[str, RecordMetadataCacheValue]:
     request_cache = ensure_request_cache()
     cache = request_cache.get("record_metadata")
     if not isinstance(cache, dict):
@@ -100,45 +103,43 @@ async def load_field_mappings(
     """Load `getFieldMappings` for an arbitrary warehouse table, cached per request."""
     cache = _ensure_field_mappings_cache()
     cached = cache.get(table_name)
+    if isinstance(cached, asyncio.Task):
+        return await cached
     if cached is not None:
         return cached
 
-    response = await execute_graphql(
-        "GetFieldMappings",
-        GET_FIELD_MAPPINGS_QUERY,
-        {"targetTableName": table_name},
-        tool_name=tool_name,
-    )
-    field_mappings = extract_graphql_payload(
-        response,
-        "getFieldMappings",
-        tool_name=tool_name,
-    )
-    if not isinstance(field_mappings, list):
-        raise ToolError(
-            "Expected getFieldMappings to return a list",
+    async def fetch() -> list[dict[str, Any]]:
+        response = await execute_graphql(
+            "GetFieldMappings",
+            GET_FIELD_MAPPINGS_QUERY,
+            {"targetTableName": table_name},
             tool_name=tool_name,
         )
+        field_mappings = extract_graphql_payload(
+            response,
+            "getFieldMappings",
+            tool_name=tool_name,
+        )
+        if not isinstance(field_mappings, list):
+            raise ToolError(
+                "Expected getFieldMappings to return a list",
+                tool_name=tool_name,
+            )
+        return field_mappings
+
+    task = asyncio.create_task(fetch())
+    cache[table_name] = task
+    try:
+        field_mappings = await task
+    except BaseException:
+        if cache.get(table_name) is task:
+            cache.pop(table_name, None)
+        raise
     cache[table_name] = field_mappings
     return field_mappings
 
 
-async def load_record_metadata(
-    object_type: RecordObjectType | str,
-    *,
-    tool_name: str,
-) -> RecordMetadata:
-    """Load field mappings + object definition for a record object type, cached per request.
-
-    `object_type` is `RecordObjectType` for the records tools (which require a
-    valid Syncly object). The wider `str` path exists for the meetings-table
-    flow, where the caller has already validated the input upstream.
-    """
-    cache = _ensure_record_metadata_cache()
-    cached = cache.get(object_type)
-    if cached is not None:
-        return cached
-
+async def _fetch_record_metadata(object_type: RecordObjectType | str, *, tool_name: str) -> RecordMetadata:
     response = await execute_graphql(
         "GetRecordFields",
         GET_RECORD_METADATA_QUERY,
@@ -165,7 +166,36 @@ async def load_record_metadata(
             "Expected getSynclyObjectDefinition to return a list",
             tool_name=tool_name,
         )
-    metadata: RecordMetadata = (field_mappings, object_definition)
+    return field_mappings, object_definition
+
+
+async def load_record_metadata(
+    object_type: RecordObjectType | str,
+    *,
+    tool_name: str,
+) -> RecordMetadata:
+    """Load field mappings + object definition for a record object type, cached per request.
+
+    `object_type` is `RecordObjectType` for the records tools (which require a
+    valid Syncly object). The wider `str` path exists for the meetings-table
+    flow, where the caller has already validated the input upstream.
+    """
+    cache = _ensure_record_metadata_cache()
+    cached = cache.get(object_type)
+    if isinstance(cached, asyncio.Task):
+        return await cached
+    if cached is not None:
+        return cached
+
+    task = asyncio.create_task(_fetch_record_metadata(object_type, tool_name=tool_name))
+    cache[object_type] = task
+    try:
+        metadata = await task
+    except BaseException:
+        if cache.get(object_type) is task:
+            cache.pop(object_type, None)
+        raise
+    field_mappings, object_definition = metadata
     cache[object_type] = metadata
     # Re-use the field-mappings cache so a later call to load_field_mappings
     # for the same table name doesn't re-fetch.

@@ -469,6 +469,8 @@ async def test_project_marker_and_run_status_executes_single_cte_write():
     assert "ON CONFLICT (id) DO UPDATE" in sql
     assert "WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id" in sql
     assert "AND conversation_markers.kind = EXCLUDED.kind" in sql
+    assert "WHERE CAST(:run_id AS text) IS NOT NULL" in sql
+    assert "AND id = CAST(:run_id AS text)" in sql
     assert "AND conversation_id = :conversation_id" in sql
     assert params["marker_id"] == "marker_123"
     assert params["conversation_id"] == "conv_123"
@@ -499,6 +501,8 @@ async def test_project_marker_and_run_status_resolve_is_scoped_to_conversation_a
     assert "WHERE id = :marker_id" in sql
     assert "AND conversation_id = :conversation_id" in sql
     assert "AND kind = :kind" in sql
+    assert "WHERE CAST(:run_id AS text) IS NOT NULL" in sql
+    assert "AND id = CAST(:run_id AS text)" in sql
     assert params["conversation_id"] == "conv_123"
     assert params["kind"] == "needs_reply"
     assert params["run_status"] == "running"

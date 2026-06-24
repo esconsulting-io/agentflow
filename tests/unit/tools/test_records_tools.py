@@ -1,9 +1,10 @@
+import asyncio
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context
+from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.exceptions import ToolError
 from tools.records.field_mapping import (
     _field_options_from_mapping,
@@ -398,6 +399,43 @@ async def test_metadata_cache_reuses_metadata_within_request():
 
 
 @pytest.mark.asyncio
+async def test_metadata_cache_singleflights_parallel_list_records_loads():
+    calls: list[str] = []
+
+    async def fake_execute(operation_name: str, *_args, **_kwargs):
+        calls.append(operation_name)
+        if operation_name == "GetRecordFields":
+            await asyncio.sleep(0)
+            return {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [],
+            }
+        if operation_name == "SearchSynclyAccounts":
+            return {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    mock_execute = AsyncMock(side_effect=fake_execute)
+
+    with patch_graphql(mock_execute):
+        ensure_request_cache()
+        await asyncio.gather(
+            list_records(object_type="accounts", sort_field="updated_at", sort_order="desc"),
+            list_records(
+                object_type="accounts",
+                field_filters=[{"field": "healthFlag", "operator": "in", "value": ["At Risk", "Red"]}],
+            ),
+        )
+
+    assert calls.count("GetRecordFields") == 1
+    assert calls.count("SearchSynclyAccounts") == 2
+
+
+@pytest.mark.asyncio
 async def test_list_records_passes_rep_ids_and_translated_filters():
     mock_execute = AsyncMock(
         side_effect=[
@@ -766,6 +804,52 @@ async def test_list_records_uses_builtin_search_paths_and_opportunity_name_alias
     }
     assert result["records"][0]["display_name"] == "Acme Renewal"
     assert result["records"][0]["account_name"] == "Acme"
+
+
+@pytest.mark.asyncio
+async def test_list_records_resolves_common_account_sort_aliases():
+    empty_page = {
+        "searchSynclyAccounts": {
+            "data": [],
+            "pagination": {"offset": 0, "limit": 25, "total": 0},
+        }
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"getFieldMappings": [], "getSynclyObjectDefinition": []},
+            empty_page,
+            empty_page,
+            empty_page,
+            empty_page,
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        await list_records(object_type="accounts", sort_field="name", sort_order="desc")
+        await list_records(object_type="accounts", sort_field="updated_at", sort_order="asc")
+        await list_records(object_type="accounts", sort_field="CreatedDate", sort_order="desc")
+        await list_records(object_type="accounts", sort_field="LastModifiedDate", sort_order="asc")
+
+    name_variables = mock_execute.await_args_list[1].args[2]
+    updated_at_variables = mock_execute.await_args_list[2].args[2]
+    created_date_variables = mock_execute.await_args_list[3].args[2]
+    last_modified_variables = mock_execute.await_args_list[4].args[2]
+    assert name_variables["input"]["sorting"] == {
+        "field": "accountName.keyword",
+        "order": "desc",
+    }
+    assert updated_at_variables["input"]["sorting"] == {
+        "field": "updatedAt",
+        "order": "asc",
+    }
+    assert created_date_variables["input"]["sorting"] == {
+        "field": "createdAt",
+        "order": "desc",
+    }
+    assert last_modified_variables["input"]["sorting"] == {
+        "field": "updatedAt",
+        "order": "asc",
+    }
 
 
 @pytest.mark.asyncio

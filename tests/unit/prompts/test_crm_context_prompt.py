@@ -11,8 +11,9 @@ from prompts.dynamic.crm_context.PROMPT import _fetch_crm_user_context_data
 
 
 class _FakeGraphQLClient:
-    def __init__(self, *, me_error: ToolError | None = None) -> None:
+    def __init__(self, *, me_response: dict[str, Any] | None = None, me_error: ToolError | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self._me_response = me_response
         self._me_error = me_error
 
     async def execute(
@@ -35,6 +36,8 @@ class _FakeGraphQLClient:
         if operation_name == "Me":
             if self._me_error is not None:
                 raise self._me_error
+            if self._me_response is not None:
+                return self._me_response
             return {"me": {"userId": "user-1", "email": "user@example.com", "title": "AE", "department": "Sales"}}
         if operation_name == "Integrations":
             return {"integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]}
@@ -45,28 +48,6 @@ class _FakeGraphQLClient:
         if operation_name == "GetOwnedAccounts":
             return {"getOwnedAccounts": [{"id": "acct-1"}, {"id": "acct-2"}]}
         return {}
-
-
-def _no_account_error() -> ToolError:
-    return ToolError(
-        "GraphQL error (403): This account is not provisioned for this tenant.",
-        tool_name="graphql_client",
-        details={
-            "operation": "Me",
-            "http_status": 403,
-            "response": {
-                "errors": [
-                    {
-                        "message": "This account is not provisioned for this tenant.",
-                        "extensions": {"code": "NO_ACCOUNT_FOUND"},
-                    }
-                ],
-                "data": {"me": None},
-            },
-        },
-        is_retryable=False,
-        error_type="GRAPHQL_HTTP_ERROR",
-    )
 
 
 def _graphql_auth_error() -> ToolError:
@@ -131,7 +112,7 @@ async def test_crm_context_treats_unprovisioned_core_user_as_empty(monkeypatch: 
         "_core_no_account_cache",
         SharedCache(cache_name="crm_core_no_account_test", ttl_sec=60),
     )
-    fake_client = _FakeGraphQLClient(me_error=_no_account_error())
+    fake_client = _FakeGraphQLClient(me_response={"me": None})
     _install_fake_client(monkeypatch, fake_client)
 
     try:

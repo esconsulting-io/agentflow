@@ -67,6 +67,11 @@ _INTERACTION_PROJECTION_METADATA_KEYS = (
     "approval_payload",
 )
 
+_TRANSCRIPT_DISPLAY_BY_PART_TYPE = {
+    AGENT_REASONING_PART_TYPE: ("Reasoning output", "reasoning"),
+    AGENT_TEXT_PART_TYPE: ("Text output", "text"),
+}
+
 
 def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any]) -> Any:
     """Use cached summary for timeline display when available.
@@ -93,6 +98,24 @@ def _trace_phase_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, An
     if not isinstance(phase_name, str) or not phase_name:
         return {}
     return {key: extra_metadata[key] for key in _TRACE_PHASE_METADATA_KEYS if key in extra_metadata}
+
+
+def _transcript_event_metadata(part: ConversationPartData, *, default_show_in_timeline: bool) -> dict[str, Any]:
+    """Return stable trace labels for transcript deltas without changing chat storage semantics."""
+    display_name, content_type = _TRANSCRIPT_DISPLAY_BY_PART_TYPE[part.part_type]
+    metadata: dict[str, Any] = {
+        "content_type": content_type,
+        "display_name": part.display_metadata.get("display_name") or display_name,
+        "label": part.display_metadata.get("label") or display_name,
+        "show_in_timeline": part.extra_metadata.get("show_in_timeline", default_show_in_timeline),
+    }
+    trace_phase_name = part.extra_metadata.get("trace_phase_name")
+    if isinstance(trace_phase_name, str) and trace_phase_name:
+        metadata["trace_transcript"] = bool(part.extra_metadata.get("trace_transcript"))
+        metadata["trace_phase_name"] = trace_phase_name
+    if part.display_metadata.get("show_in_panel") is not None:
+        metadata["show_in_panel"] = part.display_metadata.get("show_in_panel")
+    return metadata
 
 
 def _extract_reflection_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -460,6 +483,7 @@ class TimelineBuilder:
                     )
                     seq_cursor += 1
                 elif child.part_type == AGENT_REASONING_PART_TYPE and child.content:
+                    child_metadata = _transcript_event_metadata(child, default_show_in_timeline=False)
                     events.append(
                         {
                             "type": "delta",
@@ -467,10 +491,7 @@ class TimelineBuilder:
                             "parent_call_id": ep.parent_call_id,
                             "root_call_id": ep.root_call_id or ep.call_id,
                             "content": child.content,
-                            "metadata": {
-                                "content_type": "reasoning",
-                                "show_in_timeline": bool(child_extra.get("show_in_timeline", False)),
-                            },
+                            "metadata": child_metadata,
                             "timestamp": child.started_at.isoformat() if child.started_at else None,
                             "call_type": call_type,
                             "call_name": ep.tool_name,
@@ -479,9 +500,7 @@ class TimelineBuilder:
                     )
                     seq_cursor += 1
                 elif child.part_type == AGENT_TEXT_PART_TYPE and child.content:
-                    child_metadata: dict[str, Any] = {}
-                    if child_extra.get("content_type"):
-                        child_metadata["content_type"] = child_extra.get("content_type")
+                    child_metadata = _transcript_event_metadata(child, default_show_in_timeline=True)
                     if "show_in_timeline" in child_extra:
                         child_metadata["show_in_timeline"] = child_extra.get("show_in_timeline")
                     for transcript_key in (

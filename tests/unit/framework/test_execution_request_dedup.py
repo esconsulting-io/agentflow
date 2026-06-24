@@ -1805,7 +1805,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_chat_preloads_child_sub_agent_prompt_block_snapshots(monkeypatch):
+async def test_chat_preloads_only_root_prompt_block_snapshot(monkeypatch):
     from app.endpoints import execution as exec_mod
 
     fake_agent = _FakeAgent()
@@ -1825,13 +1825,13 @@ async def test_chat_preloads_child_sub_agent_prompt_block_snapshots(monkeypatch)
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    fake_agent.list_sub_agent_ids.assert_called_once_with()
-    fake_agent.get_sub_agent.assert_awaited_once_with("child-agent")
+    fake_agent.list_sub_agent_ids.assert_not_called()
+    fake_agent.get_sub_agent.assert_not_awaited()
     load_db_prompt_blocks.assert_awaited_once_with(None, include_disabled=True, include_all_dynamic_overrides=False)
     context_snapshots = fake_agent.run_kwargs[0]["request_context"].context_snapshots
     assert "root-agent-db-id" in context_snapshots
-    assert "ChildAgent" in context_snapshots
-    assert "child-agent-db-id" in context_snapshots
+    assert "ChildAgent" not in context_snapshots
+    assert "child-agent-db-id" not in context_snapshots
 
 
 @pytest.mark.asyncio

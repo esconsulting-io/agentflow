@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
 from framework.services import timeline_service
 from framework.services.timeline_service import TimelineBuilder, _interaction_event_type
 
@@ -34,6 +34,7 @@ def _part(
     tool_name: str | None = None,
     status: str | None = None,
     input_data: dict[str, object] | None = None,
+    display_metadata: dict[str, object] | None = None,
     extra_metadata: dict[str, object] | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
@@ -49,6 +50,7 @@ def _part(
         status=status,
         input_data=input_data,
         started_at=datetime(2026, 6, 15, 12, 0, seq, tzinfo=timezone.utc),
+        display_metadata=display_metadata or {},
         extra_metadata=extra_metadata or {},
     )
 
@@ -134,6 +136,65 @@ def test_child_agent_message_forwards_transcript_metadata():
     assert metadata["message_mode"] == "send_and_continue"
     assert metadata["sub_agent_name"] == "ResearchAgent"
     assert metadata["source"] == "sub_agent"
+
+
+def test_hydrated_agent_reasoning_and_text_deltas_have_trace_display_names():
+    parts = [
+        _part(part_id="user_1", part_type="user", seq=1, content="Research ACME."),
+        _part(
+            part_id="root_text",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=2,
+            content="Delegating.",
+            call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+        ),
+        _part(
+            part_id="sub_call",
+            part_type="sub_agent_request",
+            seq=3,
+            call_id=SUB_CALL_ID,
+            parent_call_id=ROOT_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            tool_name="ResearchAgent",
+            status="completed",
+            input_data={"task": "Research ACME."},
+        ),
+        _part(
+            part_id="child_reasoning",
+            part_type=AGENT_REASONING_PART_TYPE,
+            seq=4,
+            content="Checking account risk signals.",
+            call_id=SUB_CALL_ID,
+            parent_call_id=SUB_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            extra_metadata={"trace_transcript": True, "trace_phase_name": "reasoning_output"},
+        ),
+        _part(
+            part_id="child_text",
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=5,
+            content="The account has churn risk.",
+            call_id=SUB_CALL_ID,
+            parent_call_id=SUB_CALL_ID,
+            root_call_id=ROOT_CALL_ID,
+            display_metadata={"display_name": "Text output", "label": "Text output", "content_type": "text"},
+            extra_metadata={"trace_transcript": True, "trace_phase_name": "text_output"},
+        ),
+    ]
+
+    messages = TimelineBuilder(parts, metrics=[]).build()
+    events = _nested_events(messages)
+
+    reasoning_delta = next(e for e in events if e.get("content") == "Checking account risk signals.")
+    assert reasoning_delta["metadata"]["display_name"] == "Reasoning output"
+    assert reasoning_delta["metadata"]["content_type"] == "reasoning"
+    assert reasoning_delta["metadata"]["trace_phase_name"] == "reasoning_output"
+
+    text_delta = next(e for e in events if e.get("content") == "The account has churn risk.")
+    assert text_delta["metadata"]["display_name"] == "Text output"
+    assert text_delta["metadata"]["content_type"] == "text"
+    assert text_delta["metadata"]["trace_phase_name"] == "text_output"
 
 
 def test_parent_agent_message_forwards_transcript_metadata():

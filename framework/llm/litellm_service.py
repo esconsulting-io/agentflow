@@ -44,6 +44,7 @@ import contextvars
 import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import json
 import math
@@ -3002,6 +3003,27 @@ def _provider_tag_for_model(model_name: str) -> str:
     return provider or "unknown"
 
 
+def _prompt_cache_key_part(value: Any, *, fallback: str, max_len: int) -> str:
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", str(value or fallback).strip().lower()).strip("-_")
+    return (cleaned or fallback)[:max_len]
+
+
+def _openai_prompt_cache_key(
+    *,
+    model: str,
+    tenant_id: str | None,
+    agent_name: str | None,
+    model_use_case: str | None,
+) -> str | None:
+    if extract_provider(model) != "openai":
+        return None
+    tenant_key = hashlib.blake2s(tenant_id.encode("utf-8"), digest_size=5).hexdigest() if tenant_id else "no-tenant"
+    model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
+    agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
+    use_case_part = _prompt_cache_key_part(model_use_case, fallback="chat", max_len=12)
+    return f"af:{tenant_key}:{model_part}:{agent_part}:{use_case_part}"
+
+
 _OPTIONAL_CHAT_PARAMS_TO_PREFLIGHT: frozenset[str] = frozenset(
     {
         "seed",
@@ -4122,6 +4144,11 @@ class LiteLLMService:
             result={
                 "input_tokens": int(tokens.input_tokens or 0),
                 "output_tokens": int(tokens.output_tokens or 0),
+                "cache_read_tokens": int(tokens.cache_read_tokens or 0),
+                "cache_creation_tokens": int(tokens.cache_creation_tokens or 0),
+                "cache_hit_ratio": (
+                    round(tokens.cache_read_tokens / tokens.input_tokens, 6) if tokens.input_tokens > 0 else 0.0
+                ),
                 "reasoning_tokens": int(tokens.reasoning_tokens or 0),
                 "total_cost": float(total_cost or 0.0),
                 "cost_accounting_failed": cost_accounting_failed,
@@ -4870,6 +4897,15 @@ class LiteLLMService:
         if effective_service_tier is not None:
             litellm_params["service_tier"] = effective_service_tier
 
+        prompt_cache_key = _openai_prompt_cache_key(
+            model=target_model,
+            tenant_id=tenant_id,
+            agent_name=get_agent_name(),
+            model_use_case=model_use_case,
+        )
+        if prompt_cache_key is not None:
+            litellm_params["prompt_cache_key"] = prompt_cache_key
+
         # Normalize parameters based on model-specific requirements
         litellm_params = normalize_llm_parameters(target_model, **litellm_params)
 
@@ -5060,6 +5096,7 @@ class LiteLLMService:
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
             effective_model=target_model,
             service_tier=effective_service_tier,
+            prompt_cache_key=prompt_cache_key,
             reasoning_effort=sent_reasoning_effort,
             tool_count=len(litellm_params.get("tools", []) or []),
         )
@@ -6509,6 +6546,15 @@ class LiteLLMService:
             if extract_provider(target_model) == "openai":
                 params["include"] = ["reasoning.encrypted_content"]
 
+            prompt_cache_key = _openai_prompt_cache_key(
+                model=target_model,
+                tenant_id=tenant_id,
+                agent_name=get_agent_name(),
+                model_use_case=model_use_case,
+            )
+            if prompt_cache_key is not None:
+                params["prompt_cache_key"] = prompt_cache_key
+
             # Primary chat defaults to low reasoning; sub-agent calls leave
             # reasoning unset unless the caller provides a sub-agent override.
             # OpenAI also receives a reasoning summary request when reasoning is
@@ -6583,6 +6629,7 @@ class LiteLLMService:
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
             effective_model=target_model,
             service_tier=effective_service_tier,
+            prompt_cache_key=prompt_cache_key,
             reasoning_effort=sent_reasoning_effort,
             uses_previous_response_id=bool(previous_response_id),
             tool_count=len(params.get("tools", []) or []),

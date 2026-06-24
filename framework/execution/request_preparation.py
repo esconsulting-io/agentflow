@@ -12,7 +12,6 @@ from framework.personalization import extract_personalization
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
 from framework.utils.core_account_status import is_core_account_unprovisioned, remember_core_account_unprovisioned
-from framework.utils.graphql_errors import has_graphql_error_code
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -101,6 +100,11 @@ async def _fetch_user_profile() -> dict[str, Any]:
         )
         me = (data or {}).get("me") if isinstance(data, dict) else None
         if not isinstance(me, dict):
+            if isinstance(data, dict) and data.get("me") is None:
+                await remember_core_account_unprovisioned()
+                if cache_key:
+                    await _user_profile_cache.set(cache_key, {})
+                logger.info("Skipping user profile context because Core returned no current user")
             return {}
         profile: dict[str, Any] = {}
         for key in ("title", "department"):
@@ -114,13 +118,7 @@ async def _fetch_user_profile() -> dict[str, Any]:
         if cache_key:
             await _user_profile_cache.set(cache_key, profile)
         return profile
-    except ToolError as exc:
-        if has_graphql_error_code(exc, "NO_ACCOUNT_FOUND"):
-            await remember_core_account_unprovisioned()
-            if cache_key:
-                await _user_profile_cache.set(cache_key, {})
-            logger.info("Skipping user profile context because the current user is not provisioned in Core")
-            return {}
+    except ToolError:
         logger.debug("Failed to load user profile", exc_info=True)
         return {}
     except Exception:  # noqa: BLE001
