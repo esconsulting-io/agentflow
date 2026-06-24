@@ -785,11 +785,13 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
             "risks": [],
         }
     except (TranscriptSummaryValidationError, TranscriptSummaryExecutionError) as exc:
-        logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {redact_text(str(exc))}")
+        error_message = redact_text(str(exc)).strip() or "Transcript summary generation failed."
+        logger.warning(f"Transcript summary generation failed for meeting {meeting_id}: {error_message}")
         return {
             "meeting_id": meeting_id,
             "has_transcript": True,
             "reason": "generation_failed",
+            "error_message": error_message,
             "summary": None,
             "action_items": [],
             "risks": [],

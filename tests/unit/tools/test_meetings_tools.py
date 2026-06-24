@@ -15,7 +15,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolError
-from tools.meetings import meetings_tools
+from tools.meetings import meetings_tools, transcript_summary
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +35,60 @@ def _set_calendar_user(user_id: str = "auth0|calendar-user") -> None:
 
 def _empty_meeting_search_response() -> dict:
     return {"searchSynclyMeetings": {"data": [], "pagination": {"total": 0}}}
+
+
+@pytest.mark.parametrize(
+    "exception_name",
+    ["TranscriptSummaryExecutionError", "TranscriptSummaryValidationError"],
+)
+@pytest.mark.asyncio
+async def test_summarize_transcript_reason_includes_generation_error_message(monkeypatch, exception_name):
+    exception_by_name = {
+        "TranscriptSummaryExecutionError": transcript_summary.TranscriptSummaryExecutionError,
+        "TranscriptSummaryValidationError": transcript_summary.TranscriptSummaryValidationError,
+    }
+    monkeypatch.setattr(meetings_tools, "redact_text", lambda value: value.replace("secret", "[REDACTED]"))
+
+    async def fake_summarize_transcript(meeting_id: str, *, force: bool):
+        assert meeting_id == "meeting-1"
+        assert force is True
+        raise exception_by_name[exception_name]("secret Monthly LLM budget reached for this user.")
+
+    monkeypatch.setattr(transcript_summary, "summarize_transcript", fake_summarize_transcript)
+
+    result = await meetings_tools._summarize_transcript_result_or_reason("meeting-1", force=True)
+
+    assert result == {
+        "meeting_id": "meeting-1",
+        "has_transcript": True,
+        "reason": "generation_failed",
+        "error_message": "[REDACTED] Monthly LLM budget reached for this user.",
+        "summary": None,
+        "action_items": [],
+        "risks": [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_summarize_transcript_reason_falls_back_for_empty_generation_error(monkeypatch):
+    async def fake_summarize_transcript(meeting_id: str, *, force: bool):
+        assert meeting_id == "meeting-1"
+        assert force is True
+        raise transcript_summary.TranscriptSummaryExecutionError("")
+
+    monkeypatch.setattr(transcript_summary, "summarize_transcript", fake_summarize_transcript)
+
+    result = await meetings_tools._summarize_transcript_result_or_reason("meeting-1", force=True)
+
+    assert result == {
+        "meeting_id": "meeting-1",
+        "has_transcript": True,
+        "reason": "generation_failed",
+        "error_message": "Transcript summary generation failed.",
+        "summary": None,
+        "action_items": [],
+        "risks": [],
+    }
 
 
 @pytest.mark.asyncio
