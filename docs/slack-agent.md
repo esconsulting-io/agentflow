@@ -1,16 +1,17 @@
 # Slack Agent Runbook
 
-AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and install that app into its Slack workspace through OAuth. Tenant Slack app credentials and installed bot tokens are encrypted into that tenant database. Slack traffic enters through signed HTTP Events callbacks in production and runs through the same AgentFlow conversation runtime as HTTP chat, with `origin_type="slack_thread"`.
+AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and install that app into its Slack workspace through OAuth. Tenant Slack app credentials, Socket Mode app tokens, and installed bot tokens are encrypted into that tenant database. Slack traffic enters through either tenant-specific signed HTTP callbacks or tenant-scoped Socket Mode connections and runs through the same AgentFlow conversation runtime as HTTP chat, with `origin_type="slack_thread"`.
 
 ## Architecture
 
 - Slack OAuth install and workspace settings are tenant-admin APIs under `/api/v1/admin/slack/*`.
 - Slack app credentials are stored per tenant in `tenant_integrations` with integration id `slack_agent`.
 - Slack installation tokens are stored per tenant in `slack_installations` and encrypted with `ENCRYPTION_KEY`.
-- Production inbound delivery should use the tenant-specific callbacks mounted at `/api/v1/slack/tenants/{tenant_id}/events` and `/api/v1/slack/tenants/{tenant_id}/interactivity`.
+- All Slack delivery is tenant-scoped. Every inbound HTTP callback route includes a tenant id, and every Socket Mode connection is opened from a tenant's saved app-level token.
+- Production HTTP inbound delivery should use the tenant-specific callbacks mounted at `/api/v1/slack/tenants/{tenant_id}/events` and `/api/v1/slack/tenants/{tenant_id}/interactivity`.
+- Production Socket Mode inbound delivery should run the dedicated worker with dynamic tenant discovery and one saved app token per Slack-enabled tenant.
 - Shared callbacks at `/api/v1/slack/events` and `/api/v1/slack/interactivity` remain as a legacy fallback and require explicit tenant scanning.
-- Socket Mode remains available for local/sandbox development, but should not be the production delivery path when a stable HTTPS API host is available.
-- Supported inbound surfaces are DMs, app mentions, assistant thread lifecycle events, and Slack file events.
+- Supported inbound surfaces are DMs, app mentions, assistant thread lifecycle events, and files attached to supported message events.
 - Conversation origin IDs are deterministic: `slack:{team_id}:{channel_id}:{thread_ts}`.
 - Slack assistant active context is stored separately from the assistant side-panel DM thread. AgentFlow only adds
   `assistant_thread.context.channel_id` as an `active_context` ref after the installed bot can read it with
@@ -19,27 +20,31 @@ AgentFlow's standalone Slack Agent lets each tenant bring its own Slack app and 
 
 ## Slack App Setup
 
-Create a Slack app for each tenant environment. In the AgentFlow Slack settings panel, save the app's Client ID, Client Secret, Signing Secret, and optional Socket Mode App Token. The panel returns the exact Events API and Interactivity request URLs for that tenant.
+Create a Slack app for each tenant environment. In the AgentFlow Slack settings panel, save the app's Client ID, Client Secret, Signing Secret, and optional Socket Mode App Token. The panel returns the exact HTTP Events API and Interactivity request URLs for that tenant.
 
 Configure these app-level surfaces:
 
 - Enable **Agents & AI Apps** so Slack exposes the assistant app capabilities and the `assistant:write` scope.
-- Enable **Event Subscriptions** and set the Request URL to the tenant-specific Events Request URL from the AgentFlow panel.
-- Enable **Interactivity & Shortcuts** and set the Request URL to the tenant-specific Interactivity Request URL from the AgentFlow panel.
+- Enable **Event Subscriptions** and subscribe to the bot events listed below.
+- For HTTP delivery, set the Event Subscriptions Request URL to the tenant-specific Events Request URL from the AgentFlow panel.
+- For HTTP delivery, enable **Interactivity & Shortcuts** and set the Request URL to the tenant-specific Interactivity Request URL from the AgentFlow panel.
+- For Socket Mode delivery, enable Socket Mode, generate an app-level token with `connections:write`, and save that `xapp-...` token in the tenant Slack settings. Socket Mode does not use public HTTP request URLs for Events or Interactivity.
 - Add the SPA OAuth callback redirect URL shown by the host app, for example `https://app.example.com/settings/tools/slack/callback`.
-- Keep Socket Mode disabled for production HTTP Events delivery.
 
 Required bot scopes:
 
 - `app_mentions:read`
 - `assistant:write`
+- `channels:history`
 - `channels:read`
 - `chat:write`
 - `files:read`
+- `groups:history`
 - `groups:read`
 - `im:history`
 - `im:read`
 - `im:write`
+- `mpim:history`
 - `mpim:read`
 - `usergroups:read`
 - `users:read`
@@ -50,10 +55,9 @@ Subscribe the app to these events:
 - `app_mention`
 - `assistant_thread_started`
 - `assistant_thread_context_changed`
-- `file_shared`
 - `message.im`
 
-The Events API request URL must answer Slack's URL verification challenge. The tenant-specific AgentFlow endpoint does this automatically once that tenant's Signing Secret is saved and the public API host is reachable by Slack.
+For HTTP delivery, the Events API request URL must answer Slack's URL verification challenge. The tenant-specific AgentFlow endpoint does this automatically once that tenant's Signing Secret is saved and the public API host is reachable by Slack.
 
 ## Environment
 
@@ -61,7 +65,7 @@ Set these on the web/API service. Do not put tenant Slack client secrets, signin
 
 ```bash
 SLACK_DEFAULT_AGENT_REF=SlackAgent
-SLACK_BOT_SCOPES=app_mentions:read,assistant:write,channels:read,chat:write,files:read,groups:read,im:history,im:read,im:write,mpim:read,usergroups:read,users:read,users:read.email
+SLACK_BOT_SCOPES=app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email
 SLACK_USER_SCOPES=
 SLACK_EVENT_MAX_AGE_SECONDS=300
 SLACK_FILE_MAX_BYTES=5242880
@@ -79,22 +83,22 @@ SLACK_EVENT_TENANTS=tenant_a,tenant_b
 
 `SLACK_EVENT_TENANTS` is the set of tenant database names this API process may scan when routing a signed callback through the shared legacy route. Tenant-specific callback routes do not scan.
 
-Set these only for a local/sandbox Socket Mode worker:
+Set these on the dedicated Socket Mode worker:
 
 ```bash
-SLACK_SOCKET_MODE_ENABLED=true
-SLACK_TENANT_ID=tenant_a
 SLACK_SOCKET_MODE_CONCURRENCY=8
+SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS=30
+SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS=60
 ```
 
-The Socket Mode app token is read from that tenant's saved Slack app settings.
+The worker discovers tenant databases using the same precedence as migrations: `TENANT`, then `TENANT_NAMES` / `TENANT_DATABASES`, then PostgreSQL database discovery. It opens one Socket Mode connection for each discovered tenant that has a saved Slack app-level token. `SLACK_APP_TOKEN` is not a production fallback.
 
 ## OAuth Setup
 
 1. Run tenant migrations through current head, including `0074_slack_agent_integrations.py` and `0100_tenant_integrations.py`.
 2. In the SPA, open `/settings/tools?section=integrations` and use the Slack integration settings action.
 3. Save the tenant Slack app Client ID, Client Secret, Signing Secret, and optional App Token.
-4. Copy the tenant-specific Events and Interactivity URLs into the Slack app.
+4. For HTTP delivery, copy the tenant-specific Events and Interactivity URLs into the Slack app. For Socket Mode, save the app-level token instead.
 5. Generate an install URL with `GET /api/v1/admin/slack/oauth/install-url`.
 6. Complete Slack OAuth and exchange the callback code with `POST /api/v1/admin/slack/oauth/exchange`.
 7. Confirm `GET /api/v1/admin/slack/installations` shows an enabled installation with token fingerprints and no plaintext token values.
@@ -128,9 +132,7 @@ Production smoke test:
 
 ## Socket Mode Deployment
 
-Socket Mode is an alternative local/sandbox delivery path when a stable public HTTP endpoint is not available.
-
-Run exactly one Socket Mode worker process per Slack app token. The worker should:
+Run the dedicated worker as one service replica. The worker supervises one tenant-scoped Socket Mode connection per discovered Slack-enabled tenant. Each connection should:
 
 - connect with the tenant's saved App Token;
 - acknowledge Slack envelopes immediately;
@@ -138,21 +140,23 @@ Run exactly one Socket Mode worker process per Slack app token. The worker shoul
 - route normalized turns to `SlackAgent`;
 - stream visible response deltas with Slack streaming APIs and fall back to threaded `chat.postMessage`.
 
-Do not scale Socket Mode horizontally with the same app token unless the process-level dedupe callback is wired to tenant persistence.
+Do not scale Socket Mode horizontally with the same tenant app token unless a distributed connection lease is added. Event receipts are tenant-persistent and protect AgentFlow from duplicate turns, but a single live socket per tenant/app token keeps delivery behavior predictable.
+
+The worker does not crash-loop when a tenant is missing Slack app settings or its app token. It logs the tenant configuration gap and retries so operators can save the token without redeploying.
 
 Reference command:
 
 ```bash
-SLACK_TENANT_ID=tenant_a uv run python scripts/run_slack_socket_worker.py
+uv run python scripts/run_slack_socket_worker.py
 ```
 
 ## Local Sandbox Flow
 
-1. Create a development Slack app. Use HTTP Events with a tunnel when possible; use Socket Mode only if exposing a tunnel is not convenient.
+1. Create a development Slack app.
 2. Install it into a test workspace.
 3. Save the install using OAuth or the admin `PUT` endpoint.
 4. Start the API with the tenant database selected.
-5. For HTTP Events, set the Event Subscriptions and Interactivity request URLs to the tunnel's tenant-specific `/api/v1/slack/tenants/{tenant_id}/*` callbacks. For Socket Mode, save the app token in tenant settings and start one worker with `SLACK_TENANT_ID`.
+5. For HTTP Events, set the Event Subscriptions and Interactivity request URLs to the tunnel's tenant-specific `/api/v1/slack/tenants/{tenant_id}/*` callbacks. For Socket Mode, save the app token in tenant settings and start the worker. Use `TENANT=tenant_a` only when you want a local worker to pin discovery to one tenant.
 6. Verify:
    - DM reply;
    - app mention reply in thread;
@@ -166,7 +170,7 @@ SLACK_TENANT_ID=tenant_a uv run python scripts/run_slack_socket_worker.py
 
 ## Rollback
 
-1. Remove or disable the Slack app Event Subscriptions and Interactivity request URLs, or set the API callback route behind a maintenance block.
+1. Remove or disable the Slack app Event Subscriptions and Interactivity request URLs, disable Socket Mode on the Slack app, or set the API callback route behind a maintenance block.
 2. Disable affected workspaces with `PATCH /api/v1/admin/slack/installations/{slack_team_id}` and `{"is_enabled": false}`.
 3. Revoke stored tokens with `DELETE /api/v1/admin/slack/installations/{slack_team_id}` if credentials are compromised.
 4. If a database rollback is required, downgrade migration `0074_slack_agent_integrations`. Existing `slack_thread` conversations are converted to `embedded_chat` with their previous origin type copied into `origin_metadata.pre_downgrade_origin_type`.

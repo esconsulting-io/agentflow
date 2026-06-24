@@ -283,7 +283,7 @@ def _settings_response(request: Request, tenant_id: str, app_settings: SlackAppS
         client_secret_last_four=app_settings.client_secret_last_four,
         signing_secret_last_four=app_settings.signing_secret_last_four,
         app_token_last_four=app_settings.app_token_last_four,
-        socket_mode_enabled=settings.SLACK_SOCKET_MODE_ENABLED,
+        socket_mode_enabled=app_settings.app_token_configured,
         redirect_uri=settings.SLACK_REDIRECT_URI,
         event_request_url=str(request.url_for("receive_tenant_slack_event", tenant_id=tenant_id)),
         interactivity_request_url=str(request.url_for("receive_tenant_slack_interactivity", tenant_id=tenant_id)),
@@ -315,15 +315,14 @@ async def get_slack_health(
         and app_settings.client_secret_configured
         and app_settings.signing_secret_configured
     )
-    socket_ready = not settings.SLACK_SOCKET_MODE_ENABLED or app_settings.app_token_configured
-    status = "ok" if configured and socket_ready and enabled_count > 0 and len(user_links) > 0 else "misconfigured"
+    status = "ok" if configured and enabled_count > 0 and len(user_links) > 0 else "misconfigured"
     return SlackHealthResponse(
         status=status,
         client_id_configured=app_settings.client_id_configured,
         client_secret_configured=app_settings.client_secret_configured,
         signing_secret_configured=app_settings.signing_secret_configured,
         app_token_configured=app_settings.app_token_configured,
-        socket_mode_enabled=settings.SLACK_SOCKET_MODE_ENABLED,
+        socket_mode_enabled=app_settings.app_token_configured,
         default_agent_ref=settings.SLACK_DEFAULT_AGENT_REF,
         installations_total=len(installations),
         installations_enabled=enabled_count,

@@ -37,6 +37,8 @@ class SlackStreamSink:
         slack_client: Any,
         channel_id: str,
         thread_ts: str | None = None,
+        recipient_user_id: str | None = None,
+        recipient_team_id: str | None = None,
         coalesce_chars: int = 600,
         empty_fallback_text: str = "I could not produce a response.",
     ) -> None:
@@ -47,6 +49,8 @@ class SlackStreamSink:
         self._slack_client = slack_client
         self._channel_id = channel_id
         self._thread_ts = thread_ts
+        self._recipient_user_id = recipient_user_id
+        self._recipient_team_id = recipient_team_id
         self._coalesce_chars = coalesce_chars
         self._empty_fallback_text = empty_fallback_text
         self._buffer: list[str] = []
@@ -81,6 +85,10 @@ class SlackStreamSink:
                 "chat.startStream",
                 channel=self._channel_id,
                 thread_ts=self._thread_ts,
+                **_stream_recipient_kwargs(
+                    recipient_user_id=self._recipient_user_id,
+                    recipient_team_id=self._recipient_team_id,
+                ),
             )
             data = _ensure_ok(response)
             self._stream_ts = _response_ts(data)
@@ -272,6 +280,15 @@ async def update_slack_blocks_message(
 
 def _outbound_slack_text(text: str) -> str:
     return apply_slack_broad_mention_policy(text, policy=settings.SLACK_BROAD_MENTION_POLICY)
+
+
+def _stream_recipient_kwargs(*, recipient_user_id: str | None, recipient_team_id: str | None) -> dict[str, str]:
+    kwargs: dict[str, str] = {}
+    if recipient_user_id:
+        kwargs["recipient_user_id"] = recipient_user_id
+    if recipient_team_id:
+        kwargs["recipient_team_id"] = recipient_team_id
+    return kwargs
 
 
 async def _call_slack_api(slack_client: Any, method_name: str, **kwargs: Any) -> Mapping[str, Any]:

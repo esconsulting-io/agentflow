@@ -98,6 +98,8 @@ class SlackAgentBridge:
             slack_client=self._slack_client,
             channel_id=turn.channel_id,
             thread_ts=turn.thread_ts,
+            recipient_user_id=turn.user_id,
+            recipient_team_id=turn.team_id,
             coalesce_chars=self._coalesce_chars,
         )
         saw_answer_delta = False

@@ -172,6 +172,72 @@ async def test_dispatch_event_callback_uses_explicit_tenant_without_scanning(
     assert handled == ["tenant_b"]
 
 
+async def test_dispatch_turn_restores_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = FakeSlackIntegrationService()
+    captured_contexts: list[str | None] = []
+    turn = http_dispatcher.normalize_slack_event(_event_payload())
+    assert turn is not None
+
+    class FakeTurnHandler:
+        def __init__(self, *, tenant_id: str, slack_client, slack_client_factory):
+            self.tenant_id = tenant_id
+
+        async def handle_turn(self, turn) -> None:
+            captured_contexts.append(get_current_tenant())
+
+    monkeypatch.setattr(
+        http_dispatcher,
+        "_build_turn_handler",
+        lambda tenant_id: FakeTurnHandler(tenant_id=tenant_id, slack_client=None, slack_client_factory=None),
+    )
+
+    await SlackHttpDispatcher(integration_service=service).dispatch_turn(
+        tenant_id="tenant_b",
+        turn=turn,
+        slack_event_type="message",
+        receipt_payload=_event_payload(),
+    )
+
+    assert captured_contexts == ["tenant_b"]
+    assert get_current_tenant() is None
+
+
+async def test_dispatch_turn_rejects_uninstalled_socket_team_before_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = FakeSlackIntegrationService()
+    handled: list[str] = []
+    payload = _event_payload()
+    payload["team_id"] = "T999"
+    payload["event"]["team"] = "T999"
+    turn = http_dispatcher.normalize_slack_event(payload)
+    assert turn is not None
+
+    class FakeTurnHandler:
+        def __init__(self, *, tenant_id: str, slack_client, slack_client_factory):
+            self.tenant_id = tenant_id
+
+        async def handle_turn(self, turn) -> None:
+            handled.append(turn.team_id)
+
+    monkeypatch.setattr(
+        http_dispatcher,
+        "_build_turn_handler",
+        lambda tenant_id: FakeTurnHandler(tenant_id=tenant_id, slack_client=None, slack_client_factory=None),
+    )
+
+    await SlackHttpDispatcher(integration_service=service).dispatch_turn(
+        tenant_id="tenant_b",
+        turn=turn,
+        slack_event_type="message",
+        receipt_payload=payload,
+    )
+
+    assert service.install_queries == [("tenant_b", "T999")]
+    assert service.receipts == []
+    assert handled == []
+
+
 async def test_dispatch_event_callback_dedupes_before_turn_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     service = FakeSlackIntegrationService(dedupe_allows_processing=False)
     handled: list[str] = []

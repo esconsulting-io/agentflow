@@ -101,6 +101,31 @@ async def test_stream_sink_falls_back_to_single_post_message_when_stream_methods
     ]
 
 
+async def test_stream_sink_passes_recipient_metadata_to_start_stream() -> None:
+    client = StreamingSlackClient()
+    sink = SlackStreamSink(
+        slack_client=client,
+        channel_id="C123",
+        thread_ts="1737678000.123456",
+        recipient_user_id="U123",
+        recipient_team_id="T123",
+    )
+
+    await sink.start()
+
+    assert client.calls == [
+        (
+            "chat.startStream",
+            {
+                "channel": "C123",
+                "thread_ts": "1737678000.123456",
+                "recipient_user_id": "U123",
+                "recipient_team_id": "T123",
+            },
+        )
+    ]
+
+
 async def test_stream_sink_falls_back_when_start_stream_returns_unsupported_error() -> None:
     client = UnsupportedStreamingSlackClient()
     sink = SlackStreamSink(slack_client=client, channel_id="C123", thread_ts="1737678000.123456")

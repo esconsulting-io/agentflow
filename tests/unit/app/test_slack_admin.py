@@ -54,16 +54,16 @@ class _FakeRequest:
         raise AssertionError(f"Unexpected route name: {route_name}")
 
 
-def _app_settings() -> SimpleNamespace:
+def _app_settings(*, app_token_configured: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         client_id="123.abc",
         client_id_configured=True,
         client_secret_configured=True,
         signing_secret_configured=True,
-        app_token_configured=False,
+        app_token_configured=app_token_configured,
         client_secret_last_four="cret",
         signing_secret_last_four="ning",
-        app_token_last_four=None,
+        app_token_last_four="xapp" if app_token_configured else None,
         last_tested_at=datetime(2026, 1, 3, tzinfo=timezone.utc),
         last_test_error=None,
     )
@@ -159,6 +159,31 @@ async def test_slack_health_includes_install_event_and_test_readiness(monkeypatc
     assert result.last_event_error is None
     assert result.last_tested_at == datetime(2026, 1, 3, tzinfo=timezone.utc)
     assert result.last_test_error is None
+
+
+@pytest.mark.asyncio
+async def test_slack_health_reports_socket_mode_from_tenant_app_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSlackService:
+        async def list_installations(self, *, tenant_id, include_disabled):
+            return [_installation()]
+
+        async def get_app_settings(self, *, tenant_id):
+            return _app_settings(app_token_configured=True)
+
+        async def get_latest_event_receipt(self, *, tenant_id, processing_status=None):
+            return None
+
+        async def list_user_links(self, *, tenant_id, slack_team_id=None):
+            return [SimpleNamespace(is_active=True)]
+
+    monkeypatch.setattr(slack_admin, "get_slack_integration_service", lambda: FakeSlackService())
+    result = await slack_admin.get_slack_health(current_user=_admin_user())
+
+    assert result.socket_mode_enabled is True
+    assert result.app_token_configured is True
+    assert result.status == "ok"
 
 
 @pytest.mark.asyncio
