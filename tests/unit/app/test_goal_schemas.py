@@ -82,6 +82,73 @@ def test_goal_overview_timeline_rejects_invalid_checkpoint_payload_enum() -> Non
         goal_overview_response(conversation_id="conv_1", snapshot=_snapshot(), events=[event])
 
 
+def test_goal_overview_marks_superseded_wait_checkpoints_resolved() -> None:
+    stale_wait = _event(
+        {
+            "outcome": "ask_user",
+            "status_message": "I need two details from you to continue.",
+        }
+    ).model_copy(
+        update={
+            "id": "gevt_wait_1",
+            "sequence": 2,
+            "to_status": "waiting",
+            "to_version": 2,
+            "created_at": _now() + timedelta(minutes=1),
+        }
+    )
+    progress = _event({"outcome": "continue", "summary": "Found the missing details."}).model_copy(
+        update={
+            "id": "gevt_progress",
+            "sequence": 3,
+            "from_status": "waiting",
+            "to_status": "in_progress",
+            "from_version": 2,
+            "to_version": 3,
+            "created_at": _now() + timedelta(minutes=2),
+        }
+    )
+    current_wait = _event(
+        {
+            "outcome": "ask_user",
+            "status_message": "Please review and approve the invite.",
+        }
+    ).model_copy(
+        update={
+            "id": "gevt_wait_2",
+            "sequence": 4,
+            "from_status": "in_progress",
+            "to_status": "waiting",
+            "from_version": 3,
+            "to_version": 4,
+            "created_at": _now() + timedelta(minutes=3),
+        }
+    )
+    snapshot = GoalSnapshot(
+        goal=_snapshot().goal.model_copy(
+            update={
+                "status": "waiting",
+                "version": 4,
+            }
+        )
+    )
+
+    response = goal_overview_response(
+        conversation_id="conv_1",
+        snapshot=snapshot,
+        events=[current_wait, stale_wait, progress],
+    )
+
+    assert [event.id for event in response.timeline] == ["gevt_wait_1", "gevt_progress", "gevt_wait_2"]
+    assert response.timeline[0].is_current_status is False
+    assert response.timeline[0].resolved_by_event_id == "gevt_progress"
+    assert response.timeline[0].resolved_at == progress.created_at.isoformat()
+    assert response.timeline[1].is_current_status is False
+    assert response.timeline[1].resolved_by_event_id is None
+    assert response.timeline[2].is_current_status is True
+    assert response.timeline[2].resolved_by_event_id is None
+
+
 def test_goal_overview_includes_continuations_without_workflow_plumbing() -> None:
     response = goal_overview_response(
         conversation_id="conv_1",

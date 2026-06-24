@@ -222,6 +222,9 @@ class GoalOverviewEventResponse(BaseModel):
     outcome: GoalCheckpointOutcome | None = None
     summary: str | None = None
     status_message: str | None = None
+    is_current_status: bool = False
+    resolved_by_event_id: str | None = None
+    resolved_at: str | None = None
     evidence: list[GoalOverviewEvidenceResponse] = Field(default_factory=list)
     created_at: str
 
@@ -253,7 +256,7 @@ def goal_overview_response(
         criteria=_criterion_responses(snapshot),
         attention=_attention_response(attention_marker) if attention_marker is not None else None,
         continuations=[_continuation_response(continuation) for continuation in continuations],
-        timeline=[_event_response(event) for event in events],
+        timeline=_event_responses(snapshot, events),
     )
 
 
@@ -345,7 +348,25 @@ def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewCo
     )
 
 
-def _event_response(event: GoalEventData) -> GoalOverviewEventResponse:
+def _event_responses(snapshot: GoalSnapshot, events: Sequence[GoalEventData]) -> list[GoalOverviewEventResponse]:
+    ordered_events = sorted(events, key=lambda event: event.sequence)
+    next_status_events = _next_status_event_by_sequence(ordered_events)
+    return [
+        _event_response(
+            event,
+            is_current_status=_is_current_status_event(snapshot, event),
+            resolved_by_event=_resolved_by_event(snapshot, event, next_status_events),
+        )
+        for event in ordered_events
+    ]
+
+
+def _event_response(
+    event: GoalEventData,
+    *,
+    is_current_status: bool = False,
+    resolved_by_event: GoalEventData | None = None,
+) -> GoalOverviewEventResponse:
     return GoalOverviewEventResponse(
         id=event.id,
         sequence=event.sequence,
@@ -360,9 +381,47 @@ def _event_response(event: GoalEventData) -> GoalOverviewEventResponse:
         outcome=_payload_outcome(event.payload),
         summary=_payload_string(event.payload, "summary"),
         status_message=_payload_string(event.payload, "status_message"),
+        is_current_status=is_current_status,
+        resolved_by_event_id=resolved_by_event.id if resolved_by_event is not None else None,
+        resolved_at=_to_iso(resolved_by_event.created_at) if resolved_by_event is not None else None,
         evidence=[_evidence_response(evidence) for evidence in event.evidence],
         created_at=_to_iso(event.created_at) or "",
     )
+
+
+def _is_current_status_event(snapshot: GoalSnapshot, event: GoalEventData) -> bool:
+    return event.to_status == snapshot.goal.status and event.to_version == snapshot.goal.version
+
+
+def _resolved_by_event(
+    snapshot: GoalSnapshot,
+    event: GoalEventData,
+    next_status_events: Mapping[int, GoalEventData | None],
+) -> GoalEventData | None:
+    if not _is_checkpoint_wait_event(event) or _is_current_status_event(snapshot, event):
+        return None
+    if event.to_version is None:
+        return None
+    if snapshot.goal.version <= event.to_version and snapshot.goal.status == event.to_status:
+        return None
+    return next_status_events.get(event.sequence)
+
+
+def _next_status_event_by_sequence(events: Sequence[GoalEventData]) -> dict[int, GoalEventData | None]:
+    next_status_event: GoalEventData | None = None
+    next_status_events: dict[int, GoalEventData | None] = {}
+    for event in reversed(events):
+        next_status_events[event.sequence] = next_status_event
+        if event.to_status is not None:
+            next_status_event = event
+    return next_status_events
+
+
+def _is_checkpoint_wait_event(event: GoalEventData) -> bool:
+    if event.event_type != "checkpointed":
+        return False
+    outcome = _payload_outcome(event.payload)
+    return outcome in {"ask_user", "wait", "block"} or event.to_status in {"waiting", "blocked"}
 
 
 def _payload_string(payload: Mapping[str, object], key: str) -> str | None:
