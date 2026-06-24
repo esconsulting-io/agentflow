@@ -34,6 +34,9 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> No
     assert channels_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_CHANNEL_LIMIT
     assert "integration_uuid" in channels_schema["properties"]
 
+    users_schema = _schema_for(slack_tools.find_slack_users)
+    assert "integration_uuid" not in users_schema["properties"]
+
     history_schema = _schema_for(slack_tools.get_slack_channel_history)
     assert history_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_HISTORY_LIMIT
     # ``conversation_id`` carries the prefix pattern at the Pydantic-type level
@@ -145,11 +148,14 @@ async def test_list_slack_channels_scopes_and_returns_workspace_metadata(monkeyp
     ]
 
 
-async def test_find_slack_users_scopes_and_returns_workspace_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_find_slack_users_returns_workspace_metadata_without_workspace_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     captured: dict[str, object] = {}
 
     async def fake_execute_graphql(operation_name, query, variables, tool_name):
         captured["operation_name"] = operation_name
+        captured["query"] = query
         captured["variables"] = variables
         return {
             "slackUsers": [
@@ -171,10 +177,12 @@ async def test_find_slack_users_scopes_and_returns_workspace_metadata(monkeypatc
 
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
-    result = await slack_tools.find_slack_users(query="jane", integration_uuid="slack-int-1")
+    result = await slack_tools.find_slack_users(query="jane", limit=20)
 
     assert captured["operation_name"] == "SlackUsers"
-    assert captured["variables"]["integrationUuid"] == "slack-int-1"
+    assert captured["variables"] == {"query": "jane", "limit": 20}
+    assert "$integrationUuid" not in captured["query"]
+    assert "integrationUuid:" not in captured["query"]
     assert result == [
         {
             "id": "U123",

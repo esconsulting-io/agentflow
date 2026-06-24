@@ -93,7 +93,7 @@ async def test_resolve_users_trims_lookup_inputs(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_resolve_users_rejects_blank_and_duplicate_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_resolve_users_rejects_blank_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_users():
         raise AssertionError("User lookup should not run for invalid inputs")
 
@@ -102,8 +102,24 @@ async def test_resolve_users_rejects_blank_and_duplicate_inputs(monkeypatch: pyt
     with pytest.raises(ToolError, match="empty values"):
         await user_tools.resolve_users(["   "])
 
-    with pytest.raises(ToolError, match="duplicate value"):
-        await user_tools.resolve_users(["Alex Smith", " alex smith "])
+
+@pytest.mark.asyncio
+async def test_resolve_users_dedupes_equivalent_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch_users():
+        return [
+            {"userId": "u-1", "email": "andy@example.com", "firstName": "Andy", "lastName": "Bernard"},
+            {"userId": "u-2", "email": "andrew@example.com", "firstName": "Andrew", "lastName": "Martin"},
+        ]
+
+    monkeypatch.setattr(user_tools, "fetch_users", fake_fetch_users)
+
+    result = await user_tools.resolve_users(["Andy", "Andrew", "Andy ", "Andrew "])
+
+    assert result["unresolved"] == []
+    assert [(entry["input"], entry["userId"]) for entry in result["resolved"]] == [
+        ("Andy", "u-1"),
+        ("Andrew", "u-2"),
+    ]
 
 
 @pytest.mark.asyncio

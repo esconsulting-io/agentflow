@@ -22,8 +22,8 @@ query SlackConversations($includeDirectMessages: Boolean, $integrationUuid: ID) 
 """
 
 SLACK_USERS_QUERY = """
-query SlackUsers($query: String, $limit: Int, $integrationUuid: ID) {
-  slackUsers(query: $query, limit: $limit, integrationUuid: $integrationUuid) {
+query SlackUsers($query: String, $limit: Int) {
+  slackUsers(query: $query, limit: $limit) {
     id
     integrationUuid
     teamId

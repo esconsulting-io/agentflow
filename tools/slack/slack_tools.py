@@ -320,7 +320,6 @@ async def list_slack_channels(
 async def find_slack_users(
     query: SlackQuery,
     limit: SlackUserLimit = 10,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> list[dict[str, Any]]:
     """
     Find Slack users for identity disambiguation before direct messages.
@@ -328,7 +327,6 @@ async def find_slack_users(
     Args:
         query: Display name, real name, username, or email to search for.
         limit: Max users to return. Must be a positive integer, max 50.
-        integration_uuid: Optional Slack workspace integration UUID to search within one workspace.
     """
     tool_name = "find_slack_users"
     query = require_text(query, field_name="query", tool_name=tool_name, max_chars=MAX_SLACK_QUERY_CHARS)
@@ -344,9 +342,6 @@ async def find_slack_users(
         "query": query,
         "limit": limit,
     }
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
-    if integration_uuid_value:
-        variables["integrationUuid"] = integration_uuid_value
 
     data = await _execute_slack_graphql(
         "SlackUsers",

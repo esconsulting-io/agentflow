@@ -189,6 +189,40 @@ async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_user_directory_filters_by_integration_uuid_without_query_argument(monkeypatch):
+    calls: list[dict[str, object]] = []
+
+    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+        assert op_name == "SlackUsers"
+        assert tool_name == "slack_context_service"
+        calls.append(variables or {})
+        return {
+            "slackUsers": [
+                {
+                    "id": "U123",
+                    "integrationUuid": "slack-int-a",
+                    "workspaceName": "Acme",
+                    "display_name": "Dana Acme",
+                },
+                {
+                    "id": "U456",
+                    "integrationUuid": "slack-int-b",
+                    "workspaceName": "Beta",
+                    "display_name": "Dana Beta",
+                },
+            ]
+        }
+
+    monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
+
+    directory = await slack_context_service._fetch_user_directory("slack-int-a")
+
+    assert calls == [{"limit": slack_context_service.DIRECTORY_LIMIT}]
+    assert set(directory) == {"U123"}
+    assert directory["U123"]["integrationUuid"] == "slack-int-a"
+
+
+@pytest.mark.asyncio
 async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeypatch):
     calls: list[tuple[str, dict]] = []
 
@@ -196,23 +230,33 @@ async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeyp
         assert tool_name == "slack_context_service"
         variables = variables or {}
         calls.append((op_name, variables))
-        integration_uuid = variables.get("integrationUuid")
         if op_name == "SlackUsers":
+            assert variables == {"limit": slack_context_service.DIRECTORY_LIMIT}
             return {
                 "slackUsers": [
                     {
                         "id": "U123",
-                        "integrationUuid": integration_uuid,
-                        "teamId": "T123" if integration_uuid == "slack-int-a" else "T456",
-                        "workspaceName": "Acme" if integration_uuid == "slack-int-a" else "Beta",
-                        "workspaceDomain": "acme" if integration_uuid == "slack-int-a" else "beta",
+                        "integrationUuid": "slack-int-a",
+                        "teamId": "T123",
+                        "workspaceName": "Acme",
+                        "workspaceDomain": "acme",
                         "name": "dana",
-                        "display_name": "Dana Acme" if integration_uuid == "slack-int-a" else "Dana Beta",
-                    }
+                        "display_name": "Dana Acme",
+                    },
+                    {
+                        "id": "U123",
+                        "integrationUuid": "slack-int-b",
+                        "teamId": "T456",
+                        "workspaceName": "Beta",
+                        "workspaceDomain": "beta",
+                        "name": "dana",
+                        "display_name": "Dana Beta",
+                    },
                 ]
             }
         if op_name == "SlackChannelHistory":
             assert variables["channel"] == "C123"
+            integration_uuid = variables.get("integrationUuid")
             return {
                 "slackChannelHistory": {
                     "conversation_id": "C123",
@@ -255,6 +299,8 @@ async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeyp
     assert {entity["integration_uuid"] for entity in result} == {"slack-int-a", "slack-int-b"}
     assert any("[Dana Acme]: Message from slack-int-a" in entity["content"] for entity in result)
     assert any("[Dana Beta]: Message from slack-int-b" in entity["content"] for entity in result)
+    user_calls = [call for call in calls if call[0] == "SlackUsers"]
+    assert all("integrationUuid" not in call[1] for call in user_calls)
     history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
     assert {call[1]["integrationUuid"] for call in history_calls} == {"slack-int-a", "slack-int-b"}
 

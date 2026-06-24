@@ -159,12 +159,7 @@ async def resolve_users(names: UserResolveNames) -> dict[str, Any]:
             )
         duplicate_key = candidate.lower()
         if duplicate_key in seen_names:
-            raise ToolError(
-                f"names contains duplicate value `{candidate}`.",
-                tool_name="resolve_users",
-                is_retryable=False,
-                error_type="VALIDATION_ERROR",
-            )
+            continue
         seen_names.add(duplicate_key)
         validated_names.append(candidate)
 

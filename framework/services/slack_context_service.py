@@ -44,8 +44,8 @@ query SlackChannelHistory($channel: String!, $limit: Int, $integrationUuid: ID) 
 """
 
 SLACK_USERS_QUERY = """
-query SlackUsers($query: String, $limit: Int, $integrationUuid: ID) {
-  slackUsers(query: $query, limit: $limit, integrationUuid: $integrationUuid) {
+query SlackUsers($query: String, $limit: Int) {
+  slackUsers(query: $query, limit: $limit) {
     id
     integrationUuid
     teamId
@@ -89,12 +89,16 @@ def _workspace_fields_from_payload(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _payload_matches_integration_uuid(value: dict[str, Any], integration_uuid: str | None) -> bool:
+    if not integration_uuid:
+        return True
+    return value.get("integrationUuid") == integration_uuid
+
+
 async def _fetch_user_directory(integration_uuid: str | None = None) -> dict[str, dict[str, Any]]:
     """Fetch workspace user directory and return a {user_id: profile_dict} map."""
     try:
         variables: dict[str, Any] = {"limit": DIRECTORY_LIMIT}
-        if integration_uuid:
-            variables["integrationUuid"] = integration_uuid
         data = await execute_graphql(
             "SlackUsers",
             SLACK_USERS_QUERY,
@@ -108,6 +112,8 @@ async def _fetch_user_directory(integration_uuid: str | None = None) -> dict[str
         directory: dict[str, dict[str, Any]] = {}
         for u in users:
             if not isinstance(u, dict) or not u.get("id"):
+                continue
+            if not _payload_matches_integration_uuid(u, integration_uuid):
                 continue
             directory[u["id"]] = u
         return directory
@@ -514,8 +520,6 @@ async def _fetch_user_context(user_id: str, name: str, integration_uuid: str | N
     """Fetch user profile info and format as an entity payload."""
     try:
         variables: dict[str, Any] = {"query": name, "limit": 5}
-        if integration_uuid:
-            variables["integrationUuid"] = integration_uuid
         data = await execute_graphql(
             "SlackUsers",
             SLACK_USERS_QUERY,
@@ -526,7 +530,16 @@ async def _fetch_user_context(user_id: str, name: str, integration_uuid: str | N
         if not isinstance(users, list):
             raise TypeError("SlackUsers response is malformed")
 
-        matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
+        matched = next(
+            (
+                u
+                for u in users
+                if isinstance(u, dict)
+                and u.get("id") == user_id
+                and _payload_matches_integration_uuid(u, integration_uuid)
+            ),
+            None,
+        )
         if not matched:
             return {
                 "system": "slack",
