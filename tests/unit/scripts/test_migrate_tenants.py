@@ -145,6 +145,42 @@ def test_discover_tenants_from_postgres_filters_system_and_invalid_database_name
     assert connector.urls[0].endswith("/agentflow_admin")
 
 
+def test_discover_tenants_from_postgres_does_not_exclude_healthcheck_database() -> None:
+    connector = _FakeAdminConnector(
+        existing=True,
+        rows=[
+            ("postgres",),
+            ("syncly",),
+            ("tenant_a",),
+        ],
+    )
+
+    tenants = migrate_tenants.discover_tenants_from_postgres(
+        env={**_aurora_env(), "DB_HEALTHCHECK_DATABASE": "syncly"},
+        connector=connector,
+    )
+
+    assert tenants == ["syncly", "tenant_a"]
+
+
+def test_discover_tenants_from_postgres_respects_explicit_exclusions() -> None:
+    connector = _FakeAdminConnector(
+        existing=True,
+        rows=[
+            ("postgres",),
+            ("syncly",),
+            ("healthcheck",),
+        ],
+    )
+
+    tenants = migrate_tenants.discover_tenants_from_postgres(
+        env={**_aurora_env(), "TENANT_DATABASES_EXCLUDE": "healthcheck"},
+        connector=connector,
+    )
+
+    assert tenants == ["syncly"]
+
+
 def test_main_returns_zero_when_all_tenant_migrations_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(migrate_tenants, "resolve_tenants", lambda: ["tenant-a", "tenant-b"])
     monkeypatch.setattr(

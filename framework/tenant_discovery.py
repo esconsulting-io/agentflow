@@ -55,7 +55,7 @@ def dedupe_tenants(tenants: Iterable[str]) -> list[str]:
 
 def _excluded_database_names(env: Mapping[str, str]) -> set[str]:
     excluded = set(DEFAULT_EXCLUDED_DATABASES)
-    for env_var in ("POSTGRES_ADMIN_DB", "DB_HEALTHCHECK_DATABASE"):
+    for env_var in ("POSTGRES_ADMIN_DB",):
         database_name = env.get(env_var, "").strip().lower()
         if database_name:
             excluded.add(database_name)

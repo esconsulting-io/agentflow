@@ -91,7 +91,7 @@ SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS=30
 SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS=60
 ```
 
-The worker discovers tenant databases using the same precedence as migrations: `TENANT`, then `TENANT_NAMES` / `TENANT_DATABASES`, then PostgreSQL database discovery. It opens one Socket Mode connection for each discovered tenant that has a saved Slack app-level token. `SLACK_APP_TOKEN` is not a production fallback.
+The worker discovers tenant databases using the same precedence as migrations: `TENANT`, then `TENANT_NAMES` / `TENANT_DATABASES`, then PostgreSQL database discovery. It opens one Socket Mode connection for each discovered tenant that has a saved Slack app-level token. `SLACK_APP_TOKEN` is not a production fallback. Use `TENANT_DATABASES_EXCLUDE` for non-tenant databases that should be skipped during PostgreSQL discovery.
 
 ## OAuth Setup
 
