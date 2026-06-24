@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +50,82 @@ def test_discover_socket_mode_tenants_uses_standard_tenant_resolver(monkeypatch)
     monkeypatch.setattr(run_slack_socket_worker, "resolve_tenants", lambda: ["tenant_a", "tenant_b"])
 
     assert run_slack_socket_worker._discover_socket_mode_tenants() == ["tenant_a", "tenant_b"]
+
+
+@pytest.mark.asyncio
+async def test_load_tenant_socket_tokens_uses_enabled_installation_bot_token():
+    class FakeIntegrationService:
+        async def get_app_credentials(self, *, tenant_id):
+            assert tenant_id == "tenant_a"
+            return SimpleNamespace(app_token="  xapp-tenant  ")
+
+        async def list_installations(self, *, tenant_id, include_disabled):
+            assert tenant_id == "tenant_a"
+            assert include_disabled is False
+            return [SimpleNamespace(slack_team_id="T123")]
+
+        async def get_installation_tokens(self, *, tenant_id, slack_team_id):
+            assert tenant_id == "tenant_a"
+            assert slack_team_id == "T123"
+            return SimpleNamespace(bot_token="  xoxb-tenant  ")
+
+    tokens = await run_slack_socket_worker._load_tenant_socket_tokens(
+        tenant_id="tenant_a",
+        integration_service=FakeIntegrationService(),
+    )
+
+    assert tokens.app_token == "xapp-tenant"
+    assert tokens.bot_token == "xoxb-tenant"
+    assert tokens.slack_team_id == "T123"
+
+
+@pytest.mark.asyncio
+async def test_load_tenant_socket_tokens_requires_enabled_installation():
+    class FakeIntegrationService:
+        async def get_app_credentials(self, *, tenant_id):
+            return SimpleNamespace(app_token="xapp-tenant")
+
+        async def list_installations(self, *, tenant_id, include_disabled):
+            return []
+
+    with pytest.raises(
+        run_slack_socket_worker.SlackSocketTenantConfigError,
+        match="Slack app is not installed for tenant 'tenant_a'",
+    ):
+        await run_slack_socket_worker._load_tenant_socket_tokens(
+            tenant_id="tenant_a",
+            integration_service=FakeIntegrationService(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
+    captured: dict[str, object] = {}
+
+    async def fake_load_tenant_socket_tokens(*, tenant_id, integration_service):
+        assert tenant_id == "tenant_a"
+        return run_slack_socket_worker.SlackSocketTenantTokens(
+            app_token="xapp-tenant",
+            bot_token="xoxb-tenant",
+            slack_team_id="T123",
+        )
+
+    async def fake_run_bolt_socket_mode_worker(**kwargs):
+        captured.update(kwargs)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(run_slack_socket_worker, "_load_tenant_socket_tokens", fake_load_tenant_socket_tokens)
+    monkeypatch.setattr(run_slack_socket_worker, "run_bolt_socket_mode_worker", fake_run_bolt_socket_mode_worker)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._run_tenant_socket_worker(
+            tenant_id="tenant_a",
+            integration_service=object(),
+            dispatcher=object(),
+        )
+
+    assert captured["app_token"] == "xapp-tenant"
+    assert captured["bot_token"] == "xoxb-tenant"
 
 
 @pytest.mark.asyncio

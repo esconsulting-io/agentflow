@@ -10,6 +10,7 @@ Socket Mode connection can start.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import sys
 from typing import Any
 
@@ -17,7 +18,11 @@ from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
 from config.settings import settings
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
-from framework.services.slack_integration_service import SlackIntegrationService, get_slack_integration_service
+from framework.services.slack_integration_service import (
+    SlackIntegrationError,
+    SlackIntegrationService,
+    get_slack_integration_service,
+)
 from framework.slack.events import SlackTurn
 from framework.slack.http_dispatcher import SlackHttpDispatcher
 from framework.slack.interactive import SlackRegenerateAction
@@ -31,6 +36,15 @@ class SlackSocketTenantConfigError(RuntimeError):
     """Raised when a tenant cannot start Socket Mode because its app config is incomplete."""
 
 
+@dataclass(frozen=True)
+class SlackSocketTenantTokens:
+    """Tenant-owned Slack tokens required to open one Socket Mode connection."""
+
+    app_token: str
+    bot_token: str
+    slack_team_id: str
+
+
 def _discover_socket_mode_tenants() -> list[str]:
     return resolve_tenants()
 
@@ -42,17 +56,45 @@ def _resolve_app_token(*, tenant_id: str, tenant_app_token: str | None) -> str:
     raise SlackSocketTenantConfigError(f"Slack Socket Mode app token is not configured for tenant {tenant_id!r}.")
 
 
-async def _load_tenant_app_token(
+def _resolve_bot_token(*, tenant_id: str, slack_team_id: str, bot_token: str | None) -> str:
+    token = bot_token.strip() if isinstance(bot_token, str) else ""
+    if token:
+        return token
+    raise SlackSocketTenantConfigError(
+        f"Slack bot token is not configured for tenant {tenant_id!r} workspace {slack_team_id!r}."
+    )
+
+
+async def _load_tenant_socket_tokens(
     *,
     tenant_id: str,
     integration_service: SlackIntegrationService,
-) -> str:
+) -> SlackSocketTenantTokens:
     try:
         async with tenant_context(tenant_id):
             app_credentials = await integration_service.get_app_credentials(tenant_id=tenant_id)
-    except ValueError as exc:
+            installations = await integration_service.list_installations(tenant_id=tenant_id, include_disabled=False)
+            if not installations:
+                raise SlackSocketTenantConfigError(f"Slack app is not installed for tenant {tenant_id!r}.")
+            installation = installations[0]
+            slack_team_id = str(installation.slack_team_id)
+            installation_tokens = await integration_service.get_installation_tokens(
+                tenant_id=tenant_id,
+                slack_team_id=slack_team_id,
+            )
+    except SlackSocketTenantConfigError:
+        raise
+    except (SlackIntegrationError, RuntimeError, ValueError) as exc:
         raise SlackSocketTenantConfigError(str(exc)) from exc
-    return _resolve_app_token(tenant_id=tenant_id, tenant_app_token=app_credentials.app_token)
+    return SlackSocketTenantTokens(
+        app_token=_resolve_app_token(tenant_id=tenant_id, tenant_app_token=app_credentials.app_token),
+        bot_token=_resolve_bot_token(
+            tenant_id=tenant_id,
+            slack_team_id=slack_team_id,
+            bot_token=installation_tokens.bot_token,
+        ),
+        slack_team_id=slack_team_id,
+    )
 
 
 async def _run_tenant_socket_worker(
@@ -76,17 +118,18 @@ async def _run_tenant_socket_worker(
 
     while True:
         try:
-            app_token = await _load_tenant_app_token(
+            tokens = await _load_tenant_socket_tokens(
                 tenant_id=tenant_id,
                 integration_service=integration_service,
             )
             logger.info(
                 "Starting tenant Slack Socket Mode connection",
                 event="slack_socket_worker_tenant_start",
-                data={"tenant_id": tenant_id},
+                data={"tenant_id": tenant_id, "slack_team_id": tokens.slack_team_id},
             )
             await run_bolt_socket_mode_worker(
-                app_token=app_token,
+                app_token=tokens.app_token,
+                bot_token=tokens.bot_token,
                 turn_handler=handle_turn,
                 max_concurrency=settings.SLACK_SOCKET_MODE_CONCURRENCY,
                 regenerate_handler=handle_regenerate,

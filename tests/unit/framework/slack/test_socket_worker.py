@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from types import ModuleType
 
 import pytest
 
 from framework.slack.interactive import SlackRegenerateAction, SlackRegenerateRequest, encode_regenerate_value
-from framework.slack.socket_worker import SlackSocketWorker
+from framework.slack.socket_worker import SlackSocketWorker, run_bolt_socket_mode_worker
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
 
@@ -26,6 +28,81 @@ def _message_im_envelope() -> dict:
             },
         },
     }
+
+
+async def test_bolt_socket_mode_worker_requires_bot_token() -> None:
+    async def handle_turn(_turn) -> None:
+        return None
+
+    with pytest.raises(ValueError, match="Slack Socket Mode bot_token is required"):
+        await run_bolt_socket_mode_worker(app_token="xapp-token", bot_token=None, turn_handler=handle_turn)
+
+
+async def test_bolt_socket_mode_worker_passes_normalized_tokens_to_bolt(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeAsyncApp:
+        def __init__(self, *, token: str) -> None:
+            captured["bot_token"] = token
+            self.events: list[str] = []
+            self.actions: list[str] = []
+
+        def event(self, event_type: str):
+            def _register(handler):  # noqa: ANN001
+                self.events.append(event_type)
+                return handler
+
+            return _register
+
+        def action(self, action_id: str):
+            def _register(handler):  # noqa: ANN001
+                self.actions.append(action_id)
+                return handler
+
+            return _register
+
+    class FakeAsyncSocketModeHandler:
+        def __init__(self, app: FakeAsyncApp, app_token: str) -> None:
+            captured["app"] = app
+            captured["app_token"] = app_token
+
+        async def start_async(self) -> None:
+            captured["started"] = True
+
+    slack_bolt = ModuleType("slack_bolt")
+    slack_bolt.__path__ = []  # type: ignore[attr-defined]
+    adapter = ModuleType("slack_bolt.adapter")
+    adapter.__path__ = []  # type: ignore[attr-defined]
+    socket_mode = ModuleType("slack_bolt.adapter.socket_mode")
+    socket_mode.__path__ = []  # type: ignore[attr-defined]
+    async_handler = ModuleType("slack_bolt.adapter.socket_mode.async_handler")
+    async_handler.AsyncSocketModeHandler = FakeAsyncSocketModeHandler  # type: ignore[attr-defined]
+    async_app = ModuleType("slack_bolt.async_app")
+    async_app.AsyncApp = FakeAsyncApp  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "slack_bolt", slack_bolt)
+    monkeypatch.setitem(sys.modules, "slack_bolt.adapter", adapter)
+    monkeypatch.setitem(sys.modules, "slack_bolt.adapter.socket_mode", socket_mode)
+    monkeypatch.setitem(sys.modules, "slack_bolt.adapter.socket_mode.async_handler", async_handler)
+    monkeypatch.setitem(sys.modules, "slack_bolt.async_app", async_app)
+
+    async def handle_turn(_turn) -> None:
+        return None
+
+    await run_bolt_socket_mode_worker(
+        app_token="  xapp-token  ",
+        bot_token="  xoxb-token  ",
+        turn_handler=handle_turn,
+        regenerate_handler=lambda _action: None,
+    )
+
+    assert captured["app_token"] == "xapp-token"
+    assert captured["bot_token"] == "xoxb-token"
+    assert captured["started"] is True
+    app = captured["app"]
+    assert isinstance(app, FakeAsyncApp)
+    assert app.events == ["message", "app_mention", "assistant_thread_started", "assistant_thread_context_changed"]
+    assert app.actions == ["slack_regenerate"]
 
 
 async def test_socket_worker_acks_before_scheduling_processing() -> None:
