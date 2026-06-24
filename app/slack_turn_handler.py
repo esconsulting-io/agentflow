@@ -56,6 +56,7 @@ UNMAPPED_SLACK_USER_MESSAGE = (
     "Ask an AgentFlow tenant admin to link your Slack profile by email."
 )
 SLACK_THREAD_GRANT_SOURCE = "slack_thread"
+_OWNER_GRANT_UPSERT_ERROR = "Owner grants cannot be changed through conversation grant upserts"
 _SLACK_ROUTES = frozenset(get_args(SlackRoute))
 _SLACK_METADATA_STRING_MAX_LENGTH = 255
 _SLACK_ASSISTANT_CONTEXT_METADATA_KEY = "assistant_context"
@@ -177,14 +178,19 @@ class SlackAgentTurnHandler:
 
     async def _grant_thread_editor(self, *, conversation_id: str, auth0_user_id: str) -> None:
         """Grant the resolved user thread-editor access (shared turn/regenerate parity)."""
-        await ConversationService.upsert_grant(
-            conversation_id=conversation_id,
-            grantee_type="user",
-            grantee_id=auth0_user_id,
-            access_level="editor",
-            grant_source=SLACK_THREAD_GRANT_SOURCE,
-            granted_by_user_id=auth0_user_id,
-        )
+        try:
+            await ConversationService.upsert_grant(
+                conversation_id=conversation_id,
+                grantee_type="user",
+                grantee_id=auth0_user_id,
+                access_level="editor",
+                grant_source=SLACK_THREAD_GRANT_SOURCE,
+                granted_by_user_id=auth0_user_id,
+            )
+        except ValueError as exc:
+            if str(exc) == _OWNER_GRANT_UPSERT_ERROR:
+                return
+            raise
 
     async def handle_turn(self, turn: SlackTurn) -> None:
         context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)

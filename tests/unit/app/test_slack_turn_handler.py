@@ -193,6 +193,21 @@ async def test_slack_turn_handler_posts_setup_message_for_unmapped_user() -> Non
     ]
 
 
+async def test_slack_thread_editor_grant_skips_existing_owner_grant(monkeypatch) -> None:
+    async def upsert_grant(**_kwargs):
+        raise ValueError("Owner grants cannot be changed through conversation grant upserts")
+
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=FakeSlackClient(),
+        integration_service=FakeIntegrationService(),
+    )
+
+    await handler._grant_thread_editor(conversation_id="conv-owner", auth0_user_id="auth0|alice")
+
+
 async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
