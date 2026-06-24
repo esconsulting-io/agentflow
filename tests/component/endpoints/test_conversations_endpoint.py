@@ -1659,6 +1659,72 @@ async def test_conversation_stream_events_waits_for_active_goal_projection_befor
 
 
 @pytest.mark.asyncio
+async def test_conversation_stream_events_does_not_wait_for_inactive_goal_projection():
+    conv = _make_conversation(
+        conversation_id="conv_stream_inactive_goal_watch",
+        metadata={
+            GOAL_METADATA_ACTIVE_ID_KEY: "goal_1",
+            GOAL_METADATA_ACTIVE_STATUS_KEY: "paused",
+            GOAL_METADATA_ACTIVE_VERSION_KEY: 1,
+        },
+    )
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_stream_inactive_goal_watch",
+        part_type="user",
+        seq=0,
+        content="Pause the goal",
+    )
+    run = _make_run(conversation_id="conv_stream_inactive_goal_watch", status="completed")
+    mock_db = AsyncMock()
+    mock_db.get_conversation_metrics = AsyncMock(return_value=[])
+    mock_db.get_conversation_attachments = AsyncMock(return_value=[])
+    mock_db.get_conversation_parts_stats = AsyncMock(
+        return_value={
+            "type_counts": {},
+            "total": 1,
+            "latest_time": user_part.started_at,
+            "max_seq": 0,
+            "streaming_text_count": 0,
+            "streaming_text_signature": None,
+        }
+    )
+
+    async def fake_list_runs(*args, **kwargs):
+        status = kwargs.get("status")
+        statuses = kwargs.get("statuses")
+        if statuses is not None:
+            return [run] if run.status in statuses else []
+        return [run] if status is None or run.status == status else []
+
+    sleep_mock = AsyncMock()
+    with (
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=conv)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+        patch.object(conversations.ConversationService, "list_runs", new=fake_list_runs),
+        patch.object(conversations.ConversationService, "list_markers", new=AsyncMock(return_value=[])),
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+        patch.object(conversations.asyncio, "sleep", new=sleep_mock),
+    ):
+        events = [
+            event
+            async for event in conversations._conversation_stream_events(
+                "conv_stream_inactive_goal_watch",
+                "auth0|user_test",
+                poll_interval=0,
+                watch_goal=True,
+            )
+        ]
+
+    assert [event["type"] for event in events] == ["conversation_snapshot", "conversation_stream_complete"]
+    sleep_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_conversation_stream_snapshot_tracks_active_run_outside_recent_runs():
     conv = _make_conversation(conversation_id="conv_stream_many_runs")
     user_part = _make_part(
@@ -3340,6 +3406,10 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
     event = _make_goal_event(conversation_id="conv_goal")
 
+    def _capture_fire_and_forget(coroutine, **_kwargs):
+        if asyncio.iscoroutine(coroutine):
+            coroutine.close()
+
     with (
         patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
         patch.object(
@@ -3354,7 +3424,7 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
             new=AsyncMock(return_value=SimpleNamespace(id="run_goal_start", root_call_id="goal_start_1")),
         ) as create_follow_up_run_mock,
         patch.object(conversations, "run_goal_start_follow_up") as run_goal_start_follow_up_mock,
-        patch.object(conversations, "fire_and_forget") as fire_and_forget_mock,
+        patch.object(conversations, "fire_and_forget", side_effect=_capture_fire_and_forget) as fire_and_forget_mock,
         patch.object(
             conversations.GoalService,
             "list_recent_events",
@@ -3407,8 +3477,10 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
         conversation_run_id="run_goal_start",
         root_call_id="goal_start_1",
     )
-    fire_and_forget_mock.assert_called_once()
-    assert fire_and_forget_mock.call_args.kwargs["description"] == "goal start follow-up for conversation conv_goal"
+    assert any(
+        call.kwargs.get("description") == "goal start follow-up for conversation conv_goal"
+        for call in fire_and_forget_mock.call_args_list
+    )
     events_mock.assert_awaited_once_with("goal_1", limit=20)
     continuations_mock.assert_awaited_once_with("goal_1", limit=20)
     marker_mock.assert_awaited_once_with(goal_attention_marker_id("goal_1"))

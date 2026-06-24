@@ -201,19 +201,31 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
     assert "request_goal_continuation" in prompt
     assert "wait_for_artifact_response" in prompt
     assert "ask for that next action clearly and do not claim the goal is complete" in prompt
+    assert "load the goal-management skill" in prompt
     assert "For explicit wait-related objectives or criteria" in prompt
     assert "after a delay, after a reply, or after an external condition" in prompt
+    assert "durable continuation or workflow wait" in prompt
     assert "without also providing the final wait-dependent result" in prompt
+    assert "second related outbound touch immediately" in prompt
+    assert "workflow-backed delay, wait, reply, webhook, or external-condition nodes" in prompt
+    assert "request_goal_continuation has succeeded" in prompt
+    assert "sleep" not in prompt
 
 
 def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     lines = goal_action_instruction_lines()
 
     assert any("For explicit wait-related objectives or criteria" in line for line in lines)
+    assert any("load the goal-management skill" in line for line in lines)
     assert any("wait_for_artifact_response" in line for line in lines)
     assert any("request_goal_continuation has succeeded" in line for line in lines)
     assert any("durable artifact action events as factual progress" in line for line in lines)
     assert any("After an outbound real-world action" in line for line in lines)
+    assert any("Do not create, draft, schedule, or send a second related outbound touch" in line for line in lines)
+    assert any("workflow-backed delay, wait, reply, webhook, or external-condition nodes" in line for line in lines)
+    assert any("Do not also draft, schedule, or send the follow-up" in line for line in lines)
+    assert any("If no automated workflow-backed wait option exists" in line for line in lines)
+    assert all("sleep" not in line for line in lines)
 
 
 def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> None:

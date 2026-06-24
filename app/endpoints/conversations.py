@@ -1613,7 +1613,7 @@ def _conversation_stream_has_active_goal(snapshot: dict[str, Any]) -> bool:
     metadata = conversation.get("metadata")
     if not isinstance(metadata, dict):
         return False
-    return isinstance(metadata.get(GOAL_METADATA_ACTIVE_ID_KEY), str)
+    return bool(_active_goal_projection(metadata)["has_active_goal"])
 
 
 # Router with authentication required for all routes

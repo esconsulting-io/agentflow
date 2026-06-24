@@ -148,9 +148,10 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
         [
             "The user just started a new goal for this conversation.",
             "",
-            "Begin working toward it now when the next useful step is immediately possible. If the goal requires "
-            "information, approval, review, or an external wait before progress can continue, ask for or request that "
-            "next step instead of simulating it.",
+            "Begin working toward it now when the next useful step is immediately possible. A useful step can be a "
+            "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
+            "system state is the real blocker. If the goal requires information, approval, review, or an external "
+            "wait before progress can continue, ask for or request that next step instead of simulating it.",
             "",
             f"Objective: {snapshot.goal.objective}",
             "",

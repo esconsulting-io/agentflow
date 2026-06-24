@@ -299,5 +299,9 @@ def test_goal_start_follow_up_prompt_orders_criteria() -> None:
 
     assert prompt.index("Find a good time") < prompt.index("Send an invite")
     assert "Begin working toward it now when the next useful step is immediately possible" in prompt
+    assert "tactful timing" in prompt
+    assert "ask for or request that next step" in prompt
     assert "For explicit wait-related objectives or criteria" in prompt
+    assert "second related outbound touch immediately" in prompt
     assert "without also providing the final wait-dependent result" in prompt
+    assert "sleep" not in prompt

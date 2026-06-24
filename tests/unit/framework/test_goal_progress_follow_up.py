@@ -146,6 +146,15 @@ async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeyp
     assert result is terminal_snapshot
 
 
+def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None:
+    prompt = goal_progress_follow_up_prompt(_snapshot())
+
+    assert "tactful timing" in prompt
+    assert "second related outbound touch immediately" in prompt
+    assert "durable workflow-backed wait or delay" in prompt
+    assert "sleep" not in prompt
+
+
 async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

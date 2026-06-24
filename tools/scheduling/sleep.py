@@ -16,6 +16,7 @@ from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import create_scheduled_wakeup
+from framework.services.goal_service import GoalService
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -70,7 +71,9 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
     label="Sleep",
     description=(
         "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "
-        "Use only for short same-conversation pauses, such as waiting 10 minutes or resuming in an hour. "
+        "Use only for short same-conversation pauses outside active goals, such as waiting 10 minutes or resuming "
+        "in an hour. For active goals, use request_goal_continuation with the appropriate workflow wait, delay, "
+        "listener, cron, or external-condition option instead. "
         "Use tasks for user-owned reminders and create_automation for recurring work, event listeners, "
         "or future customer follow-ups that should run automatically. "
         "You may include a note that will be shown to the agent when the wake-up fires. "
@@ -102,6 +105,15 @@ async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> d
 
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id")
     tool_call_id = _require_runtime_id(kwargs.get("call_id"), "call_id")
+    active_goal = await GoalService.get_active_goal(conversation_id)
+    if active_goal is not None:
+        raise ToolError(
+            "sleep is for simple non-goal pauses. Active goals must use request_goal_continuation with a "
+            "workflow-backed wait, delay, listener, cron, or external-condition option.",
+            tool_name="sleep",
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
 
     wakeup_id = build_call_id("sleep")
     scheduled_for = datetime.now(timezone.utc) + timedelta(seconds=seconds)

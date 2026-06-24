@@ -170,6 +170,23 @@ class TestExplicitRoot:
         assert session.predicates == ["name"]
 
 
+def test_goal_management_skill_is_shipped_for_main_agent():
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
+    skill = skills["goal-management"]
+
+    assert skill.default_agents == ["MainAgent"]
+    assert "longer-running" in skill.body
+    assert {
+        "references/framework.md",
+        "examples/outreach-and-scheduling.md",
+        "examples/user-review-and-approval.md",
+        "examples/research-and-delivery.md",
+    } <= set(skill.files)
+
+
 class TestContentRoots:
     def test_default_call_unions_framework_and_extension(self, monkeypatch, tmp_path: Path):
         extension_root = tmp_path / "extension" / "skills"

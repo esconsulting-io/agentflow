@@ -100,6 +100,8 @@ def goal_action_instruction_lines() -> list[str]:
     """Return reusable goal-mode action rules for every hidden and visible goal turn."""
     return [
         "Use the goal state to choose the next bounded step when the latest user turn is about the goal.",
+        "When the goal involves real-world timing, external people, customer impact, user review, or ambiguous "
+        "sequencing, load the goal-management skill before choosing the next step.",
         "If the user asks about something unrelated, answer that request without changing the goal.",
         "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
         "If active_continuations is non-empty, a continuation already owns that wait. Do not request a duplicate "
@@ -118,8 +120,17 @@ def goal_action_instruction_lines() -> list[str]:
         "launches, submits, or otherwise changes real-world state, use that event as the latest state before choosing "
         "the next step.",
         "After an outbound real-world action, if success depends on another person, system, or time window, the next "
-        "step is usually a durable continuation or workflow wait rather than an immediate nudge, repeated action, or "
-        "question asking the user what to do next.",
+        "step is usually a durable workflow-backed continuation or wait rather than an immediate nudge, repeated "
+        "action, or question asking the user what to do next.",
+        "Treat draft artifacts for emails, messages, invites, tasks, and similar outbound nudges as outbound touches "
+        "for sequencing. Do not create, draft, schedule, or send a second related outbound touch immediately unless "
+        "the user explicitly requested that immediate follow-up, the previous action failed, or a concrete deadline "
+        "makes waiting harmful.",
+        "When tactful timing is the blocker, wait before the next outreach: use request_goal_continuation for "
+        "workflow-backed delay, wait, reply, webhook, or external-condition nodes that can re-check the latest state "
+        "before deciding whether any follow-up is still needed.",
+        "After scheduling a continuation or workflow wait, stop. Do not also draft, schedule, or send the follow-up "
+        "that the wait is meant to decide.",
         "For explicit wait-related objectives or criteria, including waiting after a delay, after a reply, or after "
         "an external condition, do not provide the wait-dependent final result until a durable continuation or "
         "workflow wait has actually completed.",
@@ -127,9 +138,9 @@ def goal_action_instruction_lines() -> list[str]:
         "continuation_key, then call request_goal_continuation. Do not use continuation tools to mark the goal "
         "complete.",
         "Do not tell the user you are watching, monitoring, waiting for a reply, or will continue later unless "
-        "request_goal_continuation has succeeded or active_continuations already shows that wait. If no continuation "
-        "option exists, say what cannot be automated and ask the user for the next manual step without also providing "
-        "the final wait-dependent result.",
+        "request_goal_continuation has succeeded, or active_continuations already shows that wait. If no automated "
+        "workflow-backed wait option exists, say what cannot be automated and ask the user for the next manual step "
+        "without also providing the final wait-dependent result.",
     ]
 
 

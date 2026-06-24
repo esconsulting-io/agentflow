@@ -188,8 +188,10 @@ def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:
         [
             "Continue working on the active goal.",
             "",
-            "Use the current durable goal state and conversation history to take the next concrete step. "
-            "Do not wait for another user message unless you need information, approval, review, or an external event.",
+            "Use the current durable goal state and conversation history to take the next concrete step, including a "
+            "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
+            "system state is the real blocker. Do not wait for another user message unless you need information, "
+            "approval, review, or an external event.",
             "",
             f"Objective: {snapshot.goal.objective}",
             "",
