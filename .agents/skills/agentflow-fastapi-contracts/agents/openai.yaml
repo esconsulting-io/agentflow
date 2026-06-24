@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentFlow FastAPI Contracts"
+  short_description: "Review HTTP contract changes"
+  default_prompt: "Use $agentflow-fastapi-contracts to review this AgentFlow endpoint or schema change for HTTP contract correctness."

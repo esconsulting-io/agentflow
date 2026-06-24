@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentFlow Postgres Review"
+  short_description: "Review DB behavior changes"
+  default_prompt: "Use $agentflow-postgres-review to review this AgentFlow schema, migration, query, session, or tenant database behavior change."

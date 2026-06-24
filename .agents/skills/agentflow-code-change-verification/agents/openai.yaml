@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentFlow Change Verification"
+  short_description: "Run scoped AgentFlow verification"
+  default_prompt: "Use $agentflow-code-change-verification to verify my AgentFlow code changes with the smallest appropriate check profile before handoff."
