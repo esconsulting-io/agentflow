@@ -15,6 +15,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.conversation_title_generation import generate_title_background, log_title_generation_error
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
@@ -27,6 +28,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.conversation_service import ConversationService
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
 
 router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
@@ -41,6 +43,10 @@ _TITLE_MAX_CHARS = 120
 _PROMPT_MAX_CHARS = 20000
 _SESSION_MESSAGE_PART_LIMIT = 100
 _LANE_ORIGIN_ID_PREFIX = "agent_lab_lane"
+_DEFAULT_AGENT_LAB_TITLE = "Agent Lab"
+_DEFAULT_CONVERSATION_TITLE = "New Conversation"
+_TITLE_MODE_AUTO = "auto"
+_TITLE_MODE_MANUAL = "manual"
 
 
 class AgentLabTarget(BaseModel):
@@ -211,6 +217,73 @@ def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
     return payload
 
 
+def _agent_lab_metadata(
+    *,
+    targets: list[AgentLabTarget],
+    lanes: list[AgentLabLane],
+    title_mode: str,
+) -> dict[str, Any]:
+    return {
+        _AGENT_LAB_METADATA_KEY: {
+            "targets": [target.model_dump() for target in targets],
+            "lanes": [lane.model_dump() for lane in lanes],
+            "title_mode": title_mode,
+        }
+    }
+
+
+def _conversation_title(conversation: ConversationData) -> str:
+    return conversation.title if isinstance(conversation.title, str) else ""
+
+
+def _agent_lab_should_auto_title(conversation: ConversationData) -> bool:
+    payload = _agent_lab_payload(conversation)
+    title_mode = payload.get("title_mode")
+    if title_mode == _TITLE_MODE_MANUAL:
+        return False
+
+    return _conversation_title(conversation).strip() in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE}
+
+
+async def _generate_agent_lab_title_background(
+    conversation_id: str,
+    seed_message: str,
+    *,
+    reset_title_placeholder: bool,
+) -> None:
+    if reset_title_placeholder:
+        await ConversationService.update_conversation(
+            conversation_id,
+            title=_DEFAULT_CONVERSATION_TITLE,
+            return_updated=False,
+        )
+    await generate_title_background(conversation_id, seed_message)
+
+
+def _schedule_agent_lab_title_generation(
+    conversation: ConversationData,
+    seed_message: str,
+    *,
+    user_id: str,
+) -> None:
+    if not _agent_lab_should_auto_title(conversation):
+        return
+
+    title = _conversation_title(conversation).strip()
+    fire_and_forget(
+        _generate_agent_lab_title_background(
+            conversation.id,
+            seed_message,
+            reset_title_placeholder=bool(title and title != _DEFAULT_CONVERSATION_TITLE),
+        ),
+        description="generate conversation title",
+        on_error=log_title_generation_error(
+            conversation.id,
+            extra_data={"surface": "agent_lab", "user_id": user_id},
+        ),
+    )
+
+
 def _target_from_agent_config(
     agent: AgentConfig,
     *,
@@ -339,7 +412,7 @@ def _conversation_to_session(
     lanes = [AgentLabLane.model_validate(item) for item in raw_lanes] if isinstance(raw_lanes, list) else []
     return AgentLabSession(
         id=conversation.id,
-        title=conversation.title or "Agent Lab",
+        title=conversation.title or _DEFAULT_AGENT_LAB_TITLE,
         created_at=_iso(conversation.created_at),
         updated_at=_iso(conversation.updated_at),
         targets=targets,
@@ -482,19 +555,16 @@ async def create_agent_lab_session(
     current_user: Auth0User = Depends(get_current_principal),
 ) -> AgentLabSession:
     targets = await _resolve_targets(request.target_ids)
-    title = request.title or "Agent Lab"
+    title = request.title or _DEFAULT_CONVERSATION_TITLE
+    title_mode = _TITLE_MODE_MANUAL if request.title is not None else _TITLE_MODE_AUTO
+    lane_title = request.title or _DEFAULT_AGENT_LAB_TITLE
     main_agent = next((target for target in targets if target.kind == "agent"), None) or targets[0]
     session = await ConversationService.create_conversation(
         owner_user_id=current_user.auth0_user_id,
         title=title,
         agent_id=main_agent.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={
-            _AGENT_LAB_METADATA_KEY: {
-                "targets": [target.model_dump() for target in targets],
-                "lanes": [],
-            }
-        },
+        metadata=_agent_lab_metadata(targets=targets, lanes=[], title_mode=title_mode),
     )
     lanes: list[AgentLabLane] = []
     created_conversation_ids = [session.id]
@@ -503,7 +573,7 @@ async def create_agent_lab_session(
             *(
                 _create_agent_lab_lane_conversation(
                     user_id=current_user.auth0_user_id,
-                    title=title,
+                    title=lane_title,
                     session_id=session.id,
                     target=target,
                 )
@@ -524,12 +594,7 @@ async def create_agent_lab_session(
 
         updated = await ConversationService.update_conversation(
             session.id,
-            metadata={
-                _AGENT_LAB_METADATA_KEY: {
-                    "targets": [target.model_dump() for target in targets],
-                    "lanes": [lane.model_dump() for lane in lanes],
-                }
-            },
+            metadata=_agent_lab_metadata(targets=targets, lanes=lanes, title_mode=title_mode),
         )
         if updated is None:
             raise RuntimeError(f"Agent Lab session '{session.id}' was not updated")
@@ -589,6 +654,7 @@ async def create_agent_lab_message(
             "lanes": [lane.model_dump() for lane in lane_messages],
         },
     )
+    _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.auth0_user_id)
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",

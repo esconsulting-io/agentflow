@@ -17,6 +17,11 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.conversation_title_generation import (
+    generate_title_background as _generate_title_background,
+    log_title_generation_error as _log_title_generation_error,
+    title_service,
+)
 from app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
@@ -89,7 +94,6 @@ from framework.scheduling.store import (
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
-from framework.services.conversation_title_service import ConversationTitleService
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_service import (
     ActiveGoalConflictError,
@@ -140,11 +144,6 @@ ConversationSeedMessage = Annotated[
     BeforeValidator(_strip_string),
     Field(min_length=1),
 ]
-
-# Singleton title service (module-level): shared by the conversation-title
-# endpoints below and by the agent-execution handlers that fire-and-forget
-# title generation after the first user message.
-title_service = ConversationTitleService()
 
 
 async def get_conversation_principal(
@@ -2972,35 +2971,6 @@ class FullConversationResponse(BaseModel):
 
     conversation: ConversationSummary
     messages: list[MessageSummary]
-
-
-async def _generate_title_background(conversation_id: str, user_message: str):
-    """Background task to generate conversation title from first user message."""
-    title = await title_service.generate_title(user_message, conversation_id, max_length=60)
-    if not title:
-        logger.warning(
-            "Conversation title generation returned no title",
-            event="conversation_title_generation_empty",
-            data={"conversation_id": conversation_id},
-        )
-        return
-    logger.info(
-        "Conversation title generation completed",
-        event="conversation_title_generation_completed",
-        data={"conversation_id": conversation_id},
-    )
-
-
-def _log_title_generation_error(conversation_id: str) -> Callable[[Exception], None]:
-    def _log_error(exc: Exception) -> None:
-        logger.warning(
-            "Conversation title generation failed",
-            exc_info=(type(exc), exc, exc.__traceback__),
-            event="conversation_title_generation_failed",
-            data={"conversation_id": conversation_id},
-        )
-
-    return _log_error
 
 
 def _goal_title_seed(snapshot: GoalSnapshot) -> str:

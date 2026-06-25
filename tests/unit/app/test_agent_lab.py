@@ -12,6 +12,7 @@ from app.endpoints.agent_lab import (
     AgentLabCreateSessionRequest,
     AgentLabTarget,
     AgentLabUpdateMessageLaneRequest,
+    _agent_lab_should_auto_title,
     _agent_lab_targets,
     _cleanup_agent_lab_conversations,
     _conversation_to_session,
@@ -209,6 +210,26 @@ def test_conversation_to_session_logs_invalid_agent_lab_metadata(monkeypatch):
     )
 
 
+def test_agent_lab_should_auto_title_stops_after_generated_title():
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Compare renewal risk",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={"agent_lab": {"title_mode": "auto", "targets": [], "lanes": []}},
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+
+    assert _agent_lab_should_auto_title(conversation) is False
+
+    empty_title = conversation.model_copy(update={"title": ""})
+    assert _agent_lab_should_auto_title(empty_title) is False
+
+
 @pytest.mark.asyncio
 async def test_session_messages_limits_system_event_parts(monkeypatch):
     captured_kwargs = {}
@@ -390,12 +411,14 @@ async def test_create_session_logs_success(monkeypatch):
     ]
     now = datetime.utcnow()
     info = Mock()
+    created_conversations = []
 
     async def fake_resolve_targets(target_ids):
         assert target_ids == [target.id for target in targets]
         return targets
 
     async def fake_create_conversation(**kwargs):
+        created_conversations.append(kwargs)
         if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE:
             conversation_id = "conv_lab"
         else:
@@ -415,10 +438,11 @@ async def test_create_session_logs_success(monkeypatch):
 
     async def fake_update_conversation(conversation_id, **kwargs):
         assert conversation_id == "conv_lab"
+        assert kwargs["metadata"]["agent_lab"]["title_mode"] == "auto"
         return ConversationData(
             id="conv_lab",
             owner_user_id="auth0|user",
-            title="Agent Lab",
+            title="New Conversation",
             agent_id="agent-main",
             origin_type=AGENT_LAB_ORIGIN_TYPE,
             metadata=kwargs["metadata"],
@@ -438,6 +462,13 @@ async def test_create_session_logs_success(monkeypatch):
     )
 
     assert session.id == "conv_lab"
+    assert session.title == "New Conversation"
+    assert created_conversations[0]["title"] == "New Conversation"
+    assert created_conversations[0]["metadata"]["agent_lab"]["title_mode"] == "auto"
+    assert [call["title"] for call in created_conversations[1:]] == [
+        "Agent Lab - Main Agent",
+        "Agent Lab - Research",
+    ]
     info.assert_called_once_with(
         "Created Agent Lab session: conv_lab",
         event="agent_lab_session_created",
@@ -448,6 +479,81 @@ async def test_create_session_logs_success(monkeypatch):
             "lane_count": 2,
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_create_session_preserves_explicit_title(monkeypatch):
+    targets = [
+        AgentLabTarget(
+            id="agent-main",
+            kind="agent",
+            agent_id="agent-main",
+            name="MainAgent",
+            display_name="Main Agent",
+        ),
+        AgentLabTarget(
+            id="agent-research",
+            kind="sub_agent",
+            agent_id="agent-research",
+            parent_agent_id="agent-main",
+            name="ResearchAgent",
+            display_name="Research",
+        ),
+    ]
+    now = datetime.utcnow()
+    created_conversations = []
+
+    async def fake_resolve_targets(target_ids):
+        assert target_ids == [target.id for target in targets]
+        return targets
+
+    async def fake_create_conversation(**kwargs):
+        created_conversations.append(kwargs)
+        conversation_id = "conv_lab" if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE else f"lane_{kwargs['agent_id']}"
+        return ConversationData(
+            id=conversation_id,
+            owner_user_id=kwargs["owner_user_id"],
+            title=kwargs["title"],
+            agent_id=kwargs["agent_id"],
+            origin_type=kwargs["origin_type"],
+            origin_id=kwargs.get("origin_id"),
+            metadata=kwargs["metadata"],
+            created_at=now,
+            updated_at=now,
+            is_active=True,
+        )
+
+    async def fake_update_conversation(conversation_id, **kwargs):
+        assert conversation_id == "conv_lab"
+        assert kwargs["metadata"]["agent_lab"]["title_mode"] == "manual"
+        return ConversationData(
+            id="conv_lab",
+            owner_user_id="auth0|user",
+            title="Renewal comparison",
+            agent_id="agent-main",
+            origin_type=AGENT_LAB_ORIGIN_TYPE,
+            metadata=kwargs["metadata"],
+            created_at=now,
+            updated_at=now,
+            is_active=True,
+        )
+
+    monkeypatch.setattr("app.endpoints.agent_lab._resolve_targets", fake_resolve_targets)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.create_conversation", fake_create_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", fake_update_conversation)
+
+    session = await create_agent_lab_session(
+        AgentLabCreateSessionRequest(title="Renewal comparison", target_ids=[target.id for target in targets]),
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    assert session.title == "Renewal comparison"
+    assert created_conversations[0]["title"] == "Renewal comparison"
+    assert created_conversations[0]["metadata"]["agent_lab"]["title_mode"] == "manual"
+    assert [call["title"] for call in created_conversations[1:]] == [
+        "Renewal comparison - Main Agent",
+        "Renewal comparison - Research",
+    ]
 
 
 @pytest.mark.asyncio
@@ -591,6 +697,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
             "agent_lab": {
+                "title_mode": "manual",
                 "targets": [
                     {
                         "id": "agent-main",
@@ -654,6 +761,178 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
             "lane_count": 2,
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_create_message_schedules_title_generation_for_default_session(monkeypatch):
+    now = datetime.utcnow()
+    session = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={
+            "agent_lab": {
+                "targets": [
+                    {
+                        "id": "agent-main",
+                        "kind": "agent",
+                        "agent_id": "agent-main",
+                        "name": "MainAgent",
+                        "display_name": "Main Agent",
+                    },
+                    {
+                        "id": "agent-research",
+                        "kind": "sub_agent",
+                        "agent_id": "agent-research",
+                        "name": "ResearchAgent",
+                        "display_name": "Research",
+                    },
+                ],
+                "lanes": [
+                    {
+                        "target_id": "agent-main",
+                        "conversation_id": "conv_lane_main",
+                    },
+                    {
+                        "target_id": "agent-research",
+                        "conversation_id": "conv_lane_research",
+                    },
+                ],
+            }
+        },
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    generated_titles = []
+    scheduled = []
+    warnings = []
+
+    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
+        assert session_id == "conv_lab"
+        assert user_id == "auth0|user"
+        assert access_level == "editor"
+        return session
+
+    async def fake_generate_title_background(conversation_id, seed_message):
+        generated_titles.append((conversation_id, seed_message))
+
+    def fake_fire_and_forget(coro, *, description, on_error=None):
+        scheduled.append((coro, description, on_error))
+        return SimpleNamespace()
+
+    def warning(message, **kwargs):
+        warnings.append((message, kwargs))
+
+    add_system_event_part = AsyncMock()
+    update_conversation = AsyncMock(return_value=None)
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.generate_title_background", fake_generate_title_background)
+    monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", fake_fire_and_forget)
+    monkeypatch.setattr("app.endpoints.conversation_title_generation.logger.warning", warning)
+
+    await create_agent_lab_message(
+        AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
+        "conv_lab",
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    update_conversation.assert_not_awaited()
+    assert len(scheduled) == 1
+    coro, description, on_error = scheduled[0]
+    assert description == "generate conversation title"
+    assert on_error is not None
+    captured_exc = RuntimeError("title failed")
+    on_error(captured_exc)
+    assert warnings == [
+        (
+            "Conversation title generation failed",
+            {
+                "exc_info": (RuntimeError, captured_exc, captured_exc.__traceback__),
+                "event": "conversation_title_generation_failed",
+                "data": {
+                    "conversation_id": "conv_lab",
+                    "surface": "agent_lab",
+                    "user_id": "auth0|user",
+                },
+            },
+        )
+    ]
+    await coro
+    update_conversation.assert_awaited_once_with("conv_lab", title="New Conversation", return_updated=False)
+    assert generated_titles == [("conv_lab", "Compare renewal risk for Acme")]
+
+
+@pytest.mark.asyncio
+async def test_create_message_keeps_manual_title(monkeypatch):
+    now = datetime.utcnow()
+    session = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Renewal comparison",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={
+            "agent_lab": {
+                "title_mode": "manual",
+                "targets": [
+                    {
+                        "id": "agent-main",
+                        "kind": "agent",
+                        "agent_id": "agent-main",
+                        "name": "MainAgent",
+                        "display_name": "Main Agent",
+                    },
+                    {
+                        "id": "agent-research",
+                        "kind": "sub_agent",
+                        "agent_id": "agent-research",
+                        "name": "ResearchAgent",
+                        "display_name": "Research",
+                    },
+                ],
+                "lanes": [
+                    {
+                        "target_id": "agent-main",
+                        "conversation_id": "conv_lane_main",
+                    },
+                    {
+                        "target_id": "agent-research",
+                        "conversation_id": "conv_lane_research",
+                    },
+                ],
+            }
+        },
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+
+    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
+        return session
+
+    add_system_event_part = AsyncMock()
+    update_conversation = AsyncMock(return_value=None)
+    fire_and_forget = Mock()
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
+    monkeypatch.setattr("app.endpoints.agent_lab.fire_and_forget", fire_and_forget)
+
+    await create_agent_lab_message(
+        AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
+        "conv_lab",
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    update_conversation.assert_not_awaited()
+    fire_and_forget.assert_not_called()
 
 
 @pytest.mark.asyncio
