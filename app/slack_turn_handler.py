@@ -9,7 +9,7 @@ from typing import Any, Literal, cast, get_args, overload
 import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
-from config.settings import settings
+from config.settings import MAIN_AGENT_NAME, settings
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.services.conversation_service import ConversationService
@@ -127,7 +127,7 @@ class SlackAgentTurnHandler:
         self._tenant_id = tenant_id
         self._slack_client = slack_client
         self._slack_client_factory = slack_client_factory
-        self._agent_ref = agent_ref or settings.SLACK_DEFAULT_AGENT_REF
+        self._agent_ref = agent_ref or MAIN_AGENT_NAME
         self._integration_service = integration_service or get_slack_integration_service()
 
     async def _resolve_turn_context(
@@ -176,6 +176,13 @@ class SlackAgentTurnHandler:
             name=context.display_name,
         )
 
+    async def _resolve_runtime_agent_id(self) -> str:
+        configured_agent_id = await resolve_agent_db_id_by_name_or_id(self._agent_ref)
+        if configured_agent_id is not None:
+            return configured_agent_id
+
+        raise RuntimeError(f"Slack runtime agent ref '{self._agent_ref}' could not be resolved for tenant")
+
     async def _grant_thread_editor(self, *, conversation_id: str, auth0_user_id: str) -> None:
         """Grant the resolved user thread-editor access (shared turn/regenerate parity)."""
         try:
@@ -222,14 +229,12 @@ class SlackAgentTurnHandler:
         if binding is None and not should_claim_thread:
             return
 
-        agent_id: str | None = None
-        if binding is None or turn.file_ids:
-            agent_id = await resolve_agent_db_id_by_name_or_id(self._agent_ref) or self._agent_ref
+        agent_id = await self._resolve_runtime_agent_id() if binding is None or turn.text or turn.file_ids else None
         if binding is None:
             conversation_id = await self._claim_thread_conversation(
                 turn,
                 auth0_user_id=auth0_user_id,
-                agent_id=agent_id or self._agent_ref,
+                agent_id=agent_id or await self._resolve_runtime_agent_id(),
             )
         elif conversation_id is not None and assistant_resolution.had_candidate:
             if assistant_resolution.should_persist:
@@ -243,6 +248,8 @@ class SlackAgentTurnHandler:
 
         if not turn.text and not turn.file_ids:
             return
+        if agent_id is None:
+            agent_id = await self._resolve_runtime_agent_id()
         await set_assistant_thread_title(context.slack_client, turn)
 
         try:
@@ -269,7 +276,7 @@ class SlackAgentTurnHandler:
             await SlackAgentBridge(
                 runtime_service=runtime,
                 slack_client=context.slack_client,
-                agent_ref=self._agent_ref,
+                agent_ref=agent_id,
             ).handle_turn(turn, attachment_ids=attachment_ids, conversation_id=conversation_id)
         finally:
             await set_assistant_thread_status(context.slack_client, turn, "")
@@ -395,10 +402,11 @@ class SlackAgentTurnHandler:
         turn = assistant_resolution.turn
         if assistant_resolution.should_persist:
             await self._persist_thread_assistant_context(turn)
+        agent_id = await self._resolve_runtime_agent_id()
         await SlackAgentBridge(
             runtime_service=runtime,
             slack_client=context.slack_client,
-            agent_ref=self._agent_ref,
+            agent_ref=agent_id,
         ).handle_turn(
             turn,
             conversation_id=conversation_id,
@@ -483,7 +491,7 @@ class SlackAgentTurnHandler:
     ) -> list[str] | None:
         if not turn.file_ids:
             return None
-        resolved_agent_id = agent_id or await resolve_agent_db_id_by_name_or_id(self._agent_ref) or self._agent_ref
+        resolved_agent_id = agent_id or await self._resolve_runtime_agent_id()
         attachment_ids: list[str] = []
         async with httpx.AsyncClient(timeout=30) as session:
             for file_id in turn.file_ids:

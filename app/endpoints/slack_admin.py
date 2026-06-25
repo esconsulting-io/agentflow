@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
-from config.settings import settings
+from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
 from framework.services.slack_integration_service import (
     SlackAppSettings,
@@ -289,7 +289,7 @@ def _settings_response(request: Request, tenant_id: str, app_settings: SlackAppS
         interactivity_request_url=str(request.url_for("receive_tenant_slack_interactivity", tenant_id=tenant_id)),
         bot_scopes=settings.SLACK_BOT_SCOPES,
         user_scopes=settings.SLACK_USER_SCOPES,
-        default_agent_ref=settings.SLACK_DEFAULT_AGENT_REF,
+        default_agent_ref=MAIN_AGENT_NAME,
     )
 
 
@@ -323,7 +323,7 @@ async def get_slack_health(
         signing_secret_configured=app_settings.signing_secret_configured,
         app_token_configured=app_settings.app_token_configured,
         socket_mode_enabled=app_settings.app_token_configured,
-        default_agent_ref=settings.SLACK_DEFAULT_AGENT_REF,
+        default_agent_ref=MAIN_AGENT_NAME,
         installations_total=len(installations),
         installations_enabled=enabled_count,
         last_installation_at=last_installation_row.updated_at if last_installation_row is not None else None,

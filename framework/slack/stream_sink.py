@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import inspect
 from typing import Any
 
@@ -241,7 +241,7 @@ async def post_slack_blocks_message(
     channel_id: str,
     thread_ts: str | None,
     text: str,
-    blocks: list[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
 ) -> None:
     """Post a Block Kit message.
 
@@ -264,7 +264,7 @@ async def update_slack_blocks_message(
     channel_id: str,
     ts: str,
     text: str,
-    blocks: list[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
 ) -> None:
     """Replace a posted Block Kit message in place via chat.update."""
     response = await _call_slack_api(

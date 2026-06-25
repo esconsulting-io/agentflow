@@ -64,13 +64,14 @@ For HTTP delivery, the Events API request URL must answer Slack's URL verificati
 Set these on the web/API service. Do not put tenant Slack client secrets, signing secrets, or app tokens in deployment env vars.
 
 ```bash
-SLACK_DEFAULT_AGENT_REF=SlackAgent
 SLACK_BOT_SCOPES=app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email
 SLACK_USER_SCOPES=
 SLACK_EVENT_MAX_AGE_SECONDS=300
 SLACK_FILE_MAX_BYTES=5242880
 SLACK_BROAD_MENTION_POLICY=block
 ```
+
+Slack runtime turns are owned by `MainAgent` so Slack-started threads appear and continue as normal AgentFlow conversations. Do not configure Slack to dispatch directly to a sub-agent; the root agent can route to Slack-specific specialists when needed.
 
 `SLACK_REDIRECT_URI` is optional. Prefer passing the redirect URI from the host UI when generating the OAuth install URL.
 
@@ -115,7 +116,7 @@ The API service should:
 - acknowledge Events API and interactivity callbacks immediately;
 - route tenant-specific callbacks without scanning other tenants;
 - dedupe event IDs before invoking AgentFlow;
-- route normalized turns to `SlackAgent`;
+- route normalized turns to `MainAgent`;
 - stream visible response deltas with Slack streaming APIs and fall back to threaded `chat.postMessage`.
 
 Production smoke test:
@@ -137,7 +138,7 @@ Run the dedicated worker as one service replica. The worker supervises one tenan
 - connect with the tenant's saved App Token;
 - acknowledge Slack envelopes immediately;
 - dedupe event IDs before invoking AgentFlow;
-- route normalized turns to `SlackAgent`;
+- route normalized turns to `MainAgent`;
 - stream visible response deltas with Slack streaming APIs and fall back to threaded `chat.postMessage`.
 
 Do not scale Socket Mode horizontally with the same tenant app token unless a distributed connection lease is added. Event receipts are tenant-persistent and protect AgentFlow from duplicate turns, but a single live socket per tenant/app token keeps delivery behavior predictable.

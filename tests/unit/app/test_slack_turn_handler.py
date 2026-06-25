@@ -13,6 +13,7 @@ from app.slack_turn_handler import (
     _binding_route,
     _replace_assistant_context_refs,
 )
+from config.settings import MAIN_AGENT_NAME
 from framework.slack.events import SlackAssistantContext, normalize_slack_event
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -25,6 +26,15 @@ from framework.slack.interactive import (
 from framework.slack.stream_sink import SlackStreamError
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _default_agent_resolver(monkeypatch) -> None:
+    async def resolve_agent(agent_ref: str) -> str | None:
+        assert agent_ref == MAIN_AGENT_NAME
+        return "agent-db-main"
+
+    monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
 
 
 class FakeSlackClient:
@@ -267,6 +277,7 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
         "grant_source": "slack_thread",
         "granted_by_user_id": "auth0|alice",
     }
+    assert captured["bridge_init"]["agent_ref"] == "agent-db-main"
     assert captured["conversation_id"] == "conv-slack-thread"
 
 

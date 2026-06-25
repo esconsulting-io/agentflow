@@ -9,6 +9,8 @@ from starlette.responses import StreamingResponse
 
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
 from app.middleware.auth0_middleware import Auth0User
+from framework.database.connection import set_current_tenant
+from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.slack.agent_bridge import SlackRuntimeRequest
 
 AgentChatFunc = Callable[..., Awaitable[dict[str, Any] | StreamingResponse]]
@@ -43,6 +45,11 @@ class AgentFlowSlackRuntimeService:
 
     async def stream_turn(self, request: SlackRuntimeRequest) -> AsyncIterator[dict[str, Any]]:
         """Execute the Slack request and yield public AgentFlow event dictionaries."""
+        set_current_tenant(self._principal.tenant_name)
+        agent_id = await resolve_agent_db_id_by_name_or_id(request.agent_ref)
+        if agent_id is None:
+            raise RuntimeError(f"Slack runtime agent ref '{request.agent_ref}' could not be resolved for tenant")
+
         payload = BaseAgentRequest(
             message=request.message,
             title=request.title,
@@ -59,7 +66,7 @@ class AgentFlowSlackRuntimeService:
         )
         response = await self._agent_chat_func(
             request=payload,
-            id=request.agent_ref,
+            id=agent_id,
             current_user=self._principal,
             credentials=None,
         )

@@ -11,7 +11,7 @@ from framework.slack.agent_bridge import SlackRuntimeRequest
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
 
 
-async def test_slack_runtime_adapter_invokes_existing_chat_path() -> None:
+async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> None:
     captured: dict[str, Any] = {}
 
     async def fake_chat(**kwargs: Any) -> dict[str, Any]:
@@ -38,10 +38,15 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path() -> None:
         conversation_id="conv-existing",
     )
 
+    async def resolve_agent(_agent_ref: str) -> str | None:
+        return "agent-db-main"
+
+    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
     events = [event async for event in service.stream_turn(request)]
 
     assert events == [{"type": "delta", "content": "hello"}]
-    assert captured["id"] == MAIN_AGENT_NAME
+    assert captured["id"] == "agent-db-main"
     assert captured["credentials"] is None
     assert captured["current_user"].tenant_name == "tenant-a"
     assert captured["current_user"].auth0_user_id == "auth0|alice"
@@ -53,3 +58,34 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path() -> None:
     assert payload.attachment_ids == ["att_123"]
     assert payload.context_refs == [{"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C123"}]
     assert service.last_conversation_id == "conv-slack"
+
+
+async def test_slack_runtime_adapter_rejects_unresolved_agent_ref(monkeypatch) -> None:
+    async def fake_chat(**_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("unresolved Slack agent refs must not reach chat")
+
+    async def resolve_agent(_agent_ref: str) -> None:
+        return None
+
+    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
+
+    service = AgentFlowSlackRuntimeService(
+        tenant_id="tenant-a",
+        auth0_user_id="auth0|alice",
+        agent_chat_func=fake_chat,
+    )
+    request = SlackRuntimeRequest(
+        agent_ref="SlackAgent",
+        message="hello",
+        message_id="slack_msg_123",
+        origin_type="slack_thread",
+        origin_id="slack:T123:C123:171.123",
+        origin_metadata={"team_id": "T123"},
+        context_refs=[],
+        attachment_ids=None,
+        session_context={"slack": {"team_id": "T123"}},
+    )
+
+    with pytest.raises(RuntimeError, match="Slack runtime agent ref 'SlackAgent' could not be resolved"):
+        _ = [event async for event in service.stream_turn(request)]
