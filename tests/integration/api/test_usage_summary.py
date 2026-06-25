@@ -9,7 +9,7 @@ Exercises the endpoint end-to-end against a real tenant Postgres:
 - Empty-state returns zeros, not nulls.
 - Tenant scoping: events attributed to a different tenant do not leak
   into the caller's rollup.
-- Live budget counter surfaces through the ``budget`` block.
+- Live budget counters and durable usage rows both feed displayed spend; drift diagnostics expose mismatches.
 
 Requires a real ``DATABASE_URL`` and an explicit disposable ``TENANT``. Clears
 usage source tables before + after each test for isolation and resets the live
@@ -362,6 +362,7 @@ async def test_empty_state_returns_zero_totals_and_full_day_range(authed_client)
     assert len(body["by_day"]) == 7
     assert all(row["cost_usd"] == 0.0 and row["requests"] == 0 for row in body["by_day"])
     assert body["by_day"] == sorted(body["by_day"], key=lambda d: d["date"])
+    assert body["by_day_model"] == []
     assert body["by_model"] == []
     assert body["by_user"] == []
     assert body["by_agent"] == []
@@ -375,6 +376,21 @@ async def test_all_range_has_empty_by_day_when_no_events(authed_client):
 
     assert r.status_code == 200
     assert r.json()["by_day"] == []
+
+
+@pytest.mark.asyncio
+async def test_usage_user_breakdown_returns_empty_state_for_user_without_events(authed_client):
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/user-breakdown?range=7d&user_id=auth0%7Cmissing")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["range"] == "7d"
+    assert body["user_id"] == "auth0|missing"
+    assert body["totals"]["cost_usd"] == pytest.approx(0.0)
+    assert body["totals"]["requests"] == 0
+    assert body["totals"]["total_tokens"] == 0
+    assert body["by_model"] == []
 
 
 @pytest.mark.asyncio
@@ -474,6 +490,33 @@ async def test_aggregation_across_days_models_users_agents(authed_client):
     assert by_day[day2.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(1.5)
     assert by_day[day1.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(3.0)
     assert by_day[day0.strftime("%Y-%m-%d")]["cost_usd"] == pytest.approx(3.5)
+
+    by_day_model = {(row["date"], row["model"]): row for row in body["by_day_model"]}
+    assert by_day_model[(day2.strftime("%Y-%m-%d"), "claude-sonnet-4-5")]["cost_usd"] == pytest.approx(1.5)
+    assert by_day_model[(day1.strftime("%Y-%m-%d"), "claude-opus-4-7")]["cost_usd"] == pytest.approx(2.0)
+    assert by_day_model[(day1.strftime("%Y-%m-%d"), "claude-sonnet-4-5")]["cost_usd"] == pytest.approx(1.0)
+    assert by_day_model[(day0.strftime("%Y-%m-%d"), "claude-opus-4-7")]["cost_usd"] == pytest.approx(3.5)
+
+
+@pytest.mark.asyncio
+async def test_summary_by_day_model_excludes_embedding_rows(authed_client):
+    await _insert_event(provider="openai", model_name="gpt-5.5", total_cost_usd=1.0)
+    await _insert_event(
+        provider="openai",
+        model_name="text-embedding-3-small",
+        total_cost_usd=0.2,
+        metadata={"operation": "embedding"},
+    )
+
+    async with authed_client as client:
+        r = await client.get("/api/v1/admin/usage/summary?range=7d")
+
+    body = r.json()
+    assert r.status_code == 200
+    assert body["totals"]["cost_usd"] == pytest.approx(1.2)
+    assert body["totals"]["embedding_requests"] == 1
+    assert body["totals"]["embedding_cost_usd"] == pytest.approx(0.2)
+    assert [(row["model"], row["cost_usd"]) for row in body["by_day_model"]] == [("gpt-5.5", pytest.approx(1.0))]
 
 
 @pytest.mark.asyncio
@@ -623,8 +666,8 @@ async def test_tenant_isolation_excludes_other_tenants_events(authed_client):
 
 
 @pytest.mark.asyncio
-async def test_budget_reflects_live_tenant_spend(authed_client):
-    """``record_tenant_spend`` → ``budget.current_spend_usd`` matches."""
+async def test_budget_reports_live_counter_with_recorded_spend_as_drift(authed_client):
+    """The Cost dashboard headline preserves live-counter spend while exposing durable recorded drift."""
     await record_tenant_spend(TENANT, 23.45)
 
     async with authed_client as client:
@@ -634,6 +677,8 @@ async def test_budget_reflects_live_tenant_spend(authed_client):
     assert r.status_code == 200
     assert budget["limit_usd"] == 100.0
     assert budget["current_spend_usd"] == pytest.approx(23.45)
+    assert budget["recorded_monthly_cost_usd"] == pytest.approx(0.0)
+    assert budget["live_enforcement_counter_usd"] == pytest.approx(23.45)
     assert budget["live_spend_usd"] == pytest.approx(23.45)
     assert budget["durable_spend_usd"] == pytest.approx(0.0)
     assert budget["spend_source"] == "live"
@@ -670,6 +715,7 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
     invalidate_tenant_cache()  # belt-and-braces; set_* already busts
     try:
         await record_tenant_spend(TENANT, 50.0)
+        await _insert_event(total_cost_usd=50.0)
 
         async with authed_client as client:
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
@@ -688,8 +734,8 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
 
 
 @pytest.mark.asyncio
-async def test_by_user_includes_live_monthly_cap_and_spend(authed_client):
-    """Per-user rows include the cap enforced by the hot-path budget check."""
+async def test_by_user_preserves_live_monthly_spend_with_recorded_cost_drift(authed_client):
+    """Per-user cost rows keep live spend semantics while exposing recorded cost drift."""
     from framework.services.user_budget_service import set_user_monthly_budget
 
     await set_user_monthly_budget("auth0|alice", 12.5, updated_by="auth0|admin")
@@ -705,10 +751,13 @@ async def test_by_user_includes_live_monthly_cap_and_spend(authed_client):
     assert alice["monthly_budget_usd"] == pytest.approx(12.5)
     assert alice["effective_monthly_budget_usd"] == pytest.approx(12.5)
     assert alice["monthly_spend_usd"] == pytest.approx(3.0)
+    assert alice["recorded_monthly_cost_usd"] == pytest.approx(1.25)
+    assert alice["live_enforcement_counter_usd"] == pytest.approx(3.0)
     assert alice["live_monthly_spend_usd"] == pytest.approx(3.0)
     assert alice["durable_monthly_spend_usd"] == pytest.approx(1.25)
     assert alice["monthly_spend_source"] == "live"
     assert alice["monthly_spend_drift_usd"] == pytest.approx(1.75)
+    assert alice["monthly_enforcement_drift_usd"] == pytest.approx(1.75)
     assert alice["monthly_remaining_usd"] == pytest.approx(9.5)
     assert alice["monthly_percent_used"] == pytest.approx(24.0)
 
@@ -952,6 +1001,61 @@ async def test_usage_events_endpoint_returns_paginated_durable_events(authed_cli
     assert body["limit"] == 1
     assert len(body["events"]) == 1
     assert body["events"][0]["pricing_version"] == "2026-04-23"
+
+
+@pytest.mark.asyncio
+async def test_usage_user_breakdown_aggregates_selected_user_by_model(authed_client):
+    now = datetime.now(timezone.utc)
+    await _insert_event(
+        created_at=now - timedelta(days=1),
+        user_id="auth0|alice",
+        provider="openai",
+        model_name="gpt-5.5",
+        input_tokens=100,
+        output_tokens=50,
+        total_cost_usd=1.25,
+    )
+    await _insert_event(
+        created_at=now - timedelta(days=1),
+        user_id="auth0|alice",
+        provider="anthropic",
+        model_name="claude-sonnet-4-5",
+        input_tokens=200,
+        output_tokens=75,
+        total_cost_usd=2.0,
+    )
+    await _insert_event(
+        created_at=now - timedelta(days=1),
+        user_id="auth0|bob",
+        provider="openai",
+        model_name="gpt-5.5",
+        total_cost_usd=99.0,
+    )
+    await _insert_event(
+        created_at=now - timedelta(days=40),
+        user_id="auth0|alice",
+        provider="xai",
+        model_name="grok-4",
+        total_cost_usd=50.0,
+    )
+
+    async with authed_client as client:
+        r = await client.get(
+            "/api/v1/admin/usage/user-breakdown",
+            params={"range": "7d", "user_id": "auth0|alice"},
+        )
+
+    body = r.json()
+    assert r.status_code == 200
+    assert body["user_id"] == "auth0|alice"
+    assert body["totals"]["cost_usd"] == pytest.approx(3.25)
+    assert body["totals"]["requests"] == 2
+    assert body["totals"]["input_tokens"] == 300
+    assert body["totals"]["output_tokens"] == 125
+    assert [(row["provider"], row["model"], row["cost_usd"]) for row in body["by_model"]] == [
+        ("anthropic", "claude-sonnet-4-5", pytest.approx(2.0)),
+        ("openai", "gpt-5.5", pytest.approx(1.25)),
+    ]
 
 
 @pytest.mark.asyncio

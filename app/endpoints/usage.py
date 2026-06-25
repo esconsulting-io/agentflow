@@ -4,7 +4,8 @@
 the SPA. It reads from the append-only ``llm_usage_events`` table (schema in
 migration ``0029_llm_usage_events``), legacy ``execution_metrics`` rows for
 pre-recorder history, and from the live budget counter managed by
-:mod:`framework.llm.litellm_service`.
+:mod:`framework.llm.litellm_service`. Recorded cost fields use durable rows;
+the live counter is returned separately for drift diagnostics.
 
 ``GET /api/v1/admin/usage/metrics`` powers the tenant-admin Usage dashboard.
 It adds operational metrics from ``conversations`` and ``conversation_parts``
@@ -223,10 +224,12 @@ class UsageTotals(BaseModel):
 
 class UsageBudget(BaseModel):
     limit_usd: float
+    recorded_monthly_cost_usd: float = 0.0
+    live_enforcement_counter_usd: float = 0.0
     current_spend_usd: float
     live_spend_usd: float = 0.0
     durable_spend_usd: float = 0.0
-    spend_source: Literal["live", "durable"] = "live"
+    spend_source: Literal["live", "durable"] = "durable"
     spend_drift_usd: float = 0.0
     remaining_usd: float
     percent_used: float
@@ -249,6 +252,10 @@ class UsageByModel(BaseModel):
     requests: int = 0
 
 
+class UsageByDayModel(UsageByModel):
+    date: str = Field(..., description="YYYY-MM-DD in UTC")
+
+
 class UsageByUser(BaseModel):
     user_id: str | None
     principal_type: str
@@ -256,11 +263,14 @@ class UsageByUser(BaseModel):
     requests: int = 0
     monthly_budget_usd: float | None = None
     effective_monthly_budget_usd: float | None = None
+    recorded_monthly_cost_usd: float = 0.0
+    live_enforcement_counter_usd: float = 0.0
     monthly_spend_usd: float = 0.0
     live_monthly_spend_usd: float = 0.0
     durable_monthly_spend_usd: float = 0.0
-    monthly_spend_source: Literal["live", "durable"] = "live"
+    monthly_spend_source: Literal["live", "durable"] = "durable"
     monthly_spend_drift_usd: float = 0.0
+    monthly_enforcement_drift_usd: float = 0.0
     monthly_remaining_usd: float | None = None
     monthly_percent_used: float | None = None
 
@@ -278,9 +288,18 @@ class UsageSummaryResponse(BaseModel):
     totals: UsageTotals
     budget: UsageBudget
     by_day: list[UsageByDay]
+    by_day_model: list[UsageByDayModel]
     by_model: list[UsageByModel]
     by_user: list[UsageByUser]
     by_agent: list[UsageByAgent]
+
+
+class UsageUserBreakdownResponse(BaseModel):
+    range: RangeLiteral
+    since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
+    user_id: str
+    totals: UsageTotals
+    by_model: list[UsageByModel]
 
 
 class UsageMetricsTotals(BaseModel):
@@ -366,6 +385,8 @@ class UsageMetricsByModel(BaseModel):
     output_tokens: int = 0
     total_tokens: int = 0
     avg_duration_ms: float | None = None
+    p5_duration_ms: float | None = None
+    p50_duration_ms: float | None = None
     p95_duration_ms: float | None = None
 
 
@@ -828,6 +849,106 @@ async def get_usage_events(
     )
 
 
+@router.get("/user-breakdown", response_model=UsageUserBreakdownResponse)
+async def get_usage_user_breakdown(
+    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    user_id: str = Query(..., min_length=1, description="Exact user id to drill into."),
+    current_user: Auth0User = Depends(get_current_user),
+) -> UsageUserBreakdownResponse:
+    """Aggregate cost and request totals for one tenant user by provider/model."""
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage summaries.")
+    tenant = current_user.tenant_name
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(range_, now)
+    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since), "user_id": user_id}
+
+    totals_sql = _usage_query(
+        """
+        SELECT
+            COALESCE(MAX(user_id), :user_id) AS user_id,
+            COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COUNT(*) AS requests,
+            COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
+            COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
+            COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd
+        FROM usage_rows
+        WHERE user_id = :user_id
+        """
+    )
+    by_model_sql = _usage_query(
+        """
+        SELECT
+            provider,
+            model_name AS model,
+            COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COUNT(*) AS requests
+        FROM usage_rows
+        WHERE user_id = :user_id
+        GROUP BY provider, model_name
+        ORDER BY cost_usd DESC, requests DESC, model_name ASC
+        """
+    )
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        # Aggregate without GROUP BY returns one row even when the user has no usage rows.
+        totals_row = (await session.execute(totals_sql, params)).mappings().one()
+        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
+
+    totals = UsageTotals(
+        cost_usd=float(totals_row["cost_usd"]),
+        input_tokens=int(totals_row["input_tokens"]),
+        output_tokens=int(totals_row["output_tokens"]),
+        cached_tokens=int(totals_row["cached_tokens"]),
+        cache_write_tokens=int(totals_row["cache_write_tokens"]),
+        reasoning_tokens=int(totals_row["reasoning_tokens"]),
+        total_tokens=int(totals_row["input_tokens"]) + int(totals_row["output_tokens"]),
+        requests=int(totals_row["requests"]),
+        failed_requests=int(totals_row["failed_requests"]),
+        embedding_requests=int(totals_row["embedding_requests"]),
+        embedding_cost_usd=float(totals_row["embedding_cost_usd"]),
+    )
+    by_model = [
+        UsageByModel(
+            provider=row["provider"],
+            model=row["model"],
+            cost_usd=float(row["cost_usd"]),
+            input_tokens=int(row["input_tokens"]),
+            output_tokens=int(row["output_tokens"]),
+            requests=int(row["requests"]),
+        )
+        for row in by_model_rows
+    ]
+
+    logger.info(
+        f"Usage user breakdown served for tenant={tenant} range={range_}",
+        event="usage.user_breakdown.served",
+        data={
+            "tenant": tenant,
+            "range": range_,
+            "user_id": user_id,
+            "requests": totals.requests,
+            "cost_usd": totals.cost_usd,
+            "models": len(by_model),
+        },
+    )
+
+    return UsageUserBreakdownResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        user_id=user_id,
+        totals=totals,
+        by_model=by_model,
+    )
+
+
 _CSV_FORMULA_CHARS = ("=", "+", "-", "@")
 _CSV_FORMULA_PREFIXES = (*_CSV_FORMULA_CHARS, "\t", "\r")
 
@@ -959,6 +1080,23 @@ async def get_usage_summary(
         """
     )
 
+    by_day_model_sql = _usage_query(
+        """
+        SELECT
+            to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+            provider,
+            model_name AS model,
+            COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COUNT(*) AS requests
+        FROM usage_rows
+        WHERE NOT is_embedding
+        GROUP BY 1, provider, model_name
+        ORDER BY 1 ASC, cost_usd DESC, model_name ASC
+        """
+    )
+
     by_model_sql = _usage_query(
         """
         SELECT
@@ -1020,6 +1158,7 @@ async def get_usage_summary(
     async with db.async_session_factory() as session:
         totals_row = (await session.execute(totals_sql, params)).mappings().one()
         by_day_rows = (await session.execute(by_day_sql, params)).mappings().all()
+        by_day_model_rows = (await session.execute(by_day_model_sql, params)).mappings().all()
         by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
         by_user_rows = (await session.execute(by_user_sql, params)).mappings().all()
         by_agent_rows = (await session.execute(by_agent_sql, params)).mappings().all()
@@ -1058,6 +1197,19 @@ async def get_usage_summary(
             requests=int(row["requests"]),
         )
     by_day = sorted(by_day_index.values(), key=lambda d: d.date)
+
+    by_day_model = [
+        UsageByDayModel(
+            date=row["day"],
+            provider=row["provider"],
+            model=row["model"],
+            cost_usd=float(row["cost_usd"]),
+            input_tokens=int(row["input_tokens"]),
+            output_tokens=int(row["output_tokens"]),
+            requests=int(row["requests"]),
+        )
+        for row in by_day_model_rows
+    ]
 
     by_model = [
         UsageByModel(
@@ -1099,11 +1251,14 @@ async def get_usage_summary(
                 requests=int(row["requests"]),
                 monthly_budget_usd=monthly_budget,
                 effective_monthly_budget_usd=effective_budget,
+                recorded_monthly_cost_usd=durable_user_spend,
+                live_enforcement_counter_usd=live_user_spend,
                 monthly_spend_usd=monthly_spend,
                 live_monthly_spend_usd=live_user_spend,
                 durable_monthly_spend_usd=durable_user_spend,
                 monthly_spend_source=monthly_spend_source,
                 monthly_spend_drift_usd=abs(live_user_spend - durable_user_spend),
+                monthly_enforcement_drift_usd=abs(live_user_spend - durable_user_spend),
                 monthly_remaining_usd=max(effective_budget - monthly_spend, 0.0)
                 if effective_budget is not None
                 else None,
@@ -1132,6 +1287,8 @@ async def get_usage_summary(
     # /admin/budget.
     budget = UsageBudget(
         limit_usd=cap,
+        recorded_monthly_cost_usd=durable_spend,
+        live_enforcement_counter_usd=live_spend,
         current_spend_usd=current_spend,
         live_spend_usd=live_spend,
         durable_spend_usd=durable_spend,
@@ -1159,6 +1316,7 @@ async def get_usage_summary(
         totals=totals,
         budget=budget,
         by_day=by_day,
+        by_day_model=by_day_model,
         by_model=by_model,
         by_user=by_user,
         by_agent=by_agent,
@@ -1505,7 +1663,12 @@ async def get_usage_metrics(
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            -- Keep these aliases in sync with UsageMetricsByModel construction below.
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
+            percentile_cont(0.05) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p5_duration_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms)
+                FILTER (WHERE duration_ms IS NOT NULL) AS p50_duration_ms,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)
                 FILTER (WHERE duration_ms IS NOT NULL) AS p95_duration_ms
         FROM usage_rows
@@ -1930,6 +2093,8 @@ async def get_usage_metrics(
             output_tokens=int(row["output_tokens"]),
             total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
             avg_duration_ms=_optional_float(row["avg_duration_ms"]),
+            p5_duration_ms=_optional_float(row["p5_duration_ms"]),
+            p50_duration_ms=_optional_float(row["p50_duration_ms"]),
             p95_duration_ms=_optional_float(row["p95_duration_ms"]),
         )
         for row in by_model_rows

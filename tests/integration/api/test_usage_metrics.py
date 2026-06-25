@@ -642,8 +642,14 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert by_model["claude-opus-4-7"]["requests"] == 2
     assert by_model["claude-opus-4-7"]["failed_requests"] == 0
     assert by_model["claude-opus-4-7"]["total_tokens"] == 220
+    assert by_model["claude-opus-4-7"]["p5_duration_ms"] == pytest.approx(1100.0)
+    assert by_model["claude-opus-4-7"]["p50_duration_ms"] == pytest.approx(2000.0)
+    assert by_model["claude-opus-4-7"]["p95_duration_ms"] == pytest.approx(2900.0)
     assert by_model["claude-sonnet-4-5"]["requests"] == 1
     assert by_model["claude-sonnet-4-5"]["success_rate"] == pytest.approx(0.0)
+    assert by_model["claude-sonnet-4-5"]["p5_duration_ms"] == pytest.approx(5000.0)
+    assert by_model["claude-sonnet-4-5"]["p50_duration_ms"] == pytest.approx(5000.0)
+    assert by_model["claude-sonnet-4-5"]["p95_duration_ms"] == pytest.approx(5000.0)
 
     assert [(tool["tool_name"], tool["calls"]) for tool in body["by_tool"]] == [
         ("search_web", 3),
