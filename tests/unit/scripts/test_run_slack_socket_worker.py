@@ -152,3 +152,82 @@ async def test_supervisor_starts_discovered_tenant_workers(monkeypatch):
         )
 
     assert started == ["tenant_a", "tenant_b"]
+
+
+@pytest.mark.asyncio
+async def test_initialize_agentflow_runtime_sets_shared_registry(monkeypatch):
+    registry = object()
+    calls: list[tuple[str, object | None]] = []
+
+    def fake_init_tool_pools():
+        calls.append(("init_tool_pools", None))
+
+    async def fake_get_application():
+        calls.append(("get_application", None))
+        return SimpleNamespace(registry=registry)
+
+    def fake_set_agent_registry(value):
+        calls.append(("set_agent_registry", value))
+
+    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", fake_init_tool_pools)
+    monkeypatch.setattr("framework.bootstrap.startup.get_application", fake_get_application)
+    monkeypatch.setattr("app.endpoints.shared.set_agent_registry", fake_set_agent_registry)
+
+    await run_slack_socket_worker._initialize_agentflow_runtime()
+
+    assert calls == [
+        ("init_tool_pools", None),
+        ("get_application", None),
+        ("set_agent_registry", registry),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_initialize_agentflow_runtime_requires_registry(monkeypatch):
+    async def fake_get_application():
+        return SimpleNamespace(registry=None)
+
+    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
+    monkeypatch.setattr("framework.bootstrap.startup.get_application", fake_get_application)
+
+    with pytest.raises(RuntimeError, match="did not initialize the agent registry"):
+        await run_slack_socket_worker._initialize_agentflow_runtime()
+
+
+@pytest.mark.asyncio
+async def test_main_initializes_runtime_before_supervising(monkeypatch):
+    calls: list[str] = []
+    expected_integration_service = object()
+
+    async def fake_initialize_agentflow_runtime():
+        calls.append("initialize")
+
+    async def fake_supervise_socket_workers(*, integration_service, dispatcher):
+        assert integration_service is expected_integration_service
+        assert isinstance(dispatcher, FakeSlackHttpDispatcher)
+        calls.append("supervise")
+        raise asyncio.CancelledError
+
+    class FakeSlackHttpDispatcher:
+        def __init__(self, *, integration_service):
+            self.integration_service = integration_service
+            calls.append("dispatcher")
+
+    monkeypatch.setattr(
+        run_slack_socket_worker,
+        "register_app_slack_turn_handler_factory",
+        lambda: calls.append("register"),
+    )
+    monkeypatch.setattr(run_slack_socket_worker, "_initialize_agentflow_runtime", fake_initialize_agentflow_runtime)
+    monkeypatch.setattr(
+        run_slack_socket_worker,
+        "get_slack_integration_service",
+        lambda: (calls.append("integration"), expected_integration_service)[1],
+    )
+    monkeypatch.setattr(run_slack_socket_worker, "SlackHttpDispatcher", FakeSlackHttpDispatcher)
+    monkeypatch.setattr(run_slack_socket_worker, "_supervise_socket_workers", fake_supervise_socket_workers)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_slack_socket_worker._main()
+
+    assert calls == ["register", "initialize", "integration", "dispatcher", "supervise"]

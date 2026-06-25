@@ -210,8 +210,26 @@ def _receipt_payload(turn: SlackTurn) -> dict[str, Any]:
     return dict(turn.origin_metadata)
 
 
+async def _initialize_agentflow_runtime() -> None:
+    """Initialize shared runtime state required by in-process Slack chat turns."""
+    from app.endpoints.shared import set_agent_registry
+    from framework.bootstrap.startup import get_application
+    from framework.tools.tool_pool import init_tool_pools
+
+    init_tool_pools()
+    application = await get_application()
+    if application.registry is None:
+        raise RuntimeError("AgentFlow application startup did not initialize the agent registry.")
+    set_agent_registry(application.registry)
+    logger.info(
+        "AgentFlow runtime initialized for Slack Socket Mode worker",
+        event="slack_socket_worker_runtime_initialized",
+    )
+
+
 async def _main() -> int:
     register_app_slack_turn_handler_factory()
+    await _initialize_agentflow_runtime()
     integration_service = get_slack_integration_service()
     dispatcher = SlackHttpDispatcher(integration_service=integration_service)
     await _supervise_socket_workers(
