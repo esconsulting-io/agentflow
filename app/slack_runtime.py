@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
+import json
 from typing import Any
 
 from starlette.responses import StreamingResponse
@@ -61,7 +62,7 @@ class AgentFlowSlackRuntimeService:
             attachment_ids=request.attachment_ids,
             context_refs=request.context_refs,
             session_context=request.session_context,
-            stream=False,
+            stream=request.stream,
             regenerate_after_user_part_id=request.regenerate_after_user_part_id,
         )
         response = await self._agent_chat_func(
@@ -70,6 +71,11 @@ class AgentFlowSlackRuntimeService:
             current_user=self._principal,
             credentials=None,
         )
+        if isinstance(response, StreamingResponse):
+            async for event in _iter_sse_response_events(response):
+                self._capture_conversation_id(event)
+                yield event
+            return
         if isinstance(response, dict):
             conversation_id = response.get("conversation_id")
             self.last_conversation_id = (
@@ -85,3 +91,52 @@ class AgentFlowSlackRuntimeService:
                 "type": "end",
                 "content": {"result": response["assistant_message"]},
             }
+
+    def _capture_conversation_id(self, event: dict[str, Any]) -> None:
+        content = event.get("content")
+        if not isinstance(content, dict):
+            return
+        conversation_id = content.get("conversation_id")
+        if isinstance(conversation_id, str) and conversation_id:
+            self.last_conversation_id = conversation_id
+
+
+async def _iter_sse_response_events(response: StreamingResponse) -> AsyncIterator[dict[str, Any]]:
+    """Decode the in-process chat SSE response back into public event dictionaries."""
+    buffer = ""
+    async for chunk in response.body_iterator:
+        if isinstance(chunk, bytes):
+            buffer += chunk.decode("utf-8")
+        elif isinstance(chunk, str):
+            buffer += chunk
+        else:
+            buffer += str(chunk)
+        buffer = buffer.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n\n" in buffer:
+            frame, buffer = buffer.split("\n\n", 1)
+            event = _decode_sse_frame(frame)
+            if event is not None:
+                yield event
+    if buffer.strip():
+        event = _decode_sse_frame(buffer)
+        if event is not None:
+            yield event
+
+
+def _decode_sse_frame(frame: str) -> dict[str, Any] | None:
+    data_lines: list[str] = []
+    for raw_line in frame.splitlines():
+        if not raw_line or raw_line.startswith(":"):
+            continue
+        if raw_line == "data":
+            data_lines.append("")
+            continue
+        if raw_line.startswith("data:"):
+            value = raw_line[5:]
+            if value.startswith(" "):
+                value = value[1:]
+            data_lines.append(value)
+    if not data_lines:
+        return None
+    payload = json.loads("\n".join(data_lines))
+    return payload if isinstance(payload, dict) else {"content": payload}

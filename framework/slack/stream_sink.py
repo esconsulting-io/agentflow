@@ -10,6 +10,8 @@ from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 
 logger = get_logger()
 
+DEFAULT_SLACK_STREAM_BUFFER_CHARS = 120
+
 STREAM_UNSUPPORTED_ERRORS = frozenset(
     {
         "method_not_supported",
@@ -39,7 +41,7 @@ class SlackStreamSink:
         thread_ts: str | None = None,
         recipient_user_id: str | None = None,
         recipient_team_id: str | None = None,
-        coalesce_chars: int = 600,
+        coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         empty_fallback_text: str = "I could not produce a response.",
     ) -> None:
         if not channel_id:
@@ -58,6 +60,8 @@ class SlackStreamSink:
         self._full_text: list[str] = []
         self._streamed_chars = 0
         self._stream_ts: str | None = None
+        self._sdk_streamer: Any | None = None
+        self._sdk_unflushed_chars = 0
         self._started = False
         self._closed = False
         self._fallback_to_post_message = False
@@ -79,6 +83,40 @@ class SlackStreamSink:
         if self._started or self._closed:
             return
         self._started = True
+        chat_stream = getattr(self._slack_client, "chat_stream", None)
+        if callable(chat_stream):
+            try:
+                self._sdk_streamer = await _maybe_await(
+                    chat_stream(
+                        channel=self._channel_id,
+                        thread_ts=self._thread_ts,
+                        buffer_size=self._coalesce_chars,
+                        **_stream_recipient_kwargs(
+                            recipient_user_id=self._recipient_user_id,
+                            recipient_team_id=self._recipient_team_id,
+                        ),
+                    )
+                )
+                return
+            except SlackStreamUnsupported as exc:
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "reason": str(exc)},
+                )
+                return
+            except Exception as exc:
+                stream_exc = _classify_slack_exception(exc, "chat_stream")
+                if not isinstance(stream_exc, SlackStreamUnsupported):
+                    raise stream_exc from exc
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "reason": str(stream_exc)},
+                )
+                return
         try:
             response = await _call_slack_api(
                 self._slack_client,
@@ -114,6 +152,35 @@ class SlackStreamSink:
             await self.start()
         if self._fallback_to_post_message:
             return
+        if self._sdk_streamer is not None:
+            self._sdk_unflushed_chars += len(text)
+            try:
+                response = await _maybe_await(self._sdk_streamer.append(markdown_text=_outbound_slack_text(text)))
+                if response is not None:
+                    _ensure_ok(_response_mapping(response))
+                    self._streamed_chars += self._sdk_unflushed_chars
+                    self._sdk_unflushed_chars = 0
+                    self._sync_sdk_stream_ts()
+                return
+            except SlackStreamUnsupported as exc:
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream append unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
+                )
+                return
+            except Exception as exc:
+                stream_exc = _classify_slack_exception(exc, "chat_stream.append")
+                if not isinstance(stream_exc, SlackStreamUnsupported):
+                    raise stream_exc from exc
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream append unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(stream_exc)},
+                )
+                return
 
         self._buffer.append(text)
         self._buffer_chars += len(text)
@@ -164,6 +231,30 @@ class SlackStreamSink:
             await self._post_message_fallback()
             return
 
+        if self._sdk_streamer is not None:
+            try:
+                response = await _maybe_await(self._sdk_streamer.stop())
+                _ensure_ok(_response_mapping(response))
+                self._streamed_chars += self._sdk_unflushed_chars
+                self._sdk_unflushed_chars = 0
+                self._sync_sdk_stream_ts()
+                return
+            except SlackStreamUnsupported:
+                self._fallback_to_post_message = True
+            except Exception as exc:
+                stream_exc = _classify_slack_exception(exc, "chat_stream.stop")
+                if not isinstance(stream_exc, SlackStreamUnsupported):
+                    raise stream_exc from exc
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream stop unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(stream_exc)},
+                )
+            await self._stop_stream_best_effort()
+            await self._post_message_fallback()
+            return
+
         await self.flush()
         if self._fallback_to_post_message:
             await self._stop_stream_best_effort()
@@ -207,6 +298,11 @@ class SlackStreamSink:
                 event="slack_stream_close_skipped",
                 data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
             )
+
+    def _sync_sdk_stream_ts(self) -> None:
+        stream_ts = getattr(self._sdk_streamer, "_stream_ts", None)
+        if isinstance(stream_ts, str) and stream_ts:
+            self._stream_ts = stream_ts
 
     async def _post_message_fallback(self) -> None:
         full_text = "".join(self._full_text)

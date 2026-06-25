@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from config.settings import settings
-from framework.slack.stream_sink import SlackStreamSink
+from framework.slack.stream_sink import DEFAULT_SLACK_STREAM_BUFFER_CHARS, SlackStreamSink
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
 
@@ -25,6 +25,30 @@ class StreamingSlackClient:
         return {"ok": True}
 
 
+class SdkChatStream:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self._stream_ts = "1737679000.000001"
+
+    async def append(self, **kwargs):
+        self.calls.append(("append", kwargs))
+        return {"ok": True, "ts": self._stream_ts}
+
+    async def stop(self, **kwargs):
+        self.calls.append(("stop", kwargs))
+        return {"ok": True, "ts": self._stream_ts}
+
+
+class SdkStreamingSlackClient:
+    def __init__(self) -> None:
+        self.streamer = SdkChatStream()
+        self.chat_stream_calls: list[dict] = []
+
+    def chat_stream(self, **kwargs):
+        self.chat_stream_calls.append(kwargs)
+        return self.streamer
+
+
 class PostMessageOnlySlackClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
@@ -38,6 +62,23 @@ class UnsupportedStreamingSlackClient(PostMessageOnlySlackClient):
     async def chat_startStream(self, **kwargs):
         self.calls.append(("chat.startStream", kwargs))
         return {"ok": False, "error": "unknown_method"}
+
+
+class AppendUnsupportedSdkChatStream(SdkChatStream):
+    async def append(self, **kwargs):
+        self.calls.append(("append", kwargs))
+        return {"ok": False, "error": "unknown_method"}
+
+
+class AppendUnsupportedSdkStreamingSlackClient(PostMessageOnlySlackClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.streamer = AppendUnsupportedSdkChatStream()
+        self.chat_stream_calls: list[dict] = []
+
+    def chat_stream(self, **kwargs):
+        self.chat_stream_calls.append(kwargs)
+        return self.streamer
 
 
 class AppendUnsupportedAfterFirstFlushSlackClient(StreamingSlackClient):
@@ -81,6 +122,57 @@ async def test_stream_sink_coalesces_append_stream_calls() -> None:
         ),
         ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "!"}),
         ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
+    ]
+
+
+async def test_stream_sink_uses_slack_sdk_chat_stream_helper_when_available() -> None:
+    client = SdkStreamingSlackClient()
+    sink = SlackStreamSink(
+        slack_client=client,
+        channel_id="C123",
+        thread_ts="1737678000.123456",
+        recipient_user_id="U123",
+        recipient_team_id="T123",
+        coalesce_chars=5,
+    )
+
+    await sink.append("hello")
+    await sink.append(" world")
+    await sink.finish()
+
+    assert client.chat_stream_calls == [
+        {
+            "channel": "C123",
+            "thread_ts": "1737678000.123456",
+            "buffer_size": 5,
+            "recipient_user_id": "U123",
+            "recipient_team_id": "T123",
+        }
+    ]
+    assert client.streamer.calls == [
+        ("append", {"markdown_text": "hello"}),
+        ("append", {"markdown_text": " world"}),
+        ("stop", {}),
+    ]
+    assert sink.stream_ts == "1737679000.000001"
+
+
+async def test_stream_sink_uses_interactive_default_buffer_size_for_sdk_helper() -> None:
+    client = SdkStreamingSlackClient()
+    sink = SlackStreamSink(
+        slack_client=client,
+        channel_id="C123",
+        thread_ts="1737678000.123456",
+    )
+
+    await sink.append("hello")
+
+    assert client.chat_stream_calls == [
+        {
+            "channel": "C123",
+            "thread_ts": "1737678000.123456",
+            "buffer_size": DEFAULT_SLACK_STREAM_BUFFER_CHARS,
+        }
     ]
 
 
@@ -139,6 +231,22 @@ async def test_stream_sink_falls_back_when_start_stream_returns_unsupported_erro
             "chat.postMessage",
             {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
         ),
+    ]
+
+
+async def test_stream_sink_falls_back_when_sdk_chat_stream_append_is_unsupported() -> None:
+    client = AppendUnsupportedSdkStreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="C123", thread_ts="1737678000.123456")
+
+    await sink.append("fallback text")
+    await sink.finish()
+
+    assert client.streamer.calls == [("append", {"markdown_text": "fallback text"})]
+    assert client.calls == [
+        (
+            "chat.postMessage",
+            {"channel": "C123", "thread_ts": "1737678000.123456", "text": "fallback text"},
+        )
     ]
 
 

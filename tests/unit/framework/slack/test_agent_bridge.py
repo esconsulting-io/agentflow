@@ -57,7 +57,7 @@ def test_build_runtime_request_uses_slack_turn_metadata_without_app_imports() ->
         "user_id": "U123",
         "file_ids": [],
     }
-    assert request.stream is False
+    assert request.stream is True
 
 
 def test_default_slack_runtime_agent_is_root_agent() -> None:
@@ -280,6 +280,64 @@ async def test_bridge_finalizes_open_stream_after_mid_stream_failure() -> None:
         "h": "1737678000.123456",
         "u": turn.message_id,
     }
+
+
+@pytest.mark.asyncio
+async def test_bridge_streams_visible_deltas_without_final_text_duplication() -> None:
+    class StreamingRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {
+                "type": EventType.DELTA.value,
+                "content": "private reasoning",
+                "metadata": {"content_type": "reasoning"},
+            }
+            yield {"type": EventType.DELTA.value, "content": "Hel"}
+            yield {"type": EventType.DELTA.value, "content": "lo"}
+            yield {"type": EventType.DELTA.value, "content": {"type": "tool_progress", "status": "running"}}
+            yield {"type": EventType.END.value, "content": {"result": "Hello"}}
+
+    class StreamingSlackClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        async def chat_startStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.startStream", kwargs))
+            return {"ok": True, "ts": "1737679000.000001"}
+
+        async def chat_appendStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.appendStream", kwargs))
+            return {"ok": True}
+
+        async def chat_stopStream(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.stopStream", kwargs))
+            return {"ok": True}
+
+        async def chat_postMessage(self, **kwargs):  # noqa: ANN003
+            self.calls.append(("chat.postMessage", kwargs))
+            return {"ok": True}
+
+    client = StreamingSlackClient()
+
+    await SlackAgentBridge(
+        runtime_service=StreamingRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(_im_turn())
+
+    assert client.calls == [
+        (
+            "chat.startStream",
+            {
+                "channel": "D123",
+                "thread_ts": "1737678000.123456",
+                "recipient_user_id": "U123",
+                "recipient_team_id": "T123",
+            },
+        ),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "Hel"}),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "lo"}),
+        ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
+    ]
 
 
 def _im_turn():

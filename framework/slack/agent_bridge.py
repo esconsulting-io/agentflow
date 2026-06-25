@@ -16,7 +16,12 @@ from framework.slack.interactive import (
     SlackRegenerateRequest,
     build_interrupted_notice_blocks,
 )
-from framework.slack.stream_sink import SlackStreamSink, post_slack_blocks_message, post_slack_message
+from framework.slack.stream_sink import (
+    DEFAULT_SLACK_STREAM_BUFFER_CHARS,
+    SlackStreamSink,
+    post_slack_blocks_message,
+    post_slack_message,
+)
 from framework.utils.event_collection import visible_text_delta
 
 logger = get_logger()
@@ -38,7 +43,7 @@ class SlackRuntimeRequest:
     context_refs: list[dict[str, Any]]
     attachment_ids: list[str] | None
     session_context: dict[str, Any]
-    stream: bool = False
+    stream: bool = True
     conversation_id: str | None = None
     title: str | None = None
     regenerate_after_user_part_id: str | None = None
@@ -61,7 +66,7 @@ class SlackAgentBridge:
         runtime_service: SlackRuntimeService,
         slack_client: Any,
         agent_ref: str = DEFAULT_SLACK_AGENT_REF,
-        coalesce_chars: int = 600,
+        coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
     ) -> None:
         self._runtime_service = runtime_service
         self._slack_client = slack_client
@@ -183,7 +188,7 @@ def build_runtime_request(
         attachment_ids=list(attachment_ids) if attachment_ids else None,
         session_context={"slack": slack_context},
         title=f"Slack {turn.channel_id}",
-        stream=False,
+        stream=True,
         regenerate_after_user_part_id=regenerate_after_user_part_id,
     )
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from starlette.responses import StreamingResponse
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
 from config.settings import MAIN_AGENT_NAME
@@ -51,13 +52,65 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert captured["current_user"].tenant_name == "tenant-a"
     assert captured["current_user"].auth0_user_id == "auth0|alice"
     payload = captured["request"]
-    assert payload.stream is False
+    assert payload.stream is True
     assert payload.conversation_id == "conv-existing"
     assert payload.origin_type == "slack_thread"
     assert payload.origin_id == "slack:T123:C123:171.123"
     assert payload.attachment_ids == ["att_123"]
     assert payload.context_refs == [{"ref_system": "slack", "ref_type": "public_channel", "ref_id": "C123"}]
     assert service.last_conversation_id == "conv-slack"
+
+
+async def test_slack_runtime_adapter_yields_streaming_response_events(monkeypatch) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_sse_body():
+        yield "retry: 5000\n\n"
+        yield (
+            'data: {"type":"stream_accepted","content":{"conversation_id":"conv-slack",'
+            '"message_id":"slack_msg_123"}}\n\n'
+        )
+        yield 'id: 1\ndata: {"type":"delta","content":"hello "}\n\n'
+        yield b'data: {"type":"delta","content":"world"}\n\n: heartbeat\n\n'
+        yield 'data: {"type":"end","content":{"result":"hello world"}}\n\n'
+
+    async def fake_chat(**kwargs: Any) -> StreamingResponse:
+        captured.update(kwargs)
+        return StreamingResponse(fake_sse_body(), media_type="text/event-stream")
+
+    service = AgentFlowSlackRuntimeService(
+        tenant_id="tenant-a",
+        auth0_user_id="auth0|alice",
+        agent_chat_func=fake_chat,
+    )
+    request = SlackRuntimeRequest(
+        agent_ref=MAIN_AGENT_NAME,
+        message="hello",
+        message_id="slack_msg_123",
+        origin_type="slack_thread",
+        origin_id="slack:T123:C123:171.123",
+        origin_metadata={"team_id": "T123"},
+        context_refs=[],
+        attachment_ids=None,
+        session_context={"slack": {"team_id": "T123"}},
+    )
+
+    async def resolve_agent(_agent_ref: str) -> str | None:
+        return "agent-db-main"
+
+    monkeypatch.setattr("app.slack_runtime.resolve_agent_db_id_by_name_or_id", resolve_agent)
+    monkeypatch.setattr("app.slack_runtime.set_current_tenant", lambda _tenant: None)
+
+    events = [event async for event in service.stream_turn(request)]
+
+    assert captured["request"].stream is True
+    assert service.last_conversation_id == "conv-slack"
+    assert events == [
+        {"type": "stream_accepted", "content": {"conversation_id": "conv-slack", "message_id": "slack_msg_123"}},
+        {"type": "delta", "content": "hello "},
+        {"type": "delta", "content": "world"},
+        {"type": "end", "content": {"result": "hello world"}},
+    ]
 
 
 async def test_slack_runtime_adapter_rejects_unresolved_agent_ref(monkeypatch) -> None:
