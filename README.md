@@ -39,6 +39,7 @@ Requires Docker.
 cp .env.sample .env
 # Edit .env:
 # OPENAI_API_KEY=sk-proj-...
+# OPENROUTER_API_KEY=sk-or-v1-...   # optional platform default for OpenRouter chat models
 # DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
 # DEV_AUTH_BYPASS=true
 # DEV_TENANT_NAME=agentflow

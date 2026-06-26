@@ -419,7 +419,7 @@ def upgrade() -> None:
         sa.Column("deleted_at", sa.DateTime(), nullable=True),
         sa.UniqueConstraint("uuid", name="uq_llm_configurations_uuid"),
         sa.CheckConstraint(
-            "provider IN ('openai', 'anthropic', 'google', 'xai')",
+            "provider IN ('openai', 'anthropic', 'google', 'xai', 'bedrock', 'openrouter')",
             name="check_llm_provider",
         ),
         sa.CheckConstraint(

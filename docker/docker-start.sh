@@ -90,6 +90,12 @@ create_env_file() {
 # REQUIRED: Add your OpenAI API key here
 OPENAI_API_KEY=your_openai_api_key_here
 
+# Optional: platform default for OpenRouter chat models
+# OPENROUTER_API_KEY=sk-or-v1-...
+# OPENROUTER_API_BASE=https://openrouter.ai/api/v1
+# OR_SITE_URL=https://syncly.us
+# OR_APP_NAME=Syncly
+
 # Application Settings
 LOG_LEVEL=INFO
 PORT=8000

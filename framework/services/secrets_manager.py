@@ -13,7 +13,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock"}
+VALID_PROVIDERS = {"openai", "anthropic", "google", "xai", "bedrock", "openrouter"}
 
 _NEGATIVE_CACHE_TTL = 60  # seconds — avoid hammering AWS on known-missing secrets
 _POSITIVE_CACHE_TTL = int(os.getenv("SECRETS_CACHE_TTL_SEC", "3600"))

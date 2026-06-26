@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, Mapping, TypeAlias
 
 from pydantic import BeforeValidator, Field
 
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.utils import extract_provider
 
 
@@ -699,10 +700,151 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_json_schema_response_format=True,
         released_at="2025-07-22",
     ),
+    # === OpenRouter curated chat routes ===
+    # OpenRouter is a router provider: the nested slug after openrouter/ names
+    # the upstream model route, but the credential and billing provider remains
+    # "openrouter". These v1 specs intentionally do not declare reasoning
+    # efforts or Anthropic thinking mechanisms until each route has explicit
+    # compatibility coverage.
+    "openrouter/openai/gpt-5.4": ModelSpec(
+        "OpenAI GPT-5.4",
+        1050000,
+        OPENROUTER_PROVIDER_ID,
+        "GPT-5.4 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0025, "output": 0.015, "cached": 0.00025, "cache_write": 0.0025},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-03-05",
+    ),
+    "openrouter/openai/gpt-5.4-mini": ModelSpec(
+        "OpenAI GPT-5.4 mini",
+        400000,
+        OPENROUTER_PROVIDER_ID,
+        "GPT-5.4 mini routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.00075, "output": 0.0045, "cached": 0.000075, "cache_write": 0.00075},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-03-17",
+    ),
+    "openrouter/openai/gpt-5.4-nano": ModelSpec(
+        "OpenAI GPT-5.4 nano",
+        400000,
+        OPENROUTER_PROVIDER_ID,
+        "GPT-5.4 nano routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0002, "output": 0.00125, "cached": 0.00002, "cache_write": 0.0002},
+        max_tokens=128000,
+        default_temperature=1.0,
+        min_temperature=1.0,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-03-17",
+    ),
+    "openrouter/anthropic/claude-opus-4.8": ModelSpec(
+        "Anthropic Claude Opus 4.8",
+        1000000,
+        OPENROUTER_PROVIDER_ID,
+        "Claude Opus 4.8 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.005, "output": 0.025, "cached": 0.0005, "cache_write": 0.00625},
+        max_tokens=128000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        supports_sampling_params=False,
+        released_at="2026-05-28",
+    ),
+    "openrouter/anthropic/claude-sonnet-4.6": ModelSpec(
+        "Anthropic Claude Sonnet 4.6",
+        1000000,
+        OPENROUTER_PROVIDER_ID,
+        "Claude Sonnet 4.6 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.003, "output": 0.015, "cached": 0.0003, "cache_write": 0.00375},
+        max_tokens=128000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-02-17",
+    ),
+    "openrouter/anthropic/claude-haiku-4.5": ModelSpec(
+        "Anthropic Claude Haiku 4.5",
+        200000,
+        OPENROUTER_PROVIDER_ID,
+        "Claude Haiku 4.5 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.001, "output": 0.005, "cached": 0.0001, "cache_write": 0.00125},
+        max_tokens=64000,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2025-10-15",
+    ),
+    "openrouter/google/gemini-3.1-pro-preview": ModelSpec(
+        "Google Gemini 3.1 Pro Preview",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Gemini 3.1 Pro Preview routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.002, "output": 0.012, "cached": 0.0002, "cache_write": 0.000375},
+        max_tokens=65536,
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-02-19",
+    ),
+    "openrouter/google/gemini-3.5-flash": ModelSpec(
+        "Google Gemini 3.5 Flash",
+        1048576,
+        OPENROUTER_PROVIDER_ID,
+        "Gemini 3.5 Flash routed through OpenRouter",
+        cost_per_1k_tokens={
+            "input": 0.0015,
+            "output": 0.009,
+            "cached": 0.00015,
+            "cache_write": 0.000083333333,
+        },
+        max_tokens=65536,
+        default_temperature=0.7,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-05-19",
+    ),
+    "openrouter/x-ai/grok-4.3": ModelSpec(
+        "xAI Grok 4.3",
+        1000000,
+        OPENROUTER_PROVIDER_ID,
+        "Grok 4.3 routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.00125, "output": 0.0025, "cached": 0.0002, "cache_write": 0.00125},
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_vision=True,
+        supports_json_schema_response_format=True,
+        released_at="2026-05-15",
+    ),
+    "openrouter/meta-llama/llama-3.3-70b-instruct": ModelSpec(
+        "Meta Llama 3.3 70B Instruct",
+        131072,
+        OPENROUTER_PROVIDER_ID,
+        "Llama 3.3 70B Instruct routed through OpenRouter",
+        cost_per_1k_tokens={"input": 0.0001, "output": 0.00032, "cached": 0.0001, "cache_write": 0.0001},
+        max_tokens=16384,
+        default_temperature=0.7,
+        max_temperature=1.0,
+        supports_json_schema_response_format=True,
+        released_at="2024-12-06",
+    ),
 }
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
-_PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google")
+_PROVIDER_DISPLAY_ORDER: tuple[str, ...] = ("openai", "anthropic", "bedrock", "xai", "google", "openrouter")
 _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerate(_PROVIDER_DISPLAY_ORDER)}
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
@@ -723,7 +865,7 @@ _MODEL_ID_ALIASES: dict[str, str] = {}
 for _key, _spec in _CANONICAL_REGISTRY.items():
     MODEL_REGISTRY[_key] = _spec
     _bare = _key.split("/", 1)[1]
-    if _bare not in MODEL_REGISTRY:
+    if "/" not in _bare and _bare not in MODEL_REGISTRY:
         MODEL_REGISTRY[_bare] = _spec
         _MODEL_ID_ALIASES[_bare] = _key
 
@@ -918,7 +1060,7 @@ def _validate_supported_model_id_for_schema(model: object) -> str:
 SupportedModelId: TypeAlias = Annotated[
     str,
     BeforeValidator(_validate_supported_model_id_for_schema),
-    Field(json_schema_extra={"enum": list(_SUPPORTED_MODEL_ID_VALUES)}),
+    Field(json_schema_extra={"enum": get_supported_model_ids()}),
 ]
 
 

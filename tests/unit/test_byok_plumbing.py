@@ -105,6 +105,16 @@ class TestResolveApiKey:
 
         assert result == "AIza-local-gemini"
 
+    async def test_non_byok_openrouter_uses_env_key_when_syncly_key_missing(self, service, monkeypatch):
+        """OpenRouter platform calls use OPENROUTER_API_KEY when no platform secret is configured."""
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-local"}):
+            result = await service.resolve_api_key("tenant-abc", "openrouter/openai/gpt-5.4-nano")
+
+        assert result == "sk-or-local"
+
     async def test_byok_tenant_with_key_returns_key(self, service):
         """BYOK tenant with configured key -> returns the decrypted key."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)

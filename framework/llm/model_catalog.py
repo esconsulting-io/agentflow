@@ -18,6 +18,7 @@ previously applied snapshot (or the pure code registry) keeps serving.
 import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from functools import cache
 import os
 import re
@@ -33,6 +34,7 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     set_spec_overrides,
 )
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.usage_helpers import model_cost_candidates
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
@@ -43,6 +45,7 @@ _LITELLM_MAP_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model
 _LITELLM_COMMITS_URL = "https://api.github.com/repos/BerriAI/litellm/commits"
 _LITELLM_MAP_PATH = "model_prices_and_context_window.json"
 _XAI_MODELS_URL = "https://api.x.ai/v1/language-models"
+_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 _MODELS_DEV_URL = "https://models.dev/api.json"
 
 _FETCH_TIMEOUT_SECONDS = 30.0
@@ -148,6 +151,22 @@ def _per_1k(value: Any) -> float | None:
     return round(float(value) * 1000.0, _RATE_DECIMALS)
 
 
+def _decimal_per_1k(value: Any) -> float | None:
+    """Convert OpenRouter string per-token USD rates to per-1k."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        rate = Decimal(text)
+    except InvalidOperation:
+        return None
+    if rate < 0:
+        return None
+    return round(float(rate * Decimal(1000)), _RATE_DECIMALS)
+
+
 def _xai_per_1k(value: Any) -> float | None:
     """Convert an xAI cents-per-100M-tokens price to USD per 1k tokens."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -233,6 +252,43 @@ async def _fetch_xai_models(client: httpx.AsyncClient) -> list[dict[str, Any]] |
         safe_increment("model_catalog.source_error", tags=["source:xai"])
         return None
     return [model for model in models if isinstance(model, dict)]
+
+
+async def _fetch_openrouter_models(client: httpx.AsyncClient) -> dict[str, dict[str, Any]] | None:
+    """Fetch OpenRouter model facts keyed by OpenRouter model id; None when unavailable."""
+    headers: dict[str, str] = {"Accept": "application/json"}
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        response = await client.get(_OPENROUTER_MODELS_URL, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    except Exception as exc:  # noqa: BLE001 — optional source; code registry stays authoritative
+        logger.warning(
+            f"OpenRouter catalog fetch failed; openrouter/* models keep their code facts: {exc}",
+            event="model_catalog.source_error",
+            data={"source": "openrouter"},
+        )
+        safe_increment("model_catalog.source_error", tags=["source:openrouter"])
+        return None
+    models = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        logger.warning(
+            "OpenRouter catalog response missing 'data' list; skipping source",
+            event="model_catalog.source_error",
+            data={"source": "openrouter"},
+        )
+        safe_increment("model_catalog.source_error", tags=["source:openrouter"])
+        return None
+    by_id: dict[str, dict[str, Any]] = {}
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        model_id = model.get("id")
+        if isinstance(model_id, str) and model_id:
+            by_id[model_id] = model
+    return by_id
 
 
 async def _fetch_models_dev(client: httpx.AsyncClient) -> dict[str, Any] | None:
@@ -422,6 +478,9 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
     Returns None when the map doesn't cover the model (no entry, or missing
     input/output rates) — the model then keeps its code facts.
     """
+    if canonical_id.startswith(f"{OPENROUTER_PROVIDER_ID}/"):
+        return None
+
     entry: dict[str, Any] | None = None
     for candidate in model_cost_candidates(canonical_id):
         found = raw_map.get(candidate)
@@ -498,6 +557,53 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
         long_context_service_tier_cost_per_1k_tokens=long_context_service_tier_rates,
         context_window=_positive_int(entry.get("max_input_tokens")),
         max_tokens=_positive_int(entry.get("max_output_tokens")),
+    )
+
+
+def _openrouter_facts(
+    canonical_id: str,
+    code_spec: ModelSpec,
+    openrouter_models: dict[str, dict[str, Any]],
+) -> CatalogFacts | None:
+    if not canonical_id.startswith("openrouter/"):
+        return None
+    openrouter_model_id = canonical_id.split("/", 1)[1]
+    entry = openrouter_models.get(openrouter_model_id)
+    if entry is None:
+        return None
+    pricing = entry.get("pricing")
+    if not isinstance(pricing, dict):
+        return None
+    input_rate = _decimal_per_1k(pricing.get("prompt"))
+    output_rate = _decimal_per_1k(pricing.get("completion"))
+    if input_rate is None or output_rate is None:
+        return None
+    cached_rate = _decimal_per_1k(pricing.get("input_cache_read"))
+    if cached_rate is None:
+        cached_rate = input_rate
+    cache_write_rate = _decimal_per_1k(pricing.get("input_cache_write"))
+    if cache_write_rate is None:
+        cache_write_rate = input_rate
+    top_provider = entry.get("top_provider")
+    if not isinstance(top_provider, dict):
+        top_provider = {}
+    context_window = _positive_int(entry.get("context_length")) or _positive_int(top_provider.get("context_length"))
+    max_tokens = _positive_int(top_provider.get("max_completion_tokens"))
+    if max_tokens is None:
+        max_tokens = code_spec.max_tokens
+    return CatalogFacts(
+        cost_per_1k_tokens={
+            "input": input_rate,
+            "output": output_rate,
+            "cached": cached_rate,
+            "cache_write": cache_write_rate,
+        },
+        long_context_token_threshold=None,
+        long_context_cost_per_1k_tokens=None,
+        service_tier_cost_per_1k_tokens=None,
+        long_context_service_tier_cost_per_1k_tokens=None,
+        context_window=context_window,
+        max_tokens=max_tokens,
     )
 
 
@@ -894,6 +1000,7 @@ class ModelCatalogService:
                     f"LiteLLM map has {len(raw_map)} entries; expected at least {_MIN_LITELLM_MAP_ENTRIES}"
                 )
             xai_models = await _fetch_xai_models(client)
+            openrouter_models = await _fetch_openrouter_models(client)
             models_dev = await _fetch_models_dev(client)
 
         canonical_ids = get_supported_model_ids()
@@ -910,12 +1017,21 @@ class ModelCatalogService:
                     if merged is not None and merged is not facts:
                         facts = merged
                         source = "xai"
+            if openrouter_models is not None and canonical_id.startswith("openrouter/"):
+                openrouter_facts = _openrouter_facts(canonical_id, code_spec, openrouter_models)
+                if openrouter_facts is not None:
+                    facts = openrouter_facts
+                    source = "openrouter"
             if facts is None:
                 continue
             normalized[canonical_id] = facts
             provenance[canonical_id] = source
 
-        priced_ids = [cid for cid in canonical_ids if get_code_model_spec(cid).cost_per_1k_tokens is not None]
+        priced_ids = [
+            cid
+            for cid in canonical_ids
+            if get_code_model_spec(cid).cost_per_1k_tokens is not None and not cid.startswith("openrouter/")
+        ]
         if priced_ids:
             coverage = sum(1 for cid in priced_ids if cid in normalized) / len(priced_ids)
             if coverage < _MIN_PRICED_MODEL_COVERAGE:

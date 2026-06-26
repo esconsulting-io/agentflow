@@ -627,6 +627,39 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
     )
 
 
+def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[llm.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    tenant_service = AsyncMock()
+    tenant_service.set_model_availability = AsyncMock()
+    tenant_service.get_tenant_configurations = AsyncMock(return_value=[])
+    tenant_service.get_model_policy = AsyncMock(
+        return_value=SimpleNamespace(
+            mode="platform",
+            allowed_models=frozenset(),
+            disabled_providers=frozenset({"openrouter"}),
+            disabled_models=frozenset(),
+        )
+    )
+    monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
+
+    response = client.put(
+        "/llm/config/availability",
+        json={"disabled_providers": ["openrouter"], "disabled_models": []},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["disabled_providers"] == ["openrouter"]
+    tenant_service.set_model_availability.assert_awaited_once_with(
+        "tenant-a",
+        disabled_providers=["openrouter"],
+        disabled_models=[],
+        updated_by="service-user",
+    )
+
+
 def test_set_llm_model_availability_requires_full_policy_payload():
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
@@ -715,8 +748,11 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     assert response.status_code == 200
     body = response.json()
     gpt_model = next(model for model in body["models"] if model["id"] == "openai/gpt-5.4")
+    openrouter_model = next(model for model in body["models"] if model["id"] == "openrouter/openai/gpt-5.4-nano")
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
+    assert openrouter_model["provider"] == "openrouter"
+    assert openrouter_model["category"] == "chat"
     assert not any(model["provider"] == "bedrock" for model in body["models"])
     assert "use_cases" not in body
     assert "use_case_options" not in body

@@ -48,6 +48,7 @@ _PROVIDER_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1/models",
     "xai": "https://api.x.ai/v1/models",
     "google": "https://generativelanguage.googleapis.com/v1beta/models",
+    "openrouter": "https://openrouter.ai/api/v1/models",
 }
 
 
@@ -196,7 +197,7 @@ async def prewarm_provider_connections(
         logger.debug("Skipping prewarm: shared HTTP client not installed")
         return
 
-    selected = providers or list(_PROVIDER_BASE_URLS.keys())
+    selected = list(_PROVIDER_BASE_URLS) if providers is None else providers
     tasks = []
     for provider in selected:
         url = _PROVIDER_BASE_URLS.get(provider)

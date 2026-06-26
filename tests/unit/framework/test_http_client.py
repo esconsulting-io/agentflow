@@ -132,7 +132,7 @@ async def test_prewarm_issues_head_per_selected_provider(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_prewarm_default_warms_all_known_providers(monkeypatch):
+async def test_prewarm_default_warms_all_known_providers():
     calls: list[str] = []
 
     async def fake_head(url, timeout=None):
@@ -149,6 +149,18 @@ async def test_prewarm_default_warms_all_known_providers(monkeypatch):
     await http_client.prewarm_provider_connections()
 
     assert len(calls) == len(http_client._PROVIDER_BASE_URLS)
+    assert any("openrouter.ai" in url for url in calls)
+
+
+@pytest.mark.asyncio
+async def test_prewarm_explicit_openrouter_warms_provider():
+    fake_client = MagicMock()
+    fake_client.head = AsyncMock()
+    http_client._shared_client = fake_client
+
+    await http_client.prewarm_provider_connections(providers=["openrouter"])
+
+    fake_client.head.assert_awaited_once()
 
 
 @pytest.mark.asyncio

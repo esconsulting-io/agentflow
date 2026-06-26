@@ -1,6 +1,6 @@
 """
-Tests for LiteLLMService.create_response() -- single aresponses() path for all providers,
-stream adapter, and reasoning capture.
+Tests for LiteLLMService.create_response() -- aresponses() for native chaining providers,
+chat-completions fallback providers, stream adapters, and reasoning capture.
 """
 
 from contextlib import contextmanager
@@ -1157,7 +1157,7 @@ class TestStreamAdapter:
 
 
 # ---------------------------------------------------------------------------
-# create_response() -- all providers go through aresponses()
+# create_response() -- native chaining providers use aresponses(); others use chat completions
 # ---------------------------------------------------------------------------
 
 
@@ -1238,6 +1238,71 @@ class TestCreateResponse:
             assert call_kwargs["presence_penalty"] == 0.2
             assert call_kwargs["stop"] == ["STOP"]
             assert call_kwargs["seed"] == 123
+
+    @pytest.mark.asyncio
+    async def test_openrouter_routes_to_chat_completions_and_never_aresponses(self):
+        """OpenRouter is chat-only: create_response falls back to acompletion()."""
+        service = LiteLLMService()
+        model = "openrouter/openai/gpt-5.4-nano"
+        resolved_model = SimpleNamespace(model=model)
+        resolve_tenant_model = AsyncMock(return_value=resolved_model)
+        pricing_guard = MagicMock()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="hello", tool_calls=None), finish_reason=None)]
+            )
+
+        meta: dict = {"previous_response_id": "resp_prev"}
+        with (
+            patch("framework.llm.litellm_service.litellm") as mock_litellm,
+            patch("framework.llm.litellm_service.resolve_tenant_model", new=resolve_tenant_model),
+            patch("framework.llm.litellm_service._require_model_pricing", new=pricing_guard),
+            patch(
+                "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+                new=AsyncMock(return_value=SimpleNamespace(params={})),
+            ),
+            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch("framework.llm.litellm_service.install_shared_http_client"),
+            patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+            patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+            patch("framework.llm.litellm_service.annotation_context"),
+            patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock(span=SimpleNamespace())),
+            patch("framework.llm.litellm_service.finish_llm_span"),
+            patch("framework.llm.litellm_service.annotate_llmobs_span"),
+            patch("framework.llm.litellm_service.start_span"),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
+            patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        ):
+            mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
+            mock_litellm.aresponses = AsyncMock()
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "hi"}],
+                model=model,
+                temperature=0.7,
+                stream=True,
+                max_tokens=200,
+                response_metadata=meta,
+            )
+
+            content = ""
+            async for chunk in stream:
+                if hasattr(chunk, "choices") and chunk.choices:
+                    delta_content = getattr(chunk.choices[0].delta, "content", None)
+                    if delta_content:
+                        content += delta_content
+
+            mock_litellm.acompletion.assert_called_once()
+            mock_litellm.aresponses.assert_not_called()
+            resolve_tenant_model.assert_awaited_once()
+            pricing_guard.assert_called_with(model, service_tier=None)
+            call_kwargs = mock_litellm.acompletion.call_args.kwargs
+            assert call_kwargs["model"] == model
+            assert call_kwargs["stream"] is True
+            assert call_kwargs["stream_options"] == {"include_usage": True}
+            assert "previous_response_id" not in call_kwargs
+            assert "response_id" not in meta
             assert content == "hello"
 
     @pytest.mark.asyncio

@@ -39,6 +39,25 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "model_catalog"
 _LITELLM_MAP = json.loads((_FIXTURES / "litellm_map_excerpt.json").read_text())
 _XAI_MODELS = json.loads((_FIXTURES / "xai_language_models.json").read_text())["models"]
 _MODELS_DEV = json.loads((_FIXTURES / "models_dev_excerpt.json").read_text())
+_OPENROUTER_MODELS = {
+    "openai/gpt-5.4-nano": {
+        "id": "openai/gpt-5.4-nano",
+        "pricing": {
+            "prompt": "0.0000002",
+            "completion": "0.00000125",
+            "input_cache_read": "0.00000002",
+            "input_cache_write": "0.0000002",
+        },
+        "context_length": 400000,
+        "top_provider": {"max_completion_tokens": 128000},
+    },
+    "not-curated/model": {
+        "id": "not-curated/model",
+        "pricing": {"prompt": "0.0000001", "completion": "0.0000002"},
+        "context_length": 12345,
+        "top_provider": {"max_completion_tokens": 6789},
+    },
+}
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +74,7 @@ def _patch_sources(
     raw_map: dict | None = None,
     ref: str = "abc123def456",
     xai: list | None = None,
+    openrouter: dict[str, dict] | None = None,
     models_dev: dict | None = None,
     min_entries: int = 1,
     min_coverage: float = 0.0,
@@ -73,11 +93,15 @@ def _patch_sources(
     async def fake_xai(client):
         return xai
 
+    async def fake_openrouter(client):
+        return openrouter
+
     async def fake_models_dev(client):
         return models_dev
 
     monkeypatch.setattr(model_catalog, "_fetch_litellm_map", fake_litellm)
     monkeypatch.setattr(model_catalog, "_fetch_xai_models", fake_xai)
+    monkeypatch.setattr(model_catalog, "_fetch_openrouter_models", fake_openrouter)
     monkeypatch.setattr(model_catalog, "_fetch_models_dev", fake_models_dev)
     monkeypatch.setattr(model_catalog, "_MIN_LITELLM_MAP_ENTRIES", min_entries)
     monkeypatch.setattr(model_catalog, "_MIN_PRICED_MODEL_COVERAGE", min_coverage)
@@ -237,6 +261,77 @@ def test_positive_int_rejects_boolean_and_fractional_token_limits():
     assert model_catalog._positive_int(128000.5) is None
     assert model_catalog._positive_int(True) is None
     assert model_catalog._positive_int("128000") is None
+
+
+def test_openrouter_string_rates_normalize_to_per_1k():
+    facts = model_catalog._openrouter_facts(
+        "openrouter/openai/gpt-5.4-nano",
+        get_code_model_spec("openrouter/openai/gpt-5.4-nano"),
+        _OPENROUTER_MODELS,
+    )
+
+    assert facts is not None
+    assert facts.cost_per_1k_tokens == {
+        "input": pytest.approx(0.0002),
+        "output": pytest.approx(0.00125),
+        "cached": pytest.approx(0.00002),
+        "cache_write": pytest.approx(0.0002),
+    }
+    assert facts.context_window == 400000
+    assert facts.max_tokens == 128000
+
+
+def test_openrouter_bad_string_rates_are_not_covered():
+    spec = get_code_model_spec("openrouter/openai/gpt-5.4-nano")
+    bad_models = {
+        "openai/gpt-5.4-nano": {
+            "id": "openai/gpt-5.4-nano",
+            "pricing": {"prompt": "free-ish", "completion": "0.00000125"},
+            "context_length": 400000,
+        }
+    }
+
+    assert model_catalog._openrouter_facts("openrouter/openai/gpt-5.4-nano", spec, bad_models) is None
+
+
+def test_openrouter_non_string_rates_are_not_covered():
+    spec = get_code_model_spec("openrouter/openai/gpt-5.4-nano")
+    numeric_models = {
+        "openai/gpt-5.4-nano": {
+            "id": "openai/gpt-5.4-nano",
+            "pricing": {"prompt": 0.0000002, "completion": "0.00000125"},
+            "context_length": 400000,
+        }
+    }
+
+    assert model_catalog._openrouter_facts("openrouter/openai/gpt-5.4-nano", spec, numeric_models) is None
+
+
+def test_openrouter_source_sends_initialized_headers(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": []}
+
+    class CapturingClient:
+        def __init__(self):
+            self.headers = None
+
+        async def get(self, _url, *, headers):
+            self.headers = headers
+            return FakeResponse()
+
+    client = CapturingClient()
+
+    assert asyncio.run(model_catalog._fetch_openrouter_models(client)) == {}
+    assert client.headers == {
+        "Accept": "application/json",
+        "Authorization": "Bearer sk-or-test",
+    }
 
 
 def test_xai_facts_override_litellm_field_by_field():
@@ -486,6 +581,27 @@ def test_models_dev_disagreement_is_non_blocking_and_applies(monkeypatch):
     assert refresh_log["data"]["warnings"] == len(snapshot.warnings)
     assert refresh_log["data"]["non_blocking_findings"] == len(snapshot.warnings)
     assert ("model_catalog.warning", ["kind:models_dev_disagreement"]) in metrics
+
+
+def test_openrouter_source_updates_only_curated_models(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "openrouter"
+    assert snapshot.facts["openrouter/openai/gpt-5.4-nano"].max_tokens == 128000
+    assert "openrouter/not-curated/model" not in snapshot.facts
+    assert "openrouter/not-curated/model" not in get_supported_model_ids()
+
+
+def test_openrouter_optional_source_absent_keeps_code_registry(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=None)
+
+    snapshot = _refresh(ModelCatalogService())
+
+    assert snapshot.provenance["openrouter/openai/gpt-5.4-nano"] == "code"
+    assert not any(model_id.startswith("openrouter/") for model_id in snapshot.facts)
+    assert get_model_spec("openrouter/openai/gpt-5.4-nano").cost_per_1k_tokens["input"] == pytest.approx(0.0002)
 
 
 # ---------------------------------------------------------------------------

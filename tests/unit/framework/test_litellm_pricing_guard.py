@@ -509,6 +509,66 @@ def test_cost_breakdown_falls_back_to_requested_model_floor():
     assert breakdown["pricing_basis"]["unpriced_provider_model_name"] == "openai/gpt-4o-drifted"
 
 
+def test_openrouter_cost_breakdown_bills_requested_route_not_observed_provider_model():
+    from framework.llm import litellm_service
+
+    def _fake_compute_cost(*, model_name, **_kwargs):
+        assert model_name == "openrouter/openai/gpt-5.4-nano"
+        return {
+            "input_cost_usd": 0.0002,
+            "output_cost_usd": 0.00125,
+            "cached_cost_usd": 0.0,
+            "cache_write_cost_usd": 0.0,
+            "total_cost_usd": 0.00145,
+            "pricing_version": "test",
+            "pricing_basis": {"model": model_name},
+        }
+
+    with patch("framework.llm.litellm_service.compute_cost", side_effect=_fake_compute_cost):
+        breakdown, failed = litellm_service._cost_breakdown_with_requested_floor(
+            model_name="openai/gpt-5.4-nano",
+            requested_model_name="openrouter/openai/gpt-5.4-nano",
+            input_tokens=1000,
+            output_tokens=1000,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            service_tier=None,
+        )
+
+    assert failed is False
+    assert breakdown is not None
+    assert breakdown["total_cost_usd"] == 0.00145
+    assert breakdown["pricing_basis"]["model"] == "openrouter/openai/gpt-5.4-nano"
+    assert breakdown["pricing_basis"]["router_provider"] == "openrouter"
+    assert breakdown["pricing_basis"]["requested_model_name"] == "openrouter/openai/gpt-5.4-nano"
+    assert breakdown["pricing_basis"]["observed_provider_model_name"] == "openai/gpt-5.4-nano"
+    assert "cost_accounting_fallback" not in breakdown["pricing_basis"]
+
+
+def test_openrouter_pricing_basis_records_reported_cost_as_diagnostic_only():
+    from framework.llm import litellm_service
+
+    result = SimpleNamespace(
+        _hidden_params={
+            "additional_headers": {
+                "llm_provider-x-litellm-response-cost": "0.000123",
+                "x-generation-id": "generation-123",
+            }
+        }
+    )
+
+    basis = litellm_service._annotate_openrouter_pricing_basis(
+        {"model": "openrouter/openai/gpt-5.4-nano"},
+        requested_model_name="openrouter/openai/gpt-5.4-nano",
+        observed_model_name="openai/gpt-5.4-nano",
+        result=result,
+    )
+
+    assert basis["openrouter_reported_cost_usd"] == 0.000123
+    assert basis["openrouter_reported_cost_is_diagnostic"] is True
+    assert basis["openrouter_generation_id"] == "generation-123"
+
+
 async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
     """BYO tenant policy can rewrite the requested model. The pricing guard
     must check the *resolved* model so a remap to an unpriced target is

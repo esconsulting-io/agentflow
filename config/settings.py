@@ -398,6 +398,10 @@ class Settings(BaseSettings):
 
     # API Keys
     OPENAI_API_KEY: str | None = None
+    OPENROUTER_API_KEY: str | None = None
+    OPENROUTER_API_BASE: str | None = None
+    OR_SITE_URL: str | None = None
+    OR_APP_NAME: str | None = None
     OPENWEATHER_API_KEY: str | None = None
     COHERE_API_KEY: str | None = None
 

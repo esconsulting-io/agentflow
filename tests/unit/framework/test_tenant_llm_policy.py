@@ -13,6 +13,7 @@ from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     get_supported_byo_model_ids,
     is_byo_chat_model,
+    openrouter_litellm_params,
 )
 
 
@@ -237,6 +238,16 @@ def test_validate_model_availability_rejects_disabled_default_embedding_provider
         TenantLLMService._validate_model_availability(disabled_providers=["openai"], disabled_models=[])
 
 
+def test_validate_model_availability_accepts_openrouter_disabled_provider() -> None:
+    disabled_providers, disabled_models = TenantLLMService._validate_model_availability(
+        disabled_providers=["openrouter"],
+        disabled_models=[],
+    )
+
+    assert disabled_providers == ["openrouter"]
+    assert disabled_models == []
+
+
 def test_validate_model_availability_rejects_disabling_all_chat_models() -> None:
     disabled_providers = sorted(
         {
@@ -346,6 +357,78 @@ def test_validate_byo_policy_ready_accepts_chat_and_openai_embedding_models() ->
     service = TenantLLMService()
 
     service._validate_byo_policy_ready(_byo_policy(allowed={"openai/gpt-5.4-mini", "openai/text-embedding-3-small"}))
+
+
+def test_openrouter_byo_model_options_include_curated_chat_models() -> None:
+    models = get_supported_byo_model_ids("openrouter")
+
+    assert "openrouter/openai/gpt-5.4-nano" in models
+    assert "openai/text-embedding-3-small" not in models
+
+
+def test_validate_byo_policy_ready_rejects_openrouter_only_policy() -> None:
+    service = TenantLLMService()
+
+    with pytest.raises(ValueError, match="OpenAI embedding model"):
+        service._validate_byo_policy_ready(_byo_policy(allowed={"openrouter/openai/gpt-5.4-nano"}))
+
+
+def test_validate_byo_policy_ready_accepts_openrouter_chat_with_openai_embedding() -> None:
+    service = TenantLLMService()
+
+    service._validate_byo_policy_ready(
+        _byo_policy(allowed={"openrouter/openai/gpt-5.4-nano", "openai/text-embedding-3-small"})
+    )
+
+
+def test_build_model_policy_accepts_openrouter_provider() -> None:
+    service = TenantLLMService()
+
+    policy = service._build_model_policy_from_configs(
+        "byo",
+        [
+            SimpleNamespace(
+                key_source="tenant",
+                provider="openrouter",
+                encrypted_api_key="encrypted-openrouter",
+                allowed_models=["openrouter/openai/gpt-5.4-nano"],
+                model_preferences=None,
+            ),
+            SimpleNamespace(
+                key_source="tenant",
+                provider="openai",
+                encrypted_api_key="encrypted-openai",
+                allowed_models=["openai/text-embedding-3-small"],
+                model_preferences=None,
+            ),
+        ],
+    )
+
+    assert policy.configured_providers == frozenset({"openrouter", "openai"})
+    assert policy.allowed_models == frozenset({"openrouter/openai/gpt-5.4-nano", "openai/text-embedding-3-small"})
+
+
+def test_openrouter_litellm_params_are_env_driven(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_BASE", "https://openrouter.example/v1")
+    monkeypatch.setenv("OR_SITE_URL", "https://syncly.example")
+    monkeypatch.setenv("OR_APP_NAME", "Syncly Test")
+
+    assert openrouter_litellm_params("sk-or-test") == {
+        "api_key": "sk-or-test",
+        "base_url": "https://openrouter.example/v1",
+        "extra_headers": {
+            "HTTP-Referer": "https://syncly.example",
+            "X-OpenRouter-Title": "Syncly Test",
+        },
+    }
+
+
+def test_openrouter_litellm_params_omits_missing_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_BASE", raising=False)
+    monkeypatch.delenv("OR_SITE_URL", raising=False)
+    monkeypatch.delenv("OR_APP_NAME", raising=False)
+
+    assert openrouter_litellm_params(None) == {}
 
 
 def test_validate_byo_policy_ready_rejects_when_availability_disables_only_chat_model() -> None:

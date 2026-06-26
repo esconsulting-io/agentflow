@@ -253,6 +253,32 @@ def test_model_registry_declares_strict_json_schema_support() -> None:
     assert supports_json_schema_response_format("deepseek/deepseek-chat") is False
 
 
+def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
+    openrouter_models = [model_id for model_id in get_supported_model_ids() if model_id.startswith("openrouter/")]
+
+    assert openrouter_models == [
+        "openrouter/openai/gpt-5.4",
+        "openrouter/openai/gpt-5.4-mini",
+        "openrouter/openai/gpt-5.4-nano",
+        "openrouter/anthropic/claude-opus-4.8",
+        "openrouter/anthropic/claude-sonnet-4.6",
+        "openrouter/anthropic/claude-haiku-4.5",
+        "openrouter/google/gemini-3.1-pro-preview",
+        "openrouter/google/gemini-3.5-flash",
+        "openrouter/x-ai/grok-4.3",
+        "openrouter/meta-llama/llama-3.3-70b-instruct",
+    ]
+    spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
+    assert spec is not None
+    assert spec.provider == "openrouter"
+    assert spec.thinking_mechanism is None
+    assert spec.supported_reasoning_efforts is None
+    assert supports_json_schema_response_format("openrouter/openai/gpt-5.4-nano") is True
+    assert get_model_provider("openrouter/openai/gpt-5.4-nano") == "openrouter"
+    assert get_canonical_model_id("openrouter/openai/gpt-5.4-nano") == "openrouter/openai/gpt-5.4-nano"
+    assert get_canonical_model_id("openai/gpt-5.4-nano") == "openai/gpt-5.4-nano"
+
+
 def test_display_model_ids_sort_anthropic_newest_first() -> None:
     anthropic_models = [
         model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "anthropic"

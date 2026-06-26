@@ -9,6 +9,7 @@ router prefix, will make these fail.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -92,6 +93,7 @@ def client_with_stub_registry(monkeypatch):
     set_agent_registry(_StubRegistry())
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
+    monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
     app.dependency_overrides[get_current_user] = lambda: Auth0User(
         auth0_user_id="auth0|test",
         email="test@example.com",
@@ -228,6 +230,15 @@ async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(cl
 
     assert response.status_code == 200
     assert not any(item["id"] == "bedrock/amazon.nova-pro-v1:0" for item in response.json())
+
+
+@pytest.mark.asyncio
+async def test_models_exposes_openrouter(client_with_stub_registry):
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in response.json())
 
 
 @pytest.mark.asyncio

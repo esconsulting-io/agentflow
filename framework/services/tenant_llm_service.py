@@ -25,6 +25,7 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
     supports_vision,
 )
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.logging.enhanced_logger import get_logger
 from framework.services.bedrock_llm import (
     BEDROCK_AUTH_MODE_API_KEY,
@@ -63,7 +64,9 @@ _POLICY_CACHE_TTL = 30
 _POLICY_CACHE_MAX = 500
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 LLM_KEY_MODES = {"platform", "byo"}
-SUPPORTED_PROVIDER_IDS = frozenset({"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID})
+SUPPORTED_PROVIDER_IDS = frozenset(
+    {"openai", "anthropic", "google", "xai", BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID}
+)
 EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "openai": frozenset(
         model
@@ -94,9 +97,12 @@ __all__ = [
     "bedrock_litellm_params",
     "byo_model_category",
     "get_supported_byo_model_ids",
+    "get_supported_provider_ids",
     "get_tenant_llm_service",
     "is_byo_chat_model",
     "is_byo_embedding_model",
+    "is_supported_provider_id",
+    "openrouter_litellm_params",
     "resolve_tenant_api_key",
     "resolve_tenant_litellm_credentials",
     "resolve_tenant_model",
@@ -149,7 +155,7 @@ class ResolvedTenantModel:
 
 @dataclass(frozen=True)
 class ResolvedLiteLLMCredentials:
-    params: dict[str, str] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 class TenantModelPolicyError(RuntimeError):
@@ -167,6 +173,43 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     else:
         model_ids = {model for model in model_ids if get_model_provider(model, default="") != BEDROCK_PROVIDER_ID}
     return sort_model_ids_for_display(model_ids)
+
+
+def get_supported_provider_ids() -> frozenset[str]:
+    return SUPPORTED_PROVIDER_IDS
+
+
+def is_supported_provider_id(provider: str | None) -> bool:
+    normalized = str(provider or "").strip().lower()
+    return bool(normalized) and normalized in get_supported_provider_ids()
+
+
+def openrouter_litellm_params(api_key: str | None = None) -> dict[str, Any]:
+    """Return the narrow env-driven LiteLLM params for OpenRouter requests.
+
+    Omit ``api_key`` entirely when absent so callers never hand LiteLLM a
+    literal ``None`` key. Key resolution decides whether a missing key is
+    allowed before runtime routing reaches this helper.
+    """
+    params: dict[str, Any] = {}
+    if api_key:
+        params["api_key"] = api_key
+
+    base_url = os.getenv("OPENROUTER_API_BASE", "").strip()
+    if base_url:
+        params["base_url"] = base_url
+
+    extra_headers: dict[str, str] = {}
+    site_url = os.getenv("OR_SITE_URL", "").strip()
+    if site_url:
+        extra_headers["HTTP-Referer"] = site_url
+    app_name = os.getenv("OR_APP_NAME", "").strip()
+    if app_name:
+        extra_headers["X-OpenRouter-Title"] = app_name
+    if extra_headers:
+        params["extra_headers"] = extra_headers
+
+    return params
 
 
 def _emit_cache_metric(cache_name: str, *, hit: bool) -> None:
@@ -223,7 +266,7 @@ class TenantLLMService:
     @staticmethod
     def _normalize_provider(provider: str) -> str:
         normalized = provider.strip().lower()
-        if normalized not in SUPPORTED_PROVIDER_IDS:
+        if not is_supported_provider_id(normalized):
             raise ValueError(f"Unsupported LLM provider: {provider!r}")
         return normalized
 
@@ -297,7 +340,7 @@ class TenantLLMService:
             providers,
             field_name="disabled_providers",
             item_label="disabled provider",
-            supported_ids=SUPPORTED_PROVIDER_IDS,
+            supported_ids=get_supported_provider_ids(),
         )
 
     @staticmethod
@@ -373,7 +416,7 @@ class TenantLLMService:
             if not encrypted_api_key:
                 continue
             raw_provider = str(config.provider).strip().lower()
-            if raw_provider not in SUPPORTED_PROVIDER_IDS:
+            if not is_supported_provider_id(raw_provider):
                 continue
             provider = self._normalize_provider(raw_provider)
             configured_providers.add(provider)
@@ -629,7 +672,7 @@ class TenantLLMService:
 
         Args:
             tenant_id: Tenant identifier
-            provider: LLM provider (openai, anthropic, google, xai)
+            provider: LLM provider (openai, anthropic, google, xai, bedrock, openrouter)
 
         Returns:
             API key string or None
@@ -638,7 +681,7 @@ class TenantLLMService:
         # Check if tenant has opted in to use custom API keys
         uses_custom_keys = await self._tenant_uses_custom_keys(tenant_id)
 
-        if provider not in SUPPORTED_PROVIDER_IDS:
+        if not is_supported_provider_id(provider):
             if uses_custom_keys:
                 logger.error(
                     f"Tenant {tenant_id} is configured for BYO LLMs but provider {provider!r} is not supported "
@@ -688,6 +731,10 @@ class TenantLLMService:
                 gemini_api_key = os.getenv("GEMINI_API_KEY")
                 if gemini_api_key:
                     return gemini_api_key
+            if provider == OPENROUTER_PROVIDER_ID:
+                openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+                if openrouter_api_key:
+                    return openrouter_api_key
             logger.debug(f"No default platform-default API key available for provider {provider}")
             return None
 
@@ -751,7 +798,7 @@ class TenantLLMService:
                         sa.select(LLMConfigurationModel.id)
                         .where(
                             sa.and_(
-                                sa.func.lower(LLMConfigurationModel.provider).in_(sorted(SUPPORTED_PROVIDER_IDS)),
+                                sa.func.lower(LLMConfigurationModel.provider).in_(sorted(get_supported_provider_ids())),
                                 LLMConfigurationModel.key_source == "tenant",
                                 LLMConfigurationModel.is_active,
                                 LLMConfigurationModel.encrypted_api_key.isnot(None),
@@ -1009,6 +1056,8 @@ class TenantLLMService:
         provider = get_model_provider(model)
         if provider != BEDROCK_PROVIDER_ID:
             api_key = await self.resolve_api_key(tenant_id, model)
+            if provider == OPENROUTER_PROVIDER_ID:
+                return ResolvedLiteLLMCredentials(openrouter_litellm_params(api_key))
             return ResolvedLiteLLMCredentials({"api_key": api_key} if api_key else {})
 
         uses_custom_keys = await self._tenant_uses_custom_keys(tenant_id)
@@ -1371,7 +1420,7 @@ class TenantLLMService:
             raw_provider = str(getattr(config, "provider", "")).strip().lower()
             if (
                 await self.get_llm_key_mode(tenant_id) == "byo"
-                and raw_provider in SUPPORTED_PROVIDER_IDS
+                and is_supported_provider_id(raw_provider)
                 and str(getattr(config, "key_source", "")) == "tenant"
             ):
                 remaining_result = await session.execute(

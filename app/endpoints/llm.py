@@ -38,6 +38,7 @@ from framework.llm.litellm_service import (
     record_raw_embedding_usage,
 )
 from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display, supports_vision
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -62,12 +63,14 @@ from framework.services.tenant_external_api_key_service import (
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
-    SUPPORTED_PROVIDER_IDS,
     byo_model_category,
     get_supported_byo_model_ids,
+    get_supported_provider_ids,
     get_tenant_llm_service,
     is_byo_chat_model,
     is_byo_embedding_model,
+    is_supported_provider_id,
+    openrouter_litellm_params,
 )
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_or_503, try_acquire_sse_slot
@@ -814,11 +817,16 @@ class TestAPIKeyRequest(BaseModel):
 
 def _provider_type(provider: str) -> str:
     normalized_provider = provider.strip().lower()
-    if normalized_provider in SUPPORTED_PROVIDER_IDS:
+    if is_supported_provider_id(normalized_provider):
         return "llm"
     if is_external_api_key_provider(normalized_provider):
         return "external"
     return "unknown"
+
+
+def _require_supported_llm_provider(provider: str) -> None:
+    if not is_supported_provider_id(provider):
+        raise ValueError(f"Unsupported LLM provider: {provider!r}")
 
 
 def _api_key_provider_options() -> list[APIKeyProviderOption]:
@@ -827,6 +835,7 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
         "bedrock": "Amazon Bedrock",
         "google": "Google Gemini",
         "openai": "OpenAI",
+        OPENROUTER_PROVIDER_ID: "OpenRouter",
         "xai": "xAI",
     }
     # External providers are surfaced by the integrations API, not here.
@@ -840,7 +849,7 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
             description="Tenant BYO LLM provider key.",
             platform_configured=False,
         )
-        for provider in sorted(SUPPORTED_PROVIDER_IDS)
+        for provider in sorted(get_supported_provider_ids())
     ]
 
 
@@ -875,7 +884,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     # External providers are managed via /api/v1/integrations and live in
     # ``tenant_integrations``. Keep only LLM-provider rows so stale external
     # rows left in ``llm_configurations`` never surface here.
-    llm_configs = [config for config in configs if str(config.provider).strip().lower() in SUPPORTED_PROVIDER_IDS]
+    llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
     return LLMConfigListResponse(
         mode=policy.mode,
         configurations=[_configuration_response(config) for config in llm_configs],
@@ -955,10 +964,12 @@ def _models_to_test(
     *,
     additional_supported_model_ids: set[str] | frozenset[str] | None = None,
 ) -> list[str]:
+    _require_supported_llm_provider(provider)
     test_models = {
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
         "google": "gemini/gemini-2.5-flash",
+        OPENROUTER_PROVIDER_ID: "openrouter/openai/gpt-5.4-nano",
         "xai": "xai/grok-4.3",
     }
     if models is None:
@@ -1042,7 +1053,7 @@ def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestA
         raise ValueError("Bedrock auth fields are only valid for provider 'bedrock'.")
 
 
-async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, params: dict[str, str]) -> None:
+async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, params: dict[str, Any]) -> None:
     """Probe a candidate provider credential against ``model``.
 
     Runs a minimal billable provider call (``max_tokens=5`` chat, or a one-item
@@ -1134,6 +1145,7 @@ async def save_llm_configuration(
                 status_code=400,
                 detail="External providers are configured via /api/v1/integrations",
             )
+        _require_supported_llm_provider(request_provider)
 
         tenant_service = get_tenant_llm_service()
         _reject_bedrock_fields_for_non_bedrock(request, request_provider)
@@ -1304,6 +1316,7 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
     provider = request.provider.strip().lower()
     additional_supported_model_ids: set[str] | None = None
     try:
+        _require_supported_llm_provider(provider)
         _reject_bedrock_fields_for_non_bedrock(request, provider)
         if provider == BEDROCK_PROVIDER_ID:
             payload = _bedrock_payload_from_request(request)
@@ -1314,7 +1327,9 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
             api_key = (request.api_key or "").strip()
             if not api_key:
                 return {"valid": False, "error": "API key cannot be empty."}
-            credential_params = {"api_key": api_key}
+            credential_params = (
+                openrouter_litellm_params(api_key) if provider == OPENROUTER_PROVIDER_ID else {"api_key": api_key}
+            )
     except ValueError as e:
         return {"valid": False, "error": str(e)}
     try:

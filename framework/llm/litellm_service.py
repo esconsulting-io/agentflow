@@ -98,6 +98,7 @@ from framework.llm.model_registry import (
     normalize_temperature_for_model,
     supports_json_schema_response_format,
 )
+from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
@@ -2302,6 +2303,77 @@ def _cache_write_ttl_for_pricing(model_name: str, cache_write_tokens: int) -> st
     return None
 
 
+def _is_openrouter_model(model: str) -> bool:
+    canonical_model = get_canonical_model_id(model) or model
+    return extract_provider(canonical_model, default=None) == OPENROUTER_PROVIDER_ID
+
+
+def _hidden_additional_headers(result: Any) -> dict[str, Any]:
+    hidden_params = getattr(result, "_hidden_params", None)
+    if not isinstance(hidden_params, dict):
+        return {}
+    headers = hidden_params.get("additional_headers")
+    return headers if isinstance(headers, dict) else {}
+
+
+def _openrouter_reported_cost(result: Any | None = None, usage: Any | None = None) -> float | None:
+    """Return OpenRouter's diagnostic cost when usage or response headers expose it.
+
+    Streaming paths can provide final usage without a response object, while
+    non-stream paths can expose cost only through LiteLLM's hidden response
+    headers. Missing or unparsable values intentionally return ``None``.
+    """
+    raw_cost = usage_field(usage, "cost") if usage is not None else None
+    if raw_cost is None and result is not None:
+        raw_cost = _hidden_additional_headers(result).get("llm_provider-x-litellm-response-cost")
+    if isinstance(raw_cost, bool) or raw_cost is None:
+        return None
+    if isinstance(raw_cost, (int, float)):
+        return float(raw_cost)
+    if isinstance(raw_cost, str):
+        try:
+            return float(raw_cost)
+        except ValueError:
+            return None
+    return None
+
+
+def _openrouter_generation_id(result: Any | None = None) -> str | None:
+    if result is None:
+        return None
+    headers = _hidden_additional_headers(result)
+    for key in ("x-generation-id", "X-Generation-Id"):
+        value = headers.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _annotate_openrouter_pricing_basis(
+    pricing_basis: dict[str, Any],
+    *,
+    requested_model_name: str,
+    observed_model_name: str,
+    result: Any | None = None,
+    usage: Any | None = None,
+) -> dict[str, Any]:
+    if not _is_openrouter_model(requested_model_name):
+        return pricing_basis
+    annotated = dict(pricing_basis)
+    annotated["router_provider"] = OPENROUTER_PROVIDER_ID
+    annotated["requested_model_name"] = requested_model_name
+    if observed_model_name and observed_model_name != requested_model_name:
+        annotated["observed_provider_model_name"] = observed_model_name
+    reported_cost = _openrouter_reported_cost(result=result, usage=usage)
+    if reported_cost is not None:
+        annotated["openrouter_reported_cost_usd"] = reported_cost
+        annotated["openrouter_reported_cost_is_diagnostic"] = True
+    generation_id = _openrouter_generation_id(result=result)
+    if generation_id is not None:
+        annotated["openrouter_generation_id"] = generation_id
+    return annotated
+
+
 # Private helper shared by stream and non-stream accounting; the old stream-only
 # name was intentionally retired when non-stream provider drift started using it.
 def _cost_breakdown_with_requested_floor(
@@ -2322,6 +2394,30 @@ def _cost_breakdown_with_requested_floor(
     charge the requested/resolved model's rate as a floor and emit a
     cost-accounting failure counter for the drift.
     """
+    if _is_openrouter_model(requested_model_name):
+        try:
+            breakdown = compute_cost(
+                model_name=requested_model_name,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
+                cache_write_tokens=cache_write_tokens,
+                service_tier=service_tier,
+            )
+        except KeyError:
+            logger.error(
+                f"Pricing missing for requested OpenRouter model '{requested_model_name}' during cost computation",
+                event="llm.cost_computation.pricing_missing",
+                data={"model": requested_model_name, "observed_model": model_name},
+            )
+            raise ModelPricingMissingError(requested_model_name) from None
+        breakdown["pricing_basis"] = _annotate_openrouter_pricing_basis(
+            breakdown["pricing_basis"],
+            requested_model_name=requested_model_name,
+            observed_model_name=model_name,
+        )
+        return breakdown, False
+
     try:
         return (
             compute_cost(
@@ -4226,6 +4322,12 @@ class LiteLLMService:
                         actual_service_tier=actual_service_tier,
                         provider_reported_service_tier=provider_reported_service_tier,
                     )
+                    pricing_basis = _annotate_openrouter_pricing_basis(
+                        pricing_basis,
+                        requested_model_name=model,
+                        observed_model_name=observed_model,
+                        usage=last_chunk_usage,
+                    )
 
             usage_recorded = await _record_llm_usage_event(
                 tenant_id=tenant_id,
@@ -5545,6 +5647,13 @@ class LiteLLMService:
                                 actual_service_tier=actual_service_tier,
                                 provider_reported_service_tier=provider_reported_service_tier,
                             )
+                            pricing_basis = _annotate_openrouter_pricing_basis(
+                                pricing_basis,
+                                requested_model_name=target_model,
+                                observed_model_name=cost_model,
+                                result=result,
+                                usage=usage,
+                            )
                         elif cost_accounting_failed:
                             raise ModelPricingMissingError(cost_model)
 
@@ -6461,10 +6570,11 @@ class LiteLLMService:
         request_timeout: int | float | None = None,
     ) -> Any:
         """
-        Create a response via litellm.aresponses() for all providers.
+        Create a response via litellm.aresponses() for native chaining providers.
 
-        LiteLLM handles provider dispatch internally: native Responses API for
-        providers that support it, internal bridge to chat-completions for others.
+        Providers without server-side response chaining dispatch through
+        create_chat_completion so their native chat-completion adapters stay in
+        control. OpenRouter is intentionally chat-only in v1.
 
         When previous_response_id is available and the provider manages
         server-side state (OpenAI, XAI), only the minimal continuation input
@@ -6541,7 +6651,7 @@ class LiteLLMService:
             stream=stream,
         )
 
-        # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock)
+        # Non-Responses-API providers (Anthropic/Gemini/DeepSeek/Bedrock/OpenRouter)
         # use chat completions: LiteLLM's Responses→chat bridge drops
         # provider-native reasoning payloads on input — Anthropic
         # thinking_blocks lose their signatures, silently downgrading
@@ -6930,6 +7040,13 @@ class LiteLLMService:
                                 requested_service_tier=effective_service_tier,
                                 actual_service_tier=actual_service_tier,
                                 provider_reported_service_tier=provider_reported_service_tier,
+                            )
+                            pricing_basis = _annotate_openrouter_pricing_basis(
+                                pricing_basis,
+                                requested_model_name=target_model,
+                                observed_model_name=cost_model,
+                                result=result,
+                                usage=usage,
                             )
                         elif cost_accounting_failed:
                             raise ModelPricingMissingError(cost_model)
