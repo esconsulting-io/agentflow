@@ -34,6 +34,7 @@ GENERIC_SUMMARY_PREVIEW_ITEMS = 3
 GENERIC_SUMMARY_PREVIEW_KEYS = 20
 GENERIC_SUMMARY_PREVIEW_CHARS = 1200
 GENERIC_SUMMARY_PREVIEW_DEPTH = 3
+MEETING_SUMMARY_ATTENDEE_LIMIT = 12
 
 
 def _unbounded_result(result: Any) -> Any:
@@ -199,8 +200,25 @@ def _summarize_emails(result: dict) -> dict:
     return summarize_record_list(result, "emails")
 
 
+def _meeting_summary_preview(meeting: Any) -> Any:
+    if not isinstance(meeting, dict):
+        return meeting
+
+    preview = dict(meeting)
+    attendees = meeting.get("attendees")
+    if isinstance(attendees, list) and len(attendees) > MEETING_SUMMARY_ATTENDEE_LIMIT:
+        preview["attendees"] = attendees[:MEETING_SUMMARY_ATTENDEE_LIMIT]
+    return preview
+
+
 def _summarize_meetings(result: dict) -> dict:
-    return summarize_record_list(result, "meetings")
+    items = result.get("meetings", [])
+    fields = list(items[0].keys()) if items else []
+    return {
+        "total": _get_total(result, items),
+        "fields": fields,
+        "preview": [_meeting_summary_preview(item) for item in items[:3]],
+    }
 
 
 def _summarize_task_facets(data: list[dict[str, Any]]) -> dict[str, dict[str, int]]:

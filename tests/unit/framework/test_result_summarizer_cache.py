@@ -245,6 +245,54 @@ def test_records_tool_summary_matches_artifact_preview_chrome():
     assert summary["object_type"] == "accounts"
 
 
+@pytest.mark.asyncio
+async def test_search_meetings_cache_summary_caps_attendees_but_stores_full_payload(monkeypatch):
+    attendees = [
+        {
+            "name": f"Attendee {index}",
+            "email": f"attendee-{index}@example.com",
+            "responseStatus": "accepted",
+        }
+        for index in range(15)
+    ]
+    result = {
+        "count": 1,
+        "meetings": [
+            {
+                "uuid": "meeting-1",
+                "name": "Customer Sync",
+                "attendees_count": len(attendees),
+                "attendees": attendees,
+            }
+        ],
+    }
+    captured: dict[str, object] = {}
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            captured["conversation_id"] = conversation_id
+            captured["encoded_data"] = encoded_data
+            captured["encoded_byte_length"] = encoded_byte_length
+            captured["items_key"] = items_key
+            captured["ttl_seconds"] = ttl_seconds
+            return CachedResultRef(cache_id="cr_meetingsfull", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+
+    cached = await result_summarizers.cache_large_result(result, "search_meetings", "conv_1")
+
+    assert cached is not None
+    assert cached["cache_id"] == "cr_meetingsfull"
+    assert captured["items_key"] == "meetings"
+    stored = json.loads(captured["encoded_data"])
+    assert len(stored["meetings"][0]["attendees"]) == 15
+
+    preview_meeting = cached["summary"]["preview"][0]
+    assert len(preview_meeting["attendees"]) == result_summarizers.MEETING_SUMMARY_ATTENDEE_LIMIT
+    assert preview_meeting["attendees_count"] == 15
+
+
 def test_tasks_tool_summary_includes_sidebar_artifact_ids():
     summary = result_summarizers._summarize_tasks(
         {

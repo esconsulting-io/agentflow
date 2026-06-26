@@ -201,6 +201,26 @@ def _validate_calendar_rep_ids(rep_ids: list[str] | None, *, tool_name: str) -> 
     return validated
 
 
+def _matching_attendees(attendees: list[dict[str, Any]], attendee_email: str | None) -> list[dict[str, Any]]:
+    if attendee_email is None:
+        return attendees
+    needle = attendee_email.lower()
+    return [a for a in attendees if (a.get("email") or "").lower() == needle]
+
+
+def _format_attendee_for_result(attendee: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: v
+        for k, v in {
+            "name": attendee.get("name"),
+            "email": attendee.get("email"),
+            "internal": attendee.get("isInternal"),
+            "responseStatus": attendee.get("responseStatus"),
+        }.items()
+        if v is not None
+    }
+
+
 def _format_meeting(meeting: dict) -> dict:
     """Flatten meeting data into a compact LLM-friendly dict, omitting null values.
 
@@ -249,18 +269,7 @@ def _format_meeting(meeting: dict) -> dict:
     if attendees:
         result["attendees_count"] = len(attendees)
         result["internalOnly"] = all(a.get("isInternal") for a in attendees)
-        result["attendees"] = [
-            {
-                k: v
-                for k, v in {
-                    "name": a.get("name"),
-                    "email": a.get("email"),
-                    "internal": a.get("isInternal"),
-                }.items()
-                if v is not None
-            }
-            for a in attendees[:8]
-        ]
+        result["attendees"] = [_format_attendee_for_result(a) for a in attendees]
 
     if meeting.get("hasBotScheduled") is not None:
         result["has_bot_scheduled"] = meeting["hasBotScheduled"]
@@ -299,12 +308,32 @@ async def _fetch_raw_meetings_by_uuid(uuids: list[str]) -> list[dict[str, Any]]:
         tool_name="search_meetings",
     )
     meetings = (data.get("meetingsByUuids") or []) if isinstance(data, dict) else []
-    return [meeting for meeting in meetings if isinstance(meeting, dict)]
+    valid_meetings = [meeting for meeting in meetings if isinstance(meeting, dict)]
+    meetings_by_uuid = {meeting.get("uuid"): meeting for meeting in valid_meetings}
+    ordered = [meetings_by_uuid[uuid] for uuid in uuids if uuid in meetings_by_uuid]
+    requested = set(uuids)
+    ordered.extend(meeting for meeting in valid_meetings if meeting.get("uuid") not in requested)
+    return ordered
 
 
-async def _fetch_meetings_by_uuid(uuids: list[str]) -> dict[str, Any]:
+async def _fetch_meetings_by_uuid(
+    uuids: list[str],
+    *,
+    attendee_email: str | None = None,
+    external_only: bool | None = None,
+    internal_only: bool | None = None,
+    response_status: str | None = None,
+) -> dict[str, Any]:
     """Batch-fetch and format full meeting details."""
     meetings = await _fetch_raw_meetings_by_uuid(uuids)
+    if any(v is not None for v in (attendee_email, external_only, internal_only, response_status)):
+        meetings = _apply_client_side_filters(
+            meetings,
+            attendee_email=attendee_email,
+            external_only=external_only,
+            internal_only=internal_only,
+            response_status=response_status,
+        )
     formatted = [_format_meeting(m) for m in meetings]
     return {"count": len(formatted), "meetings": formatted}
 
@@ -322,18 +351,34 @@ def _apply_client_side_filters(
     for m in meetings:
         attendees = m.get("attendees") or []
 
+        attendees_for_response_status = attendees
         if attendee_email:
-            emails = {(a.get("email") or "").lower() for a in attendees}
-            if attendee_email.lower() not in emails:
+            attendees_for_response_status = _matching_attendees(attendees, attendee_email)
+            if not attendees_for_response_status:
                 continue
         if external_only and (not attendees or all(a.get("isInternal") for a in attendees)):
             continue
         if internal_only and (not attendees or any(not a.get("isInternal") for a in attendees)):
             continue
-        if response_status and not any(a.get("responseStatus") == response_status for a in attendees):
+        if response_status and not any(
+            a.get("responseStatus") == response_status for a in attendees_for_response_status
+        ):
             continue
 
         out.append(m)
+
+    logger.debug(
+        "Applied meeting client-side detail filters",
+        event="meeting_detail_filters_applied",
+        data={
+            "input_count": len(meetings),
+            "output_count": len(out),
+            "attendee_email_filter": attendee_email is not None,
+            "external_only": external_only,
+            "internal_only": internal_only,
+            "response_status": response_status,
+        },
+    )
     return out
 
 
@@ -388,6 +433,13 @@ def _restore_search_accounts(
                 break
 
 
+async def _fetch_detailed_search_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fetch full meeting details for search-index hits and retain search-only account context."""
+    detailed = await _fetch_raw_meetings_by_uuid(_meeting_ids_from_search_rows(rows))
+    _restore_search_accounts(detailed, _accounts_by_meeting_id(rows))
+    return detailed
+
+
 def _pagination_total(payload: dict[str, Any]) -> int | None:
     pagination = payload.get("pagination") if isinstance(payload, dict) else None
     total = pagination.get("total") if isinstance(pagination, dict) else None
@@ -429,9 +481,7 @@ async def _search_meetings_with_detail_filters(
             break
 
         searched_count += len(raw)
-        accounts_by_uuid = _accounts_by_meeting_id(raw)
-        detailed = await _fetch_raw_meetings_by_uuid(_meeting_ids_from_search_rows(raw))
-        _restore_search_accounts(detailed, accounts_by_uuid)
+        detailed = await _fetch_detailed_search_rows(raw)
         matched.extend(
             _apply_client_side_filters(
                 detailed,
@@ -451,15 +501,25 @@ async def _search_meetings_with_detail_filters(
         has_more = True
 
     formatted = [_format_meeting(m) for m in matched[:limit]]
+    filtering: dict[str, Any] = {
+        "searched_count": searched_count,
+        "source_total": source_total,
+        "scan_limit": MAX_ATTENDEE_FILTER_SCAN,
+        "partial": has_more,
+    }
+    if has_more:
+        filtering["partial_reason"] = (
+            "scan_limit_reached"
+            if searched_count >= MAX_ATTENDEE_FILTER_SCAN
+            else "result_limit_reached_before_source_exhausted"
+        )
     return {
         "count": len(formatted),
         "total": len(matched) if not has_more else None,
         "limit": limit,
         "meetings": formatted,
-        "searched_count": searched_count,
-        "source_total": source_total,
         "has_more": has_more,
-        "partial": has_more,
+        "filtering": filtering,
     }
 
 
@@ -810,7 +870,7 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
         "Search meetings by date range, name, account, or attendee. "
         "Calendar-wide searches default to the current user's calendar; pass repIds=['all'] for global. "
         "Pass recordId (Syncly account ID) to filter by account. "
-        "Returns meetings with attendees and account info."
+        "Use meetingUuids or attendee/status filters when you need full attendee RSVP details."
     ),
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
@@ -835,18 +895,18 @@ async def search_meetings(
     Search meetings with flexible filters. Also accepts meetingUuids for direct lookup.
 
     Args:
-        meetingUuids: Look up specific meetings by UUID. Bypasses date-range scoping.
+        meetingUuids: Look up specific meetings by UUID with full attendee details. Bypasses date-range scoping.
         name: Filter by meeting name (contains match).
         recordId: Syncly account ID to filter meetings to a single account.
         startDateTime: Range start in ISO 8601. Omit both start/end to search all time.
         endDateTime: Range end in ISO 8601. Omit both start/end to search all time.
-        attendeeEmail: Filter to meetings where this email is an attendee.
+        attendeeEmail: Filter to meetings where this email is an attendee. Fetches full attendee details.
         externalOnly: Only meetings with external attendees. Cannot combine with internalOnly.
         internalOnly: Only internal-only meetings. Cannot combine with externalOnly.
         fullDay: true for full-day events only, false for timed events only.
         repIds: Filter to meetings where these reps are attendees. Pass ["self"] for the current user or ["all"]
             for the global meeting set. When omitted for calendar-wide searches, defaults to ["self"].
-        responseStatus: Filter by the attendee's calendar response.
+        responseStatus: Filter by attendee calendar response. Combine with attendeeEmail for one attendee's RSVP.
         limit: Max meetings to return.
     """
     tool_name = "search_meetings"
@@ -875,7 +935,13 @@ async def search_meetings(
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
     if meetingUuids:
-        return await _fetch_meetings_by_uuid(_validate_meeting_uuid_list(meetingUuids, tool_name=tool_name))
+        return await _fetch_meetings_by_uuid(
+            _validate_meeting_uuid_list(meetingUuids, tool_name=tool_name),
+            attendee_email=attendeeEmail,
+            external_only=externalOnly,
+            internal_only=internalOnly,
+            response_status=responseStatus,
+        )
 
     validated_rep_ids = _validate_calendar_rep_ids(repIds, tool_name=tool_name)
 
@@ -904,7 +970,7 @@ async def search_meetings(
 
     search_input["sorting"] = {"field": "startDateTime", "order": "asc"}
 
-    # Attendee-based filters require full meeting details (not in the search index).
+    # Attendee-based filters need full meeting details before the client-side filter can run.
     needs_detail = any(
         v is not None
         for v in (

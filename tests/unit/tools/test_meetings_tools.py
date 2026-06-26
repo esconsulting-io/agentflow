@@ -37,6 +37,36 @@ def _empty_meeting_search_response() -> dict:
     return {"searchSynclyMeetings": {"data": [], "pagination": {"total": 0}}}
 
 
+def test_format_meeting_includes_all_attendees_and_statuses():
+    attendees = [
+        {
+            "email": f"attendee-{index}@example.com",
+            "name": f"Attendee {index}",
+            "isInternal": False,
+            "responseStatus": "accepted",
+        }
+        for index in range(15)
+    ]
+    meeting = {
+        "uuid": "meeting-1",
+        "name": "Customer Sync",
+        "startDateTime": "2026-05-20T09:00:00+00:00",
+        "endDateTime": "2026-05-20T09:30:00+00:00",
+        "attendees": attendees,
+    }
+
+    formatted = meetings_tools._format_meeting(meeting)
+
+    assert formatted["attendees_count"] == 15
+    assert len(formatted["attendees"]) == 15
+    assert formatted["attendees"][-1] == {
+        "name": "Attendee 14",
+        "email": "attendee-14@example.com",
+        "internal": False,
+        "responseStatus": "accepted",
+    }
+
+
 @pytest.mark.parametrize(
     "exception_name",
     ["TranscriptSummaryExecutionError", "TranscriptSummaryValidationError"],
@@ -182,6 +212,49 @@ async def test_search_meetings_account_scope_preserves_global_account_lookup(mon
 
     assert captured["variables"]["input"]["accountId"] == "account-123"
     assert "attendeeUserIds" not in captured["variables"]["input"]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_keeps_plain_search_rows_lightweight(monkeypatch):
+    operations: list[str] = []
+    _set_calendar_user()
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        operations.append(operation_name)
+        assert operation_name == "SearchSynclyMeetings"
+        return {
+            "searchSynclyMeetings": {
+                "data": [
+                    {
+                        "uuid": "meeting-1",
+                        "name": "Customer Sync",
+                        "startDateTime": "2026-05-20T09:00:00+00:00",
+                        "endDateTime": "2026-05-20T09:30:00+00:00",
+                        "accounts": [{"accountId": "acct-1", "accountName": "Acme"}],
+                    },
+                    {
+                        "uuid": "meeting-2",
+                        "name": "Internal Prep",
+                        "startDateTime": "2026-05-20T10:00:00+00:00",
+                        "endDateTime": "2026-05-20T10:30:00+00:00",
+                        "accounts": [{"accountId": "acct-2", "accountName": "Beta"}],
+                    },
+                ],
+                "pagination": {"total": 2},
+            }
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.search_meetings(name="Customer")
+
+    assert operations == ["SearchSynclyMeetings"]
+    assert result["count"] == 2
+    assert result["total"] == 2
+    assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-1", "meeting-2"]
+    assert result["meetings"][0]["account"] == "Acme"
+    assert result["meetings"][1]["account"] == "Beta"
+    assert "attendees" not in result["meetings"][0]
 
 
 @pytest.mark.asyncio
@@ -364,9 +437,180 @@ async def test_search_meetings_pages_for_attendee_filters(monkeypatch):
     assert captured_offsets == [0, 1]
     assert result["count"] == 1
     assert result["total"] == 1
-    assert result["searched_count"] == 2
-    assert result["partial"] is False
+    assert result["has_more"] is False
+    assert result["filtering"] == {
+        "searched_count": 2,
+        "source_total": 2,
+        "scan_limit": meetings_tools.MAX_ATTENDEE_FILTER_SCAN,
+        "partial": False,
+    }
     assert result["meetings"][0]["uuid"] == "meeting-2"
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_reports_partial_filter_metadata(monkeypatch):
+    captured_offsets: list[int] = []
+    _set_calendar_user()
+    monkeypatch.setattr(meetings_tools, "MEETING_SEARCH_PAGE_SIZE", 1)
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        if operation_name == "SearchSynclyMeetings":
+            offset = variables["input"].get("offset", 0)
+            captured_offsets.append(offset)
+            return {
+                "searchSynclyMeetings": {
+                    "data": [{"uuid": "meeting-1", "name": "Meeting 1"}],
+                    "pagination": {"total": 2},
+                }
+            }
+        if operation_name == "MeetingsByUuids":
+            return {
+                "meetingsByUuids": [
+                    {
+                        "uuid": "meeting-1",
+                        "name": "Meeting 1",
+                        "startDateTime": "2026-05-20T09:00:00+00:00",
+                        "endDateTime": "2026-05-20T09:30:00+00:00",
+                        "attendees": [{"email": "target@example.com", "name": "Target", "isInternal": False}],
+                    }
+                ]
+            }
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.search_meetings(attendeeEmail="target@example.com", limit=1)
+
+    assert captured_offsets == [0]
+    assert result["count"] == 1
+    assert result["total"] is None
+    assert result["has_more"] is True
+    assert result["filtering"] == {
+        "searched_count": 1,
+        "source_total": 2,
+        "scan_limit": meetings_tools.MAX_ATTENDEE_FILTER_SCAN,
+        "partial": True,
+        "partial_reason": "result_limit_reached_before_source_exhausted",
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_exact_lookup_returns_attendee_response_status(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "MeetingsByUuids"
+        assert variables["uuids"] == ["meeting-1", "meeting-2"]
+        return {
+            "meetingsByUuids": [
+                {
+                    "uuid": "meeting-2",
+                    "name": "Internal Prep",
+                    "startDateTime": "2026-05-20T10:00:00+00:00",
+                    "endDateTime": "2026-05-20T10:30:00+00:00",
+                    "attendees": [
+                        {
+                            "email": "andy@example.com",
+                            "name": "Andy",
+                            "isInternal": True,
+                            "responseStatus": "needsAction",
+                        }
+                    ],
+                },
+                {
+                    "uuid": "meeting-1",
+                    "name": "Customer Sync",
+                    "startDateTime": "2026-05-20T09:00:00+00:00",
+                    "endDateTime": "2026-05-20T09:30:00+00:00",
+                    "attendees": [
+                        {
+                            "email": "justin@example.com",
+                            "name": "Justin",
+                            "isInternal": False,
+                            "responseStatus": "accepted",
+                        }
+                    ],
+                },
+            ]
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.search_meetings(meetingUuids=["meeting-1", "meeting-2"])
+
+    assert result["count"] == 2
+    assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-1", "meeting-2"]
+    assert result["meetings"][0]["attendees"] == [
+        {
+            "name": "Justin",
+            "email": "justin@example.com",
+            "internal": False,
+            "responseStatus": "accepted",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_search_meetings_attendee_status_filter_matches_same_attendee_and_surfaces_status(monkeypatch):
+    attendees = [
+        {
+            "email": f"other-{index}@example.com",
+            "name": f"Other {index}",
+            "isInternal": False,
+            "responseStatus": "accepted",
+        }
+        for index in range(9)
+    ]
+    attendees.append(
+        {
+            "email": "justin@example.com",
+            "name": "Justin",
+            "isInternal": False,
+            "responseStatus": "needsAction",
+        }
+    )
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "MeetingsByUuids"
+        return {
+            "meetingsByUuids": [
+                {
+                    "uuid": "meeting-1",
+                    "name": "Customer Sync",
+                    "startDateTime": "2026-05-20T09:00:00+00:00",
+                    "endDateTime": "2026-05-20T09:30:00+00:00",
+                    "attendees": attendees,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    accepted_result = await meetings_tools.search_meetings(
+        meetingUuids=["meeting-1"],
+        attendeeEmail="justin@example.com",
+        responseStatus="accepted",
+    )
+    needs_action_result = await meetings_tools.search_meetings(
+        meetingUuids=["meeting-1"],
+        attendeeEmail="justin@example.com",
+        responseStatus="needsAction",
+    )
+
+    assert accepted_result == {"count": 0, "meetings": []}
+    assert needs_action_result["count"] == 1
+    displayed_attendees = needs_action_result["meetings"][0]["attendees"]
+    assert displayed_attendees[0] == {
+        "name": "Other 0",
+        "email": "other-0@example.com",
+        "internal": False,
+        "responseStatus": "accepted",
+    }
+    assert len(displayed_attendees) == 10
+    assert displayed_attendees[-1] == {
+        "name": "Justin",
+        "email": "justin@example.com",
+        "internal": False,
+        "responseStatus": "needsAction",
+    }
 
 
 @pytest.mark.asyncio
