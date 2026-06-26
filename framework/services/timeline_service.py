@@ -23,6 +23,7 @@ from framework.database.base import (
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
 )
+from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import get_live_stream_content_type
 
@@ -178,6 +179,88 @@ def _is_interaction_projection_part(part: ConversationPartData) -> bool:
     )
 
 
+_ASSISTANT_NUMERIC_METADATA_KEYS = (
+    "primary_total_tokens",
+    "primary_input_tokens",
+    "primary_output_tokens",
+    "primary_cache_read_tokens",
+    "primary_cache_creation_tokens",
+    "primary_total_cost_usd",
+    "primary_input_cost_usd",
+    "primary_output_cost_usd",
+    "primary_cached_cost_usd",
+    "primary_cache_write_cost_usd",
+    "primary_context_window_size",
+    "primary_context_usage_percentage",
+)
+
+
+def _metric_number(metrics: dict[str, Any], key: str) -> int | float | None:
+    value = metrics.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _is_invalid_metric_number(value: Any) -> bool:
+    return value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)))
+
+
+def _warn_invalid_metric_numbers(metrics: dict[str, Any], *, call_id: str | None) -> None:
+    invalid_metrics = [
+        {"metric_key": key, "metric_type": type(metrics[key]).__name__}
+        for key in _ASSISTANT_NUMERIC_METADATA_KEYS
+        if key in metrics and _is_invalid_metric_number(metrics[key])
+    ]
+    if not invalid_metrics:
+        return
+    logger.warning(
+        "Timeline assistant metadata rejected non-numeric LLM metrics",
+        event="timeline.assistant_metadata_metrics_invalid",
+        data={
+            "call_id": call_id,
+            "metrics": invalid_metrics,
+        },
+    )
+
+
+def _metric_string(metrics: dict[str, Any], key: str) -> str | None:
+    value = metrics.get(key)
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    return stripped
+
+
+def _provider_for_assistant_metadata(metrics: dict[str, Any], model: Any, call_id: str | None) -> str | None:
+    recorded_provider = _metric_string(metrics, "primary_provider")
+    if recorded_provider:
+        return recorded_provider
+    if not isinstance(model, str) or not model:
+        return None
+    try:
+        provider = get_model_provider(model, default=None)
+    except Exception as exc:  # noqa: BLE001 - timeline hydration should not fail on registry lookup
+        logger.warning(
+            "Timeline assistant metadata provider lookup failed",
+            event="timeline.assistant_metadata_provider_lookup_failed",
+            data={"call_id": call_id, "model": model, "error": str(exc)},
+        )
+        return None
+    if provider:
+        return provider
+    if "/" in model:
+        return model.split("/", 1)[0]
+    logger.warning(
+        "Timeline assistant metadata could not derive LLM provider",
+        event="timeline.assistant_metadata_provider_missing",
+        data={"call_id": call_id, "model": model},
+    )
+    return None
+
+
 def build_assistant_metadata(
     metric: Any | None,
     call_id: str | None,
@@ -192,8 +275,14 @@ def build_assistant_metadata(
         raise ValueError(f"Missing execution metric for assistant message metadata (call_id={call_id})")
 
     cm = getattr(metric, "custom_metrics", None) or {}
+    model = _metric_string(cm, "primary_model")
+    if model is None:
+        raise ValueError(
+            "Execution metric primary_model must be a non-empty string "
+            f"(call_id={call_id} metric_id={getattr(metric, 'id', None)} "
+            f"conversation_id={getattr(metric, 'conversation_id', None)})"
+        )
     required_keys = (
-        "primary_model",
         "primary_total_tokens",
         "primary_context_window_size",
         "primary_context_usage_percentage",
@@ -206,13 +295,28 @@ def build_assistant_metadata(
             f"conversation_id={getattr(metric, 'conversation_id', None)})"
         )
 
+    _warn_invalid_metric_numbers(cm, call_id=call_id)
+
+    total_cost = _metric_number(cm, "primary_total_cost_usd")
+    if total_cost is None:
+        total_cost = getattr(metric, "total_cost", None)
     result = {
-        "model": cm.get("primary_model"),
-        "tokens": cm.get("primary_total_tokens"),
+        "provider": _provider_for_assistant_metadata(cm, model, call_id),
+        "model": model,
+        "tokens": _metric_number(cm, "primary_total_tokens"),
+        "input_tokens": _metric_number(cm, "primary_input_tokens"),
+        "output_tokens": _metric_number(cm, "primary_output_tokens"),
+        "cached_tokens": _metric_number(cm, "primary_cache_read_tokens"),
+        "cache_write_tokens": _metric_number(cm, "primary_cache_creation_tokens"),
         "cost": getattr(metric, "total_cost", None),
+        "total_cost_usd": total_cost,
+        "input_cost_usd": _metric_number(cm, "primary_input_cost_usd"),
+        "output_cost_usd": _metric_number(cm, "primary_output_cost_usd"),
+        "cached_cost_usd": _metric_number(cm, "primary_cached_cost_usd"),
+        "cache_write_cost_usd": _metric_number(cm, "primary_cache_write_cost_usd"),
         "duration": getattr(metric, "duration_ms", None),
-        "context_window_size": cm.get("primary_context_window_size"),
-        "context_usage_percentage": cm.get("primary_context_usage_percentage"),
+        "context_window_size": _metric_number(cm, "primary_context_window_size"),
+        "context_usage_percentage": _metric_number(cm, "primary_context_usage_percentage"),
     }
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:

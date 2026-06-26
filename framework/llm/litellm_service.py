@@ -4377,6 +4377,11 @@ class LiteLLMService:
                     label="streaming",
                     cache_read_tokens=tokens.cache_read_tokens,
                     cache_creation_tokens=tokens.cache_creation_tokens,
+                    input_cost_usd=float(usage_input_cost),
+                    output_cost_usd=float(output_cost or 0.0),
+                    cached_cost_usd=float(cached_cost),
+                    cache_write_cost_usd=float(cache_write_cost),
+                    total_cost_usd=float(total_cost or 0.0),
                 )
 
             stream_histograms: dict[str, float] = {
@@ -5705,6 +5710,11 @@ class LiteLLMService:
                             label="non-stream",
                             cache_read_tokens=cache_read_tokens,
                             cache_creation_tokens=cache_creation_tokens,
+                            input_cost_usd=float(usage_input_cost),
+                            output_cost_usd=float(output_cost_val or 0.0),
+                            cached_cost_usd=float(cached_cost),
+                            cache_write_cost_usd=float(cache_write_cost),
+                            total_cost_usd=float(cost),
                         )
 
                     # Annotate and close the LLMObs span unconditionally — this must
@@ -5827,6 +5837,11 @@ class LiteLLMService:
         label: str,
         cache_read_tokens: int,
         cache_creation_tokens: int,
+        input_cost_usd: float = 0.0,
+        output_cost_usd: float = 0.0,
+        cached_cost_usd: float = 0.0,
+        cache_write_cost_usd: float = 0.0,
+        total_cost_usd: float | None = None,
     ) -> None:
         context_window = get_model_context_window(model) if self.enable_token_counting else None
         context_usage_pct = (total_tokens / context_window * 100.0) if context_window and total_tokens else None
@@ -5843,6 +5858,11 @@ class LiteLLMService:
             label=label,
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
+            input_cost_usd=input_cost_usd,
+            output_cost_usd=output_cost_usd,
+            cached_cost_usd=cached_cost_usd,
+            cache_write_cost_usd=cache_write_cost_usd,
+            total_cost_usd=total_cost_usd if total_cost_usd is not None else cost,
         )
 
     def _record_primary_metrics(
@@ -5859,6 +5879,11 @@ class LiteLLMService:
         label: str,
         cache_read_tokens: int = 0,
         cache_creation_tokens: int = 0,
+        input_cost_usd: float = 0.0,
+        output_cost_usd: float = 0.0,
+        cached_cost_usd: float = 0.0,
+        cache_write_cost_usd: float = 0.0,
+        total_cost_usd: float = 0.0,
     ) -> None:
         """Record primary token/context metrics on *context* for frontend and persistence.
 
@@ -5877,10 +5902,18 @@ class LiteLLMService:
         context.add_custom_metric("primary_output_tokens", output_tokens)
         context.add_custom_metric("primary_total_tokens", total_tokens)
         context.add_custom_metric("primary_model", model)
+        provider = get_model_provider(get_canonical_model_id(model) or model, default=None)
+        if provider:
+            context.add_custom_metric("primary_provider", provider)
         context.add_custom_metric("primary_context_window_size", context_window_size or 0)
         context.add_custom_metric("primary_context_usage_percentage", context_usage_percentage or 0.0)
         context.add_custom_metric("primary_cache_read_tokens", cache_read_tokens)
         context.add_custom_metric("primary_cache_creation_tokens", cache_creation_tokens)
+        context.add_custom_metric("primary_input_cost_usd", input_cost_usd)
+        context.add_custom_metric("primary_output_cost_usd", output_cost_usd)
+        context.add_custom_metric("primary_cached_cost_usd", cached_cost_usd)
+        context.add_custom_metric("primary_cache_write_cost_usd", cache_write_cost_usd)
+        context.add_custom_metric("primary_total_cost_usd", total_cost_usd)
         if reasoning_effort is not None:
             context.add_custom_metric("primary_reasoning_effort", reasoning_effort)
 
@@ -7098,6 +7131,11 @@ class LiteLLMService:
                             label="non-stream-responses",
                             cache_read_tokens=cache_read_tokens,
                             cache_creation_tokens=cache_creation_tokens,
+                            input_cost_usd=float(usage_input_cost),
+                            output_cost_usd=float(output_cost or 0.0),
+                            cached_cost_usd=float(cached_cost),
+                            cache_write_cost_usd=float(cache_write_cost),
+                            total_cost_usd=float(total_cost or 0.0),
                         )
 
                     _resp_span.set_tag("llm.ttft_seconds", request_duration)

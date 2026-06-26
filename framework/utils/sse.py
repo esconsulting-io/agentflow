@@ -77,12 +77,37 @@ def _normalize_content_type(content_type: str | None, content: Any) -> str:
     return "text"
 
 
+_PRIMARY_CUSTOM_METRIC_METADATA_KEYS = (
+    "primary_provider",
+    "primary_model",
+    "primary_input_tokens",
+    "primary_output_tokens",
+    "primary_total_tokens",
+    "primary_cache_read_tokens",
+    "primary_cache_creation_tokens",
+    "primary_input_cost_usd",
+    "primary_output_cost_usd",
+    "primary_cached_cost_usd",
+    "primary_cache_write_cost_usd",
+    "primary_total_cost_usd",
+    "primary_context_window_size",
+    "primary_context_usage_percentage",
+    "primary_reasoning_effort",
+)
+_PRIMARY_CUSTOM_METRIC_STRING_KEYS = {
+    "primary_provider",
+    "primary_model",
+    "primary_reasoning_effort",
+}
+
+
 def event_to_public_dict(event: "Event") -> dict[str, Any]:
     """Convert an Event to the enriched JSON shape used by both SSE and non-stream responses."""
     event_data = event_to_base_dict(event)
     if event.metadata:
         md = event_data.get("metadata") or {}
         custom = event.content.get("custom_metrics", {}) if isinstance(event.content, dict) else {}
+        md.update(_primary_custom_metric_metadata(custom))
         md.update(
             {
                 "content_type": _normalize_content_type(
@@ -91,15 +116,45 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
                 ),
                 "icon_color": event.metadata.icon_color,
                 "animation_type": event.metadata.animation_type,
-                "primary_total_tokens": custom.get("primary_total_tokens"),
-                "primary_model": custom.get("primary_model"),
-                "primary_context_window_size": custom.get("primary_context_window_size"),
-                "primary_context_usage_percentage": custom.get("primary_context_usage_percentage"),
-                "primary_reasoning_effort": custom.get("primary_reasoning_effort"),
             }
         )
         event_data["metadata"] = md
     return event_data
+
+
+def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
+    if not isinstance(custom_metrics, dict):
+        return {}
+    metadata: dict[str, Any] = {}
+    # Streaming must stay resilient: malformed diagnostic metric values are
+    # logged and dropped instead of failing the customer-visible response.
+    for key in _PRIMARY_CUSTOM_METRIC_METADATA_KEYS:
+        if key not in custom_metrics:
+            continue
+        value = custom_metrics[key]
+        if key in _PRIMARY_CUSTOM_METRIC_STRING_KEYS:
+            if isinstance(value, str) and value.strip():
+                metadata[key] = value
+            elif value is not None:
+                _log_invalid_primary_custom_metric(key, value)
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if value is not None:
+                _log_invalid_primary_custom_metric(key, value)
+            continue
+        metadata[key] = value
+    return metadata
+
+
+def _log_invalid_primary_custom_metric(key: str, value: Any) -> None:
+    logger.warning(
+        "SSE public metadata rejected invalid primary custom metric",
+        event="sse.public_primary_custom_metric_invalid",
+        data={
+            "metric_key": key,
+            "metric_type": type(value).__name__,
+        },
+    )
 
 
 _JSON_SCALAR_TYPES = (str, int, float, bool)

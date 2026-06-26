@@ -11,9 +11,10 @@ from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
-from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, Executable, ExecutionContext, ExecutionMetrics
+from framework.utils import sse as sse_utils
 from framework.utils.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
-from framework.utils.sse import event_to_base_dict
+from framework.utils.sse import event_to_base_dict, event_to_public_dict
 
 pytestmark = pytest.mark.unit
 
@@ -97,6 +98,119 @@ async def test_executable_events_include_stable_identity_metadata():
     assert serialized["metadata"]["role"] == "tool"
     assert serialized["metadata"]["call_type"] == "tool"
     assert serialized["metadata"]["executable_type"] == "tool"
+
+
+def test_public_event_metadata_includes_primary_llm_metrics():
+    event = Event.end(
+        call_id="root_call",
+        result="done",
+        metrics=ExecutionMetrics(
+            duration=125,
+            success=True,
+            input_tokens=1200,
+            output_tokens=345,
+            total_tokens=1545,
+            total_cost=0.037,
+            custom_metrics={
+                "primary_provider": "openai",
+                "primary_model": "openai/gpt-5.4-mini",
+                "primary_input_tokens": 1200,
+                "primary_output_tokens": 345,
+                "primary_total_tokens": 1545,
+                "primary_cache_read_tokens": 100,
+                "primary_cache_creation_tokens": 25,
+                "primary_input_cost_usd": 0.01,
+                "primary_output_cost_usd": 0.02,
+                "primary_cached_cost_usd": 0.003,
+                "primary_cache_write_cost_usd": 0.004,
+                "primary_total_cost_usd": 0.037,
+                "primary_context_window_size": 128000,
+                "primary_context_usage_percentage": 1.207,
+            },
+        ),
+        metadata=EventMetadata(content_type="markdown"),
+    )
+
+    metadata = event_to_public_dict(event)["metadata"]
+
+    assert metadata["primary_provider"] == "openai"
+    assert metadata["primary_model"] == "openai/gpt-5.4-mini"
+    assert metadata["primary_input_tokens"] == 1200
+    assert metadata["primary_output_tokens"] == 345
+    assert metadata["primary_total_tokens"] == 1545
+    assert metadata["primary_cache_read_tokens"] == 100
+    assert metadata["primary_cache_creation_tokens"] == 25
+    assert metadata["primary_input_cost_usd"] == 0.01
+    assert metadata["primary_output_cost_usd"] == 0.02
+    assert metadata["primary_cached_cost_usd"] == 0.003
+    assert metadata["primary_cache_write_cost_usd"] == 0.004
+    assert metadata["primary_total_cost_usd"] == 0.037
+    assert metadata["primary_context_window_size"] == 128000
+    assert metadata["primary_context_usage_percentage"] == 1.207
+
+
+def test_public_event_metadata_omits_missing_primary_llm_metrics():
+    event = Event.end(
+        call_id="root_call",
+        result="done",
+        metrics=ExecutionMetrics(
+            duration=125,
+            success=True,
+            custom_metrics={
+                "primary_provider": "openai",
+                "primary_model": "openai/gpt-5.4-mini",
+            },
+        ),
+        metadata=EventMetadata(content_type="markdown"),
+    )
+
+    metadata = event_to_public_dict(event)["metadata"]
+
+    assert metadata["primary_provider"] == "openai"
+    assert metadata["primary_model"] == "openai/gpt-5.4-mini"
+    assert "primary_total_tokens" not in metadata
+    assert "primary_context_usage_percentage" not in metadata
+
+
+def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        sse_utils.logger,
+        "warning",
+        lambda message, **kwargs: warnings.append((message, kwargs)),
+    )
+    event = Event.end(
+        call_id="root_call",
+        result="done",
+        metrics=ExecutionMetrics(
+            duration=125,
+            success=True,
+            custom_metrics={
+                "primary_provider": "openai",
+                "primary_model": "openai/gpt-5.4-mini",
+                "primary_total_tokens": True,
+                "primary_context_usage_percentage": False,
+            },
+        ),
+        metadata=EventMetadata(content_type="markdown"),
+    )
+
+    metadata = event_to_public_dict(event)["metadata"]
+
+    assert metadata["primary_provider"] == "openai"
+    assert metadata["primary_model"] == "openai/gpt-5.4-mini"
+    assert "primary_total_tokens" not in metadata
+    assert "primary_context_usage_percentage" not in metadata
+    assert any(
+        message == "SSE public metadata rejected invalid primary custom metric"
+        and kwargs["event"] == "sse.public_primary_custom_metric_invalid"
+        and kwargs["data"]
+        == {
+            "metric_key": "primary_total_tokens",
+            "metric_type": "bool",
+        }
+        for message, kwargs in warnings
+    )
 
 
 @pytest.mark.asyncio
