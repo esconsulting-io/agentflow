@@ -652,6 +652,26 @@ class TestGlobalToolRegistry:
         # And the underlying cached schema is intact.
         assert "mutated" not in instance.input_schema_openai["properties"]
 
+    def test_api_dict_includes_execution_and_dependency_metadata(self):
+        """Tool availability payloads must expose non-secret dependency metadata."""
+        manager = ToolManager(agent_name="DependencyMetadataAgent")
+        instance = Tool(
+            name="dependency_metadata_tool",
+            description="metadata",
+            func=lambda x: x,
+            auth="service",
+            supports_async=True,
+            client_dependencies=["graphql", "youtube"],
+        )
+        manager.register_tool(instance)
+
+        [payload] = manager.list_tools(format="api")
+
+        assert payload["auth"] == "service"
+        assert payload["supports_async"] is True
+        assert payload["client_dependencies"] == ["graphql", "youtube"]
+        assert "credentials" not in payload
+
     def test_internal_format_input_schema_is_defensive_copy(self):
         """``list_tools(format='internal')`` must not expose the cached schema
         by reference for the same reason as ``format='api'``."""

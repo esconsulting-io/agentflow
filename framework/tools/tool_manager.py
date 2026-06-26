@@ -139,10 +139,13 @@ class ToolManager:
             # depth — missing attr *or* None both resolve to [].
             "tags": getattr(tool, "tags", None) or [],
             "icon": tool.icon,
-            "icon_variant": tool.icon_variant,
-            "icon_color": tool.icon_color,
-            "animation_type": tool.animation_type,
+            "icon_variant": getattr(tool, "icon_variant", None),
+            "icon_color": getattr(tool, "icon_color", None),
+            "animation_type": getattr(tool, "animation_type", None),
             "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+            "auth": getattr(tool, "auth", None),
+            "supports_async": getattr(tool, "supports_async", False),
+            "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
         }
         if include_role:
             result["role"] = tool.role.value

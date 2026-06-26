@@ -253,6 +253,15 @@ async def test_probe_unexpected_status_surfaces_code_not_secret(monkeypatch, int
     _assert_no_secret_leak(result)
 
 
+async def test_probe_unexpected_status_never_echoes_provider_body(monkeypatch):
+    _install_client(monkeypatch, response=_FakeResponse(500, json_body={"error": f"bad api_key={_SECRET_MARKER}"}))
+    result = await run_integration_probe("newsapi", {"api_key": _SECRET_MARKER})
+
+    assert result.ok is False
+    assert result.error == "NewsAPI returned an unexpected status (500)"
+    _assert_no_secret_leak(result)
+
+
 async def test_simple_probe_sends_credential_on_the_wire(monkeypatch):
     """Sanity check that the probe is actually wired to the credential.
 

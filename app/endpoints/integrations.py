@@ -17,9 +17,10 @@ endpoints). Secret values are never echoed back; only non-secret descriptors
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import SuccessResponse
@@ -85,22 +86,44 @@ class IntegrationListResponse(BaseModel):
     integrations: list[IntegrationResponse]
 
 
-class SaveIntegrationRequest(BaseModel):
-    """Replace an integration's credentials.
-
-    ``credentials`` maps each field id to its plaintext value. All required
-    fields for the integration must be present and non-empty; unknown field ids
-    are rejected.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    credentials: dict[str, str] = Field(..., description="Field id -> plaintext credential value")
-
-
 class IntegrationTestResponse(BaseModel):
     ok: bool
     error: str | None = None
+
+
+def _validate_save_integration_payload(payload: Any) -> dict[str, str]:
+    """Validate the secret-bearing save body without echoing rejected values."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+
+    extra_fields = sorted(set(payload) - {"credentials"})
+    if extra_fields:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported request field(s): {', '.join(extra_fields)}",
+        )
+
+    if "credentials" not in payload:
+        raise HTTPException(status_code=400, detail="Request body requires credentials.")
+
+    raw_credentials = payload["credentials"]
+    if not isinstance(raw_credentials, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="credentials must be an object mapping field ids to string values.",
+        )
+
+    credentials: dict[str, str] = {}
+    for field_id, raw_value in raw_credentials.items():
+        if not isinstance(field_id, str) or not field_id:
+            raise HTTPException(status_code=400, detail="Credential field ids must be non-empty strings.")
+        if not isinstance(raw_value, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Credential field {field_id!r} must be a string.",
+            )
+        credentials[field_id] = raw_value
+    return credentials
 
 
 def _field_source(field_status) -> str:
@@ -115,20 +138,34 @@ def _integration_source(status: IntegrationStatus) -> str:
     """Roll per-field sources into one integration-level source.
 
     ``tenant`` when any field is tenant-configured, else ``platform`` when every
-    field has a platform fallback, else ``none``.
+    field has a platform fallback or an explicit non-secret default, else
+    ``none``.
     """
     if any(field.tenant_configured for field in status.fields):
         return "tenant"
-    if status.fields and all(field.platform_configured for field in status.fields):
+    spec = INTEGRATION_SPECS[status.integration_id]
+    fields_by_id = {field.field_id: field for field in spec.fields}
+    if status.fields and all(
+        field.platform_configured
+        or (fields_by_id.get(field.field_id) is not None and fields_by_id[field.field_id].default is not None)
+        for field in status.fields
+    ):
         return "platform"
     return "none"
 
 
 def _integration_configured(status: IntegrationStatus) -> bool:
-    """True when every field resolves (tenant override or platform fallback)."""
+    """True when every field resolves (tenant override, platform fallback, or spec default)."""
     if not status.fields:
         return False
-    return all(field.tenant_configured or field.platform_configured for field in status.fields)
+    spec = INTEGRATION_SPECS[status.integration_id]
+    fields_by_id = {field.field_id: field for field in spec.fields}
+    return all(
+        field.tenant_configured
+        or field.platform_configured
+        or (fields_by_id.get(field.field_id) is not None and fields_by_id[field.field_id].default is not None)
+        for field in status.fields
+    )
 
 
 def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
@@ -208,7 +245,7 @@ async def get_integration(
 
 @router.put("/{integration_id}", response_model=IntegrationResponse)
 async def save_integration(
-    request: SaveIntegrationRequest,
+    request: Request,
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: Auth0User = Depends(get_current_principal),
 ) -> IntegrationResponse:
@@ -216,9 +253,14 @@ async def save_integration(
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     _require_known_integration(integration_id)
     spec = INTEGRATION_SPECS[integration_id]
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+    credentials = _validate_save_integration_payload(payload)
 
     valid_field_ids = {field.field_id for field in spec.fields}
-    unknown = sorted(set(request.credentials) - valid_field_ids)
+    unknown = sorted(set(credentials) - valid_field_ids)
     if unknown:
         allowed = ", ".join(sorted(valid_field_ids))
         raise HTTPException(
@@ -233,11 +275,11 @@ async def save_integration(
     missing: list[str] = []
     blank: list[str] = []
     for field in spec.fields:
-        value = request.credentials.get(field.field_id)
+        value = credentials.get(field.field_id)
         present = isinstance(value, str) and bool(value.strip())
         if field.required and not present:
             missing.append(field.field_id)
-        elif field.field_id in request.credentials and not present:
+        elif field.field_id in credentials and not present:
             blank.append(field.field_id)
     if missing:
         raise HTTPException(
@@ -254,11 +296,11 @@ async def save_integration(
         await get_tenant_external_api_key_service().save_integration_credentials(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
-            credentials=request.credentials,
+            credentials=credentials,
             user_id=current_user.auth0_user_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
 
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     return _integration_response(status)
@@ -325,7 +367,7 @@ async def test_integration(
         # rather than letting it surface as a raw 500. The message is redacted
         # for defense in depth even though it carries no credential material.
         ok = False
-        error = redact_text(f"Integration probe could not run: {exc}")
+        error = "Integration probe could not run due to an internal configuration error."
         logger.warning(
             f"Integration test probe drift for {tenant_id}/{integration_id}",
             event="integration.test.probe_drift",

@@ -140,6 +140,7 @@ def tools(agent: Agent) -> list[dict]:
             "description": getattr(tool, "description", None),
             "auth": tool.auth,
             "supports_async": tool.supports_async,
+            "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
         }
         for tool in agent.get_tools()
         if tool.role == ExecutionType.TOOL

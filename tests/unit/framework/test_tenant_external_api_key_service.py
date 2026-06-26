@@ -549,6 +549,22 @@ async def test_save_integration_credentials_rejects_empty_value(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, 123, True, {"secret": "value"}])
+async def test_save_integration_credentials_rejects_non_string_value(monkeypatch, value):
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    service = TenantExternalApiKeyService()
+    service._encryption = _RealEncryption("0" * 64)
+
+    with pytest.raises(ValueError, match="cannot be empty"):
+        await service.save_integration_credentials(
+            tenant_id="tenant-a",
+            integration_id="perplexity",
+            credentials={"api_key": value},  # type: ignore[arg-type]
+            user_id="user-1",
+        )
+
+
+@pytest.mark.asyncio
 async def test_save_integration_credentials_replaces_and_invalidates_reddit_cache(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     service = TenantExternalApiKeyService()

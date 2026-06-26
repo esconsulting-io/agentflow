@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import Auth0User
@@ -219,6 +221,75 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert required_by_field["client_id"] is True
     assert required_by_field["client_secret"] is True
     service.list_integration_status.assert_awaited_once_with("tenant-a")
+
+
+def test_list_integrations_treats_optional_default_as_configured(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.list_integration_status = AsyncMock(
+        return_value=_all_statuses(
+            {
+                "reddit": _status_for(
+                    "reddit",
+                    tenant_fields={"client_id": "c-id"},
+                    platform_fields={"client_secret"},
+                    status=INTEGRATION_STATUS_CONFIGURED,
+                    is_active=True,
+                )
+            }
+        )
+    )
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.get("/api/v1/integrations")
+
+    assert response.status_code == 200
+    reddit = {item["id"]: item for item in response.json()["integrations"]}["reddit"]
+    assert reddit["configured"] is True
+    assert reddit["source"] == "tenant"
+    assert reddit["field_status"] == [
+        {"id": "client_id", "configured": True, "last_four": "c-id", "source": "tenant"},
+        {"id": "client_secret", "configured": False, "last_four": None, "source": "platform"},
+        {"id": "user_agent", "configured": False, "last_four": None, "source": "none"},
+    ]
+
+
+def test_list_integrations_reports_platform_source_with_optional_default(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.list_integration_status = AsyncMock(
+        return_value=_all_statuses(
+            {
+                "reddit": _status_for(
+                    "reddit",
+                    platform_fields={"client_id", "client_secret"},
+                    status=INTEGRATION_STATUS_CONFIGURED,
+                    is_active=True,
+                )
+            }
+        )
+    )
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.get("/api/v1/integrations")
+
+    assert response.status_code == 200
+    reddit = {item["id"]: item for item in response.json()["integrations"]}["reddit"]
+    assert reddit["configured"] is True
+    assert reddit["source"] == "platform"
+    assert reddit["field_status"] == [
+        {"id": "client_id", "configured": False, "last_four": None, "source": "platform"},
+        {"id": "client_secret", "configured": False, "last_four": None, "source": "platform"},
+        {"id": "user_agent", "configured": False, "last_four": None, "source": "none"},
+    ]
 
 
 def test_get_integration_returns_single(monkeypatch):
@@ -448,6 +519,117 @@ def test_save_rejects_empty_value(monkeypatch):
     service.save_integration_credentials.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        [{"api_key": "plaintext-secret"}],
+        ["api_key=plaintext-secret"],
+        "api_key=plaintext-secret",
+        123,
+        True,
+        None,
+    ],
+)
+def test_save_rejects_top_level_non_object_json_without_echoing_secret(monkeypatch, body):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put(
+        "/api/v1/integrations/perplexity",
+        content=json.dumps(body),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Request body must be a JSON object."}
+    assert "plaintext-secret" not in response.text
+    service.save_integration_credentials.assert_not_called()
+
+
+def test_save_rejects_non_object_credentials_without_echoing_secret(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put(
+        "/api/v1/integrations/perplexity",
+        json={"credentials": "api_key=plaintext-secret"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "credentials must be an object mapping field ids to string values."}
+    assert "plaintext-secret" not in response.text
+    service.save_integration_credentials.assert_not_called()
+
+
+def test_save_rejects_non_string_credential_without_echoing_secret(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put(
+        "/api/v1/integrations/perplexity",
+        json={"credentials": {"api_key": {"secret": "plaintext-secret"}}},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Credential field 'api_key' must be a string."}
+    assert "plaintext-secret" not in response.text
+    service.save_integration_credentials.assert_not_called()
+
+
+def test_save_rejects_unknown_top_level_field_without_echoing_secret(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put(
+        "/api/v1/integrations/perplexity",
+        json={"credentials": {"api_key": "tenant-pplx"}, "api_key": "plaintext-secret"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Unsupported request field(s): api_key"}
+    assert "plaintext-secret" not in response.text
+    service.save_integration_credentials.assert_not_called()
+
+
+def test_save_redacts_service_error(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.save_integration_credentials = AsyncMock(
+        side_effect=ValueError("provider rejected api_key=plaintext-secret")
+    )
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put("/api/v1/integrations/perplexity", json={"credentials": {"api_key": "tenant-pplx"}})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "provider rejected api_key=[REDACTED]"}
+    assert "plaintext-secret" not in response.text
+
+
 def test_save_unknown_integration_returns_404(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
@@ -588,6 +770,12 @@ def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "error": None}
+    resolve_calls = [call.args for call in resolver.resolve_api_key.await_args_list]
+    assert resolve_calls == [
+        ("reddit_client_id", "tenant-a"),
+        ("reddit_client_secret", "tenant-a"),
+        ("reddit_user_agent", "tenant-a"),
+    ]
     # The unresolved optional user_agent is supplied from the spec default so the
     # probe still receives all three reddit fields.
     reddit_user_agent_default = INTEGRATION_SPECS["reddit"].field("user_agent").default
@@ -656,12 +844,13 @@ def test_test_integration_probe_drift_fails_closed(monkeypatch):
     body = response.json()
     assert body["ok"] is False
     assert body["error"] is not None
+    assert body["error"] == "Integration probe could not run due to an internal configuration error."
     # The probe result is still persisted as an error state.
     kwargs = service.set_integration_probe_result.await_args.kwargs
     assert kwargs["status"] == "error"
 
 
-def test_test_integration_resolution_error_is_redacted(monkeypatch):
+def test_test_integration_probe_drift_does_not_echo_exception_value(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
@@ -670,8 +859,33 @@ def test_test_integration_resolution_error_is_redacted(monkeypatch):
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    secret = "sk-testsecret1234567890"
-    resolver = _resolver_with(side_effect=RuntimeError(f"decrypt failed for api_key={secret}"))
+    resolver = _resolver_with(return_value=_resolved_api_key("resolved-key"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
+    monkeypatch.setattr(
+        integrations, "run_integration_probe", AsyncMock(side_effect=ValueError("api_key=plaintext-secret"))
+    )
+
+    response = client.post("/api/v1/integrations/perplexity/test")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": False,
+        "error": "Integration probe could not run due to an internal configuration error.",
+    }
+    assert "plaintext-secret" not in response.text
+
+
+def test_test_integration_resolver_error_is_redacted(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.set_integration_probe_result = AsyncMock(return_value=True)
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+    secret = "plaintext-secret"
+    resolver = _resolver_with(side_effect=RuntimeError(f"tenant decrypt failed api_key={secret}"))
     monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     probe = AsyncMock(return_value=ProbeResult(ok=True, error=None))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
@@ -680,9 +894,8 @@ def test_test_integration_resolution_error_is_redacted(monkeypatch):
 
     assert response.status_code == 200
     body = response.json()
-    assert body["ok"] is False
+    assert body == {"ok": False, "error": "tenant decrypt failed api_key=[REDACTED]"}
     assert secret not in body["error"]
-    assert "api_key=[REDACTED]" in body["error"]
     probe.assert_not_awaited()
     kwargs = service.set_integration_probe_result.await_args.kwargs
     assert kwargs["status"] == "error"

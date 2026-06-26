@@ -57,6 +57,7 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
     tool_a.name = "send_email"
     tool_a.auth = "service"
     tool_a.supports_async = True
+    tool_a.client_dependencies = ("graphql",)
     tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async"])
     tool_b.name = "lookup_contact"
     tool_b.role = ExecutionType.TOOL
@@ -74,6 +75,7 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "description": "Send an email",
             "auth": "service",
             "supports_async": True,
+            "client_dependencies": ["graphql"],
         },
         {
             "id": "tool-uuid-b",
@@ -81,6 +83,7 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "description": None,
             "auth": None,
             "supports_async": False,
+            "client_dependencies": [],
         },
     ]
 
@@ -95,6 +98,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     real_tool.name = "send_email"
     real_tool.auth = None
     real_tool.supports_async = False
+    real_tool.client_dependencies = ()
     sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
     sub_agent_entry.name = "EmailSubAgent"
     fake_agent = MagicMock()
@@ -109,6 +113,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
             "description": "Real tool",
             "auth": None,
             "supports_async": False,
+            "client_dependencies": [],
         },
     ]
 
