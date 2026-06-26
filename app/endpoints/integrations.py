@@ -24,14 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField
 from framework.integrations.probes import run_integration_probe
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import (
-    INTEGRATION_SPECS,
     INTEGRATION_STATUS_CONNECTED,
     INTEGRATION_STATUS_ERROR,
-    IntegrationField,
     IntegrationStatus,
     get_tenant_external_api_key_service,
     resolve_external_api_key,
@@ -40,13 +39,9 @@ from framework.services.tenant_external_api_key_service import (
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
 
-# Reddit's user-agent field is a public string, not a secret. Every other
-# credential field is a secret whose value is write-only at the API boundary.
-_NON_SECRET_FIELD_IDS = frozenset({"user_agent"})
-
 
 def _field_is_secret(field: IntegrationField) -> bool:
-    return field.field_id not in _NON_SECRET_FIELD_IDS
+    return field.secret
 
 
 class IntegrationFieldSpecResponse(BaseModel):
@@ -144,7 +139,7 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
             label=field.display_name,
             secret=_field_is_secret(field),
             required=field.required,
-            placeholder=None,
+            placeholder=field.placeholder,
             help=field.description or None,
         )
         for field in spec.fields
@@ -163,7 +158,7 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
         display_name=status.display_name,
         category=status.category,
         description=status.description,
-        docs_url=None,
+        docs_url=spec.docs_url,
         fields=field_specs,
         configured=_integration_configured(status),
         source=_integration_source(status),

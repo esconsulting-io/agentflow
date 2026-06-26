@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from framework.integrations import probes
+from framework.integrations.manifests import INTEGRATION_MANIFESTS, IntegrationField, IntegrationManifest
 from framework.integrations.probes import (
     INTEGRATION_PROBES,
     ProbeResult,
@@ -109,6 +110,32 @@ async def test_run_integration_probe_dispatches_to_registered_probe(monkeypatch)
     assert result == ProbeResult(ok=True, error=None)
 
 
+async def test_run_integration_probe_manifest_without_probe_raises_value_error(monkeypatch):
+    manifest_without_probe = IntegrationManifest(
+        provider_id="example",
+        display_name="Example",
+        category="example",
+        description="Example integration.",
+        auth_scheme="api_key",
+        fields=(
+            IntegrationField(
+                field_id="api_key",
+                key_id="example",
+                display_name="Example",
+                env_vars=("EXAMPLE_API_KEY",),
+                description="Example API key.",
+            ),
+        ),
+        docs_url=None,
+        probe=None,
+        capabilities=("example",),
+    )
+    monkeypatch.setattr(probes, "get_integration_manifest", lambda _integration_id: manifest_without_probe)
+
+    with pytest.raises(ValueError, match="No connection probe configured for integration id 'example'"):
+        await run_integration_probe("example", {"api_key": _SECRET_MARKER})
+
+
 async def test_probe_missing_required_field_returns_result_not_raises(monkeypatch):
     # A probe whose credentials lack a required field must fail closed with a
     # ProbeResult (naming the field, never a secret) rather than raising KeyError.
@@ -146,15 +173,18 @@ def test_integration_probes_registry_covers_every_probe():
 
 
 def test_integration_probes_match_integration_specs():
-    """Drift guard: every spec must have a probe and vice versa.
+    """Drift guard: every manifest must have a probe and vice versa.
 
-    INTEGRATION_SPECS is auto-derived from the external-key providers while
-    INTEGRATION_PROBES is hand-maintained; adding a provider without a probe must
+    INTEGRATION_MANIFESTS is the static provider catalog while INTEGRATION_PROBES
+    is hand-maintained; adding a provider without a probe binding must
     fail CI here rather than surfacing as a runtime error from the /test endpoint.
     """
-    from framework.services.tenant_external_api_key_service import INTEGRATION_SPECS
+    manifest_probe_ids = {
+        manifest.probe.probe_id for manifest in INTEGRATION_MANIFESTS.values() if manifest.probe is not None
+    }
 
-    assert set(INTEGRATION_PROBES) == set(INTEGRATION_SPECS)
+    assert manifest_probe_ids == set(INTEGRATION_MANIFESTS)
+    assert set(INTEGRATION_PROBES) == manifest_probe_ids
 
 
 # ---------------------------------------------------------------------------

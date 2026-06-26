@@ -1,1 +1,1 @@
-"""First-party integration runtime helpers (live connection probes)."""
+"""First-party integration manifest registry and runtime helpers."""

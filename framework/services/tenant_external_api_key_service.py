@@ -30,6 +30,20 @@ from framework.context.tool_context import get_tenant_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import TenantIntegrationModel
+from framework.integrations.manifests import (
+    EXTERNAL_API_KEY_PROVIDERS,
+    INTEGRATION_SPECS,
+    ExternalApiKeyProvider,
+    IntegrationField,
+    IntegrationSpec,
+    get_external_api_key_provider_options,
+    get_integration_specs,
+    integration_key_ids_for_provider,
+    integration_location_for_key_id,
+    is_external_api_key_provider,
+    key_id_for_field,
+    normalize_external_api_key_provider,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.encryption import get_encryption_service
 
@@ -44,286 +58,28 @@ INTEGRATION_STATUS_CONFIGURED = "configured"
 INTEGRATION_STATUS_CONNECTED = "connected"
 INTEGRATION_STATUS_ERROR = "error"
 
-
-@dataclass(frozen=True)
-class ExternalApiKeyProvider:
-    id: str
-    display_name: str
-    env_vars: tuple[str, ...]
-    category: str
-    description: str
-
-
-EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
-    "perplexity": ExternalApiKeyProvider(
-        id="perplexity",
-        display_name="Perplexity",
-        env_vars=("PERPLEXITY_API_KEY",),
-        category="web_search",
-        description="Web search and research synthesis.",
-    ),
-    "newsapi": ExternalApiKeyProvider(
-        id="newsapi",
-        display_name="NewsAPI",
-        env_vars=("NEWSAPI_API_KEY",),
-        category="company_news",
-        description="Company news article search.",
-    ),
-    "x_bearer_token": ExternalApiKeyProvider(
-        id="x_bearer_token",
-        display_name="X Bearer Token",
-        env_vars=("X_BEARER_TOKEN", "TWITTER_BEARER_TOKEN"),
-        category="social",
-        description="Recent public X posts and profile signals.",
-    ),
-    "reddit_client_id": ExternalApiKeyProvider(
-        id="reddit_client_id",
-        display_name="Reddit Client ID",
-        env_vars=("REDDIT_CLIENT_ID",),
-        category="social",
-        description="Reddit OAuth client id.",
-    ),
-    "reddit_client_secret": ExternalApiKeyProvider(
-        id="reddit_client_secret",
-        display_name="Reddit Client Secret",
-        env_vars=("REDDIT_CLIENT_SECRET",),
-        category="social",
-        description="Reddit OAuth client secret.",
-    ),
-    "reddit_user_agent": ExternalApiKeyProvider(
-        id="reddit_user_agent",
-        display_name="Reddit User Agent",
-        env_vars=("REDDIT_USER_AGENT",),
-        category="social",
-        description="Reddit API user agent string.",
-    ),
-    "theirstack": ExternalApiKeyProvider(
-        id="theirstack",
-        display_name="TheirStack",
-        env_vars=("THEIRSTACK_API_KEY",),
-        category="jobs",
-        description="Broad public job-posting aggregator.",
-    ),
-    "technologychecker": ExternalApiKeyProvider(
-        id="technologychecker",
-        display_name="TechnologyChecker",
-        env_vars=("TECHNOLOGYCHECKER_API_KEY",),
-        category="technographics",
-        description="Company technology-stack enrichment.",
-    ),
-    "opencorporates": ExternalApiKeyProvider(
-        id="opencorporates",
-        display_name="OpenCorporates",
-        env_vars=("OPENCORPORATES_API_KEY",),
-        category="company_registry",
-        description="Company registry API token for higher OpenCorporates limits.",
-    ),
-    "openweather": ExternalApiKeyProvider(
-        id="openweather",
-        display_name="OpenWeather",
-        env_vars=("OPENWEATHER_API_KEY",),
-        category="weather",
-        description="Current weather and forecast tools.",
-    ),
-    "youtube": ExternalApiKeyProvider(
-        id="youtube",
-        display_name="YouTube Data API",
-        env_vars=("GOOGLE_API_KEY",),
-        category="video",
-        description="YouTube Data API search and video details.",
-    ),
-}
-
-_PROVIDER_ALIASES = {
-    "perplexity_api_key": "perplexity",
-    "news_api": "newsapi",
-    "news_api_key": "newsapi",
-    "newsapi_api_key": "newsapi",
-    "x": "x_bearer_token",
-    "twitter": "x_bearer_token",
-    "twitter_bearer_token": "x_bearer_token",
-    "x_api": "x_bearer_token",
-    "x_api_key": "x_bearer_token",
-    "x_bearer": "x_bearer_token",
-    "theirstack_api_key": "theirstack",
-    "technology_checker": "technologychecker",
-    "technologychecker_api_key": "technologychecker",
-    "opencorporates_api_key": "opencorporates",
-    "openweather_api_key": "openweather",
-    "google_api_key": "youtube",
-    "youtube_api_key": "youtube",
-    "reddit_id": "reddit_client_id",
-    "reddit_secret": "reddit_client_secret",
-    "reddit_agent": "reddit_user_agent",
-}
-
-
-def normalize_external_api_key_provider(provider: str) -> str:
-    normalized = provider.strip().lower().replace("-", "_")
-    normalized = _PROVIDER_ALIASES.get(normalized, normalized)
-    if normalized not in EXTERNAL_API_KEY_PROVIDERS:
-        supported = ", ".join(sorted(EXTERNAL_API_KEY_PROVIDERS))
-        raise ValueError(f"Unsupported external API key provider: {provider!r}. Supported providers: {supported}")
-    return normalized
-
-
-def is_external_api_key_provider(provider: str) -> bool:
-    with contextlib.suppress(ValueError):
-        normalize_external_api_key_provider(provider)
-        return True
-    return False
-
-
-def get_external_api_key_provider_options() -> list[ExternalApiKeyProvider]:
-    return [EXTERNAL_API_KEY_PROVIDERS[key] for key in sorted(EXTERNAL_API_KEY_PROVIDERS)]
-
-
-# ---------------------------------------------------------------------------
-# Integration spec model: groups the underlying key ids into integrations.
-# ---------------------------------------------------------------------------
-
-# The single integration whose fields span multiple underlying key ids.
-_REDDIT_INTEGRATION_ID = "reddit"
-_REDDIT_FIELD_TO_KEY_ID = {
-    "client_id": "reddit_client_id",
-    "client_secret": "reddit_client_secret",
-    "user_agent": "reddit_user_agent",
-}
-# Reddit's user agent is optional at runtime: the consuming tool falls back to
-# this built-in default when neither a tenant nor platform value is present
-# (see tools/research/account_research/sources/reddit.py). The save/test flow
-# must honor that, not treat a missing user_agent as broken.
-_REDDIT_USER_AGENT_DEFAULT = "AccountResearch/1.0"
-# field_id -> (required, default) for fields whose requiredness diverges from
-# the all-required-by-default contract. Only reddit's user_agent diverges today.
-_REDDIT_FIELD_OVERRIDES: dict[str, tuple[bool, str | None]] = {
-    "user_agent": (False, _REDDIT_USER_AGENT_DEFAULT),
-}
-# Single-field integrations store their lone credential under this field id.
-_SINGLE_FIELD_ID = "api_key"
-
-
-@dataclass(frozen=True)
-class IntegrationField:
-    """One credential field within an integration.
-
-    ``key_id`` is the canonical underlying provider key id that the runtime
-    resolver and tool call sites use. ``field_id`` is the field's identifier
-    within the integration row's ``encrypted_credentials`` / ``credentials_metadata``
-    JSON objects.
-
-    ``required`` mirrors the consuming tool's contract: a field is required when
-    the tool cannot run without it. ``default`` is the value the tool falls back
-    to at runtime for a non-required field (so save/test must not treat a missing
-    non-required field as broken).
-    """
-
-    field_id: str
-    key_id: str
-    display_name: str
-    env_vars: tuple[str, ...]
-    description: str
-    required: bool = True
-    default: str | None = None
-
-
-@dataclass(frozen=True)
-class IntegrationSpec:
-    """A first-class integration grouping one or more credential fields."""
-
-    integration_id: str
-    display_name: str
-    category: str
-    description: str
-    fields: tuple[IntegrationField, ...]
-
-    def field(self, field_id: str) -> IntegrationField | None:
-        for field in self.fields:
-            if field.field_id == field_id:
-                return field
-        return None
-
-
-def _build_integration_specs() -> dict[str, IntegrationSpec]:
-    """Build INTEGRATION_SPECS from EXTERNAL_API_KEY_PROVIDERS (reddit grouped)."""
-    specs: dict[str, IntegrationSpec] = {}
-
-    # Reddit groups its three underlying key ids under one integration.
-    reddit_fields = tuple(
-        IntegrationField(
-            field_id=field_id,
-            key_id=key_id,
-            display_name=EXTERNAL_API_KEY_PROVIDERS[key_id].display_name,
-            env_vars=EXTERNAL_API_KEY_PROVIDERS[key_id].env_vars,
-            description=EXTERNAL_API_KEY_PROVIDERS[key_id].description,
-            required=_REDDIT_FIELD_OVERRIDES.get(field_id, (True, None))[0],
-            default=_REDDIT_FIELD_OVERRIDES.get(field_id, (True, None))[1],
-        )
-        for field_id, key_id in _REDDIT_FIELD_TO_KEY_ID.items()
-    )
-    specs[_REDDIT_INTEGRATION_ID] = IntegrationSpec(
-        integration_id=_REDDIT_INTEGRATION_ID,
-        display_name="Reddit",
-        category="social",
-        description="Reddit OAuth credentials (client id, client secret, user agent).",
-        fields=reddit_fields,
-    )
-
-    reddit_key_ids = set(_REDDIT_FIELD_TO_KEY_ID.values())
-    for key_id, provider in EXTERNAL_API_KEY_PROVIDERS.items():
-        if key_id in reddit_key_ids:
-            continue
-        specs[key_id] = IntegrationSpec(
-            integration_id=key_id,
-            display_name=provider.display_name,
-            category=provider.category,
-            description=provider.description,
-            fields=(
-                IntegrationField(
-                    field_id=_SINGLE_FIELD_ID,
-                    key_id=key_id,
-                    display_name=provider.display_name,
-                    env_vars=provider.env_vars,
-                    description=provider.description,
-                ),
-            ),
-        )
-    return specs
-
-
-INTEGRATION_SPECS: dict[str, IntegrationSpec] = _build_integration_specs()
-
-# key id -> (integration_id, field_id)
-_KEY_ID_TO_LOCATION: dict[str, tuple[str, str]] = {
-    field.key_id: (spec.integration_id, field.field_id) for spec in INTEGRATION_SPECS.values() for field in spec.fields
-}
-# integration_id -> tuple of underlying key ids it owns
-_INTEGRATION_KEY_IDS: dict[str, tuple[str, ...]] = {
-    spec.integration_id: tuple(field.key_id for field in spec.fields) for spec in INTEGRATION_SPECS.values()
-}
-
-
-def get_integration_specs() -> list[IntegrationSpec]:
-    return [INTEGRATION_SPECS[key] for key in sorted(INTEGRATION_SPECS)]
-
-
-def integration_location_for_key_id(key_id: str) -> tuple[str, str]:
-    """Map a canonical underlying key id to ``(integration_id, field_id)``."""
-    location = _KEY_ID_TO_LOCATION.get(key_id)
-    if location is None:
-        raise ValueError(f"No integration field maps to key id {key_id!r}.")
-    return location
-
-
-def key_id_for_field(integration_id: str, field_id: str) -> str:
-    """Map an ``(integration_id, field_id)`` to its canonical underlying key id."""
-    spec = INTEGRATION_SPECS.get(integration_id)
-    if spec is None:
-        raise ValueError(f"Unknown integration id {integration_id!r}.")
-    field = spec.field(field_id)
-    if field is None:
-        raise ValueError(f"Integration {integration_id!r} has no field {field_id!r}.")
-    return field.key_id
+__all__ = (
+    "EXTERNAL_API_KEY_PROVIDERS",
+    "INTEGRATION_SPECS",
+    "INTEGRATION_STATUS_CONFIGURED",
+    "INTEGRATION_STATUS_CONNECTED",
+    "INTEGRATION_STATUS_ERROR",
+    "INTEGRATION_STATUS_UNCONFIGURED",
+    "ExternalApiKeyProvider",
+    "IntegrationField",
+    "IntegrationFieldStatus",
+    "IntegrationSpec",
+    "IntegrationStatus",
+    "TenantExternalApiKeyService",
+    "get_external_api_key_provider_options",
+    "get_integration_specs",
+    "get_tenant_external_api_key_service",
+    "integration_location_for_key_id",
+    "is_external_api_key_provider",
+    "key_id_for_field",
+    "normalize_external_api_key_provider",
+    "resolve_external_api_key",
+)
 
 
 @dataclass(frozen=True)
@@ -411,7 +167,7 @@ class TenantExternalApiKeyService:
             del self._key_cache[cache_key]
 
     def _invalidate_integration_cache(self, tenant_id: str, integration_id: str) -> None:
-        for key_id in _INTEGRATION_KEY_IDS.get(integration_id, ()):
+        for key_id in integration_key_ids_for_provider(integration_id):
             self.invalidate_tenant_cache(tenant_id, key_id)
 
     async def resolve_api_key(self, tenant_id: str | None, provider: str) -> str | None:

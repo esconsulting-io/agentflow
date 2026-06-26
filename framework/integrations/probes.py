@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from framework.integrations.manifests import get_integration_manifest
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -432,8 +433,14 @@ async def run_integration_probe(integration_id: str, credentials: dict[str, str]
     the probe registry). Probe-internal HTTP/transport failures are folded into
     a ``ProbeResult`` rather than raised.
     """
-    probe = INTEGRATION_PROBES.get(integration_id)
+    manifest = get_integration_manifest(integration_id)
+    if manifest.probe is None:
+        raise ValueError(f"No connection probe configured for integration id {integration_id!r}.")
+    probe = INTEGRATION_PROBES.get(manifest.probe.probe_id)
     if probe is None:
         supported = ", ".join(sorted(INTEGRATION_PROBES))
-        raise ValueError(f"No connection probe for integration id {integration_id!r}. Supported: {supported}")
+        raise ValueError(
+            f"No connection probe for integration id {integration_id!r} "
+            f"(probe id {manifest.probe.probe_id!r}). Supported: {supported}"
+        )
     return await probe(credentials)
