@@ -9,6 +9,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.slack.block_kit import could_be_slack_block_kit_payload_prefix, render_slack_response
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
@@ -114,6 +115,8 @@ class SlackAgentBridge:
         )
         saw_answer_delta = False
         answer_parts: list[str] = []
+        pending_render_parts: list[str] = []
+        block_render_candidate = True
         last_status: str | None = None
 
         try:
@@ -127,15 +130,27 @@ class SlackAgentBridge:
                 if delta:
                     saw_answer_delta = True
                     answer_parts.append(delta)
+                    if block_render_candidate:
+                        pending_render_parts.append(delta)
+                        pending_text = "".join(pending_render_parts)
+                        if could_be_slack_block_kit_payload_prefix(pending_text):
+                            continue
+                        block_render_candidate = False
+                        await sink.append(pending_text)
+                        pending_render_parts = []
+                        continue
                     await sink.append(delta)
                     continue
                 if not saw_answer_delta:
                     final_text = _final_text(event)
                     if final_text:
                         answer_parts.append(final_text)
-                        await sink.append(final_text)
-            await sink.finish()
             answer_text = "".join(answer_parts).strip()
+            if block_render_candidate:
+                rendered = render_slack_response(answer_text)
+                await sink.finish_rendered(rendered)
+            else:
+                await sink.finish()
             return answer_text or None
         except Exception as exc:
             logger.exception(

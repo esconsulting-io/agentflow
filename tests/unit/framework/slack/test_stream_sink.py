@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from config.settings import settings
+from framework.slack.block_kit import SlackRenderedResponse
 from framework.slack.stream_sink import DEFAULT_SLACK_STREAM_BUFFER_CHARS, SlackStreamSink
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only, pytest.mark.asyncio]
@@ -312,5 +313,73 @@ async def test_stream_sink_applies_broad_mention_policy_to_post_message(monkeypa
         (
             "chat.postMessage",
             {"channel": "D123", "thread_ts": None, "text": "fallback &lt;!channel&gt;"},
+        )
+    ]
+
+
+async def test_stream_sink_finishes_stream_with_block_kit_blocks() -> None:
+    client = StreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456")
+    rendered = SlackRenderedResponse(
+        markdown_text="Here is the status:",
+        fallback_text="Weekly status",
+        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}],
+    )
+
+    await sink.finish_rendered(rendered)
+
+    assert client.calls == [
+        ("chat.startStream", {"channel": "D123", "thread_ts": "1737678000.123456"}),
+        (
+            "chat.stopStream",
+            {
+                "channel": "D123",
+                "ts": "1737679000.000001",
+                "markdown_text": "Here is the status:",
+                "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}],
+            },
+        ),
+    ]
+
+
+async def test_stream_sink_finishes_sdk_stream_with_block_kit_blocks() -> None:
+    client = SdkStreamingSlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456")
+    rendered = SlackRenderedResponse(
+        markdown_text="",
+        fallback_text="Weekly status",
+        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}],
+    )
+
+    await sink.finish_rendered(rendered)
+
+    assert client.streamer.calls == [
+        ("stop", {"blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}]}),
+    ]
+
+
+async def test_stream_sink_posts_block_message_when_streaming_is_unavailable() -> None:
+    client = PostMessageOnlySlackClient()
+    sink = SlackStreamSink(slack_client=client, channel_id="D123", thread_ts="1737678000.123456")
+    rendered = SlackRenderedResponse(
+        markdown_text="Here is the status:",
+        fallback_text="Weekly status",
+        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}}],
+    )
+
+    await sink.finish_rendered(rendered)
+
+    assert client.calls == [
+        (
+            "chat.postMessage",
+            {
+                "channel": "D123",
+                "thread_ts": "1737678000.123456",
+                "text": "Weekly status",
+                "blocks": [
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "Here is the status:"}},
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "*Green*"}},
+                ],
+            },
         )
     ]

@@ -6,6 +6,7 @@ from typing import Any
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
+from framework.slack.block_kit import SlackRenderedResponse
 from framework.slack.mrkdwn import apply_slack_broad_mention_policy
 
 logger = get_logger()
@@ -312,6 +313,111 @@ class SlackStreamSink:
             )
             await self._post_message_fallback()
 
+    async def finish_rendered(self, rendered: SlackRenderedResponse) -> None:
+        """Close the stream with a Slack-rendered response."""
+        if not rendered.blocks:
+            if rendered.markdown_text:
+                await self.append(rendered.markdown_text)
+            await self.finish()
+            return
+        if self._closed:
+            return
+
+        if not self._started:
+            await self.start()
+        self._closed = True
+
+        markdown_text = rendered.markdown_text.strip()
+        if self._fallback_to_post_message:
+            await self._stop_stream_best_effort()
+            await post_slack_blocks_message(
+                self._slack_client,
+                channel_id=self._channel_id,
+                thread_ts=self._thread_ts,
+                text=rendered.fallback_text,
+                blocks=_blocks_with_optional_markdown_prefix(markdown_text, rendered.blocks),
+            )
+            return
+
+        if self._sdk_streamer is not None:
+            try:
+                response = await _maybe_await(
+                    self._sdk_streamer.stop(
+                        **_rendered_stop_kwargs(markdown_text=markdown_text, blocks=rendered.blocks)
+                    )
+                )
+                _ensure_ok(_response_mapping(response))
+                self._streamed_chars += self._sdk_unflushed_chars + len(markdown_text)
+                self._sdk_unflushed_chars = 0
+                self._sync_sdk_stream_ts()
+                return
+            except SlackStreamUnsupported:
+                self._fallback_to_post_message = True
+            except Exception as exc:
+                stream_exc = _classify_slack_exception(exc, "chat_stream.stop")
+                if not isinstance(stream_exc, SlackStreamUnsupported):
+                    raise stream_exc from exc
+                self._fallback_to_post_message = True
+                logger.info(
+                    "Slack SDK chat_stream stop unavailable; falling back to chat.postMessage",
+                    event="slack_stream_fallback",
+                    data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(stream_exc)},
+                )
+            await self._stop_stream_best_effort()
+            await post_slack_blocks_message(
+                self._slack_client,
+                channel_id=self._channel_id,
+                thread_ts=self._thread_ts,
+                text=rendered.fallback_text,
+                blocks=_blocks_with_optional_markdown_prefix(markdown_text, rendered.blocks),
+            )
+            return
+
+        await self.flush()
+        if self._fallback_to_post_message:
+            await self._stop_stream_best_effort()
+            await post_slack_blocks_message(
+                self._slack_client,
+                channel_id=self._channel_id,
+                thread_ts=self._thread_ts,
+                text=rendered.fallback_text,
+                blocks=_blocks_with_optional_markdown_prefix(markdown_text, rendered.blocks),
+            )
+            return
+        if not self._stream_ts:
+            await post_slack_blocks_message(
+                self._slack_client,
+                channel_id=self._channel_id,
+                thread_ts=self._thread_ts,
+                text=rendered.fallback_text,
+                blocks=_blocks_with_optional_markdown_prefix(markdown_text, rendered.blocks),
+            )
+            return
+
+        try:
+            response = await _call_slack_api(
+                self._slack_client,
+                "chat.stopStream",
+                channel=self._channel_id,
+                ts=self._stream_ts,
+                **_rendered_stop_kwargs(markdown_text=markdown_text, blocks=rendered.blocks),
+            )
+            _ensure_ok(response)
+        except SlackStreamUnsupported as exc:
+            self._fallback_to_post_message = True
+            logger.info(
+                "Slack chat.stopStream unavailable; falling back to chat.postMessage",
+                event="slack_stream_fallback",
+                data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
+            )
+            await post_slack_blocks_message(
+                self._slack_client,
+                channel_id=self._channel_id,
+                thread_ts=self._thread_ts,
+                text=rendered.fallback_text,
+                blocks=_blocks_with_optional_markdown_prefix(markdown_text, rendered.blocks),
+            )
+
     async def _stop_stream_best_effort(self) -> None:
         if not self._stream_ts:
             return
@@ -420,6 +526,25 @@ def _stream_recipient_kwargs(*, recipient_user_id: str | None, recipient_team_id
 
 def _markdown_text_chunk(text: str) -> dict[str, str]:
     return {"type": "markdown_text", "text": text}
+
+
+def _rendered_stop_kwargs(*, markdown_text: str, blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"blocks": blocks}
+    if markdown_text:
+        kwargs["markdown_text"] = _outbound_slack_text(markdown_text)
+    return kwargs
+
+
+def _blocks_with_optional_markdown_prefix(
+    markdown_text: str,
+    blocks: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    if not markdown_text:
+        return list(blocks)
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": _outbound_slack_text(markdown_text)}},
+        *blocks,
+    ]
 
 
 async def _call_slack_api(slack_client: Any, method_name: str, **kwargs: Any) -> Mapping[str, Any]:
