@@ -19,6 +19,7 @@ from framework.services.slack_integration_service import (
 )
 from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge
 from framework.slack.assistant_surface import (
+    SLACK_ASSISTANT_LOADING_MESSAGES,
     seed_assistant_thread,
     set_assistant_thread_status,
     set_assistant_thread_title,
@@ -271,7 +272,12 @@ class SlackAgentTurnHandler:
             return
 
         runtime = self._build_runtime(context)
-        await set_assistant_thread_status(context.slack_client, turn, "is working on your request...")
+        await set_assistant_thread_status(
+            context.slack_client,
+            turn,
+            "is working on your request...",
+            loading_messages=SLACK_ASSISTANT_LOADING_MESSAGES,
+        )
         try:
             await SlackAgentBridge(
                 runtime_service=runtime,

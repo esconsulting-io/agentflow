@@ -118,9 +118,9 @@ async def test_stream_sink_coalesces_append_stream_calls() -> None:
         ("chat.startStream", {"channel": "D123", "thread_ts": "1737678000.123456"}),
         (
             "chat.appendStream",
-            {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello world"},
+            {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "hello"},
         ),
-        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "!"}),
+        ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": " world!"}),
         ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
     ]
 
@@ -150,7 +150,7 @@ async def test_stream_sink_uses_slack_sdk_chat_stream_helper_when_available() ->
         }
     ]
     assert client.streamer.calls == [
-        ("append", {"markdown_text": "hello"}),
+        ("append", {"chunks": [{"type": "markdown_text", "text": "hello"}]}),
         ("append", {"markdown_text": " world"}),
         ("stop", {}),
     ]
@@ -174,6 +174,7 @@ async def test_stream_sink_uses_interactive_default_buffer_size_for_sdk_helper()
             "buffer_size": DEFAULT_SLACK_STREAM_BUFFER_CHARS,
         }
     ]
+    assert client.streamer.calls == [("append", {"chunks": [{"type": "markdown_text", "text": "hello"}]})]
 
 
 async def test_stream_sink_falls_back_to_single_post_message_when_stream_methods_are_missing() -> None:
@@ -241,7 +242,7 @@ async def test_stream_sink_falls_back_when_sdk_chat_stream_append_is_unsupported
     await sink.append("fallback text")
     await sink.finish()
 
-    assert client.streamer.calls == [("append", {"markdown_text": "fallback text"})]
+    assert client.streamer.calls == [("append", {"chunks": [{"type": "markdown_text", "text": "fallback text"}]})]
     assert client.calls == [
         (
             "chat.postMessage",

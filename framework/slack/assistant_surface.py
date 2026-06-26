@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
@@ -9,12 +9,26 @@ from framework.slack.stream_sink import SlackStreamError, _call_slack_api, _ensu
 
 logger = get_logger()
 
-_ASSISTANT_SURFACE_ROUTES = frozenset(
+_ASSISTANT_THREAD_METADATA_ROUTES = frozenset(
     {
         "message.im",
+        "app_mention",
         "assistant_thread_started",
         "assistant_thread_context_changed",
     }
+)
+_ASSISTANT_THREAD_PROMPT_ROUTES = frozenset(
+    {
+        "message.im",
+        "app_mention",
+        "assistant_thread_started",
+        "assistant_thread_context_changed",
+    }
+)
+SLACK_ASSISTANT_LOADING_MESSAGES: tuple[str, ...] = (
+    "Reading the Slack thread...",
+    "Checking AgentFlow context...",
+    "Drafting a response...",
 )
 _SUGGESTED_PROMPTS: list[dict[str, str]] = [
     {
@@ -34,7 +48,7 @@ _SUGGESTED_PROMPTS: list[dict[str, str]] = [
 
 async def seed_assistant_thread(slack_client: Any, turn: SlackTurn) -> None:
     """Add native Slack assistant prompts for assistant side-panel threads."""
-    if turn.route not in _ASSISTANT_SURFACE_ROUTES:
+    if turn.route not in _ASSISTANT_THREAD_PROMPT_ROUTES:
         return
     await _best_effort_assistant_call(
         slack_client,
@@ -46,22 +60,33 @@ async def seed_assistant_thread(slack_client: Any, turn: SlackTurn) -> None:
     )
 
 
-async def set_assistant_thread_status(slack_client: Any, turn: SlackTurn, status: str) -> None:
+async def set_assistant_thread_status(
+    slack_client: Any,
+    turn: SlackTurn,
+    status: str,
+    *,
+    loading_messages: Sequence[str] | None = None,
+) -> None:
     """Set or clear Slack's native AI assistant loading state."""
-    if turn.route not in _ASSISTANT_SURFACE_ROUTES:
+    if turn.route not in _ASSISTANT_THREAD_METADATA_ROUTES:
         return
+    kwargs: dict[str, Any] = {
+        "channel_id": turn.channel_id,
+        "thread_ts": turn.thread_ts,
+        "status": status,
+    }
+    if status and loading_messages:
+        kwargs["loading_messages"] = list(loading_messages)
     await _best_effort_assistant_call(
         slack_client,
         "assistant.threads.setStatus",
-        channel_id=turn.channel_id,
-        thread_ts=turn.thread_ts,
-        status=status,
+        **kwargs,
     )
 
 
 async def set_assistant_thread_title(slack_client: Any, turn: SlackTurn) -> None:
     """Use the first user message as the native Slack assistant thread title."""
-    if turn.route not in _ASSISTANT_SURFACE_ROUTES:
+    if turn.route not in _ASSISTANT_THREAD_METADATA_ROUTES:
         return
     title = _thread_title(turn.text)
     if title is None:
