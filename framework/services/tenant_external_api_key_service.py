@@ -30,6 +30,12 @@ from framework.context.tool_context import get_tenant_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.database.migration_models import TenantIntegrationModel
+from framework.integrations.credentials import (
+    CredentialFallbackPolicy,
+    CredentialKind,
+    CredentialSource,
+    ResolvedCredential,
+)
 from framework.integrations.manifests import (
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_SPECS,
@@ -45,6 +51,7 @@ from framework.integrations.manifests import (
     normalize_external_api_key_provider,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
@@ -106,13 +113,20 @@ class IntegrationStatus:
     fields: tuple[IntegrationFieldStatus, ...]
 
 
-def _platform_api_key(key_id: str) -> str | None:
+def _platform_api_key_with_env_var(key_id: str) -> tuple[str, str] | None:
     spec = EXTERNAL_API_KEY_PROVIDERS[key_id]
     for env_var in spec.env_vars:
         value = os.getenv(env_var)
         if value and value.strip():
-            return value.strip()
+            return value.strip(), env_var
     return None
+
+
+def _platform_api_key(key_id: str) -> str | None:
+    resolved = _platform_api_key_with_env_var(key_id)
+    if resolved is None:
+        return None
+    return resolved[0]
 
 
 def _platform_configured(key_id: str) -> bool:
@@ -170,6 +184,81 @@ class TenantExternalApiKeyService:
         for key_id in integration_key_ids_for_provider(integration_id):
             self.invalidate_tenant_cache(tenant_id, key_id)
 
+    @staticmethod
+    def _log_decryption_failure(
+        *,
+        tenant_id: str,
+        key_id: str,
+        integration_id: str,
+        field_id: str,
+        exc: Exception,
+    ) -> None:
+        logger.error(
+            f"Tenant integration credential decryption failed for {tenant_id}/{key_id}",
+            event="tenant_external_api_key.decrypt_failed",
+            data={
+                "tenant_id": tenant_id,
+                "key_id": key_id,
+                "integration_id": integration_id,
+                "field_id": field_id,
+                "error_type": type(exc).__name__,
+                "error_message": redact_text(str(exc), max_chars=512),
+            },
+            exc_info=True,
+        )
+
+    @staticmethod
+    def _api_key_resolution(
+        key_id: str,
+        *,
+        source: CredentialSource,
+        secret_value: str | None = None,
+        platform_env_var: str | None = None,
+    ) -> ResolvedCredential:
+        integration_id, field_id = integration_location_for_key_id(key_id)
+        return ResolvedCredential(
+            kind=CredentialKind.API_KEY,
+            provider_id=key_id,
+            integration_id=integration_id,
+            field_id=field_id,
+            source=source,
+            fallback_policy=CredentialFallbackPolicy.TENANT_THEN_PLATFORM,
+            platform_env_var=platform_env_var,
+            secret_value=secret_value,
+        )
+
+    async def resolve_api_key_credential(self, tenant_id: str | None, provider: str) -> ResolvedCredential:
+        """Resolve an API-key credential with explicit source metadata.
+
+        The policy is tenant-first, then platform environment fallback. Missing
+        tenant rows or missing tenant fields fall through to the platform. A
+        present tenant field that cannot be decrypted or is malformed fails
+        closed by raising ``RuntimeError`` instead of crossing over to platform
+        credentials.
+        """
+        key_id = normalize_external_api_key_provider(provider)
+        if tenant_id:
+            tenant_key = await self._get_tenant_key(tenant_id, key_id)
+            if tenant_key:
+                logger.debug(f"Using tenant external API key for {tenant_id}/{key_id}")
+                return self._api_key_resolution(
+                    key_id,
+                    source=CredentialSource.TENANT,
+                    secret_value=tenant_key,
+                )
+
+        platform_key = _platform_api_key_with_env_var(key_id)
+        if platform_key is not None:
+            value, env_var = platform_key
+            return self._api_key_resolution(
+                key_id,
+                source=CredentialSource.PLATFORM,
+                platform_env_var=env_var,
+                secret_value=value,
+            )
+
+        return self._api_key_resolution(key_id, source=CredentialSource.MISSING)
+
     async def resolve_api_key(self, tenant_id: str | None, provider: str) -> str | None:
         """Return tenant override key, else the platform environment key.
 
@@ -177,13 +266,7 @@ class TenantExternalApiKeyService:
         back to the platform env key when no tenant credential exists for the
         field; a present-but-undecryptable credential fails closed.
         """
-        key_id = normalize_external_api_key_provider(provider)
-        if tenant_id:
-            tenant_key = await self._get_tenant_key(tenant_id, key_id)
-            if tenant_key:
-                logger.debug(f"Using tenant external API key for {tenant_id}/{key_id}")
-                return tenant_key
-        return _platform_api_key(key_id)
+        return (await self.resolve_api_key_credential(tenant_id, provider)).secret_value
 
     async def save_integration_credentials(
         self,
@@ -348,7 +431,8 @@ class TenantExternalApiKeyService:
             field_statuses: list[IntegrationFieldStatus] = []
             for field in spec.fields:
                 field_meta = metadata.get(field.field_id) if isinstance(metadata.get(field.field_id), dict) else {}
-                tenant_configured = bool(encrypted.get(field.field_id))
+                encrypted_value = encrypted.get(field.field_id)
+                tenant_configured = isinstance(encrypted_value, str) and bool(encrypted_value.strip())
                 last_four = field_meta.get("last_four") if tenant_configured else None
                 field_statuses.append(
                     IntegrationFieldStatus(
@@ -433,21 +517,47 @@ class TenantExternalApiKeyService:
 
                     encrypted_credentials = integration.encrypted_credentials
                     if not isinstance(encrypted_credentials, dict):
-                        return None
-                    encrypted_value = encrypted_credentials.get(field_id)
-                    if not encrypted_value:
+                        logger.error(
+                            f"Malformed tenant integration credential row for {tenant_id}/{key_id}: "
+                            "encrypted_credentials is not an object"
+                        )
+                        raise RuntimeError(
+                            f"Tenant external API key for {tenant_id}/{key_id} has malformed credential storage."
+                        )
+                    if field_id not in encrypted_credentials:
                         # Field not configured at tenant level -> env fallback.
                         return None
+                    encrypted_value = encrypted_credentials[field_id]
+                    if not isinstance(encrypted_value, str) or not encrypted_value.strip():
+                        logger.error(
+                            f"Malformed tenant integration credential row for {tenant_id}/{key_id}: "
+                            f"field {field_id!r} does not contain encrypted text"
+                        )
+                        raise RuntimeError(
+                            f"Tenant external API key for {tenant_id}/{key_id} has malformed credential storage."
+                        )
 
                     try:
                         decrypted_key = self._get_encryption().decrypt(encrypted_value).strip()
                     except ValueError as exc:
-                        logger.error(f"Cannot decrypt tenant integration credential for {tenant_id}/{key_id}: {exc}")
+                        self._log_decryption_failure(
+                            tenant_id=tenant_id,
+                            key_id=key_id,
+                            integration_id=integration_id,
+                            field_id=field_id,
+                            exc=exc,
+                        )
                         raise RuntimeError(
                             f"Tenant external API key for {tenant_id}/{key_id} could not be decrypted."
                         ) from exc
                     except (TypeError, RuntimeError) as exc:
-                        logger.error(f"Failed to decrypt integration credential for {tenant_id}/{key_id}: {exc}")
+                        self._log_decryption_failure(
+                            tenant_id=tenant_id,
+                            key_id=key_id,
+                            integration_id=integration_id,
+                            field_id=field_id,
+                            exc=exc,
+                        )
                         raise RuntimeError(
                             f"Tenant external API key for {tenant_id}/{key_id} could not be decrypted."
                         ) from exc

@@ -7,6 +7,12 @@ from fastapi.testclient import TestClient
 
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import Auth0User
+from framework.integrations.credentials import (
+    CredentialFallbackPolicy,
+    CredentialKind,
+    CredentialSource,
+    ResolvedCredential,
+)
 from framework.integrations.probes import ProbeResult
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -98,6 +104,31 @@ def _status_for(
 def _all_statuses(overrides: dict[str, IntegrationStatus] | None = None) -> list[IntegrationStatus]:
     overrides = overrides or {}
     return [overrides.get(integration_id, _status_for(integration_id)) for integration_id in sorted(INTEGRATION_SPECS)]
+
+
+def _resolved_api_key(
+    secret_value: str | None,
+    *,
+    provider_id: str = "perplexity",
+    source: CredentialSource = CredentialSource.TENANT,
+) -> ResolvedCredential:
+    return ResolvedCredential(
+        kind=CredentialKind.API_KEY,
+        provider_id=provider_id,
+        source=source,
+        fallback_policy=CredentialFallbackPolicy.TENANT_THEN_PLATFORM,
+        secret_value=secret_value,
+    )
+
+
+def _resolver_with(
+    *,
+    return_value: ResolvedCredential | None = None,
+    side_effect=None,  # noqa: ANN001 - mirrors AsyncMock side_effect for compact endpoint tests.
+):
+    resolver = MagicMock()
+    resolver.resolve_api_key = AsyncMock(return_value=return_value, side_effect=side_effect)
+    return resolver
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +477,8 @@ def test_test_integration_ok_when_probe_succeeds(monkeypatch):
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value="resolved-key"))
+    resolver = _resolver_with(return_value=_resolved_api_key("resolved-key"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     probe = AsyncMock(return_value=ProbeResult(ok=True, error=None))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
 
@@ -456,6 +488,7 @@ def test_test_integration_ok_when_probe_succeeds(monkeypatch):
     assert response.json() == {"ok": True, "error": None}
     # The probe is given the resolved plaintext credential set keyed by field id.
     probe.assert_awaited_once_with("perplexity", {"api_key": "resolved-key"})
+    resolver.resolve_api_key.assert_awaited_once_with("perplexity", "tenant-a")
     service.set_integration_probe_result.assert_awaited_once()
     kwargs = service.set_integration_probe_result.await_args.kwargs
     assert kwargs["status"] == "connected"
@@ -471,7 +504,8 @@ def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value="resolved-key"))
+    resolver = _resolver_with(return_value=_resolved_api_key("resolved-key", source=CredentialSource.PLATFORM))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     probe = AsyncMock(return_value=ProbeResult(ok=False, error="Authentication failed (invalid credentials)"))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
 
@@ -495,7 +529,8 @@ def test_test_integration_does_not_probe_when_required_credential_missing(monkey
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value=None))
+    resolver = _resolver_with(return_value=_resolved_api_key(None, source=CredentialSource.MISSING))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     probe = AsyncMock(return_value=ProbeResult(ok=True, error=None))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
 
@@ -516,7 +551,8 @@ def test_test_integration_error_when_credential_missing(monkeypatch):
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value=None))
+    resolver = _resolver_with(return_value=_resolved_api_key(None, source=CredentialSource.MISSING))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
 
     response = client.post("/api/v1/integrations/perplexity/test")
 
@@ -539,9 +575,12 @@ def test_test_reddit_ok_when_user_agent_unresolved(monkeypatch):
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
 
     async def _resolve(key_id, _tenant_id):
-        return None if key_id == "reddit_user_agent" else "resolved"
+        if key_id == "reddit_user_agent":
+            return _resolved_api_key(None, provider_id=key_id, source=CredentialSource.MISSING)
+        return _resolved_api_key("resolved", provider_id=key_id)
 
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(side_effect=_resolve))
+    resolver = _resolver_with(side_effect=_resolve)
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     probe = AsyncMock(return_value=ProbeResult(ok=True, error=None))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
 
@@ -576,7 +615,8 @@ def test_test_integration_logs_when_probe_not_persisted(monkeypatch):
     # No active tenant integration row -> probe result not recorded.
     service.set_integration_probe_result = AsyncMock(return_value=False)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value="resolved-key"))
+    resolver = _resolver_with(return_value=_resolved_api_key("resolved-key", source=CredentialSource.PLATFORM))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     monkeypatch.setattr(integrations, "run_integration_probe", AsyncMock(return_value=ProbeResult(ok=True, error=None)))
 
     # EnhancedLogger does not propagate to stdlib caplog; assert the call directly.
@@ -604,7 +644,8 @@ def test_test_integration_probe_drift_fails_closed(monkeypatch):
     service = AsyncMock()
     service.set_integration_probe_result = AsyncMock(return_value=True)
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
-    monkeypatch.setattr(integrations, "resolve_external_api_key", AsyncMock(return_value="resolved-key"))
+    resolver = _resolver_with(return_value=_resolved_api_key("resolved-key"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
     # Simulate a probe that reads a field the spec did not supply.
     probe = AsyncMock(side_effect=KeyError("api_key"))
     monkeypatch.setattr(integrations, "run_integration_probe", probe)
@@ -618,6 +659,34 @@ def test_test_integration_probe_drift_fails_closed(monkeypatch):
     # The probe result is still persisted as an error state.
     kwargs = service.set_integration_probe_result.await_args.kwargs
     assert kwargs["status"] == "error"
+
+
+def test_test_integration_resolution_error_is_redacted(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.set_integration_probe_result = AsyncMock(return_value=True)
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+    secret = "sk-testsecret1234567890"
+    resolver = _resolver_with(side_effect=RuntimeError(f"decrypt failed for api_key={secret}"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
+    probe = AsyncMock(return_value=ProbeResult(ok=True, error=None))
+    monkeypatch.setattr(integrations, "run_integration_probe", probe)
+
+    response = client.post("/api/v1/integrations/perplexity/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert secret not in body["error"]
+    assert "api_key=[REDACTED]" in body["error"]
+    probe.assert_not_awaited()
+    kwargs = service.set_integration_probe_result.await_args.kwargs
+    assert kwargs["status"] == "error"
+    assert secret not in kwargs["last_test_error"]
 
 
 def test_test_integration_unknown_id_returns_404(monkeypatch):

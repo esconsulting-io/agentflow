@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import contextlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from framework.context.tool_context import clear_context, current_tenant_id
 from framework.database.connection import set_current_tenant
+from framework.integrations.credentials import (
+    CredentialFallbackPolicy,
+    CredentialKind,
+    CredentialSource,
+)
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     INTEGRATION_STATUS_CONFIGURED,
@@ -93,6 +98,65 @@ async def test_resolve_api_key_resolves_reddit_field_key_id(monkeypatch):
     service._get_tenant_key.assert_awaited_once_with("tenant-a", "reddit_client_secret")
 
 
+@pytest.mark.asyncio
+async def test_resolve_api_key_credential_reports_tenant_source_over_platform(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._get_tenant_key = AsyncMock(return_value="tenant-pplx")
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+
+    resolved = await service.resolve_api_key_credential("tenant-a", "perplexity")
+
+    assert resolved.kind is CredentialKind.API_KEY
+    assert resolved.provider_id == "perplexity"
+    assert resolved.integration_id == "perplexity"
+    assert resolved.field_id == "api_key"
+    assert resolved.source is CredentialSource.TENANT
+    assert resolved.fallback_policy is CredentialFallbackPolicy.TENANT_THEN_PLATFORM
+    assert resolved.platform_env_var is None
+    assert resolved.secret_value == "tenant-pplx"
+    assert resolved.public_metadata() == {
+        "kind": "api_key",
+        "provider_id": "perplexity",
+        "integration_id": "perplexity",
+        "field_id": "api_key",
+        "source": "tenant",
+        "configured": True,
+        "fallback_policy": "tenant_then_platform",
+        "platform_env_var": None,
+    }
+    assert "tenant-pplx" not in repr(resolved)
+
+
+@pytest.mark.asyncio
+async def test_resolve_api_key_credential_reports_platform_source_when_tenant_missing(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._get_tenant_key = AsyncMock(return_value=None)
+    monkeypatch.setenv("TWITTER_BEARER_TOKEN", "platform-x")
+    monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
+
+    resolved = await service.resolve_api_key_credential("tenant-a", "x")
+
+    assert resolved.provider_id == "x_bearer_token"
+    assert resolved.source is CredentialSource.PLATFORM
+    assert resolved.platform_env_var == "TWITTER_BEARER_TOKEN"
+    assert resolved.secret_value == "platform-x"
+    assert resolved.public_metadata()["source"] == "platform"
+
+
+@pytest.mark.asyncio
+async def test_resolve_api_key_credential_reports_missing_source(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._get_tenant_key = AsyncMock(return_value=None)
+    monkeypatch.delenv("THEIRSTACK_API_KEY", raising=False)
+
+    resolved = await service.resolve_api_key_credential("tenant-a", "theirstack")
+
+    assert resolved.source is CredentialSource.MISSING
+    assert resolved.configured is False
+    assert resolved.secret_value is None
+    assert resolved.public_metadata()["configured"] is False
+
+
 # ---------------------------------------------------------------------------
 # Fail-closed decryption (tenant_integrations storage shape)
 # ---------------------------------------------------------------------------
@@ -133,6 +197,11 @@ class _BrokenEncryption:
         raise ValueError("invalid ciphertext")
 
 
+class _SecretLeakingEncryption:
+    def decrypt(self, _encrypted_value):
+        raise ValueError("invalid ciphertext for api_key=review-secret-token-1234567890")
+
+
 @pytest.mark.asyncio
 async def test_fetch_tenant_key_decryption_failure_fails_closed(monkeypatch):
     service = TenantExternalApiKeyService()
@@ -161,6 +230,50 @@ async def test_fetch_tenant_key_decryption_failure_fails_closed(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_tenant_key_decryption_failure_logs_structured_redacted_context(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._encryption = _SecretLeakingEncryption()
+    row = SimpleNamespace(
+        integration_id="perplexity",
+        encrypted_credentials={"api_key": "ciphertext"},
+        credentials_metadata={"api_key": {"last_four": "pplx", "fingerprint": "fp"}},
+        is_active=True,
+        deleted_at=None,
+    )
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(_tenant_id):
+        yield _TenantKeyDatabase(row)
+
+    secret = "review-secret-token-1234567890"
+    log_error = MagicMock()
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+    monkeypatch.setattr("framework.services.tenant_external_api_key_service.logger.error", log_error)
+    service._database_for_tenant = fake_database_for_tenant
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await service.resolve_api_key("tenant-a", "perplexity")
+
+    assert "could not be decrypted" in str(exc_info.value)
+    assert secret not in str(exc_info.value)
+    log_error.assert_called_once()
+    assert log_error.call_args.args == ("Tenant integration credential decryption failed for tenant-a/perplexity",)
+    assert log_error.call_args.kwargs["event"] == "tenant_external_api_key.decrypt_failed"
+    assert log_error.call_args.kwargs["exc_info"] is True
+    log_data = log_error.call_args.kwargs["data"]
+    assert log_data == {
+        "tenant_id": "tenant-a",
+        "key_id": "perplexity",
+        "integration_id": "perplexity",
+        "field_id": "api_key",
+        "error_type": "ValueError",
+        "error_message": "invalid ciphertext for api_key=[REDACTED]",
+    }
+    assert secret not in str(log_data)
+    assert service._key_cache == {}
+
+
+@pytest.mark.asyncio
 async def test_fetch_tenant_key_missing_field_falls_back_to_env(monkeypatch):
     service = TenantExternalApiKeyService()
     service._encryption = _BrokenEncryption()
@@ -184,6 +297,56 @@ async def test_fetch_tenant_key_missing_field_falls_back_to_env(monkeypatch):
     resolved = await service.resolve_api_key("tenant-a", "reddit_client_secret")
 
     assert resolved == "platform-reddit-secret"
+
+
+@pytest.mark.asyncio
+async def test_fetch_tenant_key_malformed_credentials_row_fails_closed(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._encryption = _BrokenEncryption()
+    row = SimpleNamespace(
+        integration_id="perplexity",
+        encrypted_credentials=["not", "an", "object"],
+        credentials_metadata={"api_key": {"last_four": "pplx", "fingerprint": "fp"}},
+        is_active=True,
+        deleted_at=None,
+    )
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(_tenant_id):
+        yield _TenantKeyDatabase(row)
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+    service._database_for_tenant = fake_database_for_tenant
+
+    with pytest.raises(RuntimeError, match="malformed credential storage"):
+        await service.resolve_api_key("tenant-a", "perplexity")
+
+    assert service._key_cache == {}
+
+
+@pytest.mark.asyncio
+async def test_fetch_tenant_key_malformed_configured_field_fails_closed(monkeypatch):
+    service = TenantExternalApiKeyService()
+    service._encryption = _BrokenEncryption()
+    row = SimpleNamespace(
+        integration_id="perplexity",
+        encrypted_credentials={"api_key": {"ciphertext": "not-a-string"}},
+        credentials_metadata={"api_key": {"last_four": "pplx", "fingerprint": "fp"}},
+        is_active=True,
+        deleted_at=None,
+    )
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(_tenant_id):
+        yield _TenantKeyDatabase(row)
+
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "platform-pplx")
+    service._database_for_tenant = fake_database_for_tenant
+
+    with pytest.raises(RuntimeError, match="malformed credential storage"):
+        await service.resolve_api_key("tenant-a", "perplexity")
+
+    assert service._key_cache == {}
 
 
 # ---------------------------------------------------------------------------

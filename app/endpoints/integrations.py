@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField
 from framework.integrations.probes import run_integration_probe
 from framework.logging.enhanced_logger import get_logger
@@ -33,7 +34,6 @@ from framework.services.tenant_external_api_key_service import (
     INTEGRATION_STATUS_ERROR,
     IntegrationStatus,
     get_tenant_external_api_key_service,
-    resolve_external_api_key,
 )
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -286,12 +286,13 @@ async def test_integration(
     ok = True
     error: str | None = None
     try:
+        credential_resolver = get_credential_resolver()
         credentials: dict[str, str] = {}
         unresolved: list[str] = []
         for field in spec.fields:
-            resolved = await resolve_external_api_key(field.key_id, tenant_id)
-            if resolved:
-                credentials[field.field_id] = resolved
+            resolved = await credential_resolver.resolve_api_key(field.key_id, tenant_id)
+            if resolved.secret_value:
+                credentials[field.field_id] = resolved.secret_value
             elif field.default is not None:
                 # Optional fields (e.g. reddit user_agent) carry a runtime
                 # default the consuming tool falls back to; the probe uses it too.
