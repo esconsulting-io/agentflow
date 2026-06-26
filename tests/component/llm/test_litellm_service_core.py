@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import datetime
 from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -78,7 +79,11 @@ def test_llmobs_setup_skips_payload_build_when_llmobs_inactive():
 async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            prompt_tokens_details=SimpleNamespace(cache_creation_tokens=4),
+        ),
     )
     annotation_prompts = []
 
@@ -1179,7 +1184,7 @@ async def test_temperature_normalization_applied():
 
 @pytest.mark.asyncio
 async def test_non_stream_completion_enqueues_usage_event(service):
-    """Successful non-stream calls write both live spend and durable usage telemetry."""
+    """Successful non-stream calls enqueue durable usage and release budget reservations."""
     from framework.observability.usage_context import request_principal_type, request_user_id
     from framework.utils.async_tasks import drain_background_tasks
 
@@ -1190,6 +1195,7 @@ async def test_non_stream_completion_enqueues_usage_event(service):
             completion_tokens=5,
             completion_tokens_details=SimpleNamespace(reasoning_tokens=2),
         ),
+        service_tier="default",
     )
     fake_breakdown = {
         "input_cost_usd": 0.01,
@@ -1267,8 +1273,12 @@ async def test_non_stream_completion_enqueues_usage_event(service):
     assert payload["cache_write_cost_usd"] == pytest.approx(0.004)
     assert payload["total_cost_usd"] == pytest.approx(0.037)
     assert payload["pricing_version"] == "test-pricing"
+    assert payload["pricing_basis"]["requested_service_tier"] == "priority"
+    assert payload["pricing_basis"]["actual_service_tier"] == "default"
+    assert payload["pricing_basis"]["provider_reported_service_tier"] == "default"
+    assert payload["pricing_basis"]["service_tier_source"] == "provider"
     assert payload["success"] is True
-    assert compute_cost.call_args.kwargs["service_tier"] == "priority"
+    assert compute_cost.call_args.kwargs["service_tier"] == "default"
 
 
 @pytest.mark.asyncio
@@ -1406,7 +1416,11 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
     """Audit data must reflect the tier actually sent to the provider."""
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            prompt_tokens_details=SimpleNamespace(cache_creation_tokens=4),
+        ),
     )
     fake_breakdown = {
         "input_cost_usd": 0.01,
@@ -1455,7 +1469,11 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
         )
 
     assert "service_tier" not in mock_litellm.acompletion.call_args.kwargs
-    assert compute_cost.call_args.kwargs["service_tier"] is None
+    usage_cost_call = next(
+        call.kwargs for call in compute_cost.call_args_list if call.kwargs.get("cache_write_tokens") == 4
+    )
+    assert usage_cost_call["service_tier"] is None
+    assert usage_cost_call["cache_write_ttl"] == "1h"
 
 
 @pytest.mark.asyncio
@@ -1511,7 +1529,7 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
 
 @pytest.mark.asyncio
-async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit():
+async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit():
     """Budget checks should reject requests before any provider call is attempted.
 
     Raises the typed :class:`TenantBudgetExceeded` exception (not a bare
@@ -1523,10 +1541,13 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
     async def _fake_cap(_tenant_id: str) -> float:
         return 100.0
 
+    async def _fake_recorded_spend(_tenant_id: str, _user_id: str | None = None) -> float:
+        return 100.0
+
     with (
         patch("framework.llm.litellm_service._effective_budget_cap", _fake_cap),
-        patch("framework.llm.litellm_service._tenant_spend", {"budget:tenant-123:2026-04": 100.0}),
-        patch("framework.llm.litellm_service._budget_key", return_value="budget:tenant-123:2026-04"),
+        patch("framework.llm.litellm_service._recorded_monthly_usage_spend", _fake_recorded_spend),
+        patch("framework.llm.litellm_service._budget_reservation_balances", {}),
         pytest.raises(TenantBudgetExceeded) as excinfo,
     ):
         await check_and_reserve_tenant_capacity("tenant-123")
@@ -1538,7 +1559,6 @@ async def test_budget_enforcement_blocks_requests_when_tenant_spend_hits_limit()
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
     from framework.llm.litellm_service import record_llm_usage_event
-    from framework.utils.async_tasks import drain_background_tasks
 
     scoped_tenants: list[str] = []
 
@@ -1551,7 +1571,7 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
     ):
-        await record_llm_usage_event(
+        recorded = await record_llm_usage_event(
             tenant_id="tenant-a",
             context=SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
             model="openai/gpt-5.4",
@@ -1561,18 +1581,18 @@ async def test_record_llm_usage_event_enqueues_inside_explicit_tenant_scope():
             cache_write_tokens=0,
             success=True,
         )
-        await drain_background_tasks(timeout=1.0)
 
+    assert recorded is True
     assert scoped_tenants == ["tenant-a"]
     enqueue.assert_awaited_once()
     assert enqueue.await_args.args[1]["tenant_name"] == "tenant-a"
     assert enqueue.await_args.args[1]["usage_event_key"].startswith("llm_usage_")
+    datetime.fromisoformat(enqueue.await_args.args[1]["created_at"])
 
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_grouping():
     from framework.llm.litellm_service import record_llm_usage_event
-    from framework.utils.async_tasks import drain_background_tasks
 
     @contextlib.asynccontextmanager
     async def fake_tenant_context(_tenant_id: str):
@@ -1582,7 +1602,7 @@ async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_group
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
     ):
-        await record_llm_usage_event(
+        recorded = await record_llm_usage_event(
             tenant_id="tenant-a",
             context=SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
             model="gpt-5.4-mini-2026-03-17",
@@ -1593,29 +1613,98 @@ async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_group
             total_cost_usd=0.01,
             success=True,
         )
-        await drain_background_tasks(timeout=1.0)
 
+    assert recorded is True
     payload = enqueue.await_args.args[1]
     assert payload["provider"] == "openai"
     assert payload["model_name"] == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio
-async def test_record_llm_usage_event_releases_zero_cost_budget_before_background_enqueue():
+async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
     from framework.llm.litellm_service import record_llm_usage_event
 
-    captured_coros = []
+    common = {
+        "tenant_id": "tenant-a",
+        "context": SimpleNamespace(conversation_id="conv_1", call_id="call_1"),
+        "model": "openai/gpt-5.4",
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "total_cost_usd": 0.01,
+        "success": True,
+    }
 
-    def capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
-        captured_coros.append(coro)
-        coro.close()
-        return SimpleNamespace()
+    with pytest.raises(ValueError, match="input_tokens"):
+        await record_llm_usage_event(**{**common, "input_tokens": True})
+    with pytest.raises(ValueError, match="total_cost_usd"):
+        await record_llm_usage_event(**{**common, "total_cost_usd": "0.01"})
+    with pytest.raises(ValueError, match="pricing_basis"):
+        await record_llm_usage_event(**{**common, "pricing_basis": []})
+    with pytest.raises(ValueError, match="metadata"):
+        await record_llm_usage_event(**{**common, "metadata": []})
+    with pytest.raises(ValueError, match="success"):
+        await record_llm_usage_event(**{**common, "success": 1})
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_event_returns_false_when_durable_enqueue_fails():
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
+    async def fail_enqueue(_handler_name: str, _payload: dict) -> str:
+        raise RuntimeError("outbox unavailable")
 
     with (
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=fail_enqueue),
         patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
-        patch("framework.llm.litellm_service.fire_and_forget", new=capture_fire_and_forget),
     ):
-        await record_llm_usage_event(
+        recorded = await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(conversation_id="conv_1", call_id="call_1", user_id="auth0|alice"),
+            model="openai/gpt-5.4",
+            input_tokens=10,
+            output_tokens=5,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            total_cost_usd=0.01,
+            success=True,
+        )
+
+    assert recorded is False
+    release_budget.assert_awaited_once_with("tenant-a", "auth0|alice")
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_event_releases_zero_cost_budget_before_durable_enqueue():
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    events: list[str] = []
+
+    async def release_budget(tenant_id: str, user_id: str | None = None) -> None:
+        assert tenant_id == "tenant-a"
+        assert user_id == "auth0|alice"
+        events.append("release")
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
+    async def enqueue(_handler_name: str, _payload: dict) -> str:
+        events.append("enqueue")
+        return "outbox-1"
+
+    with (
+        patch("framework.llm.litellm_service.release_budget_reservation", new=release_budget),
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=enqueue),
+    ):
+        recorded = await record_llm_usage_event(
             tenant_id="tenant-a",
             context=SimpleNamespace(user_id="auth0|alice"),
             model="openai/gpt-5.4",
@@ -1627,8 +1716,8 @@ async def test_record_llm_usage_event_releases_zero_cost_budget_before_backgroun
             success=False,
         )
 
-    release_budget.assert_awaited_once_with("tenant-a", "auth0|alice")
-    assert len(captured_coros) == 1
+    assert recorded is True
+    assert events == ["release", "enqueue"]
 
 
 @pytest.mark.asyncio

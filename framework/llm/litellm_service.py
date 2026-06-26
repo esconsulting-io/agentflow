@@ -60,6 +60,7 @@ import warnings
 import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
+import sqlalchemy as sa
 
 from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
@@ -100,7 +101,7 @@ from framework.llm.model_registry import (
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model
-from framework.llm.usage_helpers import embedding_input_cost_per_token, usage_field, usage_int
+from framework.llm.usage_helpers import embedding_input_pricing, usage_details, usage_field, usage_int
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
@@ -253,6 +254,8 @@ class ResponseMetadata(TypedDict, total=False):
     - ``previous_response_id`` (input): server-side continuation pointer for
       providers that manage Responses-API state (OpenAI, xAI).
     - ``response_id`` (output): provider-assigned id of the completed response.
+    - ``service_tier`` (output): provider-reported or effective service tier used
+      for pricing attribution.
     - ``reasoning_summary`` (output): provider reasoning summary text, if any.
     - ``reasoning_items`` (output): encrypted reasoning payload captured from
       ``response.completed`` output items when the request asked for
@@ -272,6 +275,7 @@ class ResponseMetadata(TypedDict, total=False):
 
     previous_response_id: str
     response_id: str
+    service_tier: str
     reasoning_summary: str
     reasoning_items: dict[str, Any]
     _usage: dict[str, int]
@@ -1133,10 +1137,11 @@ def _emit_anthropic_cache_metric(
 
 
 # --- Per-tenant budget enforcement ---
-# Redis-backed when REDIS_URL is set (shared across replicas); falls
-# back to in-memory per-process counter otherwise.
+# Actual spend is read from durable usage state (llm_usage_events plus pending
+# record_llm_usage outbox rows). Redis/in-memory state is reservation-only: it
+# bounds concurrent in-flight calls without becoming a second spend ledger.
 
-_tenant_spend: dict[str, float] = {}
+_budget_reservation_balances: dict[str, float] = {}
 _rate_limit_counts: dict[str, tuple[int, float]] = {}
 _budget_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 _budget_redis: Any = None
@@ -1235,25 +1240,114 @@ def _llmobs_payloads_enabled() -> bool:
 
 
 def _budget_key(tenant_id: str) -> str:
-    return f"budget:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    return f"budget_reservation:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
 def _budget_key_prefix(tenant_id: str) -> str:
-    return f"budget:{tenant_id}:"
+    return f"budget_reservation:{tenant_id}:"
 
 
 def _user_budget_key(tenant_id: str, user_id: str) -> str:
-    return f"budget:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    return f"budget_reservation:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
 
 
 def _user_budget_key_prefix(tenant_id: str, user_id: str) -> str:
-    return f"budget:user:{tenant_id}:{user_id}:"
+    return f"budget_reservation:user:{tenant_id}:{user_id}:"
 
 
 def _budget_reservation_amount(cap: float, current: float) -> float:
     if LLM_BUDGET_RESERVATION_USD <= 0 or cap <= current:
         return 0.0
     return max(0.0, min(LLM_BUDGET_RESERVATION_USD, cap - current))
+
+
+async def _recorded_monthly_usage_spend(tenant_id: str | None, user_id: str | None = None) -> float:
+    """Return current-month durable LLM spend plus pending durable usage intents.
+
+    This is the spend source used by budget enforcement. Redis/in-memory budget
+    keys are reservation-only and must never be treated as month-to-date cost.
+    Pending ``record_llm_usage`` outbox rows are included so an enqueued usage
+    event protects the cap even before the outbox worker/inline task lands the
+    corresponding ``llm_usage_events`` row.
+    """
+    if not tenant_id:
+        return 0.0
+
+    from framework.database.connection import get_current_tenant, tenant_context
+
+    if get_current_tenant() != tenant_id:
+        try:
+            async with tenant_context(tenant_id):
+                return await _recorded_monthly_usage_spend_in_current_tenant(tenant_id, user_id)
+        except Exception as exc:  # noqa: BLE001 - budget enforcement remains fail-open on DB lookup failure
+            logger.warning(
+                f"Recorded LLM spend lookup failed for tenant {tenant_id}; "
+                f"falling back to $0.00 for enforcement: {exc}",
+                event="budget.recorded_spend_lookup_failed",
+                data={"tenant": tenant_id, "has_user_id": bool(user_id), "error": str(exc)},
+            )
+            return 0.0
+
+    try:
+        return await _recorded_monthly_usage_spend_in_current_tenant(tenant_id, user_id)
+    except Exception as exc:  # noqa: BLE001 - budget enforcement remains fail-open on DB lookup failure
+        logger.warning(
+            f"Recorded LLM spend lookup failed for tenant {tenant_id}; falling back to $0.00 for enforcement: {exc}",
+            event="budget.recorded_spend_lookup_failed",
+            data={"tenant": tenant_id, "has_user_id": bool(user_id), "error": str(exc)},
+        )
+        return 0.0
+
+
+async def _recorded_monthly_usage_spend_in_current_tenant(tenant_id: str, user_id: str | None) -> float:
+    from framework.database.connection import get_database
+
+    month = datetime.now(timezone.utc)
+    month_since = datetime(month.year, month.month, 1, tzinfo=timezone.utc)
+    event_user_filter = "AND user_id = :user_id" if user_id is not None else ""
+    outbox_user_filter = "AND outbox.payload ->> 'user_id' = :user_id" if user_id is not None else ""
+    sql = sa.text(
+        f"""
+        SELECT
+            COALESCE((
+                SELECT SUM(total_cost_usd)
+                FROM llm_usage_events
+                WHERE tenant_name = :tenant
+                  AND created_at >= :month_since
+                  {event_user_filter}
+            ), 0)
+            +
+            COALESCE((
+                SELECT SUM(CAST(NULLIF(outbox.payload ->> 'total_cost_usd', '') AS DOUBLE PRECISION))
+                FROM persistence_outbox outbox
+                WHERE outbox.handler = :usage_handler
+                  AND COALESCE(
+                        CAST(NULLIF(outbox.payload ->> 'created_at', '') AS TIMESTAMPTZ),
+                        outbox.created_at
+                      ) >= :month_since
+                  AND outbox.payload ->> 'tenant_name' = :tenant
+                  AND NULLIF(outbox.payload ->> 'usage_event_key', '') IS NOT NULL
+                  {outbox_user_filter}
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM llm_usage_events landed
+                    WHERE landed.tenant_name = :tenant
+                      AND landed.usage_event_key = outbox.payload ->> 'usage_event_key'
+                  )
+            ), 0) AS spend_usd
+        """
+    )
+    params: dict[str, object] = {
+        "tenant": tenant_id,
+        "month_since": month_since,
+        "usage_handler": HANDLER_RECORD_LLM_USAGE,
+    }
+    if user_id is not None:
+        params["user_id"] = user_id
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        return float((await session.execute(sql, params)).scalar_one() or 0.0)
 
 
 def _budget_lock_month(key: str) -> str | None:
@@ -1292,13 +1386,13 @@ def _budget_lock(key: str) -> asyncio.Lock:
     return lock
 
 
-async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, float]:
+async def _reserve_budget_amount(key: str, *, cap: float, recorded_spend: float) -> tuple[bool, float, float]:
     """Atomically reserve the remaining preflight allowance for one request.
 
     Returns ``(reserved, current_after_check, reserved_amount)``. The reserved
-    amount is intentionally capped to the remaining budget so one legal request
-    may cross the cap by its final true cost, while concurrent requests see the
-    reserved counter and fail before multiplying the overshoot.
+    amount is intentionally capped to the remaining budget. ``current`` is
+    durable recorded spend plus outstanding reservations; the reservation store
+    itself never accumulates finalized spend.
     """
     r = _get_budget_redis()
     if r is not None:
@@ -1306,10 +1400,12 @@ async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, 
             result = await r.eval(
                 """
                 local key = KEYS[1]
-                local cap = tonumber(ARGV[1])
-                local desired = tonumber(ARGV[2])
-                local ttl = tonumber(ARGV[3])
-                local current = tonumber(redis.call('GET', key) or '0')
+                local recorded = tonumber(ARGV[1])
+                local cap = tonumber(ARGV[2])
+                local desired = tonumber(ARGV[3])
+                local ttl = tonumber(ARGV[4])
+                local reservation_current = tonumber(redis.call('GET', key) or '0')
+                local current = recorded + reservation_current
                 if current >= cap then
                   return {0, tostring(current), '0'}
                 end
@@ -1322,13 +1418,15 @@ async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, 
                   amount = 0
                 end
                 if amount > 0 then
-                  current = redis.call('INCRBYFLOAT', key, amount)
+                  reservation_current = redis.call('INCRBYFLOAT', key, amount)
                   redis.call('EXPIRE', key, ttl)
+                  current = recorded + reservation_current
                 end
                 return {1, tostring(current), tostring(amount)}
                 """,
                 1,
                 key,
+                max(recorded_spend, 0.0),
                 cap,
                 LLM_BUDGET_RESERVATION_USD,
                 _BUDGET_KEY_TTL,
@@ -1349,13 +1447,15 @@ async def _reserve_budget_amount(key: str, *, cap: float) -> tuple[bool, float, 
         reason=_budget_no_client_fallback_reason(),
     )
     async with _budget_lock(key):
-        current = _tenant_spend.get(key, 0.0)
+        reservation_current = _budget_reservation_balances.get(key, 0.0)
+        current = max(recorded_spend, 0.0) + reservation_current
         if current >= cap:
             return False, current, 0.0
         amount = _budget_reservation_amount(cap, current)
         if amount > 0:
+            reservation_current += amount
             current += amount
-        _tenant_spend[key] = current
+        _budget_reservation_balances[key] = reservation_current
         return True, current, amount
 
 
@@ -1363,8 +1463,10 @@ async def _reserve_tenant_and_user_budget_amounts_redis(
     *,
     tenant_key: str,
     tenant_cap: float,
+    tenant_recorded_spend: float,
     user_key: str,
     user_cap: float,
+    user_recorded_spend: float,
 ) -> tuple[tuple[bool, float, float], tuple[bool, float, float]] | None:
     r = _get_budget_redis()
     if r is None:
@@ -1374,13 +1476,17 @@ async def _reserve_tenant_and_user_budget_amounts_redis(
             """
             local tenant_key = KEYS[1]
             local user_key = KEYS[2]
-            local tenant_cap = tonumber(ARGV[1])
-            local user_cap = tonumber(ARGV[2])
-            local desired = tonumber(ARGV[3])
-            local ttl = tonumber(ARGV[4])
+            local tenant_recorded = tonumber(ARGV[1])
+            local tenant_cap = tonumber(ARGV[2])
+            local user_recorded = tonumber(ARGV[3])
+            local user_cap = tonumber(ARGV[4])
+            local desired = tonumber(ARGV[5])
+            local ttl = tonumber(ARGV[6])
 
-            local tenant_current = tonumber(redis.call('GET', tenant_key) or '0')
-            local user_current = tonumber(redis.call('GET', user_key) or '0')
+            local tenant_reservation_current = tonumber(redis.call('GET', tenant_key) or '0')
+            local user_reservation_current = tonumber(redis.call('GET', user_key) or '0')
+            local tenant_current = tenant_recorded + tenant_reservation_current
+            local user_current = user_recorded + user_reservation_current
             if tenant_current >= tenant_cap then
               return {0, tostring(tenant_current), '0', 1, tostring(user_current), '0'}
             end
@@ -1407,12 +1513,14 @@ async def _reserve_tenant_and_user_budget_amounts_redis(
             end
 
             if tenant_amount > 0 then
-              tenant_current = redis.call('INCRBYFLOAT', tenant_key, tenant_amount)
+              tenant_reservation_current = redis.call('INCRBYFLOAT', tenant_key, tenant_amount)
               redis.call('EXPIRE', tenant_key, ttl)
+              tenant_current = tenant_recorded + tenant_reservation_current
             end
             if user_amount > 0 then
-              user_current = redis.call('INCRBYFLOAT', user_key, user_amount)
+              user_reservation_current = redis.call('INCRBYFLOAT', user_key, user_amount)
               redis.call('EXPIRE', user_key, ttl)
+              user_current = user_recorded + user_reservation_current
             end
 
             return {
@@ -1423,7 +1531,9 @@ async def _reserve_tenant_and_user_budget_amounts_redis(
             2,
             tenant_key,
             user_key,
+            max(tenant_recorded_spend, 0.0),
             tenant_cap,
+            max(user_recorded_spend, 0.0),
             user_cap,
             LLM_BUDGET_RESERVATION_USD,
             _BUDGET_KEY_TTL,
@@ -1481,7 +1591,7 @@ async def _adjust_budget_counter(key: str, delta: float) -> None:
         reason=_budget_no_client_fallback_reason(),
     )
     async with _budget_lock(key):
-        _tenant_spend[key] = max(0.0, _tenant_spend.get(key, 0.0) + delta)
+        _budget_reservation_balances[key] = max(0.0, _budget_reservation_balances.get(key, 0.0) + delta)
 
 
 def _push_reservation(
@@ -1517,14 +1627,14 @@ def _pop_reservation(
 async def _settle_budget_reservation(
     var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
     key: str,
-    actual_cost: float,
+    _actual_cost: float,
     *,
     fallback_key_prefix: str | None = None,
 ) -> bool:
     reservation = _pop_reservation(var, key, fallback_key_prefix=fallback_key_prefix)
     if reservation is None:
         return False
-    await _adjust_budget_counter(reservation.key, actual_cost - reservation.amount)
+    await _adjust_budget_counter(reservation.key, -reservation.amount)
     return True
 
 
@@ -1958,32 +2068,20 @@ async def _effective_user_budget_cap(tenant_id: str, user_id: str) -> float | No
 
 
 async def get_user_spend(tenant_id: str | None, user_id: str | None) -> float:
-    """Return a user's current-month LLM spend in USD."""
+    """Return a user's current-month recorded LLM spend in USD."""
     if not tenant_id or not user_id:
         return 0.0
-    return (await get_user_spends(tenant_id, [user_id])).get(user_id, 0.0)
+    return await _recorded_monthly_usage_spend(tenant_id, user_id)
 
 
 async def get_user_spends(tenant_id: str | None, user_ids: list[str]) -> dict[str, float]:
-    """Return current-month LLM spend for each requested user."""
+    """Return current-month recorded LLM spend for each requested user."""
     if not tenant_id:
         return {}
     normalized_user_ids = [user_id for user_id in dict.fromkeys(user_ids) if user_id]
     if not normalized_user_ids:
         return {}
-
-    key_items = [(user_id, _user_budget_key(tenant_id, user_id)) for user_id in normalized_user_ids]
-    r = _get_budget_redis()
-    reason = _budget_no_client_fallback_reason()
-    if r is not None:
-        try:
-            values = await r.mget([key for _, key in key_items])
-            return {user_id: float(value or 0.0) for (user_id, _), value in zip(key_items, values, strict=False)}
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.warning(f"Redis user budget read failed, using in-memory fallback: {e}")
-            reason = "redis_error"
-    _alert_inmemory_budget_fallback(operation="get_user_spends", reason=reason)
-    return {user_id: _tenant_spend.get(key, 0.0) for user_id, key in key_items}
+    return {user_id: await _recorded_monthly_usage_spend(tenant_id, user_id) for user_id in normalized_user_ids}
 
 
 async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
@@ -1993,7 +2091,8 @@ async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
     if cap is None:
         return
     key = _user_budget_key(tenant_id, user_id)
-    reserved, current, amount = await _reserve_budget_amount(key, cap=cap)
+    recorded_spend = await _recorded_monthly_usage_spend(tenant_id, user_id)
+    reserved, current, amount = await _reserve_budget_amount(key, cap=cap, recorded_spend=recorded_spend)
     if not reserved:
         raise UserBudgetExceeded(
             tenant_id=tenant_id,
@@ -2013,22 +2112,40 @@ async def _rollback_budget_reservation_amount(key: str | None, amount: float) ->
 async def _reserve_tenant_and_user_budget(tenant_id: str, user_id: str | None) -> None:
     tenant_key = _budget_key(tenant_id)
     tenant_cap_task = asyncio.create_task(_effective_budget_cap(tenant_id))
+    tenant_spend_task = asyncio.create_task(_recorded_monthly_usage_spend(tenant_id))
     user_cap_task = asyncio.create_task(_effective_user_budget_cap(tenant_id, user_id)) if user_id is not None else None
+    user_spend_task = (
+        asyncio.create_task(_recorded_monthly_usage_spend(tenant_id, user_id)) if user_id is not None else None
+    )
 
     if user_cap_task is None:
-        tenant_cap = await tenant_cap_task
+        tenant_cap, tenant_recorded_spend = await asyncio.gather(tenant_cap_task, tenant_spend_task)
         user_cap: float | None = None
+        user_recorded_spend = 0.0
         user_cap_error: BaseException | None = None
     else:
-        tenant_cap_result, user_cap_result = await asyncio.gather(
+        (
+            tenant_cap_result,
+            tenant_recorded_spend_result,
+            user_cap_result,
+            user_recorded_spend_result,
+        ) = await asyncio.gather(
             tenant_cap_task,
+            tenant_spend_task,
             user_cap_task,
+            user_spend_task,
             return_exceptions=True,
         )
         if isinstance(tenant_cap_result, BaseException):
             raise tenant_cap_result
+        if isinstance(tenant_recorded_spend_result, BaseException):
+            raise tenant_recorded_spend_result
         tenant_cap = tenant_cap_result
+        tenant_recorded_spend = tenant_recorded_spend_result
         user_cap = None if isinstance(user_cap_result, BaseException) else user_cap_result
+        user_recorded_spend = (
+            0.0 if isinstance(user_recorded_spend_result, BaseException) else user_recorded_spend_result
+        )
         user_cap_error = user_cap_result if isinstance(user_cap_result, BaseException) else None
 
     user_key = _user_budget_key(tenant_id, user_id) if user_id is not None and user_cap is not None else None
@@ -2036,8 +2153,10 @@ async def _reserve_tenant_and_user_budget(tenant_id: str, user_id: str | None) -
         combined_result = await _reserve_tenant_and_user_budget_amounts_redis(
             tenant_key=tenant_key,
             tenant_cap=tenant_cap,
+            tenant_recorded_spend=tenant_recorded_spend,
             user_key=user_key,
             user_cap=user_cap,
+            user_recorded_spend=user_recorded_spend,
         )
         if combined_result is not None:
             tenant_result, user_result = combined_result
@@ -2062,9 +2181,11 @@ async def _reserve_tenant_and_user_budget(tenant_id: str, user_id: str | None) -
                 _push_reservation(_user_budget_reservations, _BudgetReservation(key=user_key, amount=user_amount))
             return
 
-    tenant_result_task = asyncio.create_task(_reserve_budget_amount(tenant_key, cap=tenant_cap))
+    tenant_result_task = asyncio.create_task(
+        _reserve_budget_amount(tenant_key, cap=tenant_cap, recorded_spend=tenant_recorded_spend)
+    )
     user_result_task = (
-        asyncio.create_task(_reserve_budget_amount(user_key, cap=user_cap))
+        asyncio.create_task(_reserve_budget_amount(user_key, cap=user_cap, recorded_spend=user_recorded_spend))
         if user_key is not None and user_cap is not None
         else None
     )
@@ -2124,19 +2245,61 @@ async def _reserve_tenant_and_user_budget(tenant_id: str, user_id: str | None) -
         _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=tenant_key, amount=tenant_amount))
 
 
-def _require_model_pricing(model_name: str) -> None:
+def _require_model_pricing(model_name: str, *, service_tier: str | None = None) -> None:
     try:
-        compute_cost(model_name=model_name, input_tokens=0, output_tokens=0)
+        compute_cost(model_name=model_name, input_tokens=0, output_tokens=0, service_tier=service_tier)
     except KeyError as exc:
         raise ModelPricingMissingError(model_name) from exc
 
 
 def _response_model_name(result: Any, requested_model: str) -> str:
     """Return the provider-reported model when present, otherwise the requested model."""
-    provider_model = getattr(result, "model", None)
+    provider_model = usage_field(result, "model")
     if isinstance(provider_model, str) and provider_model:
         return provider_model
     return requested_model
+
+
+def _provider_reported_service_tier(result: Any) -> str | None:
+    provider_tier = usage_field(result, "service_tier")
+    if isinstance(provider_tier, str) and provider_tier:
+        return provider_tier
+    return None
+
+
+def _response_service_tier(result: Any, requested_service_tier: str | None) -> str | None:
+    """Return the tier to price with: provider-reported tier, then requested tier."""
+    provider_tier = _provider_reported_service_tier(result)
+    if provider_tier is not None:
+        return provider_tier
+    return requested_service_tier
+
+
+def _pricing_basis_with_service_tier_audit(
+    pricing_basis: dict[str, Any],
+    *,
+    requested_service_tier: str | None,
+    actual_service_tier: str | None,
+    provider_reported_service_tier: str | None = None,
+) -> dict[str, Any]:
+    service_tier_source = "provider" if provider_reported_service_tier else "requested"
+    return {
+        **pricing_basis,
+        "requested_service_tier": requested_service_tier or "default",
+        "actual_service_tier": actual_service_tier or requested_service_tier or "default",
+        "provider_reported_service_tier": provider_reported_service_tier,
+        "service_tier_source": service_tier_source,
+    }
+
+
+def _cache_write_ttl_for_pricing(model_name: str, cache_write_tokens: int) -> str | None:
+    """Return the Anthropic cache-write TTL that affects billing, if any."""
+    if cache_write_tokens <= 0:
+        return None
+    provider = get_model_provider(model_name, default=None)
+    if provider in {"anthropic", "bedrock"}:
+        return _effective_anthropic_cache_ttl()
+    return None
 
 
 # Private helper shared by stream and non-stream accounting; the old stream-only
@@ -2150,6 +2313,7 @@ def _cost_breakdown_with_requested_floor(
     cached_tokens: int,
     cache_write_tokens: int,
     service_tier: str | None,
+    cache_write_ttl: str | None = None,
 ) -> tuple[CostBreakdown | None, bool]:
     """Compute cost, falling back to requested-model pricing after provider drift.
 
@@ -2167,6 +2331,7 @@ def _cost_breakdown_with_requested_floor(
                 cached_tokens=cached_tokens,
                 cache_write_tokens=cache_write_tokens,
                 service_tier=service_tier,
+                cache_write_ttl=cache_write_ttl,
             ),
             False,
         )
@@ -2180,6 +2345,7 @@ def _cost_breakdown_with_requested_floor(
                     cached_tokens=cached_tokens,
                     cache_write_tokens=cache_write_tokens,
                     service_tier=service_tier,
+                    cache_write_ttl=cache_write_ttl,
                 )
             except KeyError:
                 logger.error(
@@ -2362,13 +2528,38 @@ async def record_llm_usage_event(
     total_cost_usd: float = 0.0,
     pricing_version: str | None = None,
     pricing_basis: dict[str, Any] | None = None,
+    usage_event_key: str | None = None,
     duration_ms: int | None = None,
     success: bool,
     error_type: str | None = None,
     metadata: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     if not tenant_id:
-        return
+        return False
+    for field_name, value in (
+        ("input_tokens", input_tokens),
+        ("output_tokens", output_tokens),
+        ("cached_tokens", cached_tokens),
+        ("cache_write_tokens", cache_write_tokens),
+        ("reasoning_tokens", reasoning_tokens),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"LLM usage {field_name} must be a non-negative int")
+    for field_name, value in (
+        ("input_cost_usd", input_cost_usd),
+        ("output_cost_usd", output_cost_usd),
+        ("cached_cost_usd", cached_cost_usd),
+        ("cache_write_cost_usd", cache_write_cost_usd),
+        ("total_cost_usd", total_cost_usd),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError(f"LLM usage {field_name} must be a non-negative number")
+    if pricing_basis is not None and not isinstance(pricing_basis, dict):
+        raise ValueError("LLM usage pricing_basis must be a dict when provided")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ValueError("LLM usage metadata must be a dict when provided")
+    if not isinstance(success, bool):
+        raise ValueError("LLM usage success must be a bool")
     if total_cost_usd <= 0:
         await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
     if pricing_version is None:
@@ -2377,7 +2568,8 @@ async def record_llm_usage_event(
         pricing_version = get_pricing_version()
     canonical_model = get_canonical_model_id(model) or model
     payload = {
-        "usage_event_key": f"llm_usage_{uuid.uuid4().hex}",
+        "usage_event_key": usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "tenant_name": tenant_id,
         "user_id": resolve_usage_user_id(context),
         "principal_type": request_principal_type.get(),
@@ -2398,56 +2590,56 @@ async def record_llm_usage_event(
         "cache_write_cost_usd": cache_write_cost_usd,
         "total_cost_usd": total_cost_usd,
         "pricing_version": pricing_version,
-        "pricing_basis": pricing_basis or {},
+        "pricing_basis": pricing_basis if pricing_basis is not None else {},
         "duration_ms": duration_ms,
         "success": success,
         "error_type": error_type,
-        "metadata": metadata or {},
+        "metadata": metadata if metadata is not None else {},
     }
-    fire_and_forget(
-        _enqueue_llm_usage_event_payload(tenant_id=tenant_id, model=model, payload=payload),
-        description="llm usage outbox enqueue",
-    )
+    return await _enqueue_llm_usage_event_payload(tenant_id=tenant_id, model=model, payload=payload)
 
 
-async def _enqueue_llm_usage_event_payload(*, tenant_id: str, model: str, payload: dict[str, Any]) -> None:
+async def _enqueue_llm_usage_event_payload(*, tenant_id: str, model: str, payload: dict[str, Any]) -> bool:
     try:
         from framework.database.connection import tenant_context
 
         async with tenant_context(tenant_id):
             await enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)
+        return True
     except Exception as exc:  # noqa: BLE001 - usage telemetry must not break LLM calls
         logger.warning(
             f"Failed to enqueue LLM usage event for tenant={tenant_id} model={model}: {exc}",
             event="llm_usage.enqueue_failed",
             data={"tenant": tenant_id, "model": model, "error": str(exc)},
         )
+        if float(payload["total_cost_usd"]) > 0:
+            try:
+                await release_budget_reservation(tenant_id, payload.get("user_id"))
+            except Exception as release_exc:  # noqa: BLE001 - preserve the provider response
+                logger.error(
+                    f"Failed to release LLM budget reservation after usage enqueue failure: {release_exc}",
+                    exc_info=True,
+                    event="llm_usage.enqueue_failed.budget_release_failed",
+                    data={"tenant": tenant_id, "model": model, "has_user_id": bool(payload.get("user_id"))},
+                )
+        return False
 
 
 async def check_and_reserve_tenant_capacity(tenant_id: str | None, context: Any | None = None) -> None:
-    # Budget preflight reserves the remaining allowance for one in-flight
-    # request before touching the provider. Final cost is settled by
-    # record_tenant_spend/record_user_spend after completion; failures release
-    # the reservation through record_llm_usage_event(success=False).
+    # Budget preflight reads durable month-to-date spend (usage rows plus
+    # pending usage outbox rows), then reserves allowance for one in-flight
+    # request before touching the provider. Completion releases the reservation;
+    # it does not write a second month-to-date spend counter.
     #
     # Budget checks run BEFORE the rate-limit reservation
     # (counter-mutating), so a budget-exceeded request never consumes the
     # shared RPM allocation that other in-budget users depend on.
     #
-    # Concurrency overshoot bound. The preflight reads month-to-date spend
-    # and rejects once it crosses the cap, but spend is only recorded
-    # AFTER the provider returns. So up to ``R`` requests already in
-    # flight when the cap is crossed (``R`` = concurrent in-flight LLM
-    # calls for the tenant, ceiled by the LLM concurrency semaphore and
-    # the shared RPM limit) can each complete before any of their costs
-    # are recorded — worst-case overshoot is ``R x max_single_call_cost``.
-    # When Redis is down the counter is per-process instead of shared, so
-    # this multiplies by replica count: each of ``N`` replicas enforces
-    # the full cap independently, making the effective ceiling
-    # ``~cap x N`` and the overshoot ``~R x N x max_single_call_cost``.
-    # That divergence is surfaced as the ``llm_budget.inmemory_fallback``
-    # metric (``reason:redis_error``) so ops can alert on it; the
-    # fail-open behavior is intentional and unchanged.
+    # Concurrency overshoot bound. Outstanding reservations are shared in
+    # Redis when available; without Redis, reservations are per-process and
+    # concurrent replicas can overshoot by their in-flight reservation windows.
+    # That divergence is surfaced as ``llm_budget.inmemory_fallback`` so ops can
+    # alert on ``reason:redis_error``.
     if not tenant_id:
         return
     user_id = _resolve_usage_user_id(context)
@@ -2482,74 +2674,37 @@ async def _resolve_litellm_credentials_with_governance(
 
 
 async def record_tenant_spend(tenant_id: str | None, cost: float) -> None:
+    """Release the tenant budget reservation for a completed usage event.
+
+    ``cost`` is accepted for compatibility with existing call sites, but actual
+    month-to-date spend is read from ``llm_usage_events`` and pending usage
+    outbox rows. This function must not increment Redis/in-memory spend.
+    """
     if not tenant_id:
         return
     key = _budget_key(tenant_id)
-    if await _settle_budget_reservation(
+    await _settle_budget_reservation(
         _tenant_budget_reservations,
         key,
         max(cost, 0.0),
         fallback_key_prefix=_budget_key_prefix(tenant_id),
-    ):
-        return
-    if cost <= 0:
-        return
-    r = _get_budget_redis()
-    reason = _budget_no_client_fallback_reason()
-    if r is not None:
-        try:
-            pipe = r.pipeline()
-            pipe.incrbyfloat(key, cost)
-            pipe.expire(key, _BUDGET_KEY_TTL)
-            await pipe.execute()
-            return
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.error(
-                f"Redis budget write failed for key={key}; refusing in-memory fallback after "
-                f"an indeterminate Redis mutation: {e}",
-                event="budget.write.redis_failed",
-                data={"budget_key": key, "cost": cost, "error": str(e)},
-            )
-            raise RuntimeError("Redis budget write failed") from e
-    _alert_inmemory_budget_fallback(operation="record_tenant_spend", reason=reason)
-    _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
+    )
 
 
 async def record_user_spend(tenant_id: str | None, user_id: str | None, cost: float) -> None:
+    """Release the user budget reservation for a completed usage event."""
     if not tenant_id or not user_id:
         return
     key = _user_budget_key(tenant_id, user_id)
-    if await _settle_budget_reservation(
+    await _settle_budget_reservation(
         _user_budget_reservations,
         key,
         max(cost, 0.0),
         fallback_key_prefix=_user_budget_key_prefix(tenant_id, user_id),
-    ):
-        return
-    if cost <= 0:
-        return
-    r = _get_budget_redis()
-    reason = _budget_no_client_fallback_reason()
-    if r is not None:
-        try:
-            pipe = r.pipeline()
-            pipe.incrbyfloat(key, cost)
-            pipe.expire(key, _BUDGET_KEY_TTL)
-            await pipe.execute()
-            return
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.error(
-                f"Redis user budget write failed for key={key}; refusing in-memory fallback after "
-                f"an indeterminate Redis mutation: {e}",
-                event="user_budget.write.redis_failed",
-                data={"budget_key": key, "cost": cost, "error": str(e)},
-            )
-            raise RuntimeError("Redis user budget write failed") from e
-    _alert_inmemory_budget_fallback(operation="record_user_spend", reason=reason)
-    _tenant_spend[key] = _tenant_spend.get(key, 0.0) + cost
+    )
 
 
-async def _record_spend_after_usage(
+async def record_spend_after_usage(
     *,
     tenant_id: str | None,
     user_id: str | None,
@@ -2557,21 +2712,21 @@ async def _record_spend_after_usage(
     model: str,
     operation: str,
 ) -> None:
-    """Settle budget reservations and record advisory spend counters."""
+    """Release budget reservations after durable usage is enqueued."""
     if cost is None:
         return
     try:
-        # Keep these sequential: both helpers mutate ContextVar-backed
+        # Keep these sequential: both legacy-named helpers mutate ContextVar-backed
         # reservations that must be popped from the caller's context, not from
         # child task copies created by asyncio.gather/create_task.
         await record_tenant_spend(tenant_id, cost)
         await record_user_spend(tenant_id, user_id, cost)
     except Exception as exc:  # noqa: BLE001 - usage enqueue already started; preserve the provider response.
         logger.error(
-            f"Failed to record advisory LLM spend counters for model '{model}' after usage event enqueue; "
+            f"Failed to release LLM budget reservations for model '{model}' after usage event enqueue; "
             f"preserving successful provider response: {exc}",
             exc_info=True,
-            event="llm.spend_record.failed",
+            event="llm.budget_reservation_release.failed",
             data={
                 "tenant_id": tenant_id,
                 "user_id": user_id,
@@ -2583,7 +2738,7 @@ async def _record_spend_after_usage(
         _emit_llm_histograms_async(
             model=model,
             histograms={},
-            counters={"llm.spend_record.failed": 1},
+            counters={"llm.budget_reservation_release.failed": 1},
         )
 
 
@@ -2634,6 +2789,7 @@ async def record_raw_chat_completion_usage(
             cached_tokens=cache_read_tokens,
             cache_write_tokens=cache_creation_tokens,
             service_tier=None,
+            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
         )
         if breakdown is None:
             raise ModelPricingMissingError(cost_model)
@@ -2645,7 +2801,7 @@ async def record_raw_chat_completion_usage(
         pricing_version = breakdown["pricing_version"]
         pricing_basis = breakdown["pricing_basis"]
 
-    await record_llm_usage_event(
+    usage_recorded = await record_llm_usage_event(
         tenant_id=tenant_id,
         context=context,
         model=model,
@@ -2665,13 +2821,14 @@ async def record_raw_chat_completion_usage(
         success=True,
         metadata={"operation": "chat_completion", "stream": False},
     )
-    await _record_spend_after_usage(
-        tenant_id=tenant_id,
-        user_id=_resolve_usage_user_id(context),
-        cost=total_cost,
-        model=model,
-        operation="chat_completion",
-    )
+    if usage_recorded:
+        await record_spend_after_usage(
+            tenant_id=tenant_id,
+            user_id=_resolve_usage_user_id(context),
+            cost=total_cost,
+            model=model,
+            operation="chat_completion",
+        )
 
 
 async def record_raw_embedding_usage(
@@ -2688,18 +2845,18 @@ async def record_raw_embedding_usage(
     Like ``LiteLLMEmbedder._record_embedding_usage``, bills input tokens only at
     ``embedding_input_cost_per_token`` and stamps the ``operation='embedding'``
     marker so the by-agent usage rollup keeps excluding embeddings (they stay in
-    totals/by-model only). It differs deliberately in how spend is recorded:
-    this function routes spend through the guarded ``_record_spend_after_usage``
-    (which swallows/logs budget-counter failures), whereas
-    ``_record_embedding_usage`` calls ``record_tenant_spend`` /
-    ``record_user_spend`` unguarded, relying on an outer wrapper to handle
-    failures. Raw probe calls have no such wrapper, so they guard here."""
+    totals/by-model only). It differs deliberately in how reservation cleanup is
+    guarded: this function routes through ``record_spend_after_usage``, which logs
+    reservation-release failures while preserving the provider response."""
     usage = getattr(response, "usage", None)
     input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens")
-    rate = embedding_input_cost_per_token(model)
+    pricing = embedding_input_pricing(model)
+    if input_tokens > 0 and pricing is None:
+        raise ModelPricingMissingError(model)
+    rate = pricing["rate"] if pricing is not None else None
     cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
 
-    await record_llm_usage_event(
+    usage_recorded = await record_llm_usage_event(
         tenant_id=tenant_id,
         context=context,
         model=model,
@@ -2709,47 +2866,31 @@ async def record_raw_embedding_usage(
         cache_write_tokens=0,
         input_cost_usd=cost,
         total_cost_usd=cost,
+        pricing_version=pricing["pricing_version"] if pricing is not None else None,
+        pricing_basis={
+            **pricing,
+            "billable_units": input_tokens,
+            "operation": "embedding",
+        }
+        if pricing is not None
+        else {"pricing_source": "missing", "operation": "embedding"},
         duration_ms=duration_ms,
         success=True,
         metadata={"operation": "embedding", "pricing_source": "litellm.model_cost"},
     )
-    await _record_spend_after_usage(
-        tenant_id=tenant_id,
-        user_id=_resolve_usage_user_id(context),
-        cost=cost,
-        model=model,
-        operation="embedding",
-    )
+    if usage_recorded:
+        await record_spend_after_usage(
+            tenant_id=tenant_id,
+            user_id=_resolve_usage_user_id(context),
+            cost=cost,
+            model=model,
+            operation="embedding",
+        )
 
 
 async def get_tenant_spend(tenant_id: str | None) -> float:
-    """Return the tenant's current-month LLM spend in USD.
-
-    Reads the same monthly key used by :func:`check_and_reserve_tenant_capacity` /
-    :func:`record_tenant_spend` so the value reflects the live budget
-    counter — not a re-aggregation of ``llm_usage_events``. The two
-    signals can drift slightly (the events table is eventually
-    consistent via the outbox; the budget counter is written in the
-    hot path), and for admin dashboards we want the authoritative
-    spend-vs-cap number.
-
-    Scoped strictly to the single ``tenant_id`` passed in — never reads
-    another tenant's key. Returns ``0.0`` for unknown tenants rather
-    than raising, matching the semantics of the other budget helpers.
-    """
-    if not tenant_id:
-        return 0.0
-    key = _budget_key(tenant_id)
-    r = _get_budget_redis()
-    reason = _budget_no_client_fallback_reason()
-    if r is not None:
-        try:
-            return float(await r.get(key) or 0.0)
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.warning(f"Redis budget read failed, using in-memory fallback: {e}")
-            reason = "redis_error"
-    _alert_inmemory_budget_fallback(operation="get_tenant_spend", reason=reason)
-    return _tenant_spend.get(key, 0.0)
+    """Return the tenant's current-month recorded LLM spend in USD."""
+    return await _recorded_monthly_usage_spend(tenant_id)
 
 
 def resolve_usage_user_id(context: Any | None = None) -> str | None:
@@ -3203,22 +3344,17 @@ def _tool_calls_without_thought_signatures(tool_calls: list[Any]) -> list[Any]:
     return cleaned if changed else tool_calls
 
 
-# Anthropic prompt-cache TTL: 5m default, 1h via opt-in. 1h costs ~25%
-# more on writes but offsets after ~4 hits — interactive sessions with
-# multi-minute pauses benefit. Toggle via ANTHROPIC_CACHE_TTL.
+# Anthropic prompt-cache TTL: 1h by default, 5m via opt-out. 1h costs more on
+# writes but offsets after repeated hits in interactive sessions with
+# multi-minute pauses. Toggle via ANTHROPIC_CACHE_TTL.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
 
 
-def _cache_control_marker() -> dict[str, Any]:
-    """Build the Anthropic ``cache_control`` marker, honouring
-    ANTHROPIC_CACHE_TTL (default 1h, override to 5m). Env is read each
-    call so deployments can rotate without restart and tests can
-    monkeypatch; cost is one os.environ.get. Unknown values fall back to
-    1h and warn-once.
-    """
+def _effective_anthropic_cache_ttl() -> str:
+    """Return the Anthropic prompt-cache TTL AgentFlow will send."""
     raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
     if raw == "5m":
-        return {"type": "ephemeral"}
+        return "5m"
     if raw and raw != "1h" and raw not in _VALID_ANTHROPIC_CACHE_TTLS:
         # Log once per process at warn level so misconfigs are visible
         # without spamming the hot path; subsequent invalid reads fall
@@ -3230,6 +3366,18 @@ def _cache_control_marker() -> dict[str, Any]:
                 f"(valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)}); defaulting to 1h"
             )
             _LOGGED_INVALID_CACHE_TTL = True
+    return "1h"
+
+
+def _cache_control_marker() -> dict[str, Any]:
+    """Build the Anthropic ``cache_control`` marker, honouring
+    ANTHROPIC_CACHE_TTL (default 1h, override to 5m). Env is read each
+    call so deployments can rotate without restart and tests can
+    monkeypatch; cost is one os.environ.get. Unknown values fall back to
+    1h and warn-once.
+    """
+    if _effective_anthropic_cache_ttl() == "5m":
+        return {"type": "ephemeral"}
     return {"type": "ephemeral", "ttl": "1h"}
 
 
@@ -3414,27 +3562,32 @@ def _extract_cache_tokens(usage: Any) -> tuple[int, int]:
     ``input_tokens_details.cached_tokens`` and reports no creation counter
     (caching is automatic, not explicit).
 
-    Unknown shapes and missing fields return ``(0, 0)``. Always safe on
-    arbitrary usage payloads including ``None``.
+    Missing fields return ``(0, 0)``; present malformed fields raise because
+    cache counters feed billable token math.
     """
     if usage is None:
         return 0, 0
 
-    cache_read = usage_field(usage, "cache_read_input_tokens")
-    cache_create = usage_field(usage, "cache_creation_input_tokens")
+    cache_read = (
+        usage_int(usage, "cache_read_input_tokens")
+        if usage_field(usage, "cache_read_input_tokens") is not None
+        else None
+    )
+    cache_create = (
+        usage_int(usage, "cache_creation_input_tokens")
+        if usage_field(usage, "cache_creation_input_tokens") is not None
+        else None
+    )
 
     if cache_read is None or cache_create is None:
-        details = usage_field(usage, "prompt_tokens_details") or usage_field(usage, "input_tokens_details")
+        details = usage_details(usage, "prompt_tokens_details", "input_tokens_details")
         if details is not None:
             if cache_read is None:
-                cache_read = usage_field(details, "cached_tokens")
+                cache_read = usage_int(details, "cached_tokens")
             if cache_create is None:
-                cache_create = usage_field(details, "cache_creation_tokens")
+                cache_create = usage_int(details, "cache_creation_tokens")
 
-    try:
-        return int(cache_read or 0), int(cache_create or 0)
-    except (TypeError, ValueError):
-        return 0, 0
+    return cache_read or 0, cache_create or 0
 
 
 def _extract_reasoning_tokens(usage: Any) -> int:
@@ -3442,20 +3595,17 @@ def _extract_reasoning_tokens(usage: Any) -> int:
     if usage is None:
         return 0
 
-    reasoning_tokens = usage_field(usage, "reasoning_tokens")
-    if reasoning_tokens is None:
-        for details_name in ("completion_tokens_details", "output_tokens_details"):
-            details = usage_field(usage, details_name)
-            if details is None:
-                continue
-            reasoning_tokens = usage_field(details, "reasoning_tokens")
-            if reasoning_tokens is not None:
-                break
-
-    try:
-        return int(reasoning_tokens or 0)
-    except (TypeError, ValueError):
-        return 0
+    if usage_field(usage, "reasoning_tokens") is not None:
+        return usage_int(usage, "reasoning_tokens")
+    reasoning_tokens = 0
+    for details_name in ("completion_tokens_details", "output_tokens_details"):
+        details = usage_details(usage, details_name)
+        if details is None:
+            continue
+        if usage_field(details, "reasoning_tokens") is not None:
+            reasoning_tokens = usage_int(details, "reasoning_tokens")
+            break
+    return reasoning_tokens
 
 
 def _serialize_tool_call(tool_call: Any) -> dict[str, Any]:
@@ -3995,7 +4145,9 @@ class LiteLLMService:
         observed_model: str,
         context: Any,
         reasoning_effort: str | None,
-        service_tier: str | None,
+        requested_service_tier: str | None,
+        actual_service_tier: str | None,
+        provider_reported_service_tier: str | None,
         llmobs_operation: str,
         tenant_id: str | None,
         model_use_case: str,
@@ -4046,7 +4198,8 @@ class LiteLLMService:
                     output_tokens=tokens.output_tokens,
                     cached_tokens=tokens.cache_read_tokens,
                     cache_write_tokens=tokens.cache_creation_tokens,
-                    service_tier=service_tier,
+                    service_tier=actual_service_tier,
+                    cache_write_ttl=_cache_write_ttl_for_pricing(observed_model, tokens.cache_creation_tokens),
                 )
                 if cost_accounting_failed:
                     logger.warning(
@@ -4067,9 +4220,14 @@ class LiteLLMService:
                     cache_write_cost = breakdown["cache_write_cost_usd"]
                     total_cost = breakdown["total_cost_usd"]
                     pricing_version = breakdown["pricing_version"]
-                    pricing_basis = breakdown["pricing_basis"]
+                    pricing_basis = _pricing_basis_with_service_tier_audit(
+                        breakdown["pricing_basis"],
+                        requested_service_tier=requested_service_tier,
+                        actual_service_tier=actual_service_tier,
+                        provider_reported_service_tier=provider_reported_service_tier,
+                    )
 
-            await _record_llm_usage_event(
+            usage_recorded = await _record_llm_usage_event(
                 tenant_id=tenant_id,
                 context=context,
                 model=model,
@@ -4096,13 +4254,14 @@ class LiteLLMService:
                 },
             )
 
-            await _record_spend_after_usage(
-                tenant_id=tenant_id,
-                user_id=_resolve_usage_user_id(context),
-                cost=total_cost,
-                model=model,
-                operation=llmobs_operation,
-            )
+            if usage_recorded:
+                await record_spend_after_usage(
+                    tenant_id=tenant_id,
+                    user_id=_resolve_usage_user_id(context),
+                    cost=total_cost,
+                    model=model,
+                    operation=llmobs_operation,
+                )
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 self._record_context_metrics(
@@ -4299,6 +4458,8 @@ class LiteLLMService:
         completed = False
         stream_error_type: str | None = None
         observed_model = model
+        observed_service_tier = service_tier
+        provider_reported_service_tier = None
         enabled_tool_names = expected_tool_names or set()
         public_text_gate = _PublicTextProtocolGate(
             enabled_tool_names=enabled_tool_names,
@@ -4402,12 +4563,16 @@ class LiteLLMService:
                     ttft = first_token_time - stream_start
                     logger.info(f"TTFT for model '{model}': {ttft:.3f}s")
 
-                usage = getattr(chunk, "usage", None)
+                usage = usage_field(chunk, "usage")
                 if usage:
                     last_chunk_usage = usage
-                observed_chunk_model = getattr(chunk, "model", None)
+                observed_chunk_model = usage_field(chunk, "model")
                 if isinstance(observed_chunk_model, str) and observed_chunk_model:
                     observed_model = observed_chunk_model
+                observed_chunk_service_tier = _provider_reported_service_tier(chunk)
+                if observed_chunk_service_tier is not None:
+                    observed_service_tier = observed_chunk_service_tier
+                    provider_reported_service_tier = observed_chunk_service_tier
 
                 suppress_withheld_content_chunk = False
                 if chunk and hasattr(chunk, "choices") and chunk.choices:
@@ -4629,7 +4794,9 @@ class LiteLLMService:
                 observed_model=observed_model,
                 context=context,
                 reasoning_effort=reasoning_effort,
-                service_tier=service_tier,
+                requested_service_tier=service_tier,
+                actual_service_tier=observed_service_tier,
+                provider_reported_service_tier=provider_reported_service_tier,
                 llmobs_operation=llmobs_operation,
                 tenant_id=tenant_id,
                 model_use_case=model_use_case,
@@ -4709,6 +4876,7 @@ class LiteLLMService:
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
+        usage_event_key: str | None = None,
         _resolved_model: ResolvedTenantModel | None = None,
         response_metadata: ResponseMetadata | None = None,
     ) -> Any:
@@ -4781,15 +4949,16 @@ class LiteLLMService:
                 f"reasoning_effort='{reasoning_effort}' requires a registered Anthropic model spec for "
                 f"model '{target_model}'"
             )
+        effective_service_tier = service_tier_for_model(service_tier, target_model)
         if requires_pricing_check and self.enable_cost_tracking:
-            _require_model_pricing(target_model)
+            _require_model_pricing(target_model, service_tier=effective_service_tier)
         _set_diagnostic_fields(
             response_metadata,
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
             operation="chat_completion",
             effective_model=target_model,
             model_provider=get_model_provider(target_model),
-            service_tier=service_tier_for_model(service_tier, target_model),
+            service_tier=effective_service_tier,
             model_use_case=model_use_case,
             stream=stream,
         )
@@ -4893,7 +5062,6 @@ class LiteLLMService:
             )
         )
 
-        effective_service_tier = service_tier_for_model(service_tier, target_model)
         if effective_service_tier is not None:
             litellm_params["service_tier"] = effective_service_tier
 
@@ -5315,12 +5483,14 @@ class LiteLLMService:
                     # mirrors it for raw ``litellm.acompletion`` calls). Not shared via a
                     # helper because this copy interleaves the steps with context-metric,
                     # LLMObs, and service-tier/cost-tracking logic the probe path lacks.
-                    usage = getattr(result, "usage", None)
-                    input_tokens = (getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
-                    output_tokens = (getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+                    usage = usage_field(result, "usage")
+                    input_tokens = usage_int(usage, "prompt_tokens", "input_tokens") if usage else 0
+                    output_tokens = usage_int(usage, "completion_tokens", "output_tokens") if usage else 0
                     total_tokens = input_tokens + output_tokens
                     cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
                     reasoning_tokens = _extract_reasoning_tokens(usage)
+                    provider_reported_service_tier = _provider_reported_service_tier(result)
+                    actual_service_tier = provider_reported_service_tier or effective_service_tier
 
                     cost = 0.0
                     input_cost_val: float | None = None
@@ -5341,7 +5511,8 @@ class LiteLLMService:
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
-                            service_tier=effective_service_tier,
+                            service_tier=actual_service_tier,
+                            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
                         )
                         if cost_accounting_failed:
                             logger.warning(
@@ -5368,11 +5539,16 @@ class LiteLLMService:
                             cache_write_cost = breakdown["cache_write_cost_usd"]
                             cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
-                            pricing_basis = breakdown["pricing_basis"]
+                            pricing_basis = _pricing_basis_with_service_tier_audit(
+                                breakdown["pricing_basis"],
+                                requested_service_tier=effective_service_tier,
+                                actual_service_tier=actual_service_tier,
+                                provider_reported_service_tier=provider_reported_service_tier,
+                            )
                         elif cost_accounting_failed:
                             raise ModelPricingMissingError(cost_model)
 
-                    await _record_llm_usage_event(
+                    usage_recorded = await _record_llm_usage_event(
                         tenant_id=tenant_id,
                         context=context,
                         model=target_model,
@@ -5388,6 +5564,7 @@ class LiteLLMService:
                         total_cost_usd=float(cost or 0.0),
                         pricing_version=pricing_version,
                         pricing_basis=pricing_basis,
+                        usage_event_key=usage_event_key,
                         duration_ms=int(request_duration * 1000),
                         success=True,
                         metadata={
@@ -5398,13 +5575,14 @@ class LiteLLMService:
                         },
                     )
 
-                    await _record_spend_after_usage(
-                        tenant_id=tenant_id,
-                        user_id=_resolve_usage_user_id(context),
-                        cost=cost,
-                        model=target_model,
-                        operation="chat_completion",
-                    )
+                    if usage_recorded:
+                        await record_spend_after_usage(
+                            tenant_id=tenant_id,
+                            user_id=_resolve_usage_user_id(context),
+                            cost=cost,
+                            model=target_model,
+                            operation="chat_completion",
+                        )
 
                     if context and hasattr(context, "add_llm_metrics"):
                         self._record_context_metrics(
@@ -5975,9 +6153,13 @@ class LiteLLMService:
         *,
         model: str,
     ) -> None:
-        response_metadata["response_id"] = response.id
-        self._extract_reasoning_from_output(response.output or [], response_metadata)
-        reasoning_items = self._encrypted_reasoning_items(response.output or [])
+        response_metadata["response_id"] = usage_field(response, "id")
+        service_tier = _response_service_tier(response, None)
+        if service_tier is not None:
+            response_metadata["service_tier"] = service_tier
+        output = usage_field(response, "output") or []
+        self._extract_reasoning_from_output(output, response_metadata)
+        reasoning_items = self._encrypted_reasoning_items(output)
         if reasoning_items:
             response_metadata["reasoning_items"] = {"model": model, "items": reasoning_items}
         # Surface provider-reported usage so _wrap_stream_with_metrics can use
@@ -5985,20 +6167,18 @@ class LiteLLMService:
         # same payload: Anthropic exposes flat cache_{read,creation}_input_tokens
         # fields, and OpenAI nests cached_tokens under a details sub-object. See
         # _extract_cache_tokens for the normalised reader.
-        usage = getattr(response, "usage", None)
+        usage = usage_field(response, "usage")
         if usage:
             cache_read, cache_create = _extract_cache_tokens(usage)
-            # Responses API usage objects carry input_tokens / output_tokens
-            # natively. The consumer in _wrap_stream_with_metrics reads these
-            # keys strict, so the producer must commit to non-None ints — an
-            # AttributeError here surfaces a real provider-shape regression
-            # rather than silently zeroing usage.
+            input_tokens = usage_int(usage, "input_tokens", "prompt_tokens")
+            output_tokens = usage_int(usage, "output_tokens", "completion_tokens")
             response_metadata["_usage"] = {  # type: ignore[misc]
-                "input_tokens": int(usage.input_tokens),
-                "output_tokens": int(usage.output_tokens),
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
                 "cache_read_tokens": cache_read,
                 "cache_creation_tokens": cache_create,
                 "reasoning_tokens": _extract_reasoning_tokens(usage),
+                "service_tier": service_tier,
             }
 
     async def _adapt_responses_stream(
@@ -6162,6 +6342,9 @@ class LiteLLMService:
                 return
             elif et in _RESPONSES_FAILURE_EVENT_TYPES:
                 saw_terminal_event = True
+                resp = getattr(event, "response", None)
+                if resp:
+                    self._capture_responses_terminal_metadata(resp, response_metadata, model=model)
                 raise LLMProtocolError(
                     f"Responses stream ended with provider failure event (event_type={et!r}, "
                     f"event={_event_diagnostic(event)})"
@@ -6343,8 +6526,9 @@ class LiteLLMService:
         # support previous_response_id). Guard the *resolved* model since
         # BYO tenant policy can remap to a different model with different
         # pricing, and the downstream `compute_cost` uses the resolved name.
+        effective_service_tier = service_tier_for_model(service_tier, target_model)
         if self.enable_cost_tracking:
-            _require_model_pricing(target_model)
+            _require_model_pricing(target_model, service_tier=effective_service_tier)
         _set_diagnostic_fields(
             response_metadata,
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -6352,7 +6536,7 @@ class LiteLLMService:
             requested_model=requested_model,
             effective_model=target_model,
             model_provider=get_model_provider(target_model),
-            service_tier=service_tier_for_model(service_tier, target_model),
+            service_tier=effective_service_tier,
             model_use_case=model_use_case,
             stream=stream,
         )
@@ -6523,7 +6707,6 @@ class LiteLLMService:
             if text_params:
                 params["text"] = text_params
 
-            effective_service_tier = service_tier_for_model(service_tier, target_model)
             if effective_service_tier is not None:
                 params["service_tier"] = effective_service_tier
 
@@ -6685,20 +6868,18 @@ class LiteLLMService:
                         enabled_tool_names=expected_tool_names,
                         model=target_model,
                     )
-                    response_id = getattr(result, "id", None)
+                    response_id = usage_field(result, "id")
                     if response_id:
                         response_metadata["response_id"] = response_id
-                    self._extract_reasoning_from_output(getattr(result, "output", []) or [], response_metadata)
+                    provider_reported_service_tier = _provider_reported_service_tier(result)
+                    actual_service_tier = provider_reported_service_tier or effective_service_tier
+                    if actual_service_tier is not None:
+                        response_metadata["service_tier"] = actual_service_tier
+                    self._extract_reasoning_from_output(usage_field(result, "output") or [], response_metadata)
 
-                    usage = getattr(result, "usage", None)
-                    input_tokens = (
-                        (getattr(usage, "input_tokens", 0) or getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
-                    )
-                    output_tokens = (
-                        (getattr(usage, "output_tokens", 0) or getattr(usage, "completion_tokens", 0) or 0)
-                        if usage
-                        else 0
-                    )
+                    usage = usage_field(result, "usage")
+                    input_tokens = usage_int(usage, "input_tokens", "prompt_tokens") if usage else 0
+                    output_tokens = usage_int(usage, "output_tokens", "completion_tokens") if usage else 0
                     cache_read_tokens, cache_creation_tokens = _extract_cache_tokens(usage)
                     reasoning_tokens = _extract_reasoning_tokens(usage)
                     total_tokens = input_tokens + output_tokens
@@ -6722,7 +6903,8 @@ class LiteLLMService:
                             output_tokens=output_tokens,
                             cached_tokens=cache_read_tokens,
                             cache_write_tokens=cache_creation_tokens,
-                            service_tier=effective_service_tier,
+                            service_tier=actual_service_tier,
+                            cache_write_ttl=_cache_write_ttl_for_pricing(cost_model, cache_creation_tokens),
                         )
                         if cost_accounting_failed:
                             logger.warning(
@@ -6743,11 +6925,16 @@ class LiteLLMService:
                             cache_write_cost = breakdown["cache_write_cost_usd"]
                             total_cost = breakdown["total_cost_usd"]
                             pricing_version = breakdown["pricing_version"]
-                            pricing_basis = breakdown["pricing_basis"]
+                            pricing_basis = _pricing_basis_with_service_tier_audit(
+                                breakdown["pricing_basis"],
+                                requested_service_tier=effective_service_tier,
+                                actual_service_tier=actual_service_tier,
+                                provider_reported_service_tier=provider_reported_service_tier,
+                            )
                         elif cost_accounting_failed:
                             raise ModelPricingMissingError(cost_model)
 
-                    await _record_llm_usage_event(
+                    usage_recorded = await _record_llm_usage_event(
                         tenant_id=tenant_id,
                         context=context,
                         model=target_model,
@@ -6773,13 +6960,14 @@ class LiteLLMService:
                         },
                     )
 
-                    await _record_spend_after_usage(
-                        tenant_id=tenant_id,
-                        user_id=_resolve_usage_user_id(context),
-                        cost=total_cost,
-                        model=target_model,
-                        operation="responses_api",
-                    )
+                    if usage_recorded:
+                        await record_spend_after_usage(
+                            tenant_id=tenant_id,
+                            user_id=_resolve_usage_user_id(context),
+                            cost=total_cost,
+                            model=target_model,
+                            operation="responses_api",
+                        )
 
                     if context is not None and hasattr(context, "add_llm_metrics"):
                         self._record_context_metrics(
@@ -7104,6 +7292,7 @@ class LiteLLMService:
         tenant_id: str | None = None,
         model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
+        usage_event_keys: list[str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Create multiple chat completions in parallel with concurrency control.
@@ -7121,6 +7310,8 @@ class LiteLLMService:
         """
         if not message_sets:
             return []
+        if usage_event_keys is not None and len(usage_event_keys) != len(message_sets):
+            raise ValueError("usage_event_keys length must match message_sets length")
         if cancellation_token and cancellation_token.is_set():
             raise OperationCancelled("batch")
 
@@ -7130,7 +7321,7 @@ class LiteLLMService:
 
         semaphore = asyncio.Semaphore(max_concurrent)
 
-        async def process_single(messages: list[dict]) -> dict[str, Any]:
+        async def process_single(messages: list[dict], usage_event_key: str | None) -> dict[str, Any]:
             """Process a single completion with error handling"""
             async with semaphore:
                 try:
@@ -7154,6 +7345,7 @@ class LiteLLMService:
                         reasoning_effort=reasoning_effort,
                         tenant_id=tenant_id,
                         model_use_case=model_use_case,
+                        usage_event_key=usage_event_key,
                     )
 
                     # Extract content and usage
@@ -7206,6 +7398,7 @@ class LiteLLMService:
                                         output_tokens=completion_tokens_val,
                                         cached_tokens=cache_read,
                                         cache_write_tokens=cache_creation,
+                                        cache_write_ttl=_cache_write_ttl_for_pricing(used_model, cache_creation),
                                     )["total_cost_usd"]
                                 except KeyError:
                                     if get_model_provider(used_model, default="") != BEDROCK_PROVIDER_ID:
@@ -7251,7 +7444,10 @@ class LiteLLMService:
                     }
 
         # Process all items in parallel with concurrency control
-        tasks = [process_single(messages) for messages in message_sets]
+        usage_keys = usage_event_keys or [None] * len(message_sets)
+        tasks = [
+            process_single(messages, usage_key) for messages, usage_key in zip(message_sets, usage_keys, strict=True)
+        ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # Convert any unexpected exceptions to error results

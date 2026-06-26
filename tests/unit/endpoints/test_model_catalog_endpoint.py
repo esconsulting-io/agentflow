@@ -81,6 +81,9 @@ async def test_status_before_first_refresh_reports_code_registry(service):
     assert response.snapshot_active is False
     assert response.snapshot_id is None
     assert response.fetched_at is None
+    assert response.snapshot_age_seconds is None
+    assert response.snapshot_stale is False
+    assert response.refresh_interval_seconds > 0
     assert response.applied_count == 0
     assert response.rollback_available is False
     assert response.drift == []
@@ -90,6 +93,9 @@ async def test_refresh_applies_snapshot_and_returns_status(service):
     response = await refresh_model_catalog(current_user=_user())
     assert response.snapshot_active is True
     assert response.snapshot_id == "litellm:abc123def456"
+    assert response.snapshot_age_seconds is not None
+    assert response.snapshot_stale is False
+    assert response.refresh_interval_seconds > 0
     assert response.applied_count == 9
     drift_models = {entry.model for entry in response.drift}
     assert "anthropic/claude-sonnet-4-5-20250929" in drift_models

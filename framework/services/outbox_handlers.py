@@ -27,9 +27,8 @@ seq; a queued local seq can be stale by the time the outbox applies.
 ``record_llm_usage`` carries a writer-generated ``usage_event_key`` and the
 table has a partial unique index on ``(tenant_name, usage_event_key)``, so
 handler retries are at-most once per logical usage event without coupling the
-provider hot path to the tenant database transaction. The handler generates a
-stable key only for legacy rows queued before that idempotency field existed,
-allowing rolling deploys to drain old outbox work.
+provider hot path to the tenant database transaction. Missing keys fail loudly
+because usage events without idempotency are accounting bugs.
 Artifact goal handlers carry deterministic job ids, seed ids, and root ids,
 so a retry after a process crash resumes the same logical follow-up instead
 of creating a second user-visible action. The outbox worker never runs the
@@ -48,7 +47,6 @@ handles transient faults.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import json
 from typing import Any
 
@@ -144,6 +142,7 @@ _LLM_USAGE_REQUIRED_FIELDS: tuple[str, ...] = (
     "pricing_version",
 )
 _LLM_USAGE_IDEMPOTENCY_FIELD = "usage_event_key"
+_LLM_USAGE_CREATED_AT_FIELD = "created_at"
 
 # Token / cost columns the server defaults to 0, but the writer fills
 # explicitly so cost rollups always see a number rather than relying on
@@ -212,25 +211,20 @@ def _outbox_non_negative_int(value: Any, field_name: str) -> int | None:
     return value
 
 
-def _legacy_usage_event_key(payload: dict[str, Any]) -> str:
-    """Build a stable idempotency key for pre-0079 queued usage rows."""
-    key_material = {
-        "tenant_name": payload.get("tenant_name"),
-        "principal_type": payload.get("principal_type"),
-        "provider": payload.get("provider"),
-        "model_name": payload.get("model_name"),
-        "conversation_id": payload.get("conversation_id"),
-        "call_id": payload.get("call_id"),
-        "duration_ms": payload.get("duration_ms"),
-        "success": payload.get("success"),
-        "error_type": payload.get("error_type"),
-        "tokens": {col: payload.get(col, 0) for col in _LLM_USAGE_TOKEN_COLUMNS},
-        "costs": {col: payload.get(col, 0) for col in _LLM_USAGE_COST_COLUMNS},
-        "metadata": payload.get("metadata") or {},
-    }
-    canonical = json.dumps(key_material, sort_keys=True, default=str, separators=(",", ":"))
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-    return f"legacy_llm_usage_{digest}"
+def _outbox_usage_int(value: Any, field_name: str) -> int:
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise ValueError(f"record_llm_usage payload {field_name!r} must be a non-negative int")
+    return value
+
+
+def _outbox_usage_cost(value: Any, field_name: str) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        raise ValueError(f"record_llm_usage payload {field_name!r} must be a non-negative number")
+    return float(value)
 
 
 async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, action_part_id: str) -> None:
@@ -349,8 +343,8 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
       on absence. Per engineering rules: no silent defaults for data we
       actually need. A payload that's missing these is a bug in the writer
       and should surface as a handler failure so the outbox retries + logs.
-      ``usage_event_key`` is generated only for old queued rows so a rolling
-      deploy can drain them idempotently.
+      ``usage_event_key`` is mandatory; accepting usage events without an
+      idempotency key can hide duplicate accounting writes.
     - ``metadata`` is encoded as JSON text and cast to jsonb at the DB
       boundary — matches the style used for ``persistence_outbox.payload``
       in ``outbox_service.py``. Defaults to empty dict so the NOT NULL
@@ -362,19 +356,13 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
 
     usage_event_key = payload.get(_LLM_USAGE_IDEMPOTENCY_FIELD)
     if not usage_event_key:
-        usage_event_key = _legacy_usage_event_key(payload)
-        logger.warning(
-            "record_llm_usage payload missing usage_event_key; generated legacy compatibility key",
-            event="llm_usage.legacy_usage_event_key",
-            data={
-                "tenant_name": payload.get("tenant_name"),
-                "provider": payload.get("provider"),
-                "model_name": payload.get("model_name"),
-            },
-        )
+        raise KeyError("record_llm_usage payload missing required idempotency field: usage_event_key")
 
     params: dict[str, Any] = {field: payload[field] for field in _LLM_USAGE_REQUIRED_FIELDS}
     params[_LLM_USAGE_IDEMPOTENCY_FIELD] = usage_event_key
+    created_at = _outbox_datetime(payload.get(_LLM_USAGE_CREATED_AT_FIELD), _LLM_USAGE_CREATED_AT_FIELD)
+    if created_at is not None:
+        params[_LLM_USAGE_CREATED_AT_FIELD] = created_at
     # ``success`` has a DB default of FALSE, but the writer always knows
     # which branch it's on — require it to say so explicitly. Silently
     # defaulting here would mean a writer that forgets the flag records
@@ -393,10 +381,10 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
     # fields enforced above.
     for col in _LLM_USAGE_TOKEN_COLUMNS:
         value = payload.get(col, 0)
-        params[col] = int(value) if value is not None else 0
+        params[col] = _outbox_usage_int(value, col)
     for col in _LLM_USAGE_COST_COLUMNS:
         value = payload.get(col, 0)
-        params[col] = float(value) if value is not None else 0.0
+        params[col] = _outbox_usage_cost(value, col)
     for col in _LLM_USAGE_OPTIONAL_COLUMNS:
         params[col] = payload.get(col)
 
@@ -419,6 +407,7 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
 
     columns = (
         [_LLM_USAGE_IDEMPOTENCY_FIELD]
+        + ([_LLM_USAGE_CREATED_AT_FIELD] if _LLM_USAGE_CREATED_AT_FIELD in params else [])
         + list(_LLM_USAGE_REQUIRED_FIELDS)
         + ["success"]
         + list(_LLM_USAGE_TOKEN_COLUMNS)

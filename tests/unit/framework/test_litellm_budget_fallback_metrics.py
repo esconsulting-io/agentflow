@@ -16,51 +16,42 @@ def _capture_fallback_metrics(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_tenant_spend_no_redis_emits_fallback_metric(monkeypatch):
+async def test_budget_reservation_no_redis_emits_fallback_metric(monkeypatch):
     calls = _capture_fallback_metrics(monkeypatch)
     monkeypatch.setattr(litellm_service, "REDIS_URL", None)
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: None)
+    monkeypatch.setattr(litellm_service, "_budget_reservation_balances", {})
 
-    await litellm_service.get_tenant_spend("tenant-a")
+    await litellm_service._reserve_budget_amount(
+        litellm_service._budget_key("tenant-a"),
+        cap=10.0,
+        recorded_spend=1.0,
+    )
 
     assert calls == [
         (
             "llm_budget.inmemory_fallback",
-            ["operation:get_tenant_spend", "reason:no_redis"],
+            ["operation:reserve_budget", "reason:no_redis"],
         )
     ]
 
 
 @pytest.mark.asyncio
-async def test_get_tenant_spend_redis_error_emits_fallback_metric(monkeypatch):
-    class BrokenRedis:
-        async def get(self, _key):
-            raise RuntimeError("redis down")
-
-    calls = _capture_fallback_metrics(monkeypatch)
-    monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: BrokenRedis())
-
-    await litellm_service.get_tenant_spend("tenant-a")
-
-    assert calls == [
-        (
-            "llm_budget.inmemory_fallback",
-            ["operation:get_tenant_spend", "reason:redis_error"],
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_get_tenant_spend_configured_redis_without_client_emits_redis_error(monkeypatch):
+async def test_budget_reservation_configured_redis_without_client_emits_redis_error(monkeypatch):
     calls = _capture_fallback_metrics(monkeypatch)
     monkeypatch.setattr(litellm_service, "REDIS_URL", "redis://cache.example:6379/0")
     monkeypatch.setattr(litellm_service, "_get_budget_redis", lambda: None)
+    monkeypatch.setattr(litellm_service, "_budget_reservation_balances", {})
 
-    await litellm_service.get_tenant_spend("tenant-a")
+    await litellm_service._reserve_budget_amount(
+        litellm_service._budget_key("tenant-a"),
+        cap=10.0,
+        recorded_spend=1.0,
+    )
 
     assert calls == [
         (
             "llm_budget.inmemory_fallback",
-            ["operation:get_tenant_spend", "reason:redis_error"],
+            ["operation:reserve_budget", "reason:redis_error"],
         )
     ]

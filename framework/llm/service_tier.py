@@ -17,7 +17,8 @@ _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "fl
 # Providers that accept the ``service_tier`` request parameter. A distinct
 # capability axis from ``framework.llm.utils.RESPONSE_CHAINING_PROVIDERS``
 # (server-side Responses state) — the identical membership is coincidental.
-_SERVICE_TIER_PROVIDERS = frozenset({"openai", "xai"})
+_SERVICE_TIER_PROVIDERS = frozenset({"google", "openai", "xai"})
+_XAI_SERVICE_TIERS = frozenset({"auto", "default", "priority"})
 _LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
 _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()
 _tenant_service_tier: ContextVar[ServiceTier | None] = ContextVar("tenant_service_tier", default=None)
@@ -82,6 +83,16 @@ def service_tier_for_model(service_tier: str | None, model: str) -> ServiceTier 
         raise ValueError(f"Unsupported service_tier {service_tier!r}; valid values: {sorted(_VALID_SERVICE_TIERS)}")
 
     provider = get_model_provider(model, default=None)
+    if provider == "xai" and service_tier not in _XAI_SERVICE_TIERS:
+        provider_key = f"{provider}:{service_tier}"
+        if provider_key not in _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS:
+            logger.warning(
+                f"service_tier={service_tier!r} is configured but provider {provider!r} "
+                "does not support that AgentFlow tier; leaving provider default"
+            )
+            _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.add(provider_key)
+        return None
+
     if provider in _SERVICE_TIER_PROVIDERS:
         return cast(ServiceTier, service_tier)
 

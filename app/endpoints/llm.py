@@ -1059,13 +1059,16 @@ async def _test_litellm_api_key_model(*, tenant_id: str | None, model: str, para
             timeout=10,
             **params,
         )
-        await record_raw_embedding_usage(
-            tenant_id=tenant_id,
-            context=context,
-            model=model,
-            response=response,
-            duration_ms=int((time.perf_counter() - started) * 1000),
-        )
+        try:
+            await record_raw_embedding_usage(
+                tenant_id=tenant_id,
+                context=context,
+                model=model,
+                response=response,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+        except ModelPricingMissingError:
+            logger.debug(f"Skipping usage recording for unpriced embedding probe model '{model}'")
         return
     response = await litellm.acompletion(
         model=model,

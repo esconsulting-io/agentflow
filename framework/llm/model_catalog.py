@@ -59,11 +59,18 @@ _TIER_KEY_RE = re.compile(
     r"^(input_cost_per_token|output_cost_per_token|cache_read_input_token_cost"
     r"|cache_creation_input_token_cost)_above_(\d+)k_tokens$"
 )
+_SERVICE_TIER_KEY_SUFFIXES = {
+    "batch": "batches",
+    "flex": "flex",
+    "priority": "priority",
+}
 
 _OVERLAY_FIELDS = (
     "cost_per_1k_tokens",
     "long_context_token_threshold",
     "long_context_cost_per_1k_tokens",
+    "service_tier_cost_per_1k_tokens",
+    "long_context_service_tier_cost_per_1k_tokens",
     "context_window",
     "max_tokens",
 )
@@ -95,6 +102,8 @@ class CatalogFacts:
     cost_per_1k_tokens: dict[str, float]
     long_context_token_threshold: int | None
     long_context_cost_per_1k_tokens: dict[str, float] | None
+    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None
+    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None
     context_window: int | None
     max_tokens: int | None
 
@@ -115,6 +124,14 @@ class CatalogSnapshot:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _snapshot_age_seconds(fetched_at: str) -> float | None:
+    try:
+        fetched = datetime.fromisoformat(fetched_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+    return max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
 
 
 # Per-1k USD rates round to 12 decimals: enough for any real rate (the
@@ -139,11 +156,13 @@ def _xai_per_1k(value: Any) -> float | None:
 
 
 def _positive_int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, float) and value.is_integer() and value > 0:
+        return int(value)
+    if isinstance(value, bool):
         return None
-    if value <= 0:
-        return None
-    return int(value)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +291,131 @@ def _parse_litellm_tier(entry: dict[str, Any]) -> _LitellmTier | None:
     return None
 
 
+def _litellm_service_tier_rates(
+    entry: dict[str, Any],
+    code_spec: ModelSpec,
+    *,
+    base_rates: dict[str, float],
+    key_suffix: str,
+) -> dict[str, float] | None:
+    """Parse one non-context service-tier rate table from LiteLLM map keys."""
+    input_rate = _per_1k(entry.get(f"input_cost_per_token_{key_suffix}"))
+    output_rate = _per_1k(entry.get(f"output_cost_per_token_{key_suffix}"))
+    if input_rate is None or output_rate is None:
+        return None
+
+    cached_rate = _per_1k(entry.get(f"cache_read_input_token_cost_{key_suffix}"))
+    if cached_rate is None:
+        cached_rate = _derive_cached_rate_for_discounted_input(
+            input_rate=input_rate,
+            reference_rates=base_rates,
+        )
+    cache_write_rate = _per_1k(entry.get(f"cache_creation_input_token_cost_{key_suffix}"))
+    if cache_write_rate is None:
+        cache_write_rate = (
+            base_rates["cache_write"] if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS else input_rate
+        )
+    return {
+        "input": input_rate,
+        "output": output_rate,
+        "cached": cached_rate,
+        "cache_write": cache_write_rate,
+    }
+
+
+def _derive_cached_rate_for_discounted_input(*, input_rate: float, reference_rates: dict[str, float]) -> float:
+    reference_input = reference_rates.get("input") or 0.0
+    if reference_input <= 0:
+        return input_rate
+    return input_rate * (reference_rates["cached"] / reference_input)
+
+
+def _parse_litellm_service_tier(
+    entry: dict[str, Any],
+    *,
+    key_suffix: str,
+) -> _LitellmTier | None:
+    """Parse ``*_above_<N>k_tokens_<tier>`` keys for one service tier."""
+    tiers: dict[int, dict[str, Any]] = {}
+    marker = f"k_tokens_{key_suffix}"
+    for key, value in entry.items():
+        if not key.endswith(marker):
+            continue
+        for rate_key in (
+            "input_cost_per_token",
+            "output_cost_per_token",
+            "cache_read_input_token_cost",
+            "cache_creation_input_token_cost",
+        ):
+            prefix = f"{rate_key}_above_"
+            if not key.startswith(prefix):
+                continue
+            threshold_text = key.removeprefix(prefix).removesuffix(marker)
+            if not threshold_text.isdigit():
+                continue
+            tiers.setdefault(int(threshold_text) * 1000, {})[rate_key] = value
+    for threshold in sorted(tiers):
+        rates = tiers[threshold]
+        tier_input = _per_1k(rates.get("input_cost_per_token"))
+        tier_output = _per_1k(rates.get("output_cost_per_token"))
+        if tier_input is None or tier_output is None:
+            continue
+        return _LitellmTier(
+            threshold_tokens=threshold,
+            input=tier_input,
+            output=tier_output,
+            cached=_per_1k(rates.get("cache_read_input_token_cost")),
+            cache_write=_per_1k(rates.get("cache_creation_input_token_cost")),
+        )
+    return None
+
+
+def _litellm_service_tier_tables(
+    entry: dict[str, Any],
+    code_spec: ModelSpec,
+    *,
+    base_rates: dict[str, float],
+    long_context_rates: dict[str, float] | None,
+) -> tuple[dict[str, dict[str, float]] | None, dict[str, dict[str, float]] | None]:
+    """Parse published service-tier pricing tables from LiteLLM metadata."""
+    service_rates: dict[str, dict[str, float]] = {}
+    long_service_rates: dict[str, dict[str, float]] = {}
+    for service_tier, key_suffix in _SERVICE_TIER_KEY_SUFFIXES.items():
+        rates = _litellm_service_tier_rates(
+            entry,
+            code_spec,
+            base_rates=base_rates,
+            key_suffix=key_suffix,
+        )
+        if rates is not None:
+            service_rates[service_tier] = rates
+
+        long_tier = _parse_litellm_service_tier(entry, key_suffix=key_suffix)
+        if long_tier is None:
+            continue
+        tier_cached = long_tier.cached
+        if tier_cached is None:
+            tier_cached = _derive_cached_rate_for_discounted_input(
+                input_rate=long_tier.input,
+                reference_rates=long_context_rates if long_context_rates is not None else base_rates,
+            )
+        tier_cache_write = long_tier.cache_write
+        if tier_cache_write is None:
+            if code_spec.provider in _ANTHROPIC_BILLED_PROVIDERS:
+                tier_cache_write = (
+                    long_context_rates["cache_write"] if long_context_rates is not None else base_rates["cache_write"]
+                )
+            else:
+                tier_cache_write = long_tier.input
+        long_service_rates[service_tier] = {
+            "input": long_tier.input,
+            "output": long_tier.output,
+            "cached": tier_cached,
+            "cache_write": tier_cache_write,
+        }
+    return service_rates or None, long_service_rates or None
+
+
 def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, Any]) -> CatalogFacts | None:
     """Normalize one model's LiteLLM entry into overlay facts.
 
@@ -329,6 +473,17 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
             "cached": tier_cached,
             "cache_write": tier_cache_write,
         }
+    service_tier_rates, long_context_service_tier_rates = _litellm_service_tier_tables(
+        entry,
+        code_spec,
+        base_rates={
+            "input": input_rate,
+            "output": output_rate,
+            "cached": cached_rate,
+            "cache_write": cache_write_rate,
+        },
+        long_context_rates=tier_rates,
+    )
 
     return CatalogFacts(
         cost_per_1k_tokens={
@@ -339,6 +494,8 @@ def _litellm_facts(canonical_id: str, code_spec: ModelSpec, raw_map: dict[str, A
         },
         long_context_token_threshold=threshold,
         long_context_cost_per_1k_tokens=tier_rates,
+        service_tier_cost_per_1k_tokens=service_tier_rates,
+        long_context_service_tier_cost_per_1k_tokens=long_context_service_tier_rates,
         context_window=_positive_int(entry.get("max_input_tokens")),
         max_tokens=_positive_int(entry.get("max_output_tokens")),
     )
@@ -390,6 +547,8 @@ def _merge_xai_facts(
             },
             long_context_token_threshold=None,
             long_context_cost_per_1k_tokens=None,
+            service_tier_cost_per_1k_tokens=None,
+            long_context_service_tier_cost_per_1k_tokens=None,
             context_window=None,
             max_tokens=None,
         )
@@ -485,16 +644,30 @@ def _validate_model_facts(
     rate_tables: list[tuple[str, dict[str, float]]] = [("cost_per_1k_tokens", facts.cost_per_1k_tokens)]
     if new_tier_rates is not None:
         rate_tables.append(("long_context_cost_per_1k_tokens", new_tier_rates))
+    for service_tier, rates in (facts.service_tier_cost_per_1k_tokens or {}).items():
+        rate_tables.append((f"service_tier_cost_per_1k_tokens.{service_tier}", rates))
+    for service_tier, rates in (facts.long_context_service_tier_cost_per_1k_tokens or {}).items():
+        rate_tables.append((f"long_context_service_tier_cost_per_1k_tokens.{service_tier}", rates))
     for table_name, table in rate_tables:
         for key, value in table.items():
             if value < 0:
                 return _finding(canonical_id, f"{table_name}.{key}", "negative_rate", None, value)
 
+    def _zero_rate_finding(
+        table_name: str,
+        new_table: dict[str, float],
+        current_table: dict[str, float],
+    ) -> dict[str, Any] | None:
+        for key, value in new_table.items():
+            current = current_table.get(key, 0)
+            if value == 0 and current > 0:
+                return _finding(canonical_id, f"{table_name}.{key}", "zero_rate", current, 0)
+        return None
+
     code_rates = code_spec.cost_per_1k_tokens or {}
     new_rates = facts.cost_per_1k_tokens
-    for key in ("input", "output"):
-        if new_rates[key] == 0 and code_rates.get(key, 0) > 0:
-            return _finding(canonical_id, f"cost_per_1k_tokens.{key}", "zero_rate", code_rates[key], 0)
+    if finding := _zero_rate_finding("cost_per_1k_tokens", new_rates, code_rates):
+        return finding
 
     effective_rates = effective_spec.cost_per_1k_tokens or {}
     for key in ("input", "output"):
@@ -503,6 +676,22 @@ def _validate_model_facts(
             return _finding(
                 canonical_id, f"cost_per_1k_tokens.{key}", "rate_change_exceeds_bounds", current, new_rates[key]
             )
+
+    effective_service_rates = effective_spec.service_tier_cost_per_1k_tokens or {}
+    for service_tier, rates in (facts.service_tier_cost_per_1k_tokens or {}).items():
+        current_rates = effective_service_rates.get(service_tier, effective_rates)
+        if finding := _zero_rate_finding(f"service_tier_cost_per_1k_tokens.{service_tier}", rates, current_rates):
+            return finding
+        for key in ("input", "output"):
+            current = current_rates.get(key)
+            if _rate_change_out_of_bounds(current, rates[key]):
+                return _finding(
+                    canonical_id,
+                    f"service_tier_cost_per_1k_tokens.{service_tier}.{key}",
+                    "rate_change_exceeds_bounds",
+                    current,
+                    rates[key],
+                )
 
     effective_tier_rates = effective_spec.long_context_cost_per_1k_tokens
     if new_tier_rates is not None and effective_tier_rates is not None:
@@ -515,6 +704,25 @@ def _validate_model_facts(
                     "rate_change_exceeds_bounds",
                     current,
                     new_tier_rates[key],
+                )
+    effective_long_service_rates = effective_spec.long_context_service_tier_cost_per_1k_tokens or {}
+    for service_tier, rates in (facts.long_context_service_tier_cost_per_1k_tokens or {}).items():
+        current_rates = effective_long_service_rates.get(service_tier, effective_tier_rates or effective_rates)
+        if finding := _zero_rate_finding(
+            f"long_context_service_tier_cost_per_1k_tokens.{service_tier}",
+            rates,
+            current_rates,
+        ):
+            return finding
+        for key in ("input", "output"):
+            current = current_rates.get(key)
+            if _rate_change_out_of_bounds(current, rates[key]):
+                return _finding(
+                    canonical_id,
+                    f"long_context_service_tier_cost_per_1k_tokens.{service_tier}.{key}",
+                    "rate_change_exceeds_bounds",
+                    current,
+                    rates[key],
                 )
     return None
 
@@ -629,6 +837,11 @@ class ModelCatalogService:
     def status(self) -> dict[str, Any]:
         """Snapshot status plus per-field drift of effective specs vs the code registry."""
         active = self._active
+        snapshot_age_seconds = _snapshot_age_seconds(active.fetched_at) if active is not None else None
+        refresh_interval = config_settings.MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
+        snapshot_stale = active is not None and (
+            snapshot_age_seconds is None or snapshot_age_seconds > refresh_interval * 2
+        )
         drift: list[dict[str, Any]] = []
         if active is not None:
             for canonical_id in get_supported_model_ids():
@@ -654,6 +867,9 @@ class ModelCatalogService:
             "snapshot_active": active is not None,
             "snapshot_id": active.snapshot_id if active is not None else None,
             "fetched_at": active.fetched_at if active is not None else None,
+            "snapshot_age_seconds": snapshot_age_seconds,
+            "snapshot_stale": snapshot_stale,
+            "refresh_interval_seconds": refresh_interval,
             "applied_count": len(active.facts) if active is not None else 0,
             "rollback_available": self._previous is not None,
             "warnings": list(active.warnings) if active is not None else [],

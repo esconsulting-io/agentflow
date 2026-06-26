@@ -12,7 +12,7 @@ TTL.
 All routes are gated by ``get_current_user`` **and** ``require_tenant_admin_principal``:
 the latter accepts trusted auth-service user-exchange tokens with
 ``agentflow:admin``, checks the Syncly product ``users`` table
-(``permissionType == "admin"``) for legacy user principals, and uses the
+(``permissionType == "admin"``) for human user principals, and uses the
 explicit ``agentflow:admin`` scope for machine principals.
 """
 
@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER, LLM_BUDGET_RESERVATION_USD
-from framework.llm.litellm_service import get_user_spend, get_user_spends, next_month_reset_utc
+from framework.llm.litellm_service import next_month_reset_utc
 from framework.services.tenant_config_service import (
     get_effective_monthly_budget,
     get_tenant_monthly_budget,
@@ -77,9 +77,6 @@ class UserBudgetResponse(BaseModel):
         ..., description="Per-user override; null means the env fallback is in effect."
     )
     effective_monthly_budget_usd: float = Field(..., description="The cap actually enforced on this user's LLM calls.")
-    current_spend_usd: float = Field(..., description="Current-month user spend from the live budget counter.")
-    remaining_usd: float = Field(..., description="Remaining current-month budget for this user.")
-    percent_used: float = Field(..., description="Current-month spend as a percent of the effective cap.")
     period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
 
 
@@ -136,25 +133,19 @@ async def _current_budget_payload() -> BudgetResponse:
 
 
 async def _user_budget_payload(
-    tenant_name: str,
     user_id: str,
     monthly_budget_usd: float | None,
     *,
     tenant_budget_usd: float | None = None,
-    current_spend: float | None = None,
 ) -> UserBudgetResponse:
     user_budget = monthly_budget_usd if monthly_budget_usd is not None else LLM_BUDGET_PER_USER
     tenant_budget = tenant_budget_usd if tenant_budget_usd is not None else await get_effective_monthly_budget()
     effective = min(user_budget, tenant_budget)
-    resolved_current_spend = current_spend if current_spend is not None else await get_user_spend(tenant_name, user_id)
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
     return UserBudgetResponse(
         user_id=user_id,
         monthly_budget_usd=monthly_budget_usd,
         effective_monthly_budget_usd=effective,
-        current_spend_usd=resolved_current_spend,
-        remaining_usd=max(effective - resolved_current_spend, 0.0),
-        percent_used=(resolved_current_spend / effective * 100.0) if effective > 0 else 0.0,
         period_resets_at=reset_iso,
     )
 
@@ -198,7 +189,7 @@ async def list_user_budgets(
     """Return per-user budget caps for requested users or configured users."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     normalized_user_ids = [_validate_user_id_for_request(value) for value in user_id] if user_id else None
-    return await _list_user_budgets_payload(current_user, normalized_user_ids)
+    return await _list_user_budgets_payload(normalized_user_ids)
 
 
 @router.post("/users/query", response_model=UserBudgetListResponse)
@@ -211,11 +202,10 @@ async def query_user_budgets(
     normalized_user_ids = (
         [_validate_user_id_for_request(value) for value in request.user_ids] if request.user_ids is not None else None
     )
-    return await _list_user_budgets_payload(current_user, normalized_user_ids, limit=request.limit)
+    return await _list_user_budgets_payload(normalized_user_ids, limit=request.limit)
 
 
 async def _list_user_budgets_payload(
-    current_user: Auth0User,
     normalized_user_ids: list[str] | None,
     *,
     limit: int = 500,
@@ -224,18 +214,14 @@ async def _list_user_budgets_payload(
     if not values:
         return UserBudgetListResponse(users=[])
 
-    resolved_user_ids = list(values)
     tenant_budget = await get_effective_monthly_budget()
-    user_spends = await get_user_spends(current_user.tenant_name, resolved_user_ids)
     users: list[UserBudgetResponse] = []
     for resolved_user_id, monthly_budget in values.items():
         users.append(
             await _user_budget_payload(
-                current_user.tenant_name,
                 resolved_user_id,
                 monthly_budget,
                 tenant_budget_usd=tenant_budget,
-                current_spend=user_spends.get(resolved_user_id, 0.0),
             )
         )
     return UserBudgetListResponse(users=users)
@@ -255,4 +241,4 @@ async def update_user_budget(
         monthly_budget_usd,
         updated_by=current_user.auth0_user_id,
     )
-    return await _user_budget_payload(current_user.tenant_name, user_id, monthly_budget)
+    return await _user_budget_payload(user_id, monthly_budget)

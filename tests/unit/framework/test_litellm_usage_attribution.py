@@ -309,7 +309,7 @@ def _captured_usage_rows(monkeypatch):
         return None
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _capture)
-    monkeypatch.setattr(litellm_service, "_record_spend_after_usage", _noop_spend)
+    monkeypatch.setattr(litellm_service, "record_spend_after_usage", _noop_spend)
     return rows
 
 
@@ -436,6 +436,37 @@ async def test_api_key_embedding_test_records_system_embedding_row(monkeypatch, 
     assert row["input_tokens"] == 4
     assert row["output_tokens"] == 0
     assert row["metadata"]["operation"] == "embedding"
+
+
+@pytest.mark.asyncio
+async def test_api_key_embedding_test_unpriced_model_records_no_row_and_does_not_raise(
+    monkeypatch, _captured_usage_rows
+):
+    from litellm.types.utils import EmbeddingResponse, Usage
+
+    from app.endpoints import llm as llm_endpoint
+    from framework.llm.litellm_service import ModelPricingMissingError
+
+    unpriced_model = "made-up-provider/totally-unpriced-embedding-model-x9"
+    response = EmbeddingResponse(
+        model=unpriced_model,
+        data=[{"embedding": [0.1, 0.2], "index": 0, "object": "embedding"}],
+        usage=Usage(prompt_tokens=4, total_tokens=4),
+    )
+
+    async def _fake_aembedding(**kwargs):  # noqa: ARG001
+        return response
+
+    monkeypatch.setattr(llm_endpoint.litellm, "aembedding", _fake_aembedding)
+
+    try:
+        await llm_endpoint._test_litellm_api_key_model(
+            tenant_id="tenant-1", model=unpriced_model, params={"api_key": "sk-probe"}
+        )
+    except ModelPricingMissingError:
+        pytest.fail("Unpriced embedding connectivity probe must not raise ModelPricingMissingError")
+
+    assert _captured_usage_rows == []
 
 
 @pytest.mark.asyncio

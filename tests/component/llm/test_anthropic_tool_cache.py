@@ -231,12 +231,13 @@ def test_extract_cache_tokens_no_cache_fields():
     assert _extract_cache_tokens(usage) == (0, 0)
 
 
-def test_extract_cache_tokens_invalid_types_coerce_to_zero():
+def test_extract_cache_tokens_invalid_types_raise():
     usage = SimpleNamespace(
         cache_read_input_tokens="not-a-number",
         cache_creation_input_tokens=None,
     )
-    assert _extract_cache_tokens(usage) == (0, 0)
+    with pytest.raises(ValueError, match="cache_read_input_tokens"):
+        _extract_cache_tokens(usage)
 
 
 def test_extract_cache_tokens_prefers_anthropic_over_openai_when_both_present():

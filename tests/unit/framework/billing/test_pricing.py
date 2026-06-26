@@ -50,6 +50,20 @@ def test_cached_tokens_use_cached_rate_not_input_rate():
     assert result["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
 
 
+def test_anthropic_one_hour_cache_write_uses_two_x_input_rate():
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-5-20250929",
+        input_tokens=0,
+        output_tokens=0,
+        cache_write_tokens=1_000_000,
+        cache_write_ttl="1h",
+    )
+    assert result["cache_write_cost_usd"] == pytest.approx(6.0, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(6.0, abs=1e-10)
+    assert result["pricing_basis"]["cache_write_ttl"] == "1h"
+    assert result["pricing_basis"]["cache_write_rate_per_1k"] == pytest.approx(0.006, abs=1e-10)
+
+
 def test_gpt_55_standard_pricing_known_math():
     """GPT-5.5 standard tier: $5 input / $30 output / $0.50 cached per 1M."""
     result = compute_cost(
@@ -87,6 +101,31 @@ def test_gpt_55_pro_pricing_known_math():
     assert result["input_cost_usd"] == pytest.approx(0.03, abs=1e-10)
     assert result["output_cost_usd"] == pytest.approx(0.18, abs=1e-10)
     assert result["total_cost_usd"] == pytest.approx(0.21, abs=1e-10)
+
+
+def test_gpt_55_pro_cached_reads_use_discounted_rate():
+    """GPT-5.5 Pro cache reads are $3/M, not full $30/M input pricing."""
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=100_000,
+    )
+    assert result["cached_cost_usd"] == pytest.approx(0.3, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.3, abs=1e-10)
+
+
+def test_gpt_55_pro_long_context_pricing_threshold():
+    """GPT-5.5 Pro switches to the published long-context tier above 272k billable input tokens."""
+    result = compute_cost(
+        model_name="openai/gpt-5.5-pro",
+        input_tokens=273_000,
+        output_tokens=1_000,
+    )
+    assert result["input_cost_usd"] == pytest.approx(16.38, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.27, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(16.65, abs=1e-10)
+    assert result["pricing_basis"]["rate_tier"] == "long_context"
 
 
 def test_chat_latest_uses_gpt_55_instant_pricing():
@@ -265,15 +304,169 @@ def test_pricing_version_is_stamped_on_every_return():
     assert result["pricing_basis"]["pricing_version"] == PRICING_VERSION
 
 
-def test_pricing_basis_records_service_tier_for_auditability():
+def test_pricing_basis_records_default_service_tier_for_auditability():
     result = compute_cost(
         model_name="openai/gpt-5.4-mini",
-        input_tokens=500,
-        output_tokens=200,
-        service_tier="priority",
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+        cached_tokens=1_000_000,
+        service_tier="default",
     )
-    assert result["pricing_basis"]["service_tier"] == "priority"
+    assert result["input_cost_usd"] == pytest.approx(0.75, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(4.5, abs=1e-10)
+    assert result["cached_cost_usd"] == pytest.approx(0.075, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(5.325, abs=1e-10)
+    assert result["pricing_basis"]["service_tier"] == "default"
+    assert result["pricing_basis"]["service_tier_pricing"] == "standard"
     assert result["pricing_basis"]["rate_tier"] == "standard"
+
+
+def test_chat_latest_priority_requires_published_priority_pricing():
+    with pytest.raises(KeyError, match="No published OpenAI 'priority' pricing"):
+        compute_cost(
+            model_name="openai/chat-latest",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            service_tier="priority",
+        )
+
+
+def test_openai_priority_requires_catalog_pricing():
+    with pytest.raises(KeyError, match="No published OpenAI 'priority' pricing"):
+        compute_cost(
+            model_name="openai/gpt-5.4-mini",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            service_tier="priority",
+        )
+
+
+def test_openai_unknown_service_tier_fails_closed():
+    with pytest.raises(KeyError, match="service-tier pricing"):
+        compute_cost(
+            model_name="openai/gpt-5.4-mini",
+            input_tokens=1_000,
+            output_tokens=1_000,
+            service_tier="mystery",
+        )
+
+
+def test_google_priority_requires_published_priority_pricing():
+    with pytest.raises(KeyError, match="No published Google 'priority' pricing"):
+        compute_cost(
+            model_name="gemini/gemini-2.5-pro",
+            input_tokens=1_000,
+            output_tokens=1_000,
+            service_tier="priority",
+        )
+
+
+@pytest.mark.parametrize(
+    ("model_name", "service_tier"),
+    [
+        ("anthropic/claude-sonnet-4-20250514", "priority"),
+        ("xai/grok-3", "batch"),
+    ],
+)
+def test_unpublished_non_default_provider_service_tier_fails_closed(model_name: str, service_tier: str):
+    with pytest.raises(KeyError, match="No published"):
+        compute_cost(
+            model_name=model_name,
+            input_tokens=1_000,
+            output_tokens=1_000,
+            service_tier=service_tier,
+        )
+
+
+def test_openai_flex_requires_catalog_pricing():
+    with pytest.raises(KeyError, match="No published"):
+        compute_cost(
+            model_name="openai/gpt-5.4-mini",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+            service_tier="flex",
+        )
+
+
+@pytest.mark.parametrize(
+    ("model_name", "service_tier"),
+    [
+        ("openai/gpt-5.5-pro", "flex"),
+        ("openai/gpt-5.5-pro", "batch"),
+        ("openai/gpt-5.5", "priority"),
+        ("openai/gpt-5.4", "priority"),
+    ],
+)
+def test_openai_unpublished_long_context_service_tier_pricing_fails_closed(
+    model_name: str,
+    service_tier: str,
+):
+    with pytest.raises(KeyError, match="long-context pricing"):
+        compute_cost(
+            model_name=model_name,
+            input_tokens=273_000,
+            output_tokens=1_000,
+            service_tier=service_tier,
+        )
+
+
+def test_openai_batch_rows_use_discounted_pricing_when_passed_to_pricer():
+    result = compute_cost(
+        model_name="openai/gpt-5.4-mini",
+        input_tokens=1_000_000,
+        output_tokens=1_000_000,
+        service_tier="batch",
+    )
+    assert result["input_cost_usd"] == pytest.approx(0.375, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(2.25, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(2.625, abs=1e-10)
+    assert result["pricing_basis"]["service_tier"] == "batch"
+    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+
+
+def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
+    result = compute_cost(
+        model_name="anthropic/claude-sonnet-4-20250514",
+        input_tokens=1000,
+        output_tokens=1000,
+        service_tier="batch",
+    )
+
+    assert result["input_cost_usd"] == pytest.approx(0.0015, abs=1e-10)
+    assert result["output_cost_usd"] == pytest.approx(0.0075, abs=1e-10)
+    assert result["total_cost_usd"] == pytest.approx(0.009, abs=1e-10)
+    assert result["pricing_basis"]["service_tier"] == "batch"
+    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+
+
+def test_gemini_batch_rows_use_discounted_pricing_when_passed_to_pricer():
+    standard = compute_cost(
+        model_name="gemini/gemini-2.5-flash",
+        input_tokens=1000,
+        output_tokens=1000,
+    )
+    batch = compute_cost(
+        model_name="gemini/gemini-2.5-flash",
+        input_tokens=1000,
+        output_tokens=1000,
+        service_tier="batch",
+    )
+
+    assert batch["input_cost_usd"] == pytest.approx(standard["input_cost_usd"] * 0.5, abs=1e-10)
+    assert batch["output_cost_usd"] == pytest.approx(standard["output_cost_usd"] * 0.5, abs=1e-10)
+    assert batch["total_cost_usd"] == pytest.approx(standard["total_cost_usd"] * 0.5, abs=1e-10)
+    assert batch["pricing_basis"]["service_tier"] == "batch"
+    assert batch["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+
+
+def test_xai_priority_requires_published_priority_pricing():
+    with pytest.raises(KeyError, match="No published xAI 'priority' pricing"):
+        compute_cost(
+            model_name="xai/grok-4.3",
+            input_tokens=1000,
+            output_tokens=1000,
+            service_tier="priority",
+        )
 
 
 def test_total_equals_sum_of_components():

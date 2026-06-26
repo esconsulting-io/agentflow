@@ -122,10 +122,9 @@ def _resolved_response_format(request: CompletionRequest) -> dict[str, Any] | No
 def _optional_int(value: Any) -> int | None:
     if value is None:
         return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool) or not isinstance(value, int):
         return None
+    return value
 
 
 def build_provider_batch_work_items(
@@ -739,7 +738,14 @@ def _parse_openai_compatible_jsonl(content: str, response_format: dict[str, Any]
             results.append(_failed_item_result(index, _stringify_error(error or body)))
             continue
         content_value = _extract_openai_chat_content(body)
-        results.append(_successful_item_result(index, content_value, response_format))
+        result = _successful_item_result(index, content_value, response_format)
+        usage = body.get("usage")
+        if isinstance(usage, dict):
+            result["usage"] = usage
+        provider_model = body.get("model")
+        if isinstance(provider_model, str) and provider_model:
+            result["provider_model"] = provider_model
+        results.append(result)
     return results
 
 
@@ -757,7 +763,15 @@ def _parse_anthropic_jsonl(content: str, response_format: dict[str, Any] | None)
             continue
         message = result.get("message") if isinstance(result.get("message"), dict) else {}
         content_value = _extract_anthropic_message_text(message)
-        results.append(_successful_item_result(index, content_value, response_format))
+        item_result = _successful_item_result(index, content_value, response_format)
+        usage = message.get("usage")
+        if isinstance(usage, dict):
+            item_result["usage"] = _normalize_anthropic_usage(usage)
+            item_result["provider_usage"] = usage
+        provider_model = message.get("model")
+        if isinstance(provider_model, str) and provider_model:
+            item_result["provider_model"] = provider_model
+        results.append(item_result)
     return results
 
 
@@ -775,7 +789,14 @@ def _parse_xai_results(content: str, response_format: dict[str, Any] | None) -> 
             results.append(_failed_item_result(index, _stringify_error(row.get("error_message") or row)))
             continue
         content_value = _extract_openai_chat_content(chat)
-        results.append(_successful_item_result(index, content_value, response_format))
+        result = _successful_item_result(index, content_value, response_format)
+        usage = chat.get("usage")
+        if isinstance(usage, dict):
+            result["usage"] = usage
+        provider_model = chat.get("model")
+        if isinstance(provider_model, str) and provider_model:
+            result["provider_model"] = provider_model
+        results.append(result)
     return results
 
 
@@ -791,7 +812,14 @@ def _parse_gemini_jsonl(content: str, response_format: dict[str, Any] | None) ->
             continue
         response = row.get("response") if isinstance(row.get("response"), dict) else row
         content_value = _extract_gemini_text(response)
-        results.append(_successful_item_result(index, content_value, response_format))
+        item_result = _successful_item_result(index, content_value, response_format)
+        usage = _normalize_gemini_usage(response)
+        if usage is not None:
+            item_result["usage"] = usage
+        provider_model = response.get("model") or response.get("modelVersion") or response.get("model_version")
+        if isinstance(provider_model, str) and provider_model:
+            item_result["provider_model"] = provider_model
+        results.append(item_result)
     return results
 
 
@@ -807,8 +835,16 @@ def _parse_gemini_inline(
         if raw.get("error"):
             results.append(_failed_item_result(index, _stringify_error(raw.get("error"))))
             continue
-        content_value = _extract_gemini_text(raw.get("response") if isinstance(raw.get("response"), dict) else raw)
-        results.append(_successful_item_result(index, content_value, response_format))
+        response = raw.get("response") if isinstance(raw.get("response"), dict) else raw
+        content_value = _extract_gemini_text(response)
+        item_result = _successful_item_result(index, content_value, response_format)
+        usage = _normalize_gemini_usage(response)
+        if usage is not None:
+            item_result["usage"] = usage
+        provider_model = response.get("model") or response.get("modelVersion") or response.get("model_version")
+        if isinstance(provider_model, str) and provider_model:
+            item_result["provider_model"] = provider_model
+        results.append(item_result)
     return results
 
 
@@ -822,6 +858,26 @@ def _successful_item_result(index: int, content: str, response_format: dict[str,
     except ProviderBatchError as exc:
         return _failed_item_result(index, str(exc))
     return {"index": index, "success": True, "result": result, "error": None}
+
+
+def _normalize_anthropic_usage(usage: dict[str, Any]) -> dict[str, int]:
+    input_tokens = _optional_int(usage.get("input_tokens")) or 0
+    output_tokens = _optional_int(usage.get("output_tokens")) or 0
+    cache_read_tokens = _optional_int(usage.get("cache_read_input_tokens")) or 0
+    cache_write_tokens = _optional_int(usage.get("cache_creation_input_tokens")) or 0
+    prompt_tokens = input_tokens + cache_read_tokens + cache_write_tokens
+    normalized = {
+        "input_tokens": prompt_tokens,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "completion_tokens": output_tokens,
+        "total_tokens": prompt_tokens + output_tokens,
+    }
+    if cache_read_tokens:
+        normalized["cache_read_input_tokens"] = cache_read_tokens
+    if cache_write_tokens:
+        normalized["cache_creation_input_tokens"] = cache_write_tokens
+    return normalized
 
 
 def _extract_openai_chat_content(body: dict[str, Any]) -> str:
@@ -851,6 +907,36 @@ def _extract_gemini_text(response: dict[str, Any]) -> str:
     raw_parts = content.get("parts")
     parts = raw_parts if isinstance(raw_parts, list) else []
     return "\n".join(str(part.get("text") or "") for part in parts if isinstance(part, dict) and part.get("text"))
+
+
+def _normalize_gemini_usage(response: dict[str, Any]) -> dict[str, int] | None:
+    raw_usage = response.get("usageMetadata") or response.get("usage_metadata")
+    if not isinstance(raw_usage, dict):
+        return None
+
+    prompt_tokens = _optional_int(raw_usage.get("promptTokenCount") or raw_usage.get("prompt_token_count")) or 0
+    candidate_tokens = (
+        _optional_int(raw_usage.get("candidatesTokenCount") or raw_usage.get("candidates_token_count")) or 0
+    )
+    thinking_tokens = _optional_int(raw_usage.get("thoughtsTokenCount") or raw_usage.get("thoughts_token_count")) or 0
+    total_tokens = _optional_int(raw_usage.get("totalTokenCount") or raw_usage.get("total_token_count"))
+    if total_tokens is None:
+        total_tokens = prompt_tokens + candidate_tokens + thinking_tokens
+    output_tokens = max(0, total_tokens - prompt_tokens) if total_tokens else candidate_tokens + thinking_tokens
+    cached_tokens = (
+        _optional_int(raw_usage.get("cachedContentTokenCount") or raw_usage.get("cached_content_token_count")) or 0
+    )
+
+    usage = {
+        "input_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+    }
+    if cached_tokens:
+        usage["cache_read_input_tokens"] = cached_tokens
+    if thinking_tokens:
+        usage["reasoning_tokens"] = thinking_tokens
+    return usage
 
 
 def _parse_result_content(content: str, response_format: dict[str, Any] | None) -> Any:

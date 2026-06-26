@@ -452,6 +452,90 @@ async def test_xai_results_prefer_custom_id_over_internal_batch_request_id() -> 
     assert results == [{"index": 0, "success": True, "result": "positive", "error": None}]
 
 
+async def test_anthropic_results_preserve_message_usage() -> None:
+    content = json.dumps(
+        {
+            "custom_id": "item_0",
+            "result": {
+                "type": "succeeded",
+                "message": {
+                    "content": [{"type": "text", "text": "positive"}],
+                    "model": "claude-sonnet-4-20250514",
+                    "usage": {
+                        "input_tokens": 2000,
+                        "output_tokens": 1000,
+                        "cache_read_input_tokens": 80,
+                        "cache_creation_input_tokens": 120,
+                    },
+                },
+            },
+        }
+    )
+
+    results = provider_batches._parse_anthropic_jsonl(content, response_format=None)
+
+    assert results == [
+        {
+            "index": 0,
+            "success": True,
+            "result": "positive",
+            "error": None,
+            "usage": {
+                "input_tokens": 2200,
+                "prompt_tokens": 2200,
+                "output_tokens": 1000,
+                "completion_tokens": 1000,
+                "total_tokens": 3200,
+                "cache_read_input_tokens": 80,
+                "cache_creation_input_tokens": 120,
+            },
+            "provider_usage": {
+                "input_tokens": 2000,
+                "output_tokens": 1000,
+                "cache_read_input_tokens": 80,
+                "cache_creation_input_tokens": 120,
+            },
+            "provider_model": "claude-sonnet-4-20250514",
+        }
+    ]
+
+
+async def test_gemini_results_normalize_usage_metadata() -> None:
+    content = json.dumps(
+        {
+            "key": "item_0",
+            "response": {
+                "candidates": [{"content": {"parts": [{"text": "positive"}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 12,
+                    "candidatesTokenCount": 3,
+                    "thoughtsTokenCount": 2,
+                    "totalTokenCount": 17,
+                    "cachedContentTokenCount": 4,
+                },
+            },
+        }
+    )
+
+    results = provider_batches._parse_gemini_jsonl(content, response_format=None)
+
+    assert results == [
+        {
+            "index": 0,
+            "success": True,
+            "result": "positive",
+            "error": None,
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 5,
+                "total_tokens": 17,
+                "cache_read_input_tokens": 4,
+                "reasoning_tokens": 2,
+            },
+        }
+    ]
+
+
 async def test_gemini_text_extraction_handles_missing_candidate_content() -> None:
     assert provider_batches._extract_gemini_text({"candidates": [{}]}) == ""
     assert provider_batches._extract_gemini_text({"candidates": [{"content": None}]}) == ""
@@ -563,6 +647,373 @@ async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: p
 
     assert len(failed_errors) == 1
     assert "missing indexes: [1]" in failed_errors[0]
+
+
+async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_calls: list[dict[str, Any]] = []
+    spend_calls: list[dict[str, Any]] = []
+    saved_results: list[dict[str, Any]] = []
+
+    async def _poll_provider_batch(**_kwargs: Any) -> ProviderBatchPollResult:
+        return ProviderBatchPollResult(
+            is_terminal=True,
+            terminal_status="completed",
+            provider_metadata={"provider_status": "completed", "request_counts": {"completed": 1, "total": 1}},
+            item_results=[
+                {
+                    "index": 0,
+                    "success": True,
+                    "result": {"score": 0.8},
+                    "error": None,
+                    "usage": {"prompt_tokens": 2000, "completion_tokens": 1000, "total_tokens": 3000},
+                }
+            ],
+        )
+
+    async def _update_provider_batch_metadata(_job_id: str, _provider_metadata: dict[str, Any]) -> bool:
+        return True
+
+    async def _save_results(_job_id: str, results: list[dict[str, Any]]) -> None:
+        saved_results.extend(results)
+
+    async def _mark_provider_batch_completed(_job_id: str) -> bool:
+        return True
+
+    async def _deliver_batch_webhook(**_kwargs: Any) -> None:
+        return None
+
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": "auth0|ada"}
+
+    async def _record_llm_usage_event(**kwargs: Any) -> bool:
+        usage_calls.append(kwargs)
+        return True
+
+    async def _record_spend_after_usage(**kwargs: Any) -> None:
+        spend_calls.append(kwargs)
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
+    monkeypatch.setattr(processor, "update_provider_batch_metadata", _update_provider_batch_metadata)
+    monkeypatch.setattr(processor, "save_results", _save_results)
+    monkeypatch.setattr(processor, "mark_provider_batch_completed", _mark_provider_batch_completed)
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+    monkeypatch.setattr(litellm_service, "record_spend_after_usage", _record_spend_after_usage)
+
+    await processor.poll_submitted_provider_batch_job(
+        job_id="job-1",
+        request_payload={
+            "execution_mode": "provider_batch",
+            "operation": "sentiment",
+            "model": "openai/gpt-5.4-mini",
+        },
+        metadata={
+            "provider_batch": {
+                "provider": "openai",
+                "model": "openai/gpt-5.4-mini",
+                "provider_batch_id": "batch-1",
+                "item_count": 1,
+            }
+        },
+        tenant_id="tenant-a",
+    )
+
+    assert saved_results
+    assert len(usage_calls) == 1
+    usage = usage_calls[0]
+    assert usage["tenant_id"] == "tenant-a"
+    assert usage["usage_event_key"] == "provider_batch_usage_job-1"
+    assert usage["model"] == "openai/gpt-5.4-mini"
+    assert usage["input_tokens"] == 2000
+    assert usage["output_tokens"] == 1000
+    assert usage["total_cost_usd"] == pytest.approx(0.003, abs=1e-10)
+    assert usage["pricing_basis"]["service_tier"] == "batch"
+    assert usage["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+    assert usage["metadata"]["operation"] == "provider_batch"
+    assert usage["metadata"]["batch_job_id"] == "job-1"
+    assert len(spend_calls) == 1
+    spend = spend_calls[0]
+    assert spend["tenant_id"] == "tenant-a"
+    assert spend["user_id"] == "auth0|ada"
+    assert spend["cost"] == pytest.approx(0.003, abs=1e-10)
+    assert spend["model"] == "openai/gpt-5.4-mini"
+    assert spend["operation"] == "provider_batch"
+
+
+async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_calls: list[dict[str, Any]] = []
+
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": "auth0|ada"}
+
+    async def _record_llm_usage_event(**kwargs: Any) -> bool:
+        usage_calls.append(kwargs)
+        return True
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+
+    result = await processor._record_provider_batch_usage_event(
+        job_id="job-1",
+        request=_request(model="xai/grok-4", operation="sentiment"),
+        tenant_id="tenant-a",
+        provider_metadata={
+            "provider": "xai",
+            "model": "xai/grok-4",
+            "provider_batch_id": "batch-1",
+            "provider_status": "completed",
+            "item_count": 1,
+        },
+        item_results=[
+            {
+                "index": 0,
+                "success": True,
+                "result": {"score": 0.8},
+                "error": None,
+                "usage": {
+                    "prompt_tokens": 2000,
+                    "completion_tokens": 1000,
+                    "cost_in_usd_ticks": 42_000_000,
+                },
+            }
+        ],
+    )
+
+    assert result == ("xai/grok-4", pytest.approx(0.0042, abs=1e-10), "auth0|ada")
+    assert len(usage_calls) == 1
+    usage = usage_calls[0]
+    assert usage["total_cost_usd"] == pytest.approx(0.0042, abs=1e-10)
+    assert usage["pricing_basis"]["service_tier"] == "batch"
+    assert usage["pricing_basis"]["service_tier_pricing"] == "provider_reported"
+    assert usage["pricing_basis"]["provider_reported_cost"] is True
+    assert usage["pricing_basis"]["provider_reported_cost_source"] == "usage.cost_in_usd_ticks"
+    assert usage["pricing_basis"]["estimated_component_allocation"] is True
+    assert usage["metadata"]["operation"] == "provider_batch"
+
+
+async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": "auth0|ada"}
+
+    async def _record_llm_usage_event(**_kwargs: Any) -> bool:
+        return False
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+
+    with pytest.raises(ProviderBatchError, match="usage row could not be enqueued"):
+        await processor._record_provider_batch_usage_event(
+            job_id="job-1",
+            request=_request(model="openai/gpt-5.4-mini", operation="sentiment"),
+            tenant_id="tenant-a",
+            provider_metadata={
+                "provider": "openai",
+                "model": "openai/gpt-5.4-mini",
+                "provider_batch_id": "batch-1",
+                "provider_status": "completed",
+                "item_count": 1,
+            },
+            item_results=[
+                {
+                    "index": 0,
+                    "success": True,
+                    "result": {"score": 0.8},
+                    "error": None,
+                    "usage": {"prompt_tokens": 2000, "completion_tokens": 1000},
+                }
+            ],
+        )
+
+
+async def test_xai_cost_tick_parser_rejects_non_numeric_shapes() -> None:
+    assert processor._usd_from_ticks(42_000_000) == pytest.approx(0.0042, abs=1e-10)
+    assert processor._usd_from_ticks("42000000") is None
+    assert processor._usd_from_ticks(True) is None
+
+
+async def test_provider_batch_usage_normalizers_reject_non_integer_counts() -> None:
+    anthropic = provider_batches._normalize_anthropic_usage(
+        {"input_tokens": True, "output_tokens": "5", "cache_read_input_tokens": 3}
+    )
+    assert anthropic["input_tokens"] == 3
+    assert anthropic["output_tokens"] == 0
+
+    gemini = provider_batches._normalize_gemini_usage(
+        {"usageMetadata": {"promptTokenCount": "5", "candidatesTokenCount": False, "totalTokenCount": 9}}
+    )
+    assert gemini == {"input_tokens": 0, "output_tokens": 9, "total_tokens": 9}
+
+    with pytest.raises(ValueError, match="cache_read_input_tokens"):
+        processor._batch_usage_tokens(
+            {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "cache_read_input_tokens": True,
+            }
+        )
+    with pytest.raises(ValueError, match="reasoning_tokens"):
+        processor._batch_usage_tokens(
+            {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "completion_tokens_details": {"reasoning_tokens": False},
+            }
+        )
+
+
+async def test_provider_batch_usage_rejects_malformed_detail_objects() -> None:
+    with pytest.raises(ValueError, match="prompt_tokens_details"):
+        processor._batch_usage_tokens(
+            {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "prompt_tokens_details": [],
+            }
+        )
+    with pytest.raises(ValueError, match="completion_tokens_details"):
+        processor._batch_usage_tokens(
+            {
+                "prompt_tokens": 10,
+                "completion_tokens": 2,
+                "completion_tokens_details": [],
+            }
+        )
+
+
+async def test_provider_batch_usage_prices_each_item_before_long_context_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_calls: list[dict[str, Any]] = []
+
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": "auth0|ada"}
+
+    async def _record_llm_usage_event(**kwargs: Any) -> bool:
+        usage_calls.append(kwargs)
+        return True
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+
+    await processor._record_provider_batch_usage_event(
+        job_id="job-1",
+        request=_request(model="openai/gpt-5.4", operation="sentiment"),
+        tenant_id="tenant-a",
+        provider_metadata={
+            "provider": "openai",
+            "model": "openai/gpt-5.4",
+            "provider_batch_id": "batch-1",
+            "provider_status": "completed",
+            "item_count": 2,
+        },
+        item_results=[
+            {
+                "index": 0,
+                "success": True,
+                "result": {"score": 0.8},
+                "error": None,
+                "usage": {"prompt_tokens": 200_000, "completion_tokens": 0},
+            },
+            {
+                "index": 1,
+                "success": True,
+                "result": {"score": 0.7},
+                "error": None,
+                "usage": {"prompt_tokens": 200_000, "completion_tokens": 0},
+            },
+        ],
+    )
+
+    assert len(usage_calls) == 1
+    usage = usage_calls[0]
+    assert usage["input_tokens"] == 400_000
+    assert usage["total_cost_usd"] == pytest.approx(0.5, abs=1e-10)
+    assert usage["pricing_basis"]["batch_cost_computation"] == "per_item"
+    assert usage["pricing_basis"]["batch_rate_tiers"] == ["standard"]
+
+
+async def test_xai_provider_batch_cost_breakdown_records_cost_only_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_calls: list[dict[str, Any]] = []
+
+    async def _get_status(_job_id: str) -> dict[str, Any]:
+        return {"created_by_user_id": "auth0|ada"}
+
+    async def _record_llm_usage_event(**kwargs: Any) -> bool:
+        usage_calls.append(kwargs)
+        return True
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(processor, "get_status", _get_status)
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+
+    result = await processor._record_provider_batch_usage_event(
+        job_id="job-1",
+        request=_request(model="xai/grok-4", operation="sentiment"),
+        tenant_id="tenant-a",
+        provider_metadata={
+            "provider": "xai",
+            "model": "xai/grok-4",
+            "provider_batch_id": "batch-1",
+            "provider_status": "completed",
+            "cost_breakdown": {"total_cost_usd_ticks": 42_000_000},
+        },
+        item_results=[],
+    )
+
+    assert result == ("xai/grok-4", pytest.approx(0.0042, abs=1e-10), "auth0|ada")
+    assert len(usage_calls) == 1
+    usage = usage_calls[0]
+    assert usage["input_tokens"] == 0
+    assert usage["output_tokens"] == 0
+    assert usage["total_cost_usd"] == pytest.approx(0.0042, abs=1e-10)
+    assert usage["pricing_basis"]["batch_cost_computation"] == "provider_reported_cost_only"
+    assert usage["pricing_basis"]["estimated_component_allocation"] is False
+
+
+async def test_provider_batch_usage_requires_billable_usage_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    usage_calls: list[dict[str, Any]] = []
+
+    async def _record_llm_usage_event(**kwargs: Any) -> bool:
+        usage_calls.append(kwargs)
+        return True
+
+    from framework.llm import litellm_service
+
+    monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
+
+    with pytest.raises(ProviderBatchError, match="completed without billable usage details"):
+        await processor._record_provider_batch_usage_event(
+            job_id="job-1",
+            request=_request(model="anthropic/claude-sonnet-4-5-20250929", operation="sentiment"),
+            tenant_id="tenant-a",
+            provider_metadata={
+                "provider": "anthropic",
+                "model": "anthropic/claude-sonnet-4-5-20250929",
+                "provider_batch_id": "batch-1",
+                "provider_status": "completed",
+                "item_count": 1,
+            },
+            item_results=[
+                {
+                    "index": 0,
+                    "success": True,
+                    "result": {"score": 0.8},
+                    "error": None,
+                }
+            ],
+        )
+
+    assert usage_calls == []
 
 
 async def test_submitted_provider_poll_marks_invalid_payload_failed(monkeypatch: pytest.MonkeyPatch) -> None:

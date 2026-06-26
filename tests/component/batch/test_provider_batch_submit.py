@@ -38,8 +38,12 @@ async def test_submit_provider_batch_builds_litellm_jsonl_and_metadata(monkeypat
         batches.append(kwargs)
         return SimpleNamespace(id="batch-provider-1", status="validating")
 
+    async def _litellm_auth_kwargs(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"api_key": "test-provider-key"}
+
     monkeypatch.setattr(provider_batches.litellm, "acreate_file", _acreate_file)
     monkeypatch.setattr(provider_batches.litellm, "acreate_batch", _acreate_batch)
+    monkeypatch.setattr(provider_batches, "_litellm_auth_kwargs", _litellm_auth_kwargs)
 
     submission = await provider_batches.submit_provider_batch(
         job_id="job-123",
@@ -65,8 +69,10 @@ async def test_submit_provider_batch_builds_litellm_jsonl_and_metadata(monkeypat
     assert rows[0]["url"] == "/v1/chat/completions"
     assert rows[0]["body"]["model"] == "gpt-4.1-mini"
     assert "response_format" in rows[0]["body"]
+    assert uploads[0]["api_key"] == "test-provider-key"
     assert batches == [
         {
+            "api_key": "test-provider-key",
             "completion_window": "24h",
             "endpoint": "/v1/chat/completions",
             "input_file_id": "file-provider-1",

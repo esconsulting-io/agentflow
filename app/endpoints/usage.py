@@ -1,11 +1,10 @@
 """Admin usage and cost endpoints.
 
 ``GET /api/v1/admin/usage/summary`` powers the tenant-admin Cost dashboard in
-the SPA. It reads from the append-only ``llm_usage_events`` table (schema in
-migration ``0029_llm_usage_events``), legacy ``execution_metrics`` rows for
-pre-recorder history, and from the live budget counter managed by
-:mod:`framework.llm.litellm_service`. Recorded cost fields use durable rows;
-the live counter is returned separately for drift diagnostics.
+the SPA. It reads all customer-facing spend from the append-only
+``llm_usage_events`` table (schema in migration ``0029_llm_usage_events``).
+Live enforcement counters are request-gating internals and are intentionally
+not part of this billing summary contract.
 
 ``GET /api/v1/admin/usage/metrics`` powers the tenant-admin Usage dashboard.
 It adds operational metrics from ``conversations`` and ``conversation_parts``
@@ -23,8 +22,8 @@ Tenant scoping
 Every query is issued through :func:`get_database` which reads the
 request-scoped tenant ContextVar (populated by the Auth0 dependency).
 Aggregations over ``llm_usage_events`` also carry an explicit
-``WHERE tenant_name = :tenant`` predicate. Budget data is read via
-:func:`get_tenant_spend` which is keyed by tenant.
+``WHERE tenant_name = :tenant`` predicate. Budget caps are read through the
+tenant config service; spend is always derived from recorded usage rows.
 """
 
 from __future__ import annotations
@@ -43,7 +42,6 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.database.connection import get_database
-from framework.llm.litellm_service import get_tenant_spend, get_user_spends
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_service import get_effective_monthly_budget
 from framework.services.user_budget_service import list_user_monthly_budgets
@@ -63,12 +61,7 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
 }
 
 _USAGE_ROWS_CTE = """
-WITH tenant_first_event AS (
-    SELECT MIN(created_at) AS first_event_at
-    FROM llm_usage_events
-    WHERE tenant_name = :tenant
-),
-usage_rows AS (
+WITH usage_rows AS (
     SELECT
         created_at,
         user_id,
@@ -91,68 +84,6 @@ usage_rows AS (
     FROM llm_usage_events
     WHERE tenant_name = :tenant
       AND created_at >= :since
-
-    UNION ALL
-
-    SELECT
-        em.timestamp AT TIME ZONE 'UTC' AS created_at,
-        c.owner_user_id AS user_id,
-        CASE
-            WHEN legacy_principal.raw_principal_type IN ('service', 'machine', 'm2m') THEN 'service'
-            WHEN legacy_principal.raw_principal_type IN ('human', 'user') THEN 'human'
-            WHEN legacy_principal.raw_principal_type = 'system' THEN 'system'
-            WHEN c.owner_user_id IS NULL THEN 'system'
-            ELSE 'human'
-        END AS principal_type,
-        c.agent_id,
-        a.name AS agent_name,
-        lower(a.name) AS agent_name_lookup_key,
-        em.conversation_id,
-        COALESCE(
-            NULLIF(em.custom_metrics ->> 'primary_provider', ''),
-            CASE
-                WHEN legacy_model.model_name LIKE '%/%' THEN split_part(legacy_model.model_name, '/', 1)
-                ELSE 'legacy'
-            END
-        ) AS provider,
-        legacy_model.model_name,
-        COALESCE(em.input_tokens, 0) AS input_tokens,
-        COALESCE(em.output_tokens, 0) AS output_tokens,
-        0 AS cached_tokens,
-        0 AS cache_write_tokens,
-        0 AS reasoning_tokens,
-        COALESCE(em.total_cost, 0)::numeric AS total_cost_usd,
-        em.duration_ms,
-        COALESCE(em.success, TRUE) AS success,
-        FALSE AS is_embedding
-    FROM execution_metrics em
-    LEFT JOIN conversations c ON c.id = em.conversation_id
-    LEFT JOIN agents a ON a.id = c.agent_id
-    CROSS JOIN tenant_first_event tfe
-    CROSS JOIN LATERAL (
-        SELECT COALESCE(
-            NULLIF(em.custom_metrics ->> 'primary_model', ''),
-            NULLIF(em.models_used ->> 0, ''),
-            'unknown'
-        ) AS model_name
-    ) AS legacy_model
-    CROSS JOIN LATERAL (
-        SELECT NULLIF(
-            LOWER(COALESCE(
-                NULLIF(em.custom_metrics ->> 'principal_type', ''),
-                NULLIF(em.custom_metrics ->> 'billing_principal_type', '')
-            )),
-            ''
-        ) AS raw_principal_type
-    ) AS legacy_principal
-    WHERE em.timestamp >= :legacy_since
-      AND (tfe.first_event_at IS NULL OR em.timestamp < (tfe.first_event_at AT TIME ZONE 'UTC'))
-      AND (
-          COALESCE(em.llm_calls, 0) > 0
-          OR COALESCE(em.total_cost, 0) > 0
-          OR COALESCE(em.input_tokens, 0) > 0
-          OR COALESCE(em.output_tokens, 0) > 0
-      )
 )
 """
 
@@ -165,14 +96,14 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
     """Roll up usage rows by agent, excluding embedding operations.
 
     ``resolved_agent.id`` is the single source of truth for the group key:
-    the owning conversation's agent wins, then the row's own ``agent_id``,
-    then the id of the agent whose name matches the row's ``agent_name``
-    under the same case-insensitive identity rule as ``uq_agents_name_ci``
-    (rows recorded via the agent-name contextvar carry a name but no id).
-    Names with no matching agent group by name. Embedding calls are
-    provider spend, not agent-run spend, so they are excluded from this
-    breakdown only; totals, by-day, and by-model keep them so the page
-    still matches the provider bill.
+    the row's own ``agent_id`` wins, then the id of the agent whose name
+    matches the row's ``agent_name`` under the same case-insensitive identity
+    rule as ``uq_agents_name_ci`` (rows recorded via the agent-name contextvar
+    carry a name but no id). Names with no matching agent group by name. The
+    owning conversation's agent is a fallback only when the usage row carries
+    no explicit agent attribution. Embedding calls are provider spend, not
+    agent-run spend, so they are excluded from this breakdown only; totals,
+    by-day, and by-model keep them so the page still matches the provider bill.
     """
     return f"""
         SELECT
@@ -185,12 +116,17 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
         FROM usage_rows
         LEFT JOIN conversations c ON c.id = usage_rows.conversation_id
         LEFT JOIN agents named_agent
-            ON c.agent_id IS NULL
-           AND usage_rows.agent_id IS NULL
+            ON usage_rows.agent_id IS NULL
+           AND usage_rows.agent_name_lookup_key IS NOT NULL
            -- ``uq_agents_name_ci`` indexes lower(agents.name).
            AND lower(named_agent.name) = usage_rows.agent_name_lookup_key
         CROSS JOIN LATERAL (
-            SELECT COALESCE(c.agent_id, usage_rows.agent_id, named_agent.id) AS id
+            SELECT CASE
+                WHEN usage_rows.agent_id IS NOT NULL THEN usage_rows.agent_id
+                WHEN named_agent.id IS NOT NULL THEN named_agent.id
+                WHEN usage_rows.agent_name IS NOT NULL THEN NULL
+                ELSE c.agent_id
+            END AS id
         ) AS resolved_agent
         LEFT JOIN agents agent ON agent.id = resolved_agent.id
         WHERE NOT usage_rows.is_embedding
@@ -204,8 +140,17 @@ def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
 def _usage_user_id(value: object) -> str | None:
     if value is None:
         return None
-    user_id = str(value).strip()
-    return user_id or None
+    if not isinstance(value, str):
+        raise TypeError(f"usage user_id must be str or None, got {type(value).__name__}")
+    if not value or not value.strip():
+        return None
+    return value
+
+
+def _user_budget_lookup_id(user_id: str | None) -> str | None:
+    if user_id is None or user_id != user_id.strip():
+        return None
+    return user_id
 
 
 class UsageTotals(BaseModel):
@@ -225,12 +170,6 @@ class UsageTotals(BaseModel):
 class UsageBudget(BaseModel):
     limit_usd: float
     recorded_monthly_cost_usd: float = 0.0
-    live_enforcement_counter_usd: float = 0.0
-    current_spend_usd: float
-    live_spend_usd: float = 0.0
-    durable_spend_usd: float = 0.0
-    spend_source: Literal["live", "durable"] = "durable"
-    spend_drift_usd: float = 0.0
     remaining_usd: float
     percent_used: float
 
@@ -264,13 +203,6 @@ class UsageByUser(BaseModel):
     monthly_budget_usd: float | None = None
     effective_monthly_budget_usd: float | None = None
     recorded_monthly_cost_usd: float = 0.0
-    live_enforcement_counter_usd: float = 0.0
-    monthly_spend_usd: float = 0.0
-    live_monthly_spend_usd: float = 0.0
-    durable_monthly_spend_usd: float = 0.0
-    monthly_spend_source: Literal["live", "durable"] = "durable"
-    monthly_spend_drift_usd: float = 0.0
-    monthly_enforcement_drift_usd: float = 0.0
     monthly_remaining_usd: float | None = None
     monthly_percent_used: float | None = None
 
@@ -558,7 +490,7 @@ def _tool_call_rows_cte() -> str:
                 started_at
             FROM conversation_parts
             WHERE part_type = 'tool_request'
-              AND started_at >= :legacy_since
+              AND started_at >= :history_since
         )"""
 
 
@@ -575,7 +507,7 @@ def _sub_agent_calls_cte() -> str:
                 cp.started_at
             FROM conversation_parts cp
             WHERE cp.part_type = 'sub_agent_request'
-              AND cp.started_at >= :legacy_since
+              AND cp.started_at >= :history_since
         )"""
 
 
@@ -650,7 +582,7 @@ def _month_start(now: datetime) -> datetime:
     return datetime(month.year, month.month, 1, tzinfo=timezone.utc)
 
 
-def _legacy_since(value: datetime) -> datetime:
+def _history_since(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
@@ -860,7 +792,7 @@ async def get_usage_user_breakdown(
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
-    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since), "user_id": user_id}
+    params = {"tenant": tenant, "since": since, "user_id": user_id}
 
     totals_sql = _usage_query(
         """
@@ -1034,7 +966,7 @@ async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     current_user: Auth0User = Depends(get_current_user),
 ) -> UsageSummaryResponse:
-    """Aggregate durable usage rows + live budget into a dashboard payload.
+    """Aggregate durable usage rows and monthly cap settings into a dashboard payload.
 
     Strictly tenant-scoped: every SQL query filters on ``tenant_name`` and
     the session itself is the per-tenant DB (see :func:`get_database`).
@@ -1046,8 +978,8 @@ async def get_usage_summary(
 
     db = await get_database()
     month_since = _month_start(now)
-    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since)}
-    month_params = {"tenant": tenant, "since": month_since, "legacy_since": _legacy_since(month_since)}
+    params = {"tenant": tenant, "since": since, "history_since": _history_since(since)}
+    month_params = {"tenant": tenant, "since": month_since, "history_since": _history_since(month_since)}
 
     totals_sql = _usage_query(
         """
@@ -1141,14 +1073,22 @@ async def get_usage_summary(
 
     monthly_spend_sql = _usage_query(
         """
-        SELECT COALESCE(SUM(total_cost_usd), 0) AS cost_usd
+        SELECT
+            COALESCE(SUM(total_cost_usd), 0) AS cost_usd
         FROM usage_rows
         """
     )
 
     monthly_user_spend_sql = _usage_query(
         """
-        SELECT user_id, COALESCE(SUM(total_cost_usd), 0) AS cost_usd
+        SELECT
+            user_id,
+            CASE
+                WHEN COUNT(DISTINCT COALESCE(principal_type, 'unknown')) = 1
+                    THEN MAX(COALESCE(principal_type, 'unknown'))
+                ELSE 'mixed'
+            END AS principal_type,
+            COALESCE(SUM(total_cost_usd), 0) AS cost_usd
         FROM usage_rows
         WHERE user_id IS NOT NULL
         GROUP BY user_id
@@ -1222,50 +1162,79 @@ async def get_usage_summary(
         )
         for row in by_model_rows
     ]
-    user_ids = [user_id for row in by_user_rows if (user_id := _usage_user_id(row["user_id"]))]
-    user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
-    user_spends = await get_user_spends(tenant, user_ids)
-    durable_user_spends = {
-        user_id: float(row["cost_usd"])
-        for row in monthly_user_spend_rows
-        if (user_id := _usage_user_id(row["user_id"]))
+    monthly_user_spend_by_id = {
+        user_id: row for row in monthly_user_spend_rows if (user_id := _usage_user_id(row["user_id"]))
     }
-    cap = await get_effective_monthly_budget()
-    by_user = []
+    user_ids_set: set[str] = set(monthly_user_spend_by_id)
     for row in by_user_rows:
         user_id = _usage_user_id(row["user_id"])
-        monthly_budget = user_budget_overrides.get(user_id) if user_id else None
+        if user_id:
+            user_ids_set.add(user_id)
+    user_ids = sorted(user_ids_set)
+    user_budget_ids = sorted(
+        lookup_id for user_id in user_ids if (lookup_id := _user_budget_lookup_id(user_id)) is not None
+    )
+    user_budget_overrides = await list_user_monthly_budgets(user_budget_ids) if user_budget_ids else {}
+    durable_user_spends = {user_id: float(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
+    cap = await get_effective_monthly_budget()
+    by_user = []
+
+    def append_user_row(
+        *,
+        user_id: str | None,
+        principal_type: str,
+        range_cost_usd: float,
+        range_requests: int,
+    ) -> None:
+        budget_lookup_id = _user_budget_lookup_id(user_id)
+        monthly_budget = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
         user_budget = monthly_budget if monthly_budget is not None else LLM_BUDGET_PER_USER
         effective_budget = min(user_budget, cap) if user_id else None
-        live_user_spend = user_spends.get(user_id, 0.0) if user_id else 0.0
         durable_user_spend = durable_user_spends.get(user_id, 0.0) if user_id else 0.0
-        monthly_spend = max(live_user_spend, durable_user_spend) if user_id else 0.0
-        monthly_spend_source: Literal["live", "durable"] = (
-            "live" if live_user_spend >= durable_user_spend else "durable"
-        )
+        recorded_monthly_spend = durable_user_spend if user_id else 0.0
         by_user.append(
             UsageByUser(
                 user_id=user_id,
-                principal_type=row["principal_type"],
-                cost_usd=float(row["cost_usd"]),
-                requests=int(row["requests"]),
+                principal_type=principal_type,
+                cost_usd=range_cost_usd,
+                requests=range_requests,
                 monthly_budget_usd=monthly_budget,
                 effective_monthly_budget_usd=effective_budget,
                 recorded_monthly_cost_usd=durable_user_spend,
-                live_enforcement_counter_usd=live_user_spend,
-                monthly_spend_usd=monthly_spend,
-                live_monthly_spend_usd=live_user_spend,
-                durable_monthly_spend_usd=durable_user_spend,
-                monthly_spend_source=monthly_spend_source,
-                monthly_spend_drift_usd=abs(live_user_spend - durable_user_spend),
-                monthly_enforcement_drift_usd=abs(live_user_spend - durable_user_spend),
-                monthly_remaining_usd=max(effective_budget - monthly_spend, 0.0)
+                monthly_remaining_usd=max(effective_budget - recorded_monthly_spend, 0.0)
                 if effective_budget is not None
                 else None,
-                monthly_percent_used=(monthly_spend / effective_budget * 100.0)
+                monthly_percent_used=(recorded_monthly_spend / effective_budget * 100.0)
                 if effective_budget and effective_budget > 0
                 else (0.0 if effective_budget is not None else None),
             )
+        )
+
+    emitted_user_ids: set[str] = set()
+    for row in by_user_rows:
+        user_id = _usage_user_id(row["user_id"])
+        if user_id:
+            emitted_user_ids.add(user_id)
+        append_user_row(
+            user_id=user_id,
+            principal_type=row["principal_type"],
+            range_cost_usd=float(row["cost_usd"]),
+            range_requests=int(row["requests"]),
+        )
+    monthly_only_user_ids = [user_id for user_id in user_ids if user_id not in emitted_user_ids]
+    monthly_only_user_ids.sort(
+        key=lambda user_id: (
+            -durable_user_spends.get(user_id, 0.0),
+            user_id,
+        )
+    )
+    for user_id in monthly_only_user_ids:
+        monthly_user_row = monthly_user_spend_by_id[user_id]
+        append_user_row(
+            user_id=user_id,
+            principal_type=monthly_user_row["principal_type"],
+            range_cost_usd=0.0,
+            range_requests=0,
         )
     by_agent = [
         UsageByAgent(
@@ -1277,25 +1246,15 @@ async def get_usage_summary(
         for row in by_agent_rows
     ]
 
-    live_spend = await get_tenant_spend(tenant)
     durable_spend = float(monthly_spend_row["cost_usd"])
-    current_spend = max(live_spend, durable_spend)
-    spend_source: Literal["live", "durable"] = "live" if live_spend >= durable_spend else "durable"
-    # Use the effective per-tenant cap (admin override or env fallback) so
-    # the dashboard reflects what enforcement actually uses. Reading
+    # Use the effective per-tenant cap (admin override or env fallback). Reading
     # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
     # /admin/budget.
     budget = UsageBudget(
         limit_usd=cap,
         recorded_monthly_cost_usd=durable_spend,
-        live_enforcement_counter_usd=live_spend,
-        current_spend_usd=current_spend,
-        live_spend_usd=live_spend,
-        durable_spend_usd=durable_spend,
-        spend_source=spend_source,
-        spend_drift_usd=abs(live_spend - durable_spend),
-        remaining_usd=max(cap - current_spend, 0.0),
-        percent_used=(current_spend / cap * 100.0) if cap > 0 else 0.0,
+        remaining_usd=max(cap - durable_spend, 0.0),
+        percent_used=(durable_spend / cap * 100.0) if cap > 0 else 0.0,
     )
 
     logger.info(
@@ -1334,7 +1293,7 @@ async def get_usage_metrics(
     tenant = current_user.tenant_name
     now = datetime.now(timezone.utc)
     since = _resolve_since(range_, now)
-    params = {"tenant": tenant, "since": since, "legacy_since": _legacy_since(since), "top_limit": top_limit}
+    params = {"tenant": tenant, "since": since, "history_since": _history_since(since), "top_limit": top_limit}
     conversation_run_duration_ms = _timestamp_duration_ms_expr("cr")
     conversation_part_duration_ms = _part_duration_ms_expr("cp")
 
@@ -1369,7 +1328,7 @@ async def get_usage_metrics(
             SELECT owner_user_id AS user_id
             FROM conversations
             WHERE owner_user_id IS NOT NULL
-              AND created_at >= :legacy_since
+              AND created_at >= :history_since
         ) active_user_rows
         """
     )
@@ -1377,7 +1336,7 @@ async def get_usage_metrics(
         """
         SELECT COUNT(*) AS conversations
         FROM conversations
-        WHERE created_at >= :legacy_since
+        WHERE created_at >= :history_since
         """
     )
     tool_totals_sql = sa.text(
@@ -1408,7 +1367,7 @@ async def get_usage_metrics(
         main_agent_run_durations AS (
             SELECT {conversation_run_duration_ms} AS duration_ms
             FROM conversation_runs cr
-            WHERE cr.started_at >= :legacy_since
+            WHERE cr.started_at >= :history_since
               AND cr.completed_at IS NOT NULL
         ),
         main_agent_parts AS (
@@ -1416,7 +1375,7 @@ async def get_usage_metrics(
                 cp.part_type,
                 {conversation_part_duration_ms} AS duration_ms
             FROM conversation_parts cp
-            WHERE cp.started_at >= :legacy_since
+            WHERE cp.started_at >= :history_since
               AND (
                   (
                       cp.part_type IN ('agent_reasoning', 'agent_text')
@@ -1531,27 +1490,27 @@ async def get_usage_metrics(
         SELECT
             COUNT(*) FILTER (
                 WHERE feedback IS NOT NULL
-                  AND feedback_updated_at >= :legacy_since
+                  AND feedback_updated_at >= :history_since
             ) AS feedback_total,
             COUNT(*) FILTER (
                 WHERE feedback = 'thumbs_up'
-                  AND feedback_updated_at >= :legacy_since
+                  AND feedback_updated_at >= :history_since
             ) AS feedback_thumbs_up,
             COUNT(*) FILTER (
                 WHERE feedback = 'thumbs_down'
-                  AND feedback_updated_at >= :legacy_since
+                  AND feedback_updated_at >= :history_since
             ) AS feedback_thumbs_down,
-            COUNT(*) FILTER (WHERE started_at >= :legacy_since) AS assistant_messages,
+            COUNT(*) FILTER (WHERE started_at >= :history_since) AS assistant_messages,
             COUNT(*) FILTER (
-                WHERE started_at >= :legacy_since
+                WHERE started_at >= :history_since
                   AND feedback IS NOT NULL
             ) AS assistant_messages_with_feedback
         FROM conversation_parts
         WHERE part_type = 'agent_text'
           AND parent_call_id IS NULL
           AND (
-              started_at >= :legacy_since
-              OR feedback_updated_at >= :legacy_since
+              started_at >= :history_since
+              OR feedback_updated_at >= :history_since
           )
         """
     )
@@ -1575,7 +1534,7 @@ async def get_usage_metrics(
             to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
             COUNT(*) AS conversations
         FROM conversations
-        WHERE created_at >= :legacy_since
+        WHERE created_at >= :history_since
         GROUP BY 1
         ORDER BY 1 ASC
         """
@@ -1598,7 +1557,7 @@ async def get_usage_metrics(
                 owner_user_id AS user_id
             FROM conversations
             WHERE owner_user_id IS NOT NULL
-              AND created_at >= :legacy_since
+              AND created_at >= :history_since
         ) active_user_rows
         GROUP BY day
         ORDER BY day ASC
@@ -1615,7 +1574,7 @@ async def get_usage_metrics(
             ) AS failed_tool_calls
         FROM conversation_parts
         WHERE part_type = 'tool_request'
-          AND started_at >= :legacy_since
+          AND started_at >= :history_since
         GROUP BY 1
         ORDER BY 1 ASC
         """
@@ -1649,7 +1608,7 @@ async def get_usage_metrics(
         WHERE part_type = 'agent_text'
           AND parent_call_id IS NULL
           AND feedback IS NOT NULL
-          AND feedback_updated_at >= :legacy_since
+          AND feedback_updated_at >= :history_since
         GROUP BY 1
         ORDER BY 1 ASC
         """
@@ -1759,7 +1718,7 @@ async def get_usage_metrics(
         SELECT owner_user_id AS user_id, COUNT(*) AS conversations
         FROM conversations
         WHERE owner_user_id IS NOT NULL
-          AND created_at >= :legacy_since
+          AND created_at >= :history_since
         GROUP BY owner_user_id
         """
     )
@@ -1775,7 +1734,7 @@ async def get_usage_metrics(
         FROM conversation_parts cp
         JOIN conversations c ON c.id = cp.conversation_id
         WHERE cp.part_type = 'tool_request'
-          AND cp.started_at >= :legacy_since
+          AND cp.started_at >= :history_since
           AND c.owner_user_id IS NOT NULL
         GROUP BY c.owner_user_id
         """
@@ -1792,7 +1751,7 @@ async def get_usage_metrics(
         FROM conversation_parts cp
         JOIN conversations c ON c.id = cp.conversation_id
         WHERE cp.part_type = 'sub_agent_request'
-          AND cp.started_at >= :legacy_since
+          AND cp.started_at >= :history_since
           AND c.owner_user_id IS NOT NULL
         GROUP BY c.owner_user_id
         """
@@ -1808,7 +1767,7 @@ async def get_usage_metrics(
         WHERE cp.part_type = 'agent_text'
           AND cp.parent_call_id IS NULL
           AND cp.feedback IS NOT NULL
-          AND cp.feedback_updated_at >= :legacy_since
+          AND cp.feedback_updated_at >= :history_since
           AND c.owner_user_id IS NOT NULL
         GROUP BY c.owner_user_id
         """
@@ -1830,7 +1789,7 @@ async def get_usage_metrics(
         SELECT c.agent_id, a.name AS agent_name, COUNT(*) AS conversations
         FROM conversations c
         LEFT JOIN agents a ON a.id = c.agent_id
-        WHERE c.created_at >= :legacy_since
+        WHERE c.created_at >= :history_since
         GROUP BY c.agent_id, a.name
         """
     )
@@ -1848,7 +1807,7 @@ async def get_usage_metrics(
         JOIN conversations c ON c.id = cp.conversation_id
         LEFT JOIN agents a ON a.id = c.agent_id
         WHERE cp.part_type = 'tool_request'
-          AND cp.started_at >= :legacy_since
+          AND cp.started_at >= :history_since
         GROUP BY c.agent_id, a.name
         """
     )
@@ -1866,7 +1825,7 @@ async def get_usage_metrics(
         JOIN conversations c ON c.id = cp.conversation_id
         LEFT JOIN agents a ON a.id = c.agent_id
         WHERE cp.part_type = 'sub_agent_request'
-          AND cp.started_at >= :legacy_since
+          AND cp.started_at >= :history_since
         GROUP BY c.agent_id, a.name
         """
     )
@@ -1883,7 +1842,7 @@ async def get_usage_metrics(
         WHERE cp.part_type = 'agent_text'
           AND cp.parent_call_id IS NULL
           AND cp.feedback IS NOT NULL
-          AND cp.feedback_updated_at >= :legacy_since
+          AND cp.feedback_updated_at >= :history_since
         GROUP BY c.agent_id, a.name
         """
     )
@@ -1909,7 +1868,7 @@ async def get_usage_metrics(
             COUNT(*) AS tool_calls
         FROM conversation_parts
         WHERE part_type = 'tool_request'
-          AND started_at >= :legacy_since
+          AND started_at >= :history_since
         GROUP BY 1, 2
         """
     )
@@ -1921,7 +1880,7 @@ async def get_usage_metrics(
             COUNT(*) AS sub_agent_calls
         FROM conversation_parts
         WHERE part_type = 'sub_agent_request'
-          AND started_at >= :legacy_since
+          AND started_at >= :history_since
         GROUP BY 1, 2
         """
     )

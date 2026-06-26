@@ -137,6 +137,7 @@ class TestPromptBlockRegistryConcurrentEviction:
     @pytest.mark.asyncio
     async def test_concurrent_reads_during_eviction_never_raise(self):
         from framework.prompts.block_registry import (
+            PromptBlockCacheKey,
             PromptBlockRegistration,
             PromptBlockRegistry,
         )
@@ -160,7 +161,14 @@ class TestPromptBlockRegistryConcurrentEviction:
         # real work to do.
         for tenant in range(6):
             for i in range(25):
-                reg._cache[f"tenant-{tenant}:user:Agent:entry_{i}"] = (
+                reg._cache[
+                    PromptBlockCacheKey(
+                        tenant_id=f"tenant-{tenant}",
+                        user_id="user",
+                        agent_name="Agent",
+                        block_name=f"entry_{i}",
+                    )
+                ] = (
                     f"content-{tenant}-{i}",
                     0.0,
                     float(i),
@@ -227,37 +235,38 @@ class TestBudgetEnforcementRace:
         monkeypatch.setattr(litsvc, "_budget_redis", None)
         monkeypatch.setattr(litsvc, "_budget_redis_checked", True)
 
-        # Short-circuit the DB-backed effective-cap resolver so the test
-        # doesn't require a tenant DB or a populated ContextVar — we're
-        # exercising the check-then-act race on the spend counter, not
-        # the cap resolution path. With this patch the env-default cap
-        # is never consulted on this code path.
+        # Short-circuit the DB-backed resolvers so the test doesn't require a
+        # tenant DB or populated ContextVars. Recorded spend is the durable
+        # ledger; the in-memory map below is reservation-only.
         async def _fake_cap(_tenant_id: str) -> float:
             return 100.0
 
-        monkeypatch.setattr(litsvc, "_effective_budget_cap", _fake_cap)
+        async def _fake_recorded_spend(_tenant_id: str, _user_id: str | None = None) -> float:
+            return 99.0
 
-        # Reset the in-memory spend dict for this test tenant. We monkeypatch
+        monkeypatch.setattr(litsvc, "_effective_budget_cap", _fake_cap)
+        monkeypatch.setattr(litsvc, "_recorded_monthly_usage_spend", _fake_recorded_spend)
+        monkeypatch.setattr(litsvc, "LLM_BUDGET_RESERVATION_USD", 1.0)
+
+        # Reset the in-memory reservation dict for this test tenant. We monkeypatch
         # rather than mutate the live dict so state from a prior test run is
         # neutralised deterministically.
-        spend: dict[str, float] = {}
-        monkeypatch.setattr(litsvc, "_tenant_spend", spend)
+        reservations: dict[str, float] = {}
+        monkeypatch.setattr(litsvc, "_budget_reservation_balances", reservations)
 
         tenant_id = "race-tenant"
         key = litsvc._budget_key(tenant_id)
 
-        # Start just under the cap: one more request at $5 would be legal,
-        # two would not. Firing 50 concurrent $5 requests should therefore
+        # Start just under the cap: one more $1 reservation is legal,
+        # two would not. Firing 50 concurrent requests should therefore
         # raise on all but one.
-        spend[key] = 99.0
-        per_request_cost = 5.0
         concurrent_requests = 50
 
         async def one_request() -> None:
-            # Simulates LLM flow: gate-check, do work, record.
+            # Simulates LLM flow: gate-check, do work, release reservation.
             await litsvc.check_and_reserve_tenant_capacity(tenant_id)
             await asyncio.sleep(0)  # yield — forces other tasks to check too
-            await litsvc.record_tenant_spend(tenant_id, per_request_cost)
+            await litsvc.record_tenant_spend(tenant_id, 5.0)
 
         results = await asyncio.gather(
             *(one_request() for _ in range(concurrent_requests)),
@@ -265,18 +274,16 @@ class TestBudgetEnforcementRace:
         )
         raised = sum(1 for r in results if isinstance(r, BaseException))
         succeeded = concurrent_requests - raised
-        total_spend = spend[key]
-        max_allowed_overshoot = per_request_cost  # one legal over-check + its cost
+        reservation_balance = reservations.get(key, 0.0)
 
         # The invariant: at most one request should squeak past the cap
         # (the one that read 99 and was legally under the limit).
         # Everything else should raise. With the race, all 50 pass.
         assert succeeded <= 1, (
-            f"budget race: expected ≤1 successful request, got {succeeded}. total_spend={total_spend:.2f}, budget=100.0"
+            f"budget race: expected ≤1 successful request, got {succeeded}. "
+            f"reservation_balance={reservation_balance:.2f}, budget=100.0"
         )
-        assert total_spend <= 100.0 + max_allowed_overshoot, (
-            f"total_spend={total_spend:.2f} exceeds cap + one legal overshoot (100.0 + {max_allowed_overshoot:.2f})"
-        )
+        assert reservation_balance == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------

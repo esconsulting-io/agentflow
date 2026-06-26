@@ -97,7 +97,10 @@ def test_get_service_tier_returns_none_when_unset(_clear_tier_env):
 
 def test_service_tier_for_model_uses_provider_capability():
     assert service_tier_for_model("priority", "openai/gpt-5.4") == "priority"
-    assert service_tier_for_model("flex", "xai/grok-4") == "flex"
+    assert service_tier_for_model("priority", "gemini/gemini-2.5-pro") == "priority"
+    assert service_tier_for_model("flex", "gemini/gemini-2.5-flash") == "flex"
+    assert service_tier_for_model("priority", "xai/grok-4") == "priority"
+    assert service_tier_for_model("flex", "xai/grok-4") is None
     assert service_tier_for_model("priority", "anthropic/claude-sonnet-4-20250514") is None
 
 

@@ -245,7 +245,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
 
     with (
         patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
-        patch.object(litellm_service, "_record_spend_after_usage", new=_async_noop),
+        patch.object(litellm_service, "record_spend_after_usage", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(

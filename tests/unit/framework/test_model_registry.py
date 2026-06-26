@@ -70,8 +70,14 @@ def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     assert pro.cost_per_1k_tokens == {
         "input": 0.03,
         "output": 0.18,
-        "cached": 0.03,
+        "cached": 0.003,
         "cache_write": 0.03,
+    }
+    assert pro.long_context_cost_per_1k_tokens == {
+        "input": 0.06,
+        "output": 0.27,
+        "cached": 0.006,
+        "cache_write": 0.06,
     }
 
 

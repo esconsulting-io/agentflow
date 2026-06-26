@@ -71,6 +71,7 @@ class BatchLLMService:
         tenant_id: str | None = None,
         model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
+        usage_event_keys: list[str | None] | None = None,
     ) -> list[dict]:
         """
         Process a batch of items through the LLM.
@@ -103,7 +104,10 @@ class BatchLLMService:
         # round-tripping placeholder prompts through the LLM.
         message_sets: list[list[dict]] = []
         message_index_map: list[int] = []
+        message_usage_event_keys: list[str | None] = []
         build_errors: dict[int, str] = {}
+        if usage_event_keys is not None and len(usage_event_keys) != len(items):
+            raise ValueError("usage_event_keys length must match items length")
         for index, item in enumerate(items):
             if cancellation_token and cancellation_token.is_set():
                 raise OperationCancelled("batch")
@@ -111,6 +115,7 @@ class BatchLLMService:
                 messages = build_messages(item)
                 message_sets.append(messages)
                 message_index_map.append(index)
+                message_usage_event_keys.append(usage_event_keys[index] if usage_event_keys is not None else None)
             except Exception as e:  # noqa: BLE001 — caller-supplied callback; per-item failure must not abort the batch
                 logger.error(f"Failed to build messages for item {index}: {e}")
                 build_errors[index] = f"build_messages failed: {e}"
@@ -129,6 +134,7 @@ class BatchLLMService:
                 tenant_id=tenant_id,
                 model_use_case=model_use_case,
                 cancellation_token=cancellation_token,
+                usage_event_keys=message_usage_event_keys,
             )
         if len(llm_results) != len(message_index_map):
             _record_batch_result_count_mismatch(

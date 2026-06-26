@@ -23,12 +23,11 @@ from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
     record_llm_usage_event,
-    record_tenant_spend,
-    record_user_spend,
+    record_spend_after_usage,
     release_budget_reservation,
     resolve_usage_user_id,
 )
-from framework.llm.usage_helpers import model_cost_candidates, usage_int
+from framework.llm.usage_helpers import rerank_input_pricing, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
 
@@ -80,18 +79,8 @@ class LiteLLMReranker:
 
     @classmethod
     def _rerank_pricing(cls, model: str) -> tuple[str, float] | None:
-        for candidate in model_cost_candidates(model):
-            data = litellm.model_cost.get(candidate, {})
-            token_rate = data.get("input_cost_per_token")
-            if isinstance(token_rate, (int, float)) and token_rate > 0:
-                return "token", float(token_rate)
-            for rate_key in ("input_cost_per_query", "input_cost_per_search_unit"):
-                query_rate = data.get(rate_key)
-                if isinstance(query_rate, (int, float)) and query_rate > 0:
-                    return "query", float(query_rate)
-            if isinstance(token_rate, (int, float)) and token_rate == 0:
-                return "token", 0.0
-        return None
+        pricing = rerank_input_pricing(model)
+        return (pricing["basis"], pricing["rate"]) if pricing is not None else None
 
     @classmethod
     def _require_rerank_pricing(cls, model: str) -> None:
@@ -112,27 +101,22 @@ class LiteLLMReranker:
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
         search_units = usage_int(usage, "search_units", "search_unit", "num_queries") if usage else 0
-        pricing = self._rerank_pricing(resolved_model)
-        pricing_basis = pricing[0] if pricing else "missing"
-        if pricing and pricing[0] == "token":
-            cost = input_tokens * pricing[1] if input_tokens > 0 else 0.0
-        elif pricing and pricing[0] == "query":
+        pricing = rerank_input_pricing(resolved_model)
+        if pricing is None and (input_tokens > 0 or search_units > 0 or success):
+            raise ModelPricingMissingError(resolved_model)
+        pricing_basis = pricing["basis"] if pricing else "missing"
+        billable_units = input_tokens
+        if pricing and pricing["basis"] == "token":
+            cost = input_tokens * pricing["rate"] if input_tokens > 0 else 0.0
+        elif pricing and pricing["basis"] == "query":
             # Cohere-style rerank pricing is per query/search unit, not per input token.
             billable_search_units = search_units or (1 if success else 0)
-            cost = billable_search_units * pricing[1]
+            billable_units = billable_search_units
+            cost = billable_search_units * pricing["rate"]
         else:
             cost = 0.0
 
-        if pricing is None:
-            logger.warning(
-                f"Rerank pricing missing for {resolved_model}; recording usage with zero cost.",
-                event="rerank.pricing_missing",
-                data={"model": resolved_model, "tenant": tenant_id, "input_tokens": input_tokens},
-            )
-
-        await record_tenant_spend(tenant_id, cost)
-        await record_user_spend(tenant_id, resolve_usage_user_id(), cost)
-        await record_llm_usage_event(
+        usage_recorded = await record_llm_usage_event(
             tenant_id=tenant_id,
             context=None,
             model=resolved_model,
@@ -142,6 +126,21 @@ class LiteLLMReranker:
             cache_write_tokens=0,
             input_cost_usd=cost,
             total_cost_usd=cost,
+            pricing_version=pricing["pricing_version"] if pricing is not None else None,
+            pricing_basis={
+                **pricing,
+                "billable_units": billable_units,
+                "document_count": document_count,
+                "search_units": search_units,
+                "operation": "rerank",
+            }
+            if pricing is not None
+            else {
+                "pricing_source": "missing",
+                "document_count": document_count,
+                "search_units": search_units,
+                "operation": "rerank",
+            },
             duration_ms=duration_ms,
             success=success,
             error_type=error_type,
@@ -152,6 +151,14 @@ class LiteLLMReranker:
                 "search_units": search_units,
             },
         )
+        if usage_recorded:
+            await record_spend_after_usage(
+                tenant_id=tenant_id,
+                user_id=resolve_usage_user_id(),
+                cost=cost,
+                model=resolved_model,
+                operation="rerank",
+            )
 
     async def _safe_record_rerank_usage(self, **kwargs) -> None:
         try:

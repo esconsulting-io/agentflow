@@ -36,6 +36,11 @@ class ModelSpec:
     # long_context_token_threshold.
     long_context_token_threshold: int | None = None
     long_context_cost_per_1k_tokens: dict[str, float] | None = None
+    # Optional provider service-tier rate tables keyed by tier name (for
+    # example, "flex", "batch", "priority"). These are numeric pricing facts
+    # supplied by the model catalog when upstream publishes them.
+    service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
+    long_context_service_tier_cost_per_1k_tokens: dict[str, dict[str, float]] | None = None
     # Optional max output token limit (UI hint; model/runtime may enforce differently)
     max_tokens: int | None = None
     # Temperature configuration (set min=max to enforce a fixed temperature)
@@ -135,8 +140,9 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         "openai",
         "Higher-accuracy GPT-5.5 variant for the hardest professional and research workflows",
         ["none", "low", "medium", "high", "xhigh"],
-        # No discounted cached-input rate is published for Pro; bill cached tokens at input rate if reported.
-        cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.03, "cache_write": 0.03},
+        cost_per_1k_tokens={"input": 0.03, "output": 0.18, "cached": 0.003, "cache_write": 0.03},
+        long_context_token_threshold=272000,
+        long_context_cost_per_1k_tokens={"input": 0.06, "output": 0.27, "cached": 0.006, "cache_write": 0.06},
         max_tokens=128000,
         default_temperature=1.0,
         min_temperature=1.0,

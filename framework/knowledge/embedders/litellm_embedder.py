@@ -32,13 +32,17 @@ from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
     record_llm_usage_event,
-    record_tenant_spend,
-    record_user_spend,
+    record_spend_after_usage,
     release_budget_reservation,
     resolve_usage_user_id,
     suppress_budget_reservation_settlement,
 )
-from framework.llm.usage_helpers import embedding_input_cost_per_token, model_cost_candidates, usage_int
+from framework.llm.usage_helpers import (
+    embedding_input_cost_per_token,
+    embedding_input_pricing,
+    model_cost_candidates,
+    usage_int,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
 
@@ -157,19 +161,13 @@ class LiteLLMEmbedder(BaseEmbedder):
         actually served, not the one the caller requested."""
         usage = getattr(response, "usage", None) if response is not None else None
         input_tokens = usage_int(usage, "prompt_tokens", "input_tokens", "total_tokens") if usage else 0
-        rate = embedding_input_cost_per_token(resolved_model)
+        pricing = embedding_input_pricing(resolved_model)
+        if input_tokens > 0 and pricing is None:
+            raise ModelPricingMissingError(resolved_model)
+        rate = pricing["rate"] if pricing is not None else None
         cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
 
-        if input_tokens > 0 and rate is None:
-            logger.warning(
-                f"Embedding pricing missing for {resolved_model}; recording usage with zero cost.",
-                event="embedding.pricing_missing",
-                data={"model": resolved_model, "tenant": tenant_id, "input_tokens": input_tokens},
-            )
-
-        await record_tenant_spend(tenant_id, cost)
-        await record_user_spend(tenant_id, resolve_usage_user_id(), cost)
-        await record_llm_usage_event(
+        usage_recorded = await record_llm_usage_event(
             tenant_id=tenant_id,
             context=None,
             model=resolved_model,
@@ -179,6 +177,21 @@ class LiteLLMEmbedder(BaseEmbedder):
             cache_write_tokens=0,
             input_cost_usd=cost,
             total_cost_usd=cost,
+            pricing_version=pricing["pricing_version"] if pricing is not None else None,
+            pricing_basis={
+                **pricing,
+                "billable_units": input_tokens,
+                "embedding_input_count": input_count,
+                "input_type": input_type,
+                "operation": "embedding",
+            }
+            if pricing is not None
+            else {
+                "pricing_source": "missing",
+                "embedding_input_count": input_count,
+                "input_type": input_type,
+                "operation": "embedding",
+            },
             duration_ms=duration_ms,
             success=success,
             error_type=error_type,
@@ -190,6 +203,14 @@ class LiteLLMEmbedder(BaseEmbedder):
                 "pricing_source": "litellm.model_cost",
             },
         )
+        if usage_recorded:
+            await record_spend_after_usage(
+                tenant_id=tenant_id,
+                user_id=resolve_usage_user_id(),
+                cost=cost,
+                model=resolved_model,
+                operation="embedding",
+            )
 
     async def _safe_record_embedding_usage(
         self,

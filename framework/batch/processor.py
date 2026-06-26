@@ -62,11 +62,13 @@ from framework.knowledge.sources.url_safety import (
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.task_executor import execute_operation
+from framework.llm.usage_helpers import usage_details, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, ExecutionContext
 from framework.observability.metrics import safe_increment
+from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
@@ -96,6 +98,390 @@ KB_INGEST_FETCH_LIMIT = 100
 BATCH_CHUNK_TIMEOUT_SECONDS = 1800.0
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 _WEBHOOK_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_PROVIDER_BATCH_SERVICE_TIER_PROVIDERS = frozenset({"anthropic", "google", "openai", "xai"})
+_USD_TICKS_PER_DOLLAR = 10_000_000_000
+_COST_COMPONENT_FIELDS = ("input_cost_usd", "output_cost_usd", "cached_cost_usd", "cache_write_cost_usd")
+
+
+def _batch_usage_cache_tokens(usage: Any) -> tuple[int, int]:
+    cache_read = (
+        usage_int(usage, "cache_read_input_tokens")
+        if usage_field(usage, "cache_read_input_tokens") is not None
+        else None
+    )
+    cache_create = (
+        usage_int(usage, "cache_creation_input_tokens")
+        if usage_field(usage, "cache_creation_input_tokens") is not None
+        else None
+    )
+    if cache_read is None or cache_create is None:
+        details = usage_details(usage, "prompt_tokens_details", "input_tokens_details")
+        if details is not None:
+            if cache_read is None:
+                cache_read = usage_int(details, "cached_tokens")
+            if cache_create is None:
+                cache_create = usage_int(details, "cache_creation_tokens")
+    return cache_read or 0, cache_create or 0
+
+
+def _batch_usage_reasoning_tokens(usage: Any) -> int:
+    if usage_field(usage, "reasoning_tokens") is not None:
+        return usage_int(usage, "reasoning_tokens")
+    for details_name in ("completion_tokens_details", "output_tokens_details"):
+        details = usage_details(usage, details_name)
+        if details is not None and usage_field(details, "reasoning_tokens") is not None:
+            return usage_int(details, "reasoning_tokens")
+    return 0
+
+
+def _provider_batch_usage_items(
+    provider_metadata: dict[str, Any],
+    item_results: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str]:
+    usage_items = []
+    for result in item_results:
+        if not isinstance(result, dict):
+            continue
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            usage_items.append(
+                {
+                    "usage": usage,
+                    "provider_model": result.get("provider_model"),
+                }
+            )
+    if usage_items:
+        return usage_items, "item_results"
+    if isinstance(provider_metadata.get("usage"), dict):
+        usage_item = {"usage": provider_metadata["usage"], "provider_model": provider_metadata.get("provider_model")}
+        return [usage_item], "provider_metadata"
+    return [], "missing"
+
+
+def _batch_usage_tokens(usage: dict[str, Any]) -> dict[str, int]:
+    cache_read, cache_create = _batch_usage_cache_tokens(usage)
+    return {
+        "input_tokens": usage_int(usage, "prompt_tokens", "input_tokens"),
+        "output_tokens": usage_int(usage, "completion_tokens", "output_tokens"),
+        "cached_tokens": cache_read,
+        "cache_write_tokens": cache_create,
+        "reasoning_tokens": _batch_usage_reasoning_tokens(usage),
+    }
+
+
+def _provider_batch_usage_totals(usage_items: list[dict[str, Any]]) -> dict[str, int] | None:
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_tokens": 0,
+        "cache_write_tokens": 0,
+        "reasoning_tokens": 0,
+    }
+    for item in usage_items:
+        usage = item["usage"]
+        usage_tokens = _batch_usage_tokens(usage)
+        for key in totals:
+            totals[key] += usage_tokens[key]
+    return totals if totals["input_tokens"] > 0 or totals["output_tokens"] > 0 else None
+
+
+def _provider_batch_service_tier(provider: str) -> str | None:
+    return "batch" if provider in _PROVIDER_BATCH_SERVICE_TIER_PROVIDERS else None
+
+
+def _provider_batch_item_model(item: dict[str, Any], fallback_model: str) -> str:
+    provider_model = item.get("provider_model")
+    return provider_model if isinstance(provider_model, str) and provider_model else fallback_model
+
+
+def _compute_provider_batch_breakdown(
+    *,
+    provider: str,
+    model: str,
+    usage_items: list[dict[str, Any]],
+    provider_reported_cost: bool = False,
+) -> dict[str, Any] | None:
+    from framework.billing.pricing import compute_cost
+
+    breakdowns: list[dict[str, Any]] = []
+    provider_models: set[str] = set()
+    provider_model_fallbacks: set[str] = set()
+    service_tier = _provider_batch_service_tier(provider)
+    cost_service_tier = None if provider == "xai" and provider_reported_cost else service_tier
+    for item in usage_items:
+        usage = item["usage"]
+        usage_tokens = _batch_usage_tokens(usage)
+        if usage_tokens["input_tokens"] <= 0 and usage_tokens["output_tokens"] <= 0:
+            continue
+        cost_model = _provider_batch_item_model(item, model)
+        provider_models.add(cost_model)
+        non_cached_input = max(
+            0,
+            usage_tokens["input_tokens"] - usage_tokens["cached_tokens"] - usage_tokens["cache_write_tokens"],
+        )
+        try:
+            breakdown = compute_cost(
+                model_name=cost_model,
+                input_tokens=non_cached_input,
+                output_tokens=usage_tokens["output_tokens"],
+                cached_tokens=usage_tokens["cached_tokens"],
+                cache_write_tokens=usage_tokens["cache_write_tokens"],
+                service_tier=cost_service_tier,
+            )
+        except KeyError:
+            if cost_model == model:
+                raise
+            provider_model_fallbacks.add(cost_model)
+            breakdown = compute_cost(
+                model_name=model,
+                input_tokens=non_cached_input,
+                output_tokens=usage_tokens["output_tokens"],
+                cached_tokens=usage_tokens["cached_tokens"],
+                cache_write_tokens=usage_tokens["cache_write_tokens"],
+                service_tier=cost_service_tier,
+            )
+        basis = breakdown["pricing_basis"]
+        if isinstance(basis, dict):
+            if service_tier is not None:
+                basis["service_tier"] = service_tier
+            basis["provider_model"] = cost_model
+            if cost_model != model:
+                basis["requested_model"] = model
+            if cost_model in provider_model_fallbacks:
+                basis["provider_model_pricing_fallback"] = model
+        breakdowns.append(breakdown)
+
+    if not breakdowns:
+        return None
+
+    cost_fields = ("input_cost_usd", "output_cost_usd", "cached_cost_usd", "cache_write_cost_usd", "total_cost_usd")
+    totals = {field: sum(float(breakdown[field]) for breakdown in breakdowns) for field in cost_fields}
+    pricing_versions = sorted({str(breakdown["pricing_version"]) for breakdown in breakdowns})
+    pricing_bases = [basis for breakdown in breakdowns if isinstance((basis := breakdown.get("pricing_basis")), dict)]
+    first_basis = dict(pricing_bases[0]) if pricing_bases else {}
+    rate_tiers = sorted({str(basis.get("rate_tier")) for basis in pricing_bases if basis.get("rate_tier")})
+    service_tier_pricing = sorted(
+        {str(basis.get("service_tier_pricing")) for basis in pricing_bases if basis.get("service_tier_pricing")}
+    )
+    first_basis.update(
+        {
+            "batch_cost_computation": "per_item" if len(usage_items) > 1 else "single_item",
+            "batch_priced_item_count": len(breakdowns),
+            "batch_provider_models": sorted(provider_models),
+            "batch_provider_model_pricing_fallbacks": sorted(provider_model_fallbacks),
+            "batch_rate_tiers": rate_tiers,
+            "batch_service_tier_pricing": service_tier_pricing,
+            "pricing_versions": pricing_versions,
+            "rate_tier": rate_tiers[0] if len(rate_tiers) == 1 else "mixed",
+            "service_tier_pricing": service_tier_pricing[0] if len(service_tier_pricing) == 1 else "mixed",
+        }
+    )
+
+    return {
+        **totals,
+        "pricing_version": pricing_versions[0] if len(pricing_versions) == 1 else "mixed",
+        "pricing_basis": first_basis,
+    }
+
+
+def _usd_from_ticks(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and value >= 0:
+        return float(value) / _USD_TICKS_PER_DOLLAR
+    return None
+
+
+def _provider_reported_batch_cost_usd(
+    provider: str,
+    provider_metadata: dict[str, Any],
+    item_results: list[dict[str, Any]],
+) -> tuple[float, str] | None:
+    if provider != "xai":
+        return None
+
+    item_costs: list[float] = []
+    for result in item_results:
+        usage = result.get("usage") if isinstance(result, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        cost = _usd_from_ticks(usage.get("cost_in_usd_ticks"))
+        if cost is not None:
+            item_costs.append(cost)
+    if item_costs:
+        return sum(item_costs), "usage.cost_in_usd_ticks"
+
+    cost_breakdown = provider_metadata.get("cost_breakdown")
+    if isinstance(cost_breakdown, dict):
+        for key in ("total_cost_usd_ticks", "total_cost_ticks"):
+            cost = _usd_from_ticks(cost_breakdown.get(key))
+            if cost is not None:
+                return cost, f"cost_breakdown.{key}"
+    return None
+
+
+def _apply_provider_reported_total_cost(breakdown: dict[str, Any], total_cost_usd: float, source: str) -> None:
+    estimated_total = sum(float(breakdown[field]) for field in _COST_COMPONENT_FIELDS)
+    if estimated_total > 0:
+        multiplier = total_cost_usd / estimated_total
+        for field in _COST_COMPONENT_FIELDS:
+            breakdown[field] = float(breakdown[field]) * multiplier
+    else:
+        for field in _COST_COMPONENT_FIELDS:
+            breakdown[field] = 0.0
+        breakdown["output_cost_usd"] = total_cost_usd
+
+    breakdown["total_cost_usd"] = total_cost_usd
+    pricing_basis = breakdown["pricing_basis"]
+    if isinstance(pricing_basis, dict):
+        pricing_basis.update(
+            {
+                "service_tier_pricing": "provider_reported",
+                "provider_reported_cost": True,
+                "provider_reported_cost_source": source,
+                "provider_reported_total_cost_usd": total_cost_usd,
+                "estimated_component_allocation": True,
+            }
+        )
+
+
+def _provider_reported_cost_only_breakdown(
+    *,
+    provider: str,
+    model: str,
+    total_cost_usd: float,
+    source: str,
+) -> dict[str, Any]:
+    from framework.billing.pricing import get_pricing_version
+
+    return {
+        "input_cost_usd": 0.0,
+        "output_cost_usd": total_cost_usd,
+        "cached_cost_usd": 0.0,
+        "cache_write_cost_usd": 0.0,
+        "total_cost_usd": total_cost_usd,
+        "pricing_version": get_pricing_version(),
+        "pricing_basis": {
+            "model_name": model,
+            "provider": provider,
+            "rate_tier": "unknown",
+            "service_tier": _provider_batch_service_tier(provider) or "default",
+            "service_tier_pricing": "provider_reported",
+            "provider_reported_cost": True,
+            "provider_reported_cost_source": source,
+            "provider_reported_total_cost_usd": total_cost_usd,
+            "estimated_component_allocation": False,
+            "batch_cost_computation": "provider_reported_cost_only",
+        },
+    }
+
+
+async def _record_provider_batch_usage_event(
+    *,
+    job_id: str,
+    request: CompletionRequest,
+    tenant_id: str | None,
+    provider_metadata: dict[str, Any],
+    item_results: list[dict[str, Any]],
+) -> tuple[str, float, str | None] | None:
+    if not tenant_id:
+        return None
+    provider = str(provider_metadata.get("provider") or "").lower()
+    model = str(provider_metadata.get("model") or request.model or "")
+    if not model:
+        raise ProviderBatchError(f"Provider batch {job_id} completed without a billable model")
+
+    from framework.llm.litellm_service import record_llm_usage_event
+
+    provider_cost = _provider_reported_batch_cost_usd(provider, provider_metadata, item_results)
+    usage_items, usage_source = _provider_batch_usage_items(provider_metadata, item_results)
+    usage_totals = _provider_batch_usage_totals(usage_items)
+    used_provider_cost_only = False
+    if usage_totals is None:
+        if provider_cost is not None:
+            provider_total_cost_usd, provider_cost_source = provider_cost
+            breakdown = _provider_reported_cost_only_breakdown(
+                provider=provider,
+                model=model,
+                total_cost_usd=provider_total_cost_usd,
+                source=provider_cost_source,
+            )
+            used_provider_cost_only = True
+            usage_totals = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+                "cache_write_tokens": 0,
+                "reasoning_tokens": 0,
+            }
+        else:
+            raise ProviderBatchError(f"Provider batch {job_id} completed without billable usage details")
+    else:
+        try:
+            breakdown = _compute_provider_batch_breakdown(
+                provider=provider,
+                model=model,
+                usage_items=usage_items,
+                provider_reported_cost=provider_cost is not None,
+            )
+        except KeyError as exc:
+            raise ProviderBatchError(f"Provider batch {job_id} has no pricing for model {model!r}") from exc
+        if breakdown is None:
+            raise ProviderBatchError(f"Provider batch {job_id} completed without billable usage details")
+
+    if provider == "xai" and provider_cost is None:
+        raise ProviderBatchError(f"xAI provider batch {job_id} completed without provider-reported cost")
+    if provider_cost is not None and not used_provider_cost_only:
+        provider_total_cost_usd, provider_cost_source = provider_cost
+        _apply_provider_reported_total_cost(breakdown, provider_total_cost_usd, provider_cost_source)
+
+    owner_user_id: str | None = None
+    with contextlib.suppress(Exception):
+        job = await get_status(job_id)
+        raw_owner = job.get("created_by_user_id") if job else None
+        owner_user_id = raw_owner if isinstance(raw_owner, str) and raw_owner else None
+
+    user_token = request_user_id.set(owner_user_id)
+    principal_token = request_principal_type.set("human" if owner_user_id else "system")
+    try:
+        usage_recorded = await record_llm_usage_event(
+            tenant_id=tenant_id,
+            context=None,
+            model=model,
+            input_tokens=usage_totals["input_tokens"],
+            output_tokens=usage_totals["output_tokens"],
+            cached_tokens=usage_totals["cached_tokens"],
+            cache_write_tokens=usage_totals["cache_write_tokens"],
+            reasoning_tokens=usage_totals["reasoning_tokens"],
+            input_cost_usd=breakdown["input_cost_usd"],
+            output_cost_usd=breakdown["output_cost_usd"],
+            cached_cost_usd=breakdown["cached_cost_usd"],
+            cache_write_cost_usd=breakdown["cache_write_cost_usd"],
+            total_cost_usd=breakdown["total_cost_usd"],
+            pricing_version=breakdown["pricing_version"],
+            pricing_basis={
+                **breakdown["pricing_basis"],
+                "provider_batch": True,
+                "provider_batch_id": provider_metadata.get("provider_batch_id"),
+            },
+            usage_event_key=f"provider_batch_usage_{job_id}",
+            success=True,
+            metadata={
+                "operation": "provider_batch",
+                "batch_job_id": job_id,
+                "provider_batch_id": provider_metadata.get("provider_batch_id"),
+                "provider_batch_status": provider_metadata.get("provider_status"),
+                "request_counts": provider_metadata.get("request_counts"),
+                "item_count": provider_metadata.get("item_count"),
+                "usage_source": usage_source,
+            },
+        )
+        if not usage_recorded:
+            raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
+        return model, breakdown["total_cost_usd"], owner_user_id
+    finally:
+        request_principal_type.reset(principal_token)
+        request_user_id.reset(user_token)
 
 
 def _get_async_job_agent_registry() -> Any:
@@ -454,6 +840,7 @@ async def process_batch_job(
                     tenant_id=tenant_id,
                     max_concurrent=max_concurrent,
                     cancellation_token=cancellation_token,
+                    usage_event_keys=[f"batch_usage_{job_id}_{pending_item.index}" for pending_item in pending_items],
                 ),
                 timeout=BATCH_CHUNK_TIMEOUT_SECONDS,
             )
@@ -633,10 +1020,28 @@ async def poll_submitted_provider_batch_job(
             merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
             expected_count = _provider_batch_item_count(merged_metadata)
             _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
+            usage_spend = await _record_provider_batch_usage_event(
+                job_id=job_id,
+                request=request,
+                tenant_id=tenant_id,
+                provider_metadata=merged_metadata,
+                item_results=poll_result.item_results,
+            )
             if poll_result.item_results:
                 await save_results(job_id, poll_result.item_results)
             completed = await mark_provider_batch_completed(job_id)
             if completed:
+                if usage_spend is not None:
+                    from framework.llm.litellm_service import record_spend_after_usage
+
+                    model, total_cost, owner_user_id = usage_spend
+                    await record_spend_after_usage(
+                        tenant_id=tenant_id,
+                        user_id=owner_user_id,
+                        cost=total_cost,
+                        model=model,
+                        operation="provider_batch",
+                    )
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
             return
         if poll_result.item_results:

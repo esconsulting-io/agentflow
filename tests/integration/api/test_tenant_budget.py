@@ -44,8 +44,6 @@ from framework.llm.litellm_service import (
     _budget_key,
     _user_budget_key,
     check_and_reserve_tenant_capacity,
-    record_tenant_spend,
-    record_user_spend,
 )
 from framework.observability.usage_context import request_user_id
 from framework.services import tenant_config_service, user_budget_service
@@ -110,11 +108,13 @@ async def _reset_tenant_config():
 
 
 @pytest.fixture(autouse=True)
-async def _reset_tenant_spend():
-    """Reset the monthly spend counter backends so enforcement tests are deterministic."""
+async def _reset_budget_reservations():
+    """Reset recorded usage rows and reservation backends so enforcement tests are deterministic."""
     await _clear_budget_state()
+    await _clear_usage_rows()
     yield
     await _clear_budget_state()
+    await _clear_usage_rows()
 
 
 async def _reset_budget_row() -> None:
@@ -132,7 +132,7 @@ async def _reset_budget_row() -> None:
 
 
 async def _clear_budget_state() -> None:
-    litellm_service._tenant_spend.clear()
+    litellm_service._budget_reservation_balances.clear()
     r = litellm_service._get_budget_redis()
     if r is not None:
         for tenant in (TENANT, OTHER_TENANT):
@@ -140,6 +140,43 @@ async def _clear_budget_state() -> None:
                 await r.delete(_budget_key(tenant))
             with contextlib.suppress(Exception):
                 await r.delete(_user_budget_key(tenant, "auth0|alice"))
+
+
+async def _clear_usage_rows() -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(sa.text("DELETE FROM llm_usage_events"))
+        await session.execute(sa.text("DELETE FROM persistence_outbox"))
+        await session.commit()
+
+
+async def _insert_usage_event(
+    *,
+    tenant: str = TENANT,
+    user_id: str | None = None,
+    total_cost_usd: float,
+) -> None:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                """
+                INSERT INTO llm_usage_events (
+                    tenant_name, user_id, principal_type, provider, model_name,
+                    input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
+                    input_cost_usd, output_cost_usd, cached_cost_usd, cache_write_cost_usd,
+                    total_cost_usd, pricing_version, success, metadata
+                ) VALUES (
+                    :tenant_name, :user_id, 'human', 'openai', 'openai/gpt-5.4-mini',
+                    1, 1, 0, 0, 0,
+                    0, :total_cost_usd, 0, 0,
+                    :total_cost_usd, 'test-pricing', true, '{}'::jsonb
+                )
+                """
+            ),
+            {"tenant_name": tenant, "user_id": user_id, "total_cost_usd": total_cost_usd},
+        )
+        await session.commit()
 
 
 @pytest.fixture
@@ -390,9 +427,9 @@ async def test_list_user_budgets_without_filter_is_capped():
 
 
 async def test_enforcement_raises_tenant_budget_exceeded():
-    """Cap=$5, spend=$5 → next check raises with the structured payload."""
+    """Cap=$5, recorded spend=$5 means next check raises with the structured payload."""
     await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
-    await record_tenant_spend(TENANT, 5.0)
+    await _insert_usage_event(total_cost_usd=5.0)
 
     with pytest.raises(TenantBudgetExceeded) as exc_info:
         await check_and_reserve_tenant_capacity(TENANT)
@@ -410,10 +447,10 @@ async def test_enforcement_raises_tenant_budget_exceeded():
 
 
 async def test_enforcement_raises_user_budget_exceeded():
-    """User cap=$3, user spend=$3 means next check raises before provider call."""
+    """User cap=$3, recorded user spend=$3 means next check raises before provider call."""
     await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
     await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
-    await record_user_spend(TENANT, "auth0|alice", 3.0)
+    await _insert_usage_event(user_id="auth0|alice", total_cost_usd=3.0)
 
     token = request_user_id.set("auth0|alice")
     try:
@@ -433,7 +470,7 @@ async def test_enforcement_uses_context_user_id_when_request_user_contextvar_mis
     """Context-only user attribution must be checked before spend is recorded for that user."""
     await set_tenant_monthly_budget(100.0, updated_by="auth0|admin")
     await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
-    await record_user_spend(TENANT, "auth0|alice", 3.0)
+    await _insert_usage_event(user_id="auth0|alice", total_cost_usd=3.0)
 
     with pytest.raises(UserBudgetExceeded) as exc_info:
         await check_and_reserve_tenant_capacity(TENANT, context=SimpleNamespace(user_id="auth0|alice"))
@@ -445,7 +482,7 @@ async def test_enforcement_uses_context_user_id_when_request_user_contextvar_mis
 async def test_tenant_budget_context_mismatch_enforces_configured_cap():
     """A tenant ContextVar mismatch should still enforce the requested tenant's configured cap."""
     await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
-    await record_tenant_spend(TENANT, 5.0)
+    await _insert_usage_event(total_cost_usd=5.0)
 
     set_current_tenant(OTHER_TENANT)
     try:
@@ -463,7 +500,7 @@ async def test_user_budget_context_mismatch_enforces_configured_cap():
     default_cap = max(LLM_BUDGET_PER_USER, 1.0)
     await set_tenant_monthly_budget(1000.0, updated_by="auth0|admin")
     await set_user_monthly_budget("auth0|alice", 3.0, updated_by="auth0|admin")
-    await record_user_spend(TENANT, "auth0|alice", max(default_cap, 3.0))
+    await _insert_usage_event(user_id="auth0|alice", total_cost_usd=max(default_cap, 3.0))
 
     set_current_tenant(OTHER_TENANT)
     try:
@@ -497,7 +534,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
     app.include_router(probe)
     try:
         await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
-        await record_tenant_spend(TENANT, 5.0)
+        await _insert_usage_event(total_cost_usd=5.0)
         async with authed_client as client:
             resp = await client.get("/_test/budget-probe")
     finally:
@@ -531,9 +568,9 @@ async def test_put_busts_cache_so_new_cap_is_live_immediately():
     # Prime the cache with the current value.
     assert await get_tenant_monthly_budget() == pytest.approx(100.0)
 
-    # Now lower the cap to $5 and rack up $5 of spend.
+    # Now lower the cap to $5 and record $5 of durable spend.
     await set_tenant_monthly_budget(5.0, updated_by="auth0|admin")
-    await record_tenant_spend(TENANT, 5.0)
+    await _insert_usage_event(total_cost_usd=5.0)
 
     # If the cache wasn't busted, check_and_reserve_tenant_capacity would still see $100
     # and let the call through. It should see $5 and raise.

@@ -4,8 +4,8 @@ Exercises the end-to-end contract against a real tenant Postgres:
 - ``enqueue_outbox(HANDLER_RECORD_LLM_USAGE, payload)`` lands a row in
   ``llm_usage_events`` with every column populated from the payload.
 - Required attribution-field validation fails loud rather than silently
-  defaulting; legacy rows missing the newer usage_event_key receive a stable
-  generated idempotency key so rolling deploys can drain old work.
+  defaulting; usage_event_key is required so duplicate accounting writes fail
+  visibly instead of being silently accepted.
 - Optional attribution columns pass through as NULL when omitted.
 - ``metadata`` round-trips through JSONB unchanged.
 - Cost columns preserve NUMERIC(14, 8) precision without float drift.
@@ -18,7 +18,9 @@ after each test for isolation.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 import os
 
 import pytest
@@ -70,7 +72,8 @@ async def _fetch_all_rows() -> list[dict]:
                 "conversation_id, call_id, usage_event_key, provider, model_name, "
                 "input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens, "
                 "input_cost_usd, output_cost_usd, cached_cost_usd, cache_write_cost_usd, "
-                "total_cost_usd, pricing_version, pricing_basis, duration_ms, success, error_type, metadata "
+                "total_cost_usd, pricing_version, pricing_basis, duration_ms, success, error_type, metadata, "
+                "created_at "
                 "FROM llm_usage_events "
                 "ORDER BY created_at ASC"
             )
@@ -146,6 +149,15 @@ class TestRecordLlmUsageHandler:
         assert row["success"] is True
         assert row["error_type"] is None
         assert row["metadata"] == {"trace_id": "abc123", "stream": True}
+
+    @pytest.mark.asyncio
+    async def test_payload_created_at_controls_landed_usage_timestamp(self):
+        occurred_at = datetime(2026, 6, 1, 2, 3, 4, tzinfo=timezone.utc)
+        await _record_llm_usage(_minimal_payload(created_at=occurred_at.isoformat()))
+
+        rows = await _fetch_all_rows()
+        assert len(rows) == 1
+        assert rows[0]["created_at"] == occurred_at
 
     @pytest.mark.asyncio
     async def test_end_to_end_via_outbox_inline_apply(self):
@@ -244,15 +256,13 @@ class TestRecordLlmUsageHandler:
         assert await _fetch_all_rows() == []
 
     @pytest.mark.asyncio
-    async def test_missing_usage_event_key_generates_legacy_key(self):
-        """Pre-0079 queued usage rows drain with a generated idempotency key."""
+    async def test_missing_usage_event_key_raises(self):
+        """Usage events without an idempotency key are rejected."""
         payload = _minimal_payload()
         del payload["usage_event_key"]
-        await _record_llm_usage(payload)
-
-        rows = await _fetch_all_rows()
-        assert len(rows) == 1
-        assert rows[0]["usage_event_key"].startswith("legacy_llm_usage_")
+        with pytest.raises(KeyError, match="usage_event_key"):
+            await _record_llm_usage(payload)
+        assert await _fetch_all_rows() == []
 
     @pytest.mark.asyncio
     async def test_missing_success_flag_raises(self):
@@ -269,3 +279,43 @@ class TestRecordLlmUsageHandler:
         with pytest.raises(TypeError, match="'metadata' must be a dict"):
             await _record_llm_usage(_minimal_payload(metadata="not-a-dict"))
         assert await _fetch_all_rows() == []
+
+    @pytest.mark.asyncio
+    async def test_recorded_monthly_spend_dedupes_landed_usage_and_pending_outbox(self):
+        from framework.llm.litellm_service import _recorded_monthly_usage_spend
+
+        now = datetime.now(timezone.utc)
+        first_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        previous_month = first_of_month - timedelta(seconds=1)
+        landed_payload = _minimal_payload(
+            usage_event_key="usage_deduped",
+            total_cost_usd=1.25,
+            created_at=now.isoformat(),
+        )
+        old_pending_payload = _minimal_payload(
+            usage_event_key="usage_previous_month_pending",
+            total_cost_usd=99.0,
+            created_at=previous_month.isoformat(),
+        )
+
+        await _record_llm_usage(landed_payload)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    """
+                    INSERT INTO persistence_outbox (handler, payload, created_at, next_retry_at)
+                    VALUES
+                        (:handler, CAST(:landed_payload AS jsonb), NOW(), NOW()),
+                        (:handler, CAST(:old_pending_payload AS jsonb), NOW(), NOW())
+                    """
+                ),
+                {
+                    "handler": HANDLER_RECORD_LLM_USAGE,
+                    "landed_payload": json.dumps(landed_payload),
+                    "old_pending_payload": json.dumps(old_pending_payload),
+                },
+            )
+            await session.commit()
+
+        assert await _recorded_monthly_usage_spend("syncly", "auth0|user-1") == pytest.approx(1.25)

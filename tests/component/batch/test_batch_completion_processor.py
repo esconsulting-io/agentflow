@@ -40,10 +40,15 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         tenant_id: str | None,
         max_concurrent: int,
         cancellation_token: asyncio.Event,
+        usage_event_keys: list[str | None],
     ) -> list[dict]:
         assert tenant_id == "tenant_a"
         assert max_concurrent == 1
         assert not cancellation_token.is_set()
+        expected_offset = 0 if config.items[0].payload["content"] == "item 0" else 100
+        assert usage_event_keys == [
+            f"batch_usage_job_123_{expected_offset + index}" for index in range(len(config.items))
+        ]
         return [
             {
                 "index": index,
@@ -86,7 +91,11 @@ async def _stub_execute_operation(
     tenant_id: str | None,
     max_concurrent: int,
     cancellation_token: asyncio.Event,
+    usage_event_keys: list[str | None],
 ) -> list[dict]:
+    assert usage_event_keys == [
+        f"batch_usage_job_skip_{index}" for index in range(len(config.items))
+    ] or usage_event_keys == [f"batch_usage_job_cancel_{index}" for index in range(len(config.items))]
     return [
         {"index": index, "success": True, "result": {"content": item.payload["content"]}, "error": None}
         for index, item in enumerate(config.items)
@@ -299,8 +308,10 @@ async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
         tenant_id: str | None,
         max_concurrent: int,
         cancellation_token: asyncio.Event,
+        usage_event_keys: list[str | None],
     ) -> list[dict]:
         seen_contents.extend(item.payload["content"] for item in config.items)
+        assert usage_event_keys == ["batch_usage_job_resume_1", "batch_usage_job_resume_2"]
         return [
             {
                 "index": index,

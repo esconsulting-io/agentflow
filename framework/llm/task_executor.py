@@ -93,6 +93,7 @@ async def execute_operation(
     tenant_id: str | None,
     max_concurrent: int = 10,
     cancellation_token: asyncio.Event | None = None,
+    usage_event_keys: list[str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run the supplied operation synchronously and return normalized results."""
 
@@ -121,6 +122,7 @@ async def execute_operation(
         tenant_id=tenant_id,
         model_use_case=model_use_case,
         cancellation_token=cancellation_token,
+        usage_event_keys=usage_event_keys,
     )
 
     normalized: list[dict[str, Any]] = []

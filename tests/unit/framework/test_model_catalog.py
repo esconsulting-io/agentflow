@@ -7,6 +7,7 @@ the providers' real published prices. No live network.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -115,6 +116,68 @@ def test_litellm_tier_threshold_parsed_from_above_keys():
     assert tier["cache_write"] == pytest.approx(0.01)
 
 
+def test_litellm_service_tier_rates_are_parsed_from_map_keys():
+    facts = model_catalog._litellm_facts(
+        "openai/gpt-5.4-mini", get_code_model_spec("openai/gpt-5.4-mini"), _LITELLM_MAP
+    )
+    assert facts is not None
+    service_tiers = facts.service_tier_cost_per_1k_tokens
+    assert service_tiers is not None
+    assert service_tiers["batch"]["input"] == pytest.approx(0.000375)
+    assert service_tiers["batch"]["cached"] == pytest.approx(0.0000375)
+    assert service_tiers["flex"]["output"] == pytest.approx(0.00225)
+    assert service_tiers["priority"]["input"] == pytest.approx(0.0015)
+    assert service_tiers["priority"]["output"] == pytest.approx(0.009)
+
+
+def test_service_tier_cached_rate_inherits_base_cached_discount_when_missing():
+    spec = get_code_model_spec("openai/gpt-5.5")
+    entry = {
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.00003,
+        "cache_read_input_token_cost": 0.0000005,
+        "input_cost_per_token_batches": 0.0000025,
+        "output_cost_per_token_batches": 0.000015,
+    }
+    facts = model_catalog._litellm_facts("openai/gpt-5.5", spec, {"gpt-5.5": entry})
+
+    assert facts is not None
+    assert facts.service_tier_cost_per_1k_tokens is not None
+    assert facts.service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.0025)
+    assert facts.service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.00025)
+
+
+def test_litellm_long_context_service_tier_rates_are_parsed_when_published():
+    facts = model_catalog._litellm_facts(
+        "gemini/gemini-2.5-pro", get_code_model_spec("gemini/gemini-2.5-pro"), _LITELLM_MAP
+    )
+    assert facts is not None
+    long_service_tiers = facts.long_context_service_tier_cost_per_1k_tokens
+    assert long_service_tiers is not None
+    assert long_service_tiers["priority"]["input"] == pytest.approx(0.0025)
+    assert long_service_tiers["priority"]["output"] == pytest.approx(0.015)
+
+
+def test_long_context_service_tier_cached_rate_inherits_long_context_cached_discount_when_missing():
+    spec = get_code_model_spec("openai/gpt-5.5")
+    entry = {
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.00003,
+        "cache_read_input_token_cost": 0.0000005,
+        "input_cost_per_token_above_272k_tokens": 0.00001,
+        "output_cost_per_token_above_272k_tokens": 0.000045,
+        "cache_read_input_token_cost_above_272k_tokens": 0.000001,
+        "input_cost_per_token_above_272k_tokens_batches": 0.000005,
+        "output_cost_per_token_above_272k_tokens_batches": 0.0000225,
+    }
+    facts = model_catalog._litellm_facts("openai/gpt-5.5", spec, {"gpt-5.5": entry})
+
+    assert facts is not None
+    assert facts.long_context_service_tier_cost_per_1k_tokens is not None
+    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["input"] == pytest.approx(0.005)
+    assert facts.long_context_service_tier_cost_per_1k_tokens["batch"]["cached"] == pytest.approx(0.0005)
+
+
 def test_tier_regex_parses_gemini_200k_threshold():
     tier = model_catalog._parse_litellm_tier(_LITELLM_MAP["gemini/gemini-2.5-pro"])
     assert tier is not None
@@ -166,6 +229,14 @@ def test_xai_cents_per_100m_tokens_convert_to_per_1k():
     assert model_catalog._xai_per_1k(30000) == pytest.approx(0.003)
     assert model_catalog._xai_per_1k(150000) == pytest.approx(0.015)
     assert model_catalog._xai_per_1k("30000") is None
+
+
+def test_positive_int_rejects_boolean_and_fractional_token_limits():
+    assert model_catalog._positive_int(128000) == 128000
+    assert model_catalog._positive_int(128000.0) == 128000
+    assert model_catalog._positive_int(128000.5) is None
+    assert model_catalog._positive_int(True) is None
+    assert model_catalog._positive_int("128000") is None
 
 
 def test_xai_facts_override_litellm_field_by_field():
@@ -344,6 +415,28 @@ def test_zero_rate_rejects_model_when_code_rate_nonzero(monkeypatch):
     assert rejection["kind"] == "zero_rate"
 
 
+def test_zero_service_tier_rate_rejects_model_when_effective_rate_nonzero(monkeypatch):
+    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
+    raw_map["gpt-5.4-mini"]["input_cost_per_token_priority"] = 0.0
+    _patch_sources(monkeypatch, raw_map=raw_map)
+    snapshot = _refresh(ModelCatalogService())
+
+    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "openai/gpt-5.4-mini")
+    assert rejection["kind"] == "zero_rate"
+    assert rejection["field"] == "service_tier_cost_per_1k_tokens.priority.input"
+
+
+def test_zero_long_context_service_tier_rate_rejects_model_when_effective_rate_nonzero(monkeypatch):
+    raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
+    raw_map["gemini/gemini-2.5-pro"]["output_cost_per_token_above_200k_tokens_priority"] = 0.0
+    _patch_sources(monkeypatch, raw_map=raw_map)
+    snapshot = _refresh(ModelCatalogService())
+
+    rejection = next(finding for finding in snapshot.rejected if finding["model"] == "gemini/gemini-2.5-pro")
+    assert rejection["kind"] == "zero_rate"
+    assert rejection["field"] == "long_context_service_tier_cost_per_1k_tokens.priority.output"
+
+
 def test_shrinking_context_window_applies_without_warning(monkeypatch):
     raw_map = {key: dict(entry) for key, entry in _LITELLM_MAP.items()}
     raw_map["gpt-5.5"]["max_input_tokens"] = 272000
@@ -437,13 +530,15 @@ def test_allowlist_unaffected_by_overlay(monkeypatch):
 def test_clear_spec_overrides_restores_code_values(monkeypatch):
     raw_map = dict(_LITELLM_MAP)
     raw_map["gpt-5.5"] = dict(raw_map["gpt-5.5"])
-    raw_map["gpt-5.5"]["max_input_tokens"] = 272000
+    code_context_window = get_code_model_spec("openai/gpt-5.5").context_window
+    overlay_context_window = 272000
+    raw_map["gpt-5.5"]["max_input_tokens"] = overlay_context_window
     _patch_sources(monkeypatch, raw_map=raw_map)
     service = ModelCatalogService()
     _refresh(service)
-    assert get_model_spec("openai/gpt-5.5").context_window == 272000
+    assert get_model_spec("openai/gpt-5.5").context_window == overlay_context_window
     service.clear()
-    assert get_model_spec("openai/gpt-5.5").context_window == 1050000
+    assert get_model_spec("openai/gpt-5.5").context_window == code_context_window
     assert get_active_catalog_snapshot_id() is None
     assert service.status()["snapshot_active"] is False
 
@@ -498,6 +593,9 @@ def test_status_reports_drift_with_provenance(monkeypatch):
     status = service.status()
     assert status["snapshot_active"] is True
     assert status["snapshot_id"] == "litellm:abc123def456"
+    assert status["snapshot_stale"] is False
+    assert status["snapshot_age_seconds"] is not None
+    assert status["refresh_interval_seconds"] == config_settings.MODEL_CATALOG_REFRESH_INTERVAL_SECONDS
     assert status["applied_count"] == 9
     drift_by_key = {(entry["model"], entry["field"]): entry for entry in status["drift"]}
     grok_drift = drift_by_key[("xai/grok-3", "max_tokens")]
@@ -506,3 +604,24 @@ def test_status_reports_drift_with_provenance(monkeypatch):
     assert grok_drift["provenance"] == "xai"
     sonnet_tier_drift = drift_by_key[("anthropic/claude-sonnet-4-5-20250929", "long_context_token_threshold")]
     assert sonnet_tier_drift["provenance"] == "litellm"
+
+
+def test_status_marks_snapshot_stale_after_two_refresh_intervals(monkeypatch):
+    _patch_sources(monkeypatch, xai=_XAI_MODELS)
+    monkeypatch.setattr(config_settings, "MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", 60)
+    service = ModelCatalogService()
+    snapshot = _refresh(service)
+    service._active = CatalogSnapshot(
+        snapshot_id=snapshot.snapshot_id,
+        fetched_at=(datetime.now(timezone.utc) - timedelta(seconds=121)).isoformat(),
+        facts=snapshot.facts,
+        provenance=snapshot.provenance,
+        warnings=snapshot.warnings,
+        rejected=snapshot.rejected,
+    )
+
+    status = service.status()
+
+    assert status["snapshot_stale"] is True
+    assert status["snapshot_age_seconds"] >= 120
+    assert status["refresh_interval_seconds"] == 60

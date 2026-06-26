@@ -32,7 +32,8 @@ from framework.services.outbox_handlers import (
     _artifact_action_follow_up,
     _complete_execution_part,
     _goal_progress_after_artifact_action,
-    _legacy_usage_event_key,
+    _outbox_usage_cost,
+    _outbox_usage_int,
     _record_agent_text_segment,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
@@ -101,6 +102,21 @@ def test_artifact_goal_handler_names_are_registered() -> None:
 
     assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
+
+
+def test_llm_usage_numeric_helpers_reject_bool_and_negative_values() -> None:
+    assert _outbox_usage_int(None, "input_tokens") == 0
+    assert _outbox_usage_cost(None, "total_cost_usd") == 0.0
+    assert _outbox_usage_int(3, "input_tokens") == 3
+    assert _outbox_usage_cost(0.25, "total_cost_usd") == 0.25
+
+    for value in (True, 1.2, -1):
+        with pytest.raises(ValueError):
+            _outbox_usage_int(value, "input_tokens")
+
+    for value in (False, "0.25", -0.01):
+        with pytest.raises(ValueError):
+            _outbox_usage_cost(value, "total_cost_usd")
 
 
 @pytest.mark.asyncio
@@ -469,21 +485,3 @@ async def test_propagates_when_pgcode_is_unknown() -> None:
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
     assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
-
-
-def test_legacy_usage_event_key_is_stable_for_same_payload() -> None:
-    payload = {
-        "tenant_name": "tenant-a",
-        "principal_type": "human",
-        "provider": "openai",
-        "model_name": "openai/gpt-5.4-mini",
-        "conversation_id": "conv_123",
-        "call_id": "call_123",
-        "input_tokens": 10,
-        "output_tokens": 5,
-        "total_cost_usd": 0.01,
-        "success": True,
-        "metadata": {"operation": "chat_completion"},
-    }
-
-    assert _legacy_usage_event_key(payload) == _legacy_usage_event_key(dict(payload))

@@ -29,6 +29,24 @@ def test_redacted_provider_exc_info_sanitizes_observability_exception_value():
     assert "authorization: [REDACTED]" in message
 
 
+def test_extract_cache_tokens_rejects_malformed_present_values():
+    from framework.llm import litellm_service
+
+    with pytest.raises(ValueError, match="cached_tokens"):
+        litellm_service._extract_cache_tokens(SimpleNamespace(prompt_tokens_details={"cached_tokens": 1.5}))
+    with pytest.raises(ValueError, match="prompt_tokens_details"):
+        litellm_service._extract_cache_tokens(SimpleNamespace(prompt_tokens_details=[]))
+
+
+def test_extract_reasoning_tokens_rejects_malformed_present_values():
+    from framework.llm import litellm_service
+
+    with pytest.raises(ValueError, match="reasoning_tokens"):
+        litellm_service._extract_reasoning_tokens(SimpleNamespace(completion_tokens_details={"reasoning_tokens": -1}))
+    with pytest.raises(ValueError, match="completion_tokens_details"):
+        litellm_service._extract_reasoning_tokens(SimpleNamespace(completion_tokens_details=[]))
+
+
 async def test_create_chat_completion_blocks_unpriced_models_before_provider_call():
     from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
 
@@ -61,6 +79,63 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     # Pricing must be rejected before any provider traffic — the budget mock
     # is exercised first, but the LiteLLM call itself never fires.
     acompletion.assert_not_awaited()
+
+
+async def test_create_chat_completion_blocks_unpriced_service_tier_before_provider_call():
+    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "gemini/gemini-2.5-pro"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = True
+
+    async def _identity(_tenant_id, model, **_kwargs):
+        return SimpleNamespace(model=model)
+
+    with (
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
+        patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
+        pytest.raises(ModelPricingMissingError),
+    ):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="gemini/gemini-2.5-pro",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+            service_tier="priority",
+        )
+
+    acompletion.assert_not_awaited()
+
+
+async def test_create_response_blocks_unpriced_service_tier_before_provider_call():
+    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/chat-latest"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = True
+
+    async def _identity(_tenant_id, model, **_kwargs):
+        return SimpleNamespace(model=model)
+
+    with (
+        patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
+        patch("framework.llm.litellm_service._litellm_any.aresponses", new_callable=AsyncMock) as aresponses,
+        pytest.raises(ModelPricingMissingError),
+    ):
+        await svc.create_response(
+            messages=[{"role": "user", "content": "hello"}],
+            model="openai/chat-latest",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+            service_tier="priority",
+        )
+
+    aresponses.assert_not_awaited()
 
 
 async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exception():
@@ -542,6 +617,34 @@ async def test_create_batch_completion_returns_success_when_provider_returns_dri
     assert result["model"] == "gpt-4o-2024-08-06"
 
 
+async def test_create_batch_completion_forwards_usage_event_keys_to_chat_calls():
+    from framework.llm.litellm_service import LiteLLMService
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "openai/gpt-4o"
+    svc.enable_cost_tracking = False
+    calls = []
+
+    async def _create_chat_completion(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            model="openai/gpt-4o",
+        )
+
+    with patch.object(svc, "create_chat_completion", side_effect=_create_chat_completion):
+        results = await svc.create_batch_completion(
+            message_sets=[[{"role": "user", "content": "a"}], [{"role": "user", "content": "b"}]],
+            model="openai/gpt-4o",
+            temperature=0.7,
+            usage_event_keys=["usage-a", "usage-b"],
+        )
+
+    assert [result["success"] for result in results] == [True, True]
+    assert [call["usage_event_key"] for call in calls] == ["usage-a", "usage-b"]
+
+
 async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
     from framework.llm import litellm_service
     from framework.llm.litellm_service import LiteLLMService
@@ -561,7 +664,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
 
     with (
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service._record_spend_after_usage", new=AsyncMock()),
+        patch("framework.llm.litellm_service.record_spend_after_usage", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await svc._record_stream_usage_accounting(
@@ -575,7 +678,9 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
             observed_model="openai/gpt-5.4",
             context=None,
             reasoning_effort="low",
-            service_tier=None,
+            requested_service_tier=None,
+            actual_service_tier=None,
+            provider_reported_service_tier=None,
             llmobs_operation="responses_api",
             tenant_id="tenant-a",
             model_use_case="primary",
@@ -620,7 +725,7 @@ async def test_create_batch_completion_redacts_provider_error_details():
     assert "api_key=[REDACTED]" in error
 
 
-async def test_record_spend_after_usage_threads_user_id_and_reports_counter_failure():
+async def test_record_spend_after_usage_threads_user_id_and_reports_reservation_release_failure():
     from framework.llm import litellm_service
 
     tenant_spend_calls: list[tuple[str | None, float]] = []
@@ -639,7 +744,7 @@ async def test_record_spend_after_usage_threads_user_id_and_reports_counter_fail
         patch("framework.llm.litellm_service.logger.error") as log_error,
         patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_histograms,
     ):
-        await litellm_service._record_spend_after_usage(
+        await litellm_service.record_spend_after_usage(
             tenant_id="tenant-a",
             user_id="user-1",
             cost=0.42,
@@ -654,8 +759,64 @@ async def test_record_spend_after_usage_threads_user_id_and_reports_counter_fail
     emit_histograms.assert_called_once_with(
         model="openai/gpt-4o",
         histograms={},
-        counters={"llm.spend_record.failed": 1},
+        counters={"llm.budget_reservation_release.failed": 1},
     )
+
+
+async def test_raw_chat_usage_does_not_record_live_spend_when_usage_enqueue_fails():
+    from framework.llm import litellm_service
+
+    response = SimpleNamespace(
+        model="openai/gpt-5.4",
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+    record_usage = AsyncMock(return_value=False)
+    record_spend = AsyncMock()
+
+    with (
+        patch("framework.llm.litellm_service.record_llm_usage_event", new=record_usage),
+        patch("framework.llm.litellm_service.record_spend_after_usage", new=record_spend),
+    ):
+        await litellm_service.record_raw_chat_completion_usage(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(user_id="user-1"),
+            model="openai/gpt-5.4",
+            response=response,
+            duration_ms=12,
+        )
+
+    record_usage.assert_awaited_once()
+    record_spend.assert_not_awaited()
+
+
+async def test_spend_readers_delegate_to_recorded_monthly_usage():
+    from framework.llm import litellm_service
+
+    calls: list[tuple[str | None, str | None]] = []
+    values = {
+        ("tenant-a", None): 12.5,
+        ("tenant-a", "user-1"): 3.25,
+        ("tenant-a", "user-2"): 4.5,
+    }
+
+    async def _recorded_monthly_usage_spend(tenant_id: str | None, user_id: str | None = None) -> float:
+        calls.append((tenant_id, user_id))
+        return values[(tenant_id, user_id)]
+
+    with patch("framework.llm.litellm_service._recorded_monthly_usage_spend", new=_recorded_monthly_usage_spend):
+        assert await litellm_service.get_tenant_spend("tenant-a") == pytest.approx(12.5)
+        assert await litellm_service.get_user_spend("tenant-a", "user-1") == pytest.approx(3.25)
+        assert await litellm_service.get_user_spends("tenant-a", ["user-1", "user-1", "", "user-2"]) == {
+            "user-1": pytest.approx(3.25),
+            "user-2": pytest.approx(4.5),
+        }
+
+    assert calls == [
+        ("tenant-a", None),
+        ("tenant-a", "user-1"),
+        ("tenant-a", "user-1"),
+        ("tenant-a", "user-2"),
+    ]
 
 
 async def test_record_spend_after_usage_settles_budget_reservations_in_caller_context():
@@ -676,7 +837,7 @@ async def test_record_spend_after_usage_settles_budget_reservations_in_caller_co
 
     try:
         with patch("framework.llm.litellm_service._adjust_budget_counter", new=_adjust_budget_counter):
-            await litellm_service._record_spend_after_usage(
+            await litellm_service.record_spend_after_usage(
                 tenant_id="tenant-a",
                 user_id="user-1",
                 cost=0.42,
@@ -686,8 +847,8 @@ async def test_record_spend_after_usage_settles_budget_reservations_in_caller_co
 
         assert litellm_service._tenant_budget_reservations.get() == ()
         assert litellm_service._user_budget_reservations.get() == ()
-        assert adjustments[0] == (tenant_key, pytest.approx(-0.58))
-        assert adjustments[1] == (user_key, pytest.approx(-0.58))
+        assert adjustments[0] == (tenant_key, pytest.approx(-1.0))
+        assert adjustments[1] == (user_key, pytest.approx(-1.0))
     finally:
         litellm_service._tenant_budget_reservations.reset(tenant_token)
         litellm_service._user_budget_reservations.reset(user_token)

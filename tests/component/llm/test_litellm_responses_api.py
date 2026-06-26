@@ -1229,7 +1229,7 @@ class TestCreateResponse:
             mock_litellm.acompletion.assert_called_once()
             mock_litellm.aresponses.assert_not_called()
             resolve_tenant_model.assert_awaited_once()
-            pricing_guard.assert_called_once_with("anthropic/claude-sonnet-4-20250514")
+            pricing_guard.assert_called_once_with("anthropic/claude-sonnet-4-20250514", service_tier=None)
             call_kwargs = mock_litellm.acompletion.call_args[1]
             assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
             assert call_kwargs["max_tokens"] == 200
@@ -2225,12 +2225,13 @@ class TestCreateResponse:
 
     @pytest.mark.asyncio
     async def test_non_stream_cost_uses_effective_service_tier(self):
-        """Responses API cost attribution uses the tier actually sent to the provider."""
+        """Responses API cost attribution uses the provider-reported tier when present."""
         service = LiteLLMService()
         fake_result = SimpleNamespace(
             id="resp_xai",
             output=[],
             usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+            service_tier="default",
         )
         fake_breakdown = {
             "input_cost_usd": 0.01,
@@ -2257,7 +2258,7 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
             patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
             patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
-            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+            patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
             patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -2284,7 +2285,13 @@ class TestCreateResponse:
             )
 
         assert mock_litellm.aresponses.call_args.kwargs["service_tier"] == "flex"
-        assert compute_cost.call_args.kwargs["service_tier"] == "flex"
+        assert compute_cost.call_args.kwargs["service_tier"] == "default"
+        usage_event.assert_awaited_once()
+        pricing_basis = usage_event.await_args.kwargs["pricing_basis"]
+        assert pricing_basis["requested_service_tier"] == "flex"
+        assert pricing_basis["actual_service_tier"] == "default"
+        assert pricing_basis["provider_reported_service_tier"] == "default"
+        assert pricing_basis["service_tier_source"] == "provider"
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_pricing_drift_bills_requested_model_floor(self):

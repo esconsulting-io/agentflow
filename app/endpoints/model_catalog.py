@@ -47,6 +47,9 @@ class CatalogStatusResponse(BaseModel):
     snapshot_active: bool
     snapshot_id: str | None
     fetched_at: str | None
+    snapshot_age_seconds: float | None
+    snapshot_stale: bool
+    refresh_interval_seconds: int
     applied_count: int
     rollback_available: bool
     warnings: list[CatalogFinding]
