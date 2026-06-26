@@ -11,6 +11,7 @@ from framework.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
     _answer_delta_text,
+    _assistant_status_text,
     build_runtime_request,
 )
 from framework.slack.events import normalize_slack_event
@@ -168,6 +169,39 @@ def test_answer_delta_text_ignores_reasoning_for_event_and_serialized_event() ->
     assert _answer_delta_text("raw string is not an event") is None
 
 
+def test_assistant_status_text_uses_live_progress_payload_status() -> None:
+    assert (
+        _assistant_status_text(
+            Event.delta(
+                call_id="call",
+                content={"type": "tool_progress", "phase": "search", "status": "  Searching records  "},
+                metadata=EventMetadata(content_type="tool_progress", additional_data={"live_output": True}),
+            )
+        )
+        == "Searching records"
+    )
+    assert (
+        _assistant_status_text(
+            {
+                "type": EventType.DELTA.value,
+                "content": {"type": "artifact_progress", "phase": "render", "status": "Rendering chart"},
+                "metadata": {"content_type": "artifact_progress"},
+            }
+        )
+        == "Rendering chart"
+    )
+    assert (
+        _assistant_status_text(
+            {
+                "type": EventType.DELTA.value,
+                "content": {"type": "tool_result_delta", "text": "partial result"},
+                "metadata": {"content_type": "tool_result_delta"},
+            }
+        )
+        is None
+    )
+
+
 @pytest.mark.asyncio
 async def test_bridge_reports_terminal_failures_with_fresh_post_message() -> None:
     class FailingRuntime:
@@ -318,12 +352,13 @@ async def test_bridge_streams_visible_deltas_without_final_text_duplication() ->
 
     client = StreamingSlackClient()
 
-    await SlackAgentBridge(
+    assistant_text = await SlackAgentBridge(
         runtime_service=StreamingRuntime(),
         slack_client=client,
         coalesce_chars=1,
     ).handle_turn(_im_turn())
 
+    assert assistant_text == "Hello"
     assert client.calls == [
         (
             "chat.startStream",
@@ -338,6 +373,81 @@ async def test_bridge_streams_visible_deltas_without_final_text_duplication() ->
         ("chat.appendStream", {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "lo"}),
         ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_bridge_returns_terminal_text_when_no_deltas_stream() -> None:
+    class TerminalRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {"type": EventType.END.value, "content": {"result": "Terminal answer"}}
+
+    class PostingSlackClient:
+        def __init__(self) -> None:
+            self.messages: list[dict] = []
+
+        async def chat_postMessage(self, **kwargs):  # noqa: ANN003
+            self.messages.append(kwargs)
+            return {"ok": True}
+
+    client = PostingSlackClient()
+
+    assistant_text = await SlackAgentBridge(
+        runtime_service=TerminalRuntime(),
+        slack_client=client,
+    ).handle_turn(_im_turn())
+
+    assert assistant_text == "Terminal answer"
+    assert client.messages == [
+        {
+            "channel": "D123",
+            "thread_ts": "1737678000.123456",
+            "text": "Terminal answer",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bridge_emits_assistant_status_from_progress_deltas() -> None:
+    class ProgressRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield Event.delta(
+                call_id="call",
+                content={"type": "tool_progress", "phase": "search", "status": "Searching records"},
+                metadata=EventMetadata(content_type="tool_progress", additional_data={"live_output": True}),
+            )
+            yield {
+                "type": EventType.DELTA.value,
+                "content": {"type": "tool_progress", "phase": "search", "status": "Searching records"},
+                "metadata": {"content_type": "tool_progress"},
+            }
+            yield {
+                "type": EventType.DELTA.value,
+                "content": {"type": "artifact_progress", "phase": "render", "status": "Rendering chart"},
+                "metadata": {"content_type": "artifact_progress"},
+            }
+            yield {"type": EventType.END.value, "content": {"result": "Done"}}
+
+    class PostingSlackClient:
+        def __init__(self) -> None:
+            self.messages: list[dict] = []
+
+        async def chat_postMessage(self, **kwargs):  # noqa: ANN003
+            self.messages.append(kwargs)
+            return {"ok": True}
+
+    statuses: list[str] = []
+
+    async def status_callback(status: str) -> None:
+        statuses.append(status)
+
+    assistant_text = await SlackAgentBridge(
+        runtime_service=ProgressRuntime(),
+        slack_client=PostingSlackClient(),
+        status_callback=status_callback,
+    ).handle_turn(_im_turn())
+
+    assert assistant_text == "Done"
+    assert statuses == ["Searching records", "Rendering chart"]
 
 
 def _im_turn():

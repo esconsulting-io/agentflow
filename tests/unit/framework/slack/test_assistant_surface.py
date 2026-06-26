@@ -5,6 +5,7 @@ import pytest
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     seed_assistant_thread,
+    set_assistant_follow_up_prompts,
     set_assistant_thread_status,
     set_assistant_thread_title,
 )
@@ -108,6 +109,48 @@ async def test_sets_and_clears_assistant_status() -> None:
             },
         ),
     ]
+
+
+async def test_sets_follow_up_prompts_after_assistant_response() -> None:
+    client = FakeSlackClient()
+    turn = _assistant_message_turn()
+
+    await set_assistant_follow_up_prompts(
+        client,
+        turn,
+        prompts=[
+            {
+                "title": "Draft a reply to Sarah?",
+                "message": "**draft** a reply to Sarah?",
+            }
+        ],
+    )
+
+    assert client.calls == [
+        (
+            "assistant.threads.setSuggestedPrompts",
+            {
+                "channel_id": "D123",
+                "thread_ts": "1737678000.123456",
+                "title": "Recommended next prompts",
+                "prompts": [
+                    {
+                        "title": "Draft a reply to Sarah?",
+                        "message": "**draft** a reply to Sarah?",
+                    },
+                ],
+            },
+        )
+    ]
+
+
+async def test_skips_empty_follow_up_prompts() -> None:
+    client = FakeSlackClient()
+    turn = _assistant_message_turn()
+
+    await set_assistant_follow_up_prompts(client, turn, prompts=[])
+
+    assert client.calls == []
 
 
 async def test_sets_assistant_title_from_first_user_line() -> None:

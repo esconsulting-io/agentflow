@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, Awaitable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
 import inspect
 from typing import Any, Protocol
@@ -22,12 +22,15 @@ from framework.slack.stream_sink import (
     post_slack_blocks_message,
     post_slack_message,
 )
+from framework.tools.progress import ARTIFACT_PROGRESS_CONTENT_TYPE, TOOL_PROGRESS_CONTENT_TYPE
 from framework.utils.event_collection import visible_text_delta
 
 logger = get_logger()
 
 DEFAULT_SLACK_AGENT_REF = MAIN_AGENT_NAME
 SLACK_CONVERSATION_ORIGIN_TYPE = SLACK_THREAD_ORIGIN_TYPE
+_SLACK_STATUS_CONTENT_TYPES = frozenset({TOOL_PROGRESS_CONTENT_TYPE, ARTIFACT_PROGRESS_CONTENT_TYPE})
+_SLACK_STATUS_MAX_CHARS = 140
 
 
 @dataclass(frozen=True)
@@ -67,11 +70,13 @@ class SlackAgentBridge:
         slack_client: Any,
         agent_ref: str = DEFAULT_SLACK_AGENT_REF,
         coalesce_chars: int = DEFAULT_SLACK_STREAM_BUFFER_CHARS,
+        status_callback: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._runtime_service = runtime_service
         self._slack_client = slack_client
         self._agent_ref = agent_ref
         self._coalesce_chars = coalesce_chars
+        self._status_callback = status_callback
 
     async def handle_turn(
         self,
@@ -81,14 +86,14 @@ class SlackAgentBridge:
         conversation_id: str | None = None,
         message_id_override: str | None = None,
         regenerate_after_user_part_id: str | None = None,
-    ) -> None:
+    ) -> str | None:
         if not turn.text and not turn.file_ids:
             logger.info(
                 "Skipping Slack event without user text or files",
                 event="slack_turn_skipped",
                 data={"route": turn.route, "channel_id": turn.channel_id, "thread_ts": turn.thread_ts},
             )
-            return
+            return None
 
         effective_message_id = message_id_override or turn.message_id
         request = build_runtime_request(
@@ -108,20 +113,30 @@ class SlackAgentBridge:
             coalesce_chars=self._coalesce_chars,
         )
         saw_answer_delta = False
+        answer_parts: list[str] = []
+        last_status: str | None = None
 
         try:
             stream = await _resolve_stream(self._runtime_service.stream_turn(request))
             async for event in stream:
+                status = _assistant_status_text(event)
+                if status and status != last_status:
+                    last_status = status
+                    await self._emit_status_best_effort(status, turn, message_id=effective_message_id)
                 delta = _answer_delta_text(event)
                 if delta:
                     saw_answer_delta = True
+                    answer_parts.append(delta)
                     await sink.append(delta)
                     continue
                 if not saw_answer_delta:
                     final_text = _final_text(event)
                     if final_text:
+                        answer_parts.append(final_text)
                         await sink.append(final_text)
             await sink.finish()
+            answer_text = "".join(answer_parts).strip()
+            return answer_text or None
         except Exception as exc:
             logger.exception(
                 "Slack AgentFlow turn failed",
@@ -146,6 +161,19 @@ class SlackAgentBridge:
                     thread_ts=turn.thread_ts,
                     text="I hit an internal error while processing that request.",
                 )
+            return None
+
+    async def _emit_status_best_effort(self, status: str, turn: SlackTurn, *, message_id: str) -> None:
+        if self._status_callback is None:
+            return
+        try:
+            await self._status_callback(status)
+        except Exception:
+            logger.exception(
+                "Slack assistant stream status callback failed",
+                event="slack_stream_status_callback_failed",
+                data={"channel_id": turn.channel_id, "thread_ts": turn.thread_ts, "message_id": message_id},
+            )
 
 
 def build_runtime_request(
@@ -277,6 +305,45 @@ def _answer_delta_text(event: Any) -> str | None:
         content = event.get("content")
         return content if isinstance(content, str) else None
     return None
+
+
+def _assistant_status_text(event: Any) -> str | None:
+    content: Any | None = None
+    content_type: Any | None = None
+    if isinstance(event, Event):
+        if event.type != EventType.DELTA:
+            return None
+        content = event.content
+        content_type = getattr(event.metadata, "content_type", None)
+    elif isinstance(event, dict):
+        if event.get("type") != EventType.DELTA.value:
+            return None
+        content = event.get("content")
+        metadata = event.get("metadata")
+        if isinstance(metadata, dict):
+            content_type = metadata.get("content_type")
+    else:
+        return None
+
+    if not isinstance(content, dict):
+        return None
+    payload_type = content.get("type")
+    resolved_type = content_type if content_type in _SLACK_STATUS_CONTENT_TYPES else payload_type
+    if resolved_type not in _SLACK_STATUS_CONTENT_TYPES:
+        return None
+    status = content.get("status")
+    if not isinstance(status, str):
+        return None
+    return _normalize_assistant_status(status)
+
+
+def _normalize_assistant_status(status: str) -> str | None:
+    normalized = " ".join(status.split())
+    if not normalized:
+        return None
+    if len(normalized) <= _SLACK_STATUS_MAX_CHARS:
+        return normalized
+    return normalized[: _SLACK_STATUS_MAX_CHARS - 3].rstrip() + "..."
 
 
 def _final_text(event: Any) -> str | None:

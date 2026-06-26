@@ -281,6 +281,122 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
     assert captured["conversation_id"] == "conv-slack-thread"
 
 
+async def test_slack_turn_handler_sets_follow_up_prompts_after_response(monkeypatch) -> None:
+    sequence: list[tuple[str, object]] = []
+
+    class AssistantSlackClient(FakeSlackClient):
+        async def assistant_threads_setSuggestedPrompts(self, **kwargs):
+            sequence.append(("prompts", kwargs))
+            return {"ok": True}
+
+        async def assistant_threads_setStatus(self, **kwargs):
+            sequence.append(("status", kwargs))
+            return {"ok": True}
+
+        async def assistant_threads_setTitle(self, **kwargs):
+            sequence.append(("title", kwargs))
+            return {"ok": True}
+
+    class LinkedIntegrationService(FakeIntegrationService):
+        async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
+            return SimpleNamespace(auth0_user_id="auth0|alice", email="alice@example.com", display_name="Alice")
+
+        async def get_thread_binding(self, **kwargs):
+            return SimpleNamespace(conversation_id="conv-slack-thread")
+
+    class Runtime:
+        def __init__(self, **kwargs) -> None:
+            self.last_conversation_id = None
+
+    class Bridge:
+        def __init__(self, **kwargs) -> None:
+            self.status_callback = kwargs["status_callback"]
+
+        async def handle_turn(self, turn, *, attachment_ids=None, conversation_id=None) -> str:
+            sequence.append(("bridge", conversation_id))
+            await self.status_callback("Checking tenant tools...")
+            return "Generated answer"
+
+    async def upsert_grant(**kwargs):
+        return SimpleNamespace()
+
+    async def build_follow_up_messages(**kwargs):
+        sequence.append(("build_context", kwargs))
+        return [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "Generated answer"},
+        ]
+
+    async def generate_follow_up_prompts(**kwargs):
+        sequence.append(("generate", kwargs))
+        return [
+            {
+                "title": "Draft next reply?",
+                "message": "**draft** the next reply?",
+            }
+        ]
+
+    monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
+    monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
+    monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
+    monkeypatch.setattr("app.slack_turn_handler.build_slack_follow_up_messages", build_follow_up_messages)
+    monkeypatch.setattr("app.slack_turn_handler.generate_slack_follow_up_prompts", generate_follow_up_prompts)
+
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a",
+        slack_client=AssistantSlackClient(),
+        integration_service=LinkedIntegrationService(),
+    )
+
+    await handler.handle_turn(_message_turn())
+
+    assert [name for name, _ in sequence] == [
+        "prompts",
+        "title",
+        "status",
+        "bridge",
+        "status",
+        "status",
+        "build_context",
+        "generate",
+        "prompts",
+    ]
+    assert sequence[4] == (
+        "status",
+        {
+            "channel_id": "D123",
+            "thread_ts": "1737678000.123456",
+            "status": "Checking tenant tools...",
+        },
+    )
+    assert sequence[-2] == (
+        "generate",
+        {
+            "tenant_id": "tenant-a",
+            "agent_id": "agent-db-main",
+            "conversation_id": "conv-slack-thread",
+            "messages": [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "Generated answer"},
+            ],
+        },
+    )
+    assert sequence[-1] == (
+        "prompts",
+        {
+            "channel_id": "D123",
+            "thread_ts": "1737678000.123456",
+            "title": "Recommended next prompts",
+            "prompts": [
+                {
+                    "title": "Draft next reply?",
+                    "message": "**draft** the next reply?",
+                },
+            ],
+        },
+    )
+
+
 async def test_slack_turn_handler_does_not_claim_blank_lifecycle_turn(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

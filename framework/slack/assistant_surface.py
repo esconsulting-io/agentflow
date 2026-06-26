@@ -48,6 +48,38 @@ _SUGGESTED_PROMPTS: list[dict[str, str]] = [
 
 async def seed_assistant_thread(slack_client: Any, turn: SlackTurn) -> None:
     """Add native Slack assistant prompts for assistant side-panel threads."""
+    await _set_assistant_thread_prompts(
+        slack_client,
+        turn,
+        title="Ask AgentFlow",
+        prompts=_SUGGESTED_PROMPTS,
+    )
+
+
+async def set_assistant_follow_up_prompts(
+    slack_client: Any,
+    turn: SlackTurn,
+    *,
+    prompts: Sequence[Mapping[str, str]],
+) -> None:
+    """Add native Slack suggested prompts after a completed AgentFlow response."""
+    if not prompts:
+        return
+    await _set_assistant_thread_prompts(
+        slack_client,
+        turn,
+        title="Recommended next prompts",
+        prompts=prompts,
+    )
+
+
+async def _set_assistant_thread_prompts(
+    slack_client: Any,
+    turn: SlackTurn,
+    *,
+    title: str,
+    prompts: Sequence[Mapping[str, str]],
+) -> None:
     if turn.route not in _ASSISTANT_THREAD_PROMPT_ROUTES:
         return
     await _best_effort_assistant_call(
@@ -55,8 +87,8 @@ async def seed_assistant_thread(slack_client: Any, turn: SlackTurn) -> None:
         "assistant.threads.setSuggestedPrompts",
         channel_id=turn.channel_id,
         thread_ts=turn.thread_ts,
-        title="Ask AgentFlow",
-        prompts=_SUGGESTED_PROMPTS,
+        title=title,
+        prompts=[dict(prompt) for prompt in prompts],
     )
 
 

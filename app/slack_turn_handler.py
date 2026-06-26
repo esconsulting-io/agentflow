@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast, get_args, overload
 
@@ -21,6 +21,7 @@ from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAg
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     seed_assistant_thread,
+    set_assistant_follow_up_prompts,
     set_assistant_thread_status,
     set_assistant_thread_title,
 )
@@ -32,6 +33,10 @@ from framework.slack.events import (
     slack_origin_id,
 )
 from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
+from framework.slack.follow_up_prompts import (
+    build_slack_follow_up_messages,
+    generate_slack_follow_up_prompts,
+)
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
@@ -278,14 +283,24 @@ class SlackAgentTurnHandler:
             "is working on your request...",
             loading_messages=SLACK_ASSISTANT_LOADING_MESSAGES,
         )
+        assistant_text: str | None = None
         try:
-            await SlackAgentBridge(
+            assistant_text = await SlackAgentBridge(
                 runtime_service=runtime,
                 slack_client=context.slack_client,
                 agent_ref=agent_id,
+                status_callback=self._assistant_status_callback(context.slack_client, turn),
             ).handle_turn(turn, attachment_ids=attachment_ids, conversation_id=conversation_id)
         finally:
             await set_assistant_thread_status(context.slack_client, turn, "")
+        if assistant_text and conversation_id is not None:
+            await self._set_generated_follow_up_prompts(
+                slack_client=context.slack_client,
+                turn=turn,
+                agent_id=agent_id,
+                conversation_id=conversation_id,
+                assistant_text=assistant_text,
+            )
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.
@@ -409,16 +424,62 @@ class SlackAgentTurnHandler:
         if assistant_resolution.should_persist:
             await self._persist_thread_assistant_context(turn)
         agent_id = await self._resolve_runtime_agent_id()
-        await SlackAgentBridge(
-            runtime_service=runtime,
-            slack_client=context.slack_client,
-            agent_ref=agent_id,
-        ).handle_turn(
+        await set_assistant_thread_status(
+            context.slack_client,
             turn,
-            conversation_id=conversation_id,
-            message_id_override=effective_message_id,
-            regenerate_after_user_part_id=target.user_part_id,
+            "is working on your request...",
+            loading_messages=SLACK_ASSISTANT_LOADING_MESSAGES,
         )
+        try:
+            assistant_text = await SlackAgentBridge(
+                runtime_service=runtime,
+                slack_client=context.slack_client,
+                agent_ref=agent_id,
+                status_callback=self._assistant_status_callback(context.slack_client, turn),
+            ).handle_turn(
+                turn,
+                conversation_id=conversation_id,
+                message_id_override=effective_message_id,
+                regenerate_after_user_part_id=target.user_part_id,
+            )
+        finally:
+            await set_assistant_thread_status(context.slack_client, turn, "")
+        if assistant_text:
+            await self._set_generated_follow_up_prompts(
+                slack_client=context.slack_client,
+                turn=turn,
+                agent_id=agent_id,
+                conversation_id=conversation_id,
+                assistant_text=assistant_text,
+            )
+
+    async def _set_generated_follow_up_prompts(
+        self,
+        *,
+        slack_client: Any,
+        turn: SlackTurn,
+        agent_id: str,
+        conversation_id: str,
+        assistant_text: str,
+    ) -> None:
+        messages = await build_slack_follow_up_messages(
+            conversation_id=conversation_id,
+            turn=turn,
+            assistant_text=assistant_text,
+        )
+        prompts = await generate_slack_follow_up_prompts(
+            tenant_id=self._tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            messages=messages,
+        )
+        await set_assistant_follow_up_prompts(slack_client, turn, prompts=prompts)
+
+    def _assistant_status_callback(self, slack_client: Any, turn: SlackTurn) -> Callable[[str], Awaitable[None]]:
+        async def update_status(status: str) -> None:
+            await set_assistant_thread_status(slack_client, turn, status)
+
+        return update_status
 
     async def _post_regenerate_recovery_notice(
         self,
