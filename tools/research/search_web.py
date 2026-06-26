@@ -54,6 +54,7 @@ def _require_query(value: Any) -> str:
     source_type="web",
     show_in_panel=False,
     evictable=True,
+    integration_dependencies=({"provider_id": "perplexity", "capability": "web_search"},),
 )
 async def search_web(
     query: str,

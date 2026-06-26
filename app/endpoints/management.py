@@ -73,6 +73,7 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.utils.datetime_utils import utc_now_naive
 
 # Router with authentication required for all routes
@@ -535,6 +536,7 @@ async def _build_tool_info(
         auth=getattr(tool, "auth", None),
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
+        integration_dependencies=integration_dependencies_to_dicts(getattr(tool, "integration_dependencies", ())),
         has_credentials=getattr(tool, "credentials", None) is not None,
         is_system_tool=is_system_tool,
         origin=origin,
@@ -1301,6 +1303,7 @@ async def register_tool(
             llm_usage=request.llm_usage,
             credentials=request.credentials,
             client_dependencies=request.client_dependencies,
+            integration_dependencies=request.integration_dependencies,
             require_approval=request.require_approval,
             evictable=request.evictable,
             auth=request.auth,
@@ -1655,6 +1658,10 @@ async def update_tool(
     # Send [] to explicitly clear them.
     if update_data.get("client_dependencies") is None:
         update_data.pop("client_dependencies", None)
+    # Omitted or null integration_dependencies leaves existing dependencies unchanged.
+    # Send [] to explicitly clear them.
+    if update_data.get("integration_dependencies") is None:
+        update_data.pop("integration_dependencies", None)
 
     config_keys = {
         "parameters",
@@ -1676,6 +1683,7 @@ async def update_tool(
         "llm_usage",
         "credentials",
         "client_dependencies",
+        "integration_dependencies",
     }
     configuration_patch = {key: update_data[key] for key in config_keys if key in update_data}
     if not description_provided and not function_code_provided and not configuration_patch:

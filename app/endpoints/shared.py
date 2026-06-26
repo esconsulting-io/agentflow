@@ -50,6 +50,10 @@ from framework.services.agent_chat_error_classifier import classification_from_e
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
+from framework.tools.integration_dependencies import (
+    integration_dependencies_to_dicts,
+    normalize_tool_integration_dependencies,
+)
 
 logger = get_logger()
 
@@ -482,6 +486,22 @@ def _validate_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
     return v
 
 
+def _validate_integration_dependencies(
+    v: list[dict[str, Any]] | None,
+    field_name: str,
+) -> list[dict[str, Any]] | None:
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        raise ValueError(f"'{field_name}' must be a list")
+    _validate_json_payload(v, field_name, TOOL_SCHEMA_MAX_BYTES)
+    try:
+        normalized = normalize_tool_integration_dependencies(v, owner_label=f"'{field_name}'")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+    return integration_dependencies_to_dicts(normalized, include_runtime_only=True)
+
+
 # =============================================================================
 # PYDANTIC MODELS
 # =============================================================================
@@ -546,6 +566,7 @@ class ToolInfo(BaseModel):
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)
+    integration_dependencies: list[dict[str, Any]] = Field(default_factory=list)
     has_credentials: bool = False
     is_system_tool: bool = False
     origin: Literal["system", "custom", "customer_toolkit", "mcp"] = "system"
@@ -1280,6 +1301,7 @@ class ToolRegistrationRequest(BaseModel):
     # Optional client credentials toggles/config
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] = Field(default_factory=list)
+    integration_dependencies: list[dict[str, Any]] | None = Field(default=None)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
@@ -1295,6 +1317,11 @@ class ToolRegistrationRequest(BaseModel):
     @classmethod
     def validate_client_dependencies(cls, v: list[str] | None, info):
         return _validate_optional_id_list(v, info.field_name) or []
+
+    @field_validator("integration_dependencies")
+    @classmethod
+    def validate_integration_dependencies(cls, v: list[dict[str, Any]] | None, info):
+        return _validate_integration_dependencies(v, info.field_name)
 
 
 class ToolUpdateRequest(BaseModel):
@@ -1323,6 +1350,7 @@ class ToolUpdateRequest(BaseModel):
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] | None = None
+    integration_dependencies: list[dict[str, Any]] | None = Field(default=None)
     expected_revision: int | None = Field(default=None, ge=1)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
@@ -1334,6 +1362,11 @@ class ToolUpdateRequest(BaseModel):
     @classmethod
     def validate_client_dependencies(cls, v: list[str] | None, info):
         return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("integration_dependencies")
+    @classmethod
+    def validate_integration_dependencies(cls, v: list[dict[str, Any]] | None, info):
+        return _validate_integration_dependencies(v, info.field_name)
 
 
 class ToolGenerationRequest(BaseModel):

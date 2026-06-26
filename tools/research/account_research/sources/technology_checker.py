@@ -39,6 +39,7 @@ TechnologyLiveMode = Literal["fetch", "browser"]
     tags=["research", "technologychecker", "technographics", "tech-stack", "company", "enrichment"],
     group="Account Research",
     icon="cpu_chip",
+    integration_dependencies=({"provider_id": "technologychecker", "capability": "technology_stack"},),
 )
 async def get_company_technology_stack(
     domain: ResearchDomain,

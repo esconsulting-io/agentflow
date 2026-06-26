@@ -155,6 +155,53 @@ def test_tool_update_payload_treats_null_client_dependencies_as_no_change() -> N
     assert ToolUpdateRequest(client_dependencies=[]).model_dump(exclude_unset=True)["client_dependencies"] == []
 
 
+def test_tool_payload_validates_integration_dependencies() -> None:
+    from pydantic import ValidationError
+
+    from app.endpoints.shared import ToolRegistrationRequest, ToolUpdateRequest
+
+    base_payload = {
+        "name": "integration_dependency_tool",
+        "description": "A safe test tool",
+        "function_code": "def example_tool() -> dict:\n    return {'ok': True}",
+    }
+
+    assert ToolRegistrationRequest(**base_payload).integration_dependencies is None
+    assert ToolRegistrationRequest(**base_payload, integration_dependencies=None).integration_dependencies is None
+    assert ToolRegistrationRequest(**base_payload, integration_dependencies=[]).integration_dependencies == []
+
+    request = ToolRegistrationRequest(
+        **base_payload,
+        integration_dependencies=[
+            {
+                "provider_id": "perplexity",
+                "capability": "web_search",
+                "visibility": "runtime",
+            }
+        ],
+    )
+
+    assert request.integration_dependencies == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "runtime",
+            "capability": "web_search",
+        }
+    ]
+    assert "integration_dependencies" not in ToolUpdateRequest().model_dump(exclude_unset=True)
+    assert (
+        ToolUpdateRequest(integration_dependencies=None).model_dump(exclude_unset=True)["integration_dependencies"]
+        is None
+    )
+    assert (
+        ToolUpdateRequest(integration_dependencies=[]).model_dump(exclude_unset=True)["integration_dependencies"] == []
+    )
+
+    with pytest.raises(ValidationError):
+        ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "not_a_provider"}])
+
+
 def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:
     from pydantic import ValidationError
 

@@ -78,6 +78,7 @@ def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: st
         backoff_factor=2.0,
         max_retry_time=30.0,
     ),
+    integration_dependencies=({"provider_id": "openweather", "capability": "current_weather"},),
 )
 async def get_current_weather(
     location: WeatherLocation,
@@ -160,6 +161,7 @@ async def get_current_weather(
         backoff_factor=2.0,
         max_retry_time=30.0,
     ),
+    integration_dependencies=({"provider_id": "openweather", "capability": "weather_forecast"},),
 )
 async def get_weather_forecast(
     location: WeatherLocation,

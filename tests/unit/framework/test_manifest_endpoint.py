@@ -16,6 +16,11 @@ from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
 from framework.artifacts import Artifact
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
+from framework.tools.integration_dependencies import (
+    TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    ToolIntegrationDependency,
+)
+from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -58,11 +63,13 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
     tool_a.auth = "service"
     tool_a.supports_async = True
     tool_a.client_dependencies = ("graphql",)
+    tool_a.integration_dependencies = ()
     tool_b = MagicMock(id="tool-uuid-b", spec=["id", "name", "role", "auth", "supports_async"])
     tool_b.name = "lookup_contact"
     tool_b.role = ExecutionType.TOOL
     tool_b.auth = None
     tool_b.supports_async = False
+    tool_b.integration_dependencies = ()
     fake_agent = MagicMock()
     fake_agent.get_tools.return_value = [tool_a, tool_b]
 
@@ -76,6 +83,7 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "auth": "service",
             "supports_async": True,
             "client_dependencies": ["graphql"],
+            "integration_dependencies": [],
         },
         {
             "id": "tool-uuid-b",
@@ -84,8 +92,87 @@ def test_tools_returns_id_name_description_auth_async_shape() -> None:
             "auth": None,
             "supports_async": False,
             "client_dependencies": [],
+            "integration_dependencies": [],
         },
     ]
+
+
+def test_tools_manifest_includes_catalog_visible_integration_dependencies() -> None:
+    tool_entry = MagicMock(id="tool-uuid-a", description="Search", role=ExecutionType.TOOL)
+    tool_entry.name = "search_web"
+    tool_entry.auth = "service"
+    tool_entry.supports_async = False
+    tool_entry.client_dependencies = ()
+    tool_entry.integration_dependencies = (
+        ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),
+        ToolIntegrationDependency(
+            provider_id="reddit",
+            capability="social_discussions",
+            visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+        ),
+    )
+    fake_agent = MagicMock()
+    fake_agent.get_tools.return_value = [tool_entry]
+
+    assert tools(fake_agent) == [
+        {
+            "id": "tool-uuid-a",
+            "name": "search_web",
+            "description": "Search",
+            "auth": "service",
+            "supports_async": False,
+            "client_dependencies": [],
+            "integration_dependencies": [
+                {
+                    "provider_id": "perplexity",
+                    "required": True,
+                    "visibility": "catalog",
+                    "capability": "web_search",
+                }
+            ],
+        }
+    ]
+
+
+def test_tools_manifest_keeps_dynamic_tool_dependency_metadata_non_secret() -> None:
+    dynamic_tool = Tool(
+        name="tenant_dynamic_search",
+        description="Tenant-created search tool",
+        func=lambda query: {"query": query},
+        auth="service",
+        client_dependencies=("graphql",),
+        credentials={"api_key": "secret-value"},
+        integration_dependencies=(
+            {"provider_id": "perplexity", "capability": "web_search"},
+            {
+                "provider_id": "reddit",
+                "capability": "social_discussions",
+                "visibility": TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+            },
+        ),
+    )
+    fake_agent = MagicMock()
+    fake_agent.get_tools.return_value = [dynamic_tool]
+
+    [payload] = tools(fake_agent)
+
+    assert payload == {
+        "id": dynamic_tool.id,
+        "name": "tenant_dynamic_search",
+        "description": "Tenant-created search tool",
+        "auth": "service",
+        "supports_async": False,
+        "client_dependencies": ["graphql"],
+        "integration_dependencies": [
+            {
+                "provider_id": "perplexity",
+                "required": True,
+                "visibility": "catalog",
+                "capability": "web_search",
+            }
+        ],
+    }
+    assert "credentials" not in payload
 
 
 def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
@@ -99,6 +186,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
     real_tool.auth = None
     real_tool.supports_async = False
     real_tool.client_dependencies = ()
+    real_tool.integration_dependencies = ()
     sub_agent_entry = MagicMock(id="sub-runtime-uuid", description="A sub-agent", role=ExecutionType.SUB_AGENT)
     sub_agent_entry.name = "EmailSubAgent"
     fake_agent = MagicMock()
@@ -114,6 +202,7 @@ def test_tools_excludes_sub_agents_registered_in_same_manager() -> None:
             "auth": None,
             "supports_async": False,
             "client_dependencies": [],
+            "integration_dependencies": [],
         },
     ]
 

@@ -46,6 +46,7 @@ TheirStackJobLimit = Annotated[int, Field(ge=1, le=MAX_JOB_RESULTS)]
     tags=["research", "theirstack", "jobs", "hiring", "growth", "company", "intent"],
     group="Account Research",
     icon="business_center",
+    integration_dependencies=({"provider_id": "theirstack", "capability": "job_postings"},),
 )
 async def search_company_job_postings(
     company_name: str | None = None,

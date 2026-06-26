@@ -123,6 +123,7 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
         description="Lookup a thing",
         function_code="def custom_lookup():\n    return {'ok': True}\n",
         credentials={"api_key": "secret"},
+        integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
         require_approval=True,
         evictable=True,
     )
@@ -131,6 +132,14 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     assert created.is_system_tool is False
     assert created.created_by_user_id == "auth0|user"
     assert created.configuration["credentials"] == {"encrypted": {"api_key": "secret"}}
+    assert created.configuration["integration_dependencies"] == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]
     assert created.configuration["require_approval"] is True
     assert created.configuration["evictable"] is True
     assert created.metadata == {
@@ -139,6 +148,32 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
         "created_for_agent": "agent-1",
         "version": 1,
     }
+
+
+@pytest.mark.asyncio
+async def test_create_tool_canonicalizes_omitted_integration_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved_tools: list[ToolData] = []
+
+    async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
+        assert session is None
+        saved_tools.append(tool)
+        return True
+
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
+
+    created = await ToolService.create_tool(
+        agent_id="agent-1",
+        user_id="auth0|user",
+        name="custom_lookup",
+        description="Lookup a thing",
+        function_code="def custom_lookup():\n    return {'ok': True}\n",
+    )
+
+    assert saved_tools == [created]
+    assert created.configuration["integration_dependencies"] == []
 
 
 @pytest.mark.asyncio
@@ -192,6 +227,35 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
     assert params["description"] is None
     assert json.loads(params["configuration"])["credentials"] == {"encrypted": {"api_key": "new"}}
     assert json.loads(params["metadata"])["version"] == 4
+
+
+@pytest.mark.asyncio
+async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    existing = _tool_data(version=3)
+    updated = _tool_data(version=4)
+    fake_session = _FakeSession()
+
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(side_effect=[existing, updated]))
+    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
+
+    result = await ToolService.update_tool(
+        "tool-1",
+        configuration_patch={
+            "integration_dependencies": [{"provider_id": "openweather", "capability": "current_weather"}],
+        },
+        expected_version=3,
+    )
+
+    assert result == updated
+    _, params = fake_session.executions[0]
+    assert json.loads(params["configuration"])["integration_dependencies"] == [
+        {
+            "provider_id": "openweather",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "current_weather",
+        }
+    ]
 
 
 @pytest.mark.asyncio

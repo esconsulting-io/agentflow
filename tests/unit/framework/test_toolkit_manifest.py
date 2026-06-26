@@ -1,6 +1,8 @@
 import pytest
 
+from framework import tool
 from framework.toolkits import ToolKitTool, build_toolkit_manifest
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 pytestmark = pytest.mark.unit
 
@@ -48,3 +50,29 @@ def test_build_toolkit_manifest_rejects_unregistered_tool_reference() -> None:
             description="References a tool that has not been registered",
             tools=[ToolKitTool(name="__missing_toolkit_test_tool__")],
         )
+
+
+def test_build_toolkit_manifest_includes_integration_dependencies(isolated_service_registry) -> None:  # noqa: ARG001
+    @tool(
+        name="toolkit_dependency_tool",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+    )
+    async def toolkit_dependency_tool(query: str) -> str:
+        return query
+
+    manifest = build_toolkit_manifest(
+        toolkit_id="research",
+        name="Research",
+        version="0.1.0",
+        description="Research tools",
+        tools=[ToolKitTool(name=toolkit_dependency_tool.get().name, visible_to_agents=("MainAgent",))],
+    )
+
+    assert manifest["tools"][0]["integration_dependencies"] == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]

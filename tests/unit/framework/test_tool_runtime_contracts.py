@@ -8,6 +8,7 @@ from framework.services.tool_service import (
     tool_runtime_from_data,
 )
 from framework.tools import tool as tool_module
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
@@ -85,6 +86,51 @@ def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(mon
         assert "credentials" not in tool.to_dict()
     finally:
         get_encryption_service.cache_clear()
+
+
+def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
+    data = ToolData(
+        id="tool-runtime-integration-dependencies",
+        name="persisted_integration_tool",
+        description="Persisted integration dependency probe",
+        function_code="def persisted_integration_tool() -> dict:\n    return {'ok': True}\n",
+        configuration={
+            "secure_execution": False,
+            "integration_dependencies": [
+                {"provider_id": "perplexity", "capability": "web_search"},
+            ],
+        },
+    )
+
+    tool = tool_runtime_from_data(data)
+
+    assert tool.integration_dependencies == (
+        ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),
+    )
+    assert tool.to_dict()["integration_dependencies"] == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]
+
+
+def test_persisted_tool_runtime_rejects_unknown_integration_dependency() -> None:
+    data = ToolData(
+        id="tool-runtime-invalid-integration-dependencies",
+        name="persisted_invalid_integration_tool",
+        description="Persisted integration dependency probe",
+        function_code="def persisted_invalid_integration_tool() -> dict:\n    return {'ok': True}\n",
+        configuration={
+            "secure_execution": False,
+            "integration_dependencies": [{"provider_id": "not_a_provider"}],
+        },
+    )
+
+    with pytest.raises(ValueError, match="Unsupported integration dependency provider_id"):
+        tool_runtime_from_data(data)
 
 
 def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):

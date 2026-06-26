@@ -21,6 +21,7 @@ from framework.database.connection import get_database
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills import list_skills
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 router = APIRouter(tags=["manifests"])
 
@@ -141,6 +142,9 @@ def tools(agent: Agent) -> list[dict]:
             "auth": tool.auth,
             "supports_async": tool.supports_async,
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
+            "integration_dependencies": integration_dependencies_to_dicts(
+                getattr(tool, "integration_dependencies", ())
+            ),
         }
         for tool in agent.get_tools()
         if tool.role == ExecutionType.TOOL

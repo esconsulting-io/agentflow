@@ -20,6 +20,10 @@ from framework.services.tool_service import (
     ToolService,
 )
 from framework.tools import tool as tool_module
+from framework.tools.integration_dependencies import (
+    TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    ToolIntegrationDependency,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -152,6 +156,39 @@ def test_tool_approval_update_rejects_coerced_values() -> None:
 
     with pytest.raises(ValidationError):
         management.ToolApprovalUpdate(enabled=True, timeout_seconds=10)
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_includes_catalog_visible_integration_dependencies() -> None:
+    runtime_tool = _runtime_tool(
+        "dependency_tool",
+        integration_dependencies=(
+            ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),
+            ToolIntegrationDependency(
+                provider_id="reddit",
+                capability="social_discussions",
+                visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+            ),
+        ),
+    )
+
+    class FakeToolManager:
+        @staticmethod
+        def get_effective_approval_config(_name: str):
+            return None
+
+    agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
+
+    result = await management._build_tool_info(runtime_tool, agent, agent_id="agent-main")
+
+    assert result.integration_dependencies == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]
 
 
 @pytest.mark.asyncio

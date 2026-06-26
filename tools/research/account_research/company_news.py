@@ -149,6 +149,14 @@ Summarize the most important and recent news in 2-3 paragraphs."""
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="newspaper",
+    integration_dependencies=(
+        {"provider_id": "perplexity", "required": False, "capability": "web_search"},
+        {"provider_id": "newsapi", "required": False, "capability": "company_news"},
+        {"provider_id": "x_bearer_token", "required": False, "capability": "social_mentions"},
+        {"provider_id": "reddit", "required": False, "capability": "social_discussions"},
+        {"provider_id": "theirstack", "required": False, "capability": "job_postings"},
+        {"provider_id": "technologychecker", "required": False, "capability": "technology_stack"},
+    ),
 )
 def company_news(
     account_id: str,

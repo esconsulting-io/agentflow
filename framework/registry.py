@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool import Tool
 
 logger = get_logger()
@@ -229,6 +230,10 @@ class TenantToolState:
                         "auth": tool.auth,
                         "supports_async": tool.supports_async,
                         "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+                        "integration_dependencies": integration_dependencies_to_dicts(
+                            getattr(tool, "integration_dependencies", ()),
+                            include_runtime_only=True,
+                        ),
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
                         "approval_timeout": getattr(approval_config, "timeout_seconds", 300),
                         "approval_config": approval_payload,

@@ -61,6 +61,10 @@ from framework.models.core_models import RetryConfig
 from framework.models.enums import RetryStrategy
 from framework.registry import tool_registry
 from framework.tools.auth import ToolAuth
+from framework.tools.integration_dependencies import (
+    ToolIntegrationDependencyInput,
+    normalize_tool_integration_dependencies,
+)
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, Tool, ToolRuntimeVisibility
 
 logger = get_logger()
@@ -295,6 +299,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
+    integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -326,6 +331,7 @@ def tool(
     runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
+    integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
     source_type: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
@@ -362,6 +368,7 @@ def tool(
         runtime_visibility: Whether the tool is always visible or only visible in goal-mode runs.
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
+        integration_dependencies: First-party provider integrations this tool can use.
         source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
         show_prompt_to_user: Whether user-interaction prompt events from this tool
@@ -469,6 +476,10 @@ def tool(
         retry_kwargs = _process_retry_config(retry_config, func_name)
         tool_extra_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
         declared_client_dependencies = set_client_dependencies(func, client_dependencies or ())
+        declared_integration_dependencies = normalize_tool_integration_dependencies(
+            integration_dependencies,
+            owner_label=f"Tool {func_name!r}",
+        )
         from framework.content_layout import normalize_agents
 
         target_agents = normalize_agents(agent) or None
@@ -516,6 +527,7 @@ def tool(
                     logger.warning(f"Failed to refresh retry_config for existing tool '{func_name}': {e}")
             if declared_client_dependencies:
                 set_client_dependencies(tool_instance, declared_client_dependencies)
+            tool_instance.integration_dependencies = declared_integration_dependencies
             tool_instance.configure_execution_policy(auth=auth, supports_async=supports_async)
             tool_instance.configure_runtime_visibility(runtime_visibility)
             if progress_updates:
@@ -554,6 +566,7 @@ def tool(
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 evictable=bool(evictable) if evictable is not None else False,
                 client_dependencies=declared_client_dependencies,
+                integration_dependencies=declared_integration_dependencies,
                 auth=auth,
                 supports_async=supports_async,
                 runtime_visibility=runtime_visibility,

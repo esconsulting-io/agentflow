@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from framework.registry import tool_registry
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 
 @dataclass(slots=True, frozen=True)
@@ -64,6 +65,9 @@ def build_toolkit_manifest(
                 "prompt_blocks": list(entry.prompt_blocks),
                 "tags": list(tool_data.get("tags") or []),
                 "group": tool_data.get("group"),
+                "integration_dependencies": integration_dependencies_to_dicts(
+                    getattr(registered_tool, "integration_dependencies", ())
+                ),
             }
         )
 

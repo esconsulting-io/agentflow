@@ -76,6 +76,7 @@ def _redact_opencorporates_text(value: str) -> str:
     tags=["research", "opencorporates", "company", "registry", "incorporation"],
     group="Account Research",
     icon="building_office",
+    integration_dependencies=({"provider_id": "opencorporates", "required": False, "capability": "company_registry"},),
 )
 async def search_company_opencorporates(
     company_name: OpenCorporatesCompanyName,

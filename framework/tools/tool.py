@@ -7,7 +7,7 @@ functionality for function wrapping, schema generation, OpenAI integration, and 
 
 import ast
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
 import contextvars
 import copy
@@ -59,6 +59,12 @@ from framework.tools.clean_validation import (
     get_parameter_schema_clean,
     parse_tool_input_to_args,
     validate_parameters_clean,
+)
+from framework.tools.integration_dependencies import (
+    ToolIntegrationDependency,
+    ToolIntegrationDependencyInput,
+    integration_dependencies_to_dicts,
+    normalize_tool_integration_dependencies,
 )
 from framework.tools.parameter_type_hints import build_parameter_type_hints
 from framework.tools.progress import (
@@ -335,6 +341,8 @@ class Tool(Executable):
         credentials: dict[str, Any] | None = None,
         # Registered client singleton names this tool depends on.
         client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
+        # First-party provider integrations this tool can use.
+        integration_dependencies: Sequence[ToolIntegrationDependencyInput] | None = None,
         # Optional metadata for tools that call an LLM internally.
         llm_usage: dict[str, Any] | None = None,
         # Developer-facing execution policy.
@@ -439,6 +447,10 @@ class Tool(Executable):
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
         set_client_dependencies(self, client_dependencies or ())
+        self.integration_dependencies: tuple[ToolIntegrationDependency, ...] = normalize_tool_integration_dependencies(
+            integration_dependencies,
+            owner_label=f"Tool {name!r}",
+        )
 
         # Declarative progress copy — normalized to ``ProgressPhrase`` once at
         # construction. The decorator may pass tuples/dicts for convenience.
@@ -1760,5 +1772,6 @@ class Tool(Executable):
             "supports_async": self.supports_async,
             "runtime_visibility": self.runtime_visibility,
             "client_dependencies": list(self.client_dependencies),
+            "integration_dependencies": integration_dependencies_to_dicts(self.integration_dependencies),
             "has_credentials": self.credentials is not None,
         }

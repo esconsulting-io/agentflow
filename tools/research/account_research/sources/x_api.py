@@ -46,6 +46,7 @@ XResultLimit = Annotated[int, Field(ge=1, le=X_MAX_RESULTS)]
     tags=["research", "x", "twitter", "social", "mentions", "company"],
     group="Account Research",
     icon="chat_bubble_left_right",
+    integration_dependencies=({"provider_id": "x_bearer_token", "capability": "social_mentions"},),
 )
 async def search_company_x_mentions(
     company_name: str | None = None,

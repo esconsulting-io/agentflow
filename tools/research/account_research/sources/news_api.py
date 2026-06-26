@@ -51,6 +51,7 @@ def _redact_newsapi_text(value: str) -> str:
     tags=["research", "news", "newsapi", "company", "articles"],
     group="Account Research",
     icon="newspaper",
+    integration_dependencies=({"provider_id": "newsapi", "capability": "company_news"},),
 )
 async def fetch_company_news_newsapi(
     company_name: str,

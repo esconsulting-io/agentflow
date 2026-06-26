@@ -25,6 +25,10 @@ from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import EventType, Executable, ExecutionContext
 from framework.registry import tool_registry  # Fix: Import instance, not class
 from framework.services.approval_manager import ApprovalManager
+from framework.tools.integration_dependencies import (
+    TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    ToolIntegrationDependency,
+)
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
@@ -113,6 +117,63 @@ class TestToolDecorator:
             return "ok"
 
         assert client_dependency_argument_tool.get().client_dependencies == ("graphql",)
+
+    def test_tool_integration_dependencies_are_registered(self, isolated_service_registry):  # noqa: ARG002
+        """@tool(integration_dependencies=...) reaches the Tool instance and catalog serializer."""
+
+        @tool(
+            name="integration_dependency_tool",
+            integration_dependencies=(
+                {"provider_id": "perplexity", "capability": "web_search"},
+                ToolIntegrationDependency(
+                    provider_id="reddit",
+                    required=False,
+                    capability="social_discussions",
+                    visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+                ),
+            ),
+        )
+        async def integration_dependency_tool() -> str:
+            return "ok"
+
+        tool_instance = integration_dependency_tool.get()
+
+        assert tool_instance.integration_dependencies == (
+            ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),
+            ToolIntegrationDependency(
+                provider_id="reddit",
+                required=False,
+                capability="social_discussions",
+                visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+            ),
+        )
+        assert tool_registry.get_tool("integration_dependency_tool").integration_dependencies == (
+            ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),
+            ToolIntegrationDependency(
+                provider_id="reddit",
+                required=False,
+                capability="social_discussions",
+                visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+            ),
+        )
+        assert tool_instance.to_dict()["integration_dependencies"] == [
+            {
+                "provider_id": "perplexity",
+                "required": True,
+                "visibility": "catalog",
+                "capability": "web_search",
+            }
+        ]
+
+    def test_tool_integration_dependencies_reject_unknown_provider(self, isolated_service_registry):  # noqa: ARG002
+        with pytest.raises(ValueError, match="Unsupported integration dependency provider_id"):
+
+            @tool(
+                name="invalid_integration_dependency_tool",
+                integration_dependencies=({"provider_id": "not_a_provider"},),
+            )
+            async def invalid_integration_dependency_tool() -> str:
+                return "ok"
 
     def test_tool_execution(self, full_test_environment):  # noqa: ARG002
         """Test tool execution."""

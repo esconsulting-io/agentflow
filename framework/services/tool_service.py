@@ -14,6 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.auth import validate_tool_execution_policy
+from framework.tools.integration_dependencies import (
+    integration_dependencies_to_dicts,
+    normalize_tool_integration_dependencies,
+)
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
@@ -40,6 +44,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "icon_color",
         "icon_type",
         "icon_variant",
+        "integration_dependencies",
         "mcp",
         "approval_timeout",
         "require_approval",
@@ -119,6 +124,14 @@ def _approval_timeout_from_config(config: dict[str, Any]) -> int:
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 30 or timeout > 3600:
         raise ValueError("configuration.approval_timeout must be an integer between 30 and 3600")
     return timeout
+
+
+def _normalize_integration_dependencies_config(value: Any, *, owner_label: str) -> list[dict[str, Any]]:
+    try:
+        normalized = normalize_tool_integration_dependencies([] if value is None else value, owner_label=owner_label)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+    return integration_dependencies_to_dicts(normalized, include_runtime_only=True)
 
 
 @dataclass
@@ -241,6 +254,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "llm_usage": config.get("llm_usage"),
         "credentials": _decrypt_tool_credentials(config),
         "client_dependencies": config.get("client_dependencies", []),
+        "integration_dependencies": config.get("integration_dependencies", []),
         "approval_config": approval_cfg,
         "args_schema": config.get("args_schema"),
         "param_descriptions": config.get("param_descriptions"),
@@ -304,6 +318,7 @@ def _validate_tool_runtime_contract(
         execution_timeout=10.0 if execution_timeout is None else execution_timeout,
         auth=configuration.get("auth"),
         supports_async=configuration.get("supports_async", False),
+        integration_dependencies=configuration.get("integration_dependencies", []),
     )
 
 
@@ -337,6 +352,7 @@ class ToolService:
         credentials: dict[str, Any] | None = None,
         credential_requirements: list[str] | None = None,
         client_dependencies: list[str] | None = None,
+        integration_dependencies: list[dict[str, Any]] | None = None,
         require_approval: bool = False,
         evictable: bool = False,
         auth: str | None = None,
@@ -375,6 +391,10 @@ class ToolService:
             "credentials": _encrypt_tool_credentials(credentials),
             "credential_requirements": credential_requirements or [],
             "client_dependencies": client_dependencies or [],
+            "integration_dependencies": _normalize_integration_dependencies_config(
+                integration_dependencies,
+                owner_label=f"Tool {name!r}",
+            ),
             "require_approval": require_approval,
             "evictable": evictable,
             "auth": tool_auth,
@@ -746,6 +766,11 @@ class ToolService:
         sanitized_patch = dict(configuration_patch or {})
         if "credentials" in sanitized_patch:
             sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
+        if "integration_dependencies" in sanitized_patch:
+            sanitized_patch["integration_dependencies"] = _normalize_integration_dependencies_config(
+                sanitized_patch["integration_dependencies"],
+                owner_label=f"Tool {tool.name!r}",
+            )
         current_configuration = tool.configuration or {}
         if "auth" in sanitized_patch or "supports_async" in sanitized_patch:
             tool_auth = validate_tool_execution_policy(

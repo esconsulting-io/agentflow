@@ -66,6 +66,7 @@ YouTubeLanguages = Annotated[list[YouTubeLanguage], Field(min_length=1, max_leng
     icon_color="red",
     tags=["youtube", "search", "videos"],
     group="YouTube",
+    integration_dependencies=({"provider_id": "youtube", "capability": "video_search"},),
 )
 @depends_on_client("youtube")
 async def search_youtube_videos(
@@ -99,6 +100,7 @@ async def search_youtube_videos(
     icon_color="red",
     tags=["youtube", "videos", "details"],
     group="YouTube",
+    integration_dependencies=({"provider_id": "youtube", "capability": "video_details"},),
 )
 @depends_on_client("youtube")
 async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:

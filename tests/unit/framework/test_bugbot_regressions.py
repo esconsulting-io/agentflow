@@ -322,6 +322,14 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
                 "source_type": "phone_call",
                 "show_in_timeline": False,
                 "show_in_panel": True,
+                "integration_dependencies": [
+                    {
+                        "provider_id": "perplexity",
+                        "required": True,
+                        "visibility": "catalog",
+                        "capability": "web_search",
+                    }
+                ],
             },
         )
     )
@@ -344,6 +352,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
         source_type="phone_call",
         show_in_timeline=False,
         show_in_panel=True,
+        integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
         target_agent_ids=["target-first", "target-bad-db", "target-last"],
     )
 
@@ -374,9 +383,25 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert create_tool_mock.await_args.kwargs["source_type"] == "phone_call"
     assert create_tool_mock.await_args.kwargs["show_in_timeline"] is False
     assert create_tool_mock.await_args.kwargs["show_in_panel"] is True
+    assert create_tool_mock.await_args.kwargs["integration_dependencies"] == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]
     assert created_tool_kwargs[0]["source_type"] == "phone_call"
     assert created_tool_kwargs[0]["show_in_timeline"] is False
     assert created_tool_kwargs[0]["show_in_panel"] is True
+    assert created_tool_kwargs[0]["integration_dependencies"] == [
+        {
+            "provider_id": "perplexity",
+            "required": True,
+            "visibility": "catalog",
+            "capability": "web_search",
+        }
+    ]
 
 
 @pytest.mark.asyncio

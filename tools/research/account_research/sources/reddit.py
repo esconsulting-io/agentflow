@@ -51,6 +51,7 @@ RedditResultLimit = Annotated[int, Field(ge=1, le=REDDIT_MAX_RESULTS)]
     tags=["research", "reddit", "social", "sentiment", "discussion"],
     group="Account Research",
     icon="chat_bubble_left_right",
+    integration_dependencies=({"provider_id": "reddit", "capability": "social_discussions"},),
 )
 async def search_company_reddit(
     company_name: str,
