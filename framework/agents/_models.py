@@ -188,6 +188,12 @@ class _RunState:
     mcp_use_user_credential: bool = False
     allowed_artifact_types: frozenset[str] | None = None
     skip_initial_pending_injection_check: bool = False
+    # True only for an in-process (blocking) sub-agent run. A blocking child can
+    # never receive a parent→child injection: the comms channel
+    # (``message_sub_agent``) targets background ``sub_agent_async`` jobs, and the
+    # parent is itself suspended awaiting the child. So the per-turn pending
+    # injection SELECT is pure latency and ``_run_turn`` skips it entirely.
+    is_blocking_sub_agent: bool = False
     # Set when a per-attempt refinement-event part failed to persist. The
     # final-part ``reflection_history`` is the authoritative audit trail, so a
     # dropped refinement-event row is non-fatal — but it must be visible, not

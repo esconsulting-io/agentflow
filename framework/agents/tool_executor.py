@@ -1457,6 +1457,7 @@ class ToolExecutor:
             "mcp_use_user_credential": batch.mcp_use_user_credential,
             "cancellation_token": context.cancellation_token,
             "skip_initial_pending_injection_check": True,
+            "is_blocking_sub_agent": True,
             "depth": context.depth + 1,
         }
         dispatch_extra_config = {

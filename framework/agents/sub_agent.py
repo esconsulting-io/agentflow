@@ -316,6 +316,7 @@ class SubAgent(Agent):
         initial_seq: int | None = None,
         history_preloaded: bool = False,
         skip_initial_pending_injection_check: bool = False,
+        is_blocking_sub_agent: bool = False,
         depth: int = 0,
         **kwargs,
     ) -> AsyncIterator[Event]:
@@ -415,6 +416,7 @@ class SubAgent(Agent):
             "conversation_history": conversation_history,
             "history_preloaded": history_preloaded,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
+            "is_blocking_sub_agent": is_blocking_sub_agent,
             "initial_seq": initial_seq,
             "model": model,
             "temperature": temperature,

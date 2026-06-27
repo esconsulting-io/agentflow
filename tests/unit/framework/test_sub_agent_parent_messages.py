@@ -152,6 +152,96 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
 
 
 @pytest.mark.asyncio
+async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
+    """A blocking sub-agent skips the per-turn injection SELECT on every turn.
+
+    Unlike ``skip_initial_pending_injection_check`` (turn-1 only), a blocking
+    child can never be a target of ``message_sub_agent`` — the parent is
+    suspended awaiting it — so the poll is skipped on later turns too.
+    """
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    run_state.is_blocking_sub_agent = True
+    # Past turn 1, so the turn-1-only initial-skip path does not apply: only the
+    # blocking gate can suppress the query here.
+    run_state.turn_state.turn = 1
+
+    async def _get_pending_injections(**_kwargs):
+        raise AssertionError("blocking sub-agent must not query pending injections")
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Task complete.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+
+    assert outcomes == [TurnOutcome.COMPLETED]
+    assert context.get_custom_metrics()["pending_injections_blocking_skip"] is True
+
+
+@pytest.mark.asyncio
+async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
+    """A non-blocking (background) sub-agent still polls injections each turn."""
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    assert run_state.is_blocking_sub_agent is False
+    polled = False
+
+    async def _get_pending_injections(**_kwargs):
+        nonlocal polled
+        polled = True
+        return []
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Task complete.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+
+    assert outcomes == [TurnOutcome.COMPLETED]
+    assert polled is True
+    assert "pending_injections_blocking_skip" not in context.get_custom_metrics()
+
+
+@pytest.mark.asyncio
 async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_phase_persistence):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()

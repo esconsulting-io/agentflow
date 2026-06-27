@@ -2008,6 +2008,7 @@ class Agent(PromptMixin, Executable):
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
         skip_initial_pending_injection_check: bool = False,
+        is_blocking_sub_agent: bool = False,
         **kwargs,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         """Main agent orchestration: thin wrapper that wires together the
@@ -2075,6 +2076,7 @@ class Agent(PromptMixin, Executable):
                 last_response_prechecked=last_response_prechecked,
                 allow_background_cold_start_summary=allow_background_cold_start_summary,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
+                is_blocking_sub_agent=is_blocking_sub_agent,
             )
         except HistoryBudgetExceeded as exc:
             # Turn-start compaction enforces the per-call token ceiling and can
@@ -2171,6 +2173,7 @@ class Agent(PromptMixin, Executable):
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
         skip_initial_pending_injection_check: bool = False,
+        is_blocking_sub_agent: bool = False,
     ) -> _RunState:
         """Assemble request context, history, ResponseChain, memory, and
         per-_do() caches into a single ``_RunState`` value.
@@ -2424,6 +2427,7 @@ class Agent(PromptMixin, Executable):
                 allowed_artifact_types=allowed_artifact_types,
                 trace_events=trace_recorder.events,
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
+                is_blocking_sub_agent=bool(is_blocking_sub_agent),
             )
         except Exception:
             llmobs_handle.close()
@@ -2494,6 +2498,9 @@ class Agent(PromptMixin, Executable):
         ts.turn += 1
 
         should_check_pending_injections = bool(context.parent_call_id and context.conversation_id)
+        if should_check_pending_injections and run_state.is_blocking_sub_agent:
+            context.add_custom_metric("pending_injections_blocking_skip", True)
+            should_check_pending_injections = False
         if should_check_pending_injections and ts.turn == 1 and run_state.skip_initial_pending_injection_check:
             context.add_custom_metric("pending_injections_initial_skip", True)
             should_check_pending_injections = False
