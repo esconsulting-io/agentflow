@@ -128,6 +128,10 @@ PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
+# Cap on extra turns granted to consume a parent message that landed during the
+# final turn (see ``_run_turn_loop`` completion seam). Bounds an adversarial
+# parent that messages on every completion boundary.
+_MAX_COMPLETION_INJECTION_RECHECKS = 3
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -2456,6 +2460,25 @@ class Agent(PromptMixin, Executable):
                     outcome = turn_outcome
 
             if outcome == TurnOutcome.COMPLETED:
+                # A parent message can land via ``message_sub_agent`` during the
+                # just-finished turn — after its top-of-turn injection check but
+                # while the background job is still ``processing`` — so it is
+                # persisted as a pending injection that the broken loop would
+                # never read. Re-check once before exiting and take one more turn
+                # to consume it. Bounded so a parent messaging on every
+                # completion boundary cannot uncap the run.
+                if (
+                    ts.completion_injection_rechecks < _MAX_COMPLETION_INJECTION_RECHECKS
+                    and await self._has_unconsumed_injections(
+                        context=context,
+                        run_state=run_state,
+                        seen_injection_ids=seen_injection_ids,
+                    )
+                ):
+                    ts.completion_injection_rechecks += 1
+                    if run_state.max_turns > 0 and ts.turn >= run_state.max_turns:
+                        run_state.max_turns = ts.turn + 1
+                    continue
                 ts.completed = True
                 break
             if outcome == TurnOutcome.FAIL:
@@ -2466,6 +2489,41 @@ class Agent(PromptMixin, Executable):
                 raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
+
+    async def _has_unconsumed_injections(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+        seen_injection_ids: set[str],
+    ) -> bool:
+        """Whether a not-yet-consumed parent injection is pending in this scope.
+
+        Mirrors the turn-top gate in ``_run_turn``: only a non-blocking sub-agent
+        with a scoped conversation can be a ``message_sub_agent`` target. Used on
+        the completion seam to avoid stranding a message that arrived during the
+        final turn. Best-effort: a query failure reports "none pending" so it can
+        never wedge the loop.
+        """
+        if not (context.parent_call_id and context.conversation_id):
+            return False
+        if run_state.is_blocking_sub_agent:
+            return False
+        assert context.conversation_id is not None
+        try:
+            pending = await ConversationService.get_pending_injections(
+                conversation_id=context.conversation_id,
+                parent_call_id=context.call_id,
+                exclude_part_ids=seen_injection_ids,
+            )
+        except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
+            logger.warning(
+                "Completion-seam injection recheck failed",
+                event="agent.completion_injection_recheck.failed",
+                data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
+            )
+            return False
+        return bool(pending)
 
     async def _run_turn(
         self,

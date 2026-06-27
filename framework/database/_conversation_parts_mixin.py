@@ -973,6 +973,11 @@ class _ConversationPartsMixin:
 
         Returns user parts with extra_metadata.injected = true that have not
         yet been processed (not in exclude_part_ids).
+
+        Parts a ``send_and_wait`` child already read directly as its tool result
+        carry ``reply_consumed_inline = true`` and are excluded here so the same
+        parent reply is not re-delivered as a fresh turn-boundary injection
+        (exactly-once delivery for the child↔parent send_and_wait handshake).
         """
         try:
             async with self.async_session_factory() as session:
@@ -984,6 +989,7 @@ class _ConversationPartsMixin:
                         ConversationPart.parent_call_id == parent_call_id,
                         ConversationPart.part_type == "user",
                         text("extra_metadata->>'injected' = 'true'"),
+                        text("(extra_metadata->>'reply_consumed_inline') IS DISTINCT FROM 'true'"),
                     )
                     .order_by(ConversationPart.seq)
                 )

@@ -513,6 +513,30 @@ class _InMemoryPartStore:
                 return part
         return None
 
+    async def update_conversation_part(self, part_id, updates, **_kwargs):
+        for part in self._parts:
+            if part.id == part_id:
+                for key, value in updates.items():
+                    setattr(part, key, value)
+                return part
+        return None
+
+    async def get_pending_injections(self, conversation_id, parent_call_id, exclude_part_ids=None):
+        excluded = exclude_part_ids or set()
+        pending = []
+        for part in self._parts:
+            metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
+            if (
+                part.conversation_id == conversation_id
+                and part.parent_call_id == parent_call_id
+                and part.part_type == "user"
+                and metadata.get("injected") is True
+                and metadata.get("reply_consumed_inline") is not True
+                and part.id not in excluded
+            ):
+                pending.append(part)
+        return sorted(pending, key=lambda p: p.seq)
+
     async def get_conversation_parts(
         self,
         conversation_id,
@@ -815,6 +839,124 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
         if p.extra_metadata.get("message_kind") == "parent_agent_message"
     ]
     assert len(injected) == 1
+
+
+@pytest.mark.asyncio
+async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeypatch):
+    """REGRESSION (double-delivery): a send_and_wait parent reply is consumed
+    INLINE as the tool result AND is an injected user part in the child's scope.
+    Without marking it consumed, the child's next turn-boundary injection sweep
+    (get_pending_injections) re-delivers the same reply — the LLM sees it twice.
+
+    Drive the real round-trip over the in-memory store, then assert the reply is
+    returned inline once and that get_pending_injections in the child scope no
+    longer yields it (so it cannot be appended a second time)."""
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+
+    async def _get_status(_task_id):
+        return _sub_agent_job()
+
+    async def _incr(_job_id):
+        return 1
+
+    async def _wake(**kwargs):
+        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        await background_sub_agents.message_sub_agent(
+            kwargs["job_id"],
+            "Yes — prioritize churn risk.",
+            mode="send",
+            conversation_id="conv_1",
+        )
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
+
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    try:
+        result = await asyncio.wait_for(
+            background_sub_agents.message_parent(
+                "Should I prioritize churn risk?",
+                mode="send_and_wait",
+                timeout_seconds=5.0,
+                **_message_parent_runtime_kwargs(),
+            ),
+            timeout=5.0,
+        )
+    finally:
+        clear_context()
+
+    # Delivered inline as the tool result.
+    assert result["reply_ready"] is True
+    assert result["reply"]["content"] == "Yes — prioritize churn risk."
+
+    from framework.services.conversation_service import ConversationService
+
+    # The reply part still exists and is still tagged injected/parent_agent_message
+    # (timeline + history rendering rely on that), but is now marked consumed.
+    injected = [
+        p
+        for p in await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1")
+        if p.extra_metadata.get("message_kind") == "parent_agent_message"
+    ]
+    assert len(injected) == 1
+    assert injected[0].extra_metadata["injected"] is True
+    assert injected[0].extra_metadata["reply_consumed_inline"] is True
+
+    # The child's next turn-boundary injection sweep must NOT re-deliver it.
+    pending = await ConversationService.get_pending_injections(
+        conversation_id="conv_1",
+        parent_call_id="sub_call_1",
+    )
+    assert pending == []
+
+
+@pytest.mark.asyncio
+async def test_message_parent_aggregate_reject_does_not_burn_per_child_counter(monkeypatch):
+    """REGRESSION (counter burn): the per-child wake counter must NOT be
+    incremented when the conversation-aggregate gate rejects the message. The
+    aggregate gate is checked first, so a child whose message is dropped for
+    aggregate-budget reasons keeps its full per-child budget intact."""
+    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    store = _InMemoryPartStore()
+    _bind_in_memory_db(monkeypatch, store)
+    per_child_increments = 0
+
+    async def _get_status(_task_id):
+        return _sub_agent_job()
+
+    async def _incr_child(_job_id):
+        nonlocal per_child_increments
+        per_child_increments += 1
+        return per_child_increments
+
+    async def _incr_conversation(*, tenant_id, conversation_id):
+        # Already over the aggregate budget.
+        return background_sub_agents.conversation_wake_budget() + 1
+
+    async def _wake(**_kwargs):
+        raise AssertionError("parent must not be woken once the aggregate budget is exhausted")
+
+    monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
+    monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr_child)
+    monkeypatch.setattr(background_sub_agents, "increment_conversation_wake_count", _incr_conversation)
+    monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
+
+    try:
+        result = await background_sub_agents.message_parent(
+            "Another update.",
+            mode="send_and_continue",
+            **_message_parent_runtime_kwargs(),
+        )
+    finally:
+        clear_context()
+
+    assert result["sent"] is False
+    assert "aggregate" in result["note"]
+    # The per-child counter was never touched — its budget is preserved.
+    assert per_child_increments == 0
+    assert await store.get_conversation_parts("conv_1", parent_call_id="sub_call_1") == []
 
 
 @pytest.mark.asyncio

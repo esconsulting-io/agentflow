@@ -98,6 +98,11 @@ class TurnState:
     # False when reflection buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
+    # Extra turns granted because a parent message landed during the final turn
+    # (after its top-of-turn injection check) and would otherwise be stranded
+    # unread. Bounded so a parent that messages on every completion boundary
+    # cannot uncap the run.
+    completion_injection_rechecks: int = 0
 
 
 class TurnOutcome(enum.Enum):

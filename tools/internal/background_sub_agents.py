@@ -782,36 +782,13 @@ async def message_parent(
 
     sub_agent_name = config.get("tool_name") if isinstance(config.get("tool_name"), str) else None
 
-    # Check the per-delegation wake budget BEFORE persisting anything. A looping
-    # child past the cap must not keep appending parts and burning seq blocks;
-    # over budget we persist nothing further and return the "wrap up" note.
-    wake_count = await increment_child_message_wake_count(job_id)
-    if wake_count > _CHILD_MESSAGE_WAKE_BUDGET:
-        logger.warning(
-            "Child→parent wake budget exhausted; message dropped and parent not woken",
-            data={
-                "task_id": job_id,
-                "child_call_id": child_call_id,
-                "wake_count": wake_count,
-                "budget": _CHILD_MESSAGE_WAKE_BUDGET,
-            },
-        )
-        return {
-            "sent": False,
-            "task_id": job_id,
-            "mode": mode,
-            "parent_wake_scheduled": False,
-            "note": (
-                "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
-                "finish your work, and let it complete."
-            ),
-        }
-
-    # Aggregate per-conversation budget. The per-child budget above bounds one
+    # Aggregate per-conversation budget. The per-child budget below bounds one
     # child, but a woken parent can dispatch more children that each wake again,
     # so total interim fan-out per conversation is unbounded without this cap.
-    # Checked BEFORE persistence for the same reason as the per-child budget:
-    # over budget, nothing new is written and the parent is not woken.
+    # Checked FIRST so a rejection here never burns a slot off the per-child
+    # counter (which would otherwise permanently shrink that child's budget for
+    # a message it never sent). Over budget, nothing is written and the parent is
+    # not woken.
     conversation_wake_count = await increment_conversation_wake_count(
         tenant_id=get_tenant_id(),
         conversation_id=conversation_id,
@@ -836,6 +813,32 @@ async def message_parent(
             "note": (
                 "Message not sent: this conversation has reached its aggregate parent-message budget across all "
                 "sub-agents. Stop messaging the parent, finish your work, and let it complete."
+            ),
+        }
+
+    # Per-delegation wake budget. Incremented only after the aggregate gate
+    # passes and immediately before persistence, so a looping child past the cap
+    # cannot keep appending parts and burning seq blocks; over budget we persist
+    # nothing further and return the "wrap up" note.
+    wake_count = await increment_child_message_wake_count(job_id)
+    if wake_count > _CHILD_MESSAGE_WAKE_BUDGET:
+        logger.warning(
+            "Child→parent wake budget exhausted; message dropped and parent not woken",
+            data={
+                "task_id": job_id,
+                "child_call_id": child_call_id,
+                "wake_count": wake_count,
+                "budget": _CHILD_MESSAGE_WAKE_BUDGET,
+            },
+        )
+        return {
+            "sent": False,
+            "task_id": job_id,
+            "mode": mode,
+            "parent_wake_scheduled": False,
+            "note": (
+                "Message not sent: this task has reached its parent-message budget. Stop messaging the parent, "
+                "finish your work, and let it complete."
             ),
         }
 
@@ -905,6 +908,14 @@ async def message_parent(
         timeout_seconds=wait_timeout or _MESSAGE_WAIT_DEFAULT_SECONDS,
         matches=_matches_parent_reply_part,
     )
+    if reply is not None:
+        # The parent's reply is delivered here as this tool's result. It is also
+        # an injected user part in the child's scope, so mark it consumed to keep
+        # the child's next turn-boundary injection sweep from re-delivering the
+        # same reply (exactly-once).
+        from framework.services.conversation_service import ConversationService
+
+        await ConversationService.mark_parent_reply_consumed_inline(reply["part_id"])
     response["reply_ready"] = reply is not None
     response["reply"] = reply
     if reply is None:

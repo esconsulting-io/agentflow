@@ -1507,6 +1507,25 @@ class ConversationService:
         return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
 
     @staticmethod
+    async def mark_parent_reply_consumed_inline(part_id: str) -> None:
+        """Mark a parent-agent reply part as already consumed by a waiting child.
+
+        A ``send_and_wait`` child reads the parent's reply directly as its tool
+        result. The reply part is also an injected user part, so without this
+        marker ``get_pending_injections`` would re-deliver it at the child's next
+        turn boundary (double delivery). Stamping ``reply_consumed_inline``
+        excludes it from that path while leaving ``injected`` intact for timeline
+        rendering and history rebuilding.
+        """
+        db = await get_database()
+        part = await db.get_conversation_part(part_id)
+        if part is None:
+            raise ValueError(f"Cannot mark parent reply consumed: conversation part not found: {part_id}")
+        metadata = dict(part.extra_metadata) if isinstance(part.extra_metadata, dict) else {}
+        metadata["reply_consumed_inline"] = True
+        await db.update_conversation_part(part_id, {"extra_metadata": metadata}, bump_replay_version=False)
+
+    @staticmethod
     async def get_conversation_part(part_id: str) -> ConversationPartData | None:
         """Fetch a single conversation part by id (regardless of replaced_at)."""
         db = await get_database()

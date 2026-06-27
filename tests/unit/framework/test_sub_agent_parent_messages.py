@@ -618,6 +618,131 @@ async def test_parent_message_reply_gets_continuation_turn_at_max_turn_boundary(
 
 
 @pytest.mark.asyncio
+async def test_completion_seam_consumes_injection_that_landed_during_final_turn(monkeypatch):
+    """REGRESSION (TOCTOU drop): a parent message can land via message_sub_agent
+    during the child's final turn — after that turn's top-of-turn injection check
+    but while the job is still ``processing``. The completion seam re-checks for
+    pending injections before the loop exits and takes one more turn to consume
+    it (granting a turn extension at the max-turns boundary), so the message is
+    never stranded unread."""
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    run_state.max_turns = 1
+    late_part = SimpleNamespace(
+        id="inject_late",
+        seq=30,
+        content="One more thing: also flag the renewal date.",
+        # No ``continue_after_reply`` — a plain late instruction the child folds in.
+        extra_metadata={"injected": True, "message_kind": "parent_agent_message"},
+    )
+    phases: list[str] = []
+    landed = False
+    turn_results = [
+        ChatTurnResult(
+            content="Original task done.",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=11,
+            reasoning_start_seq=None,
+        ),
+        ChatTurnResult(
+            content="Acknowledged — renewal date flagged.",
+            tool_calls=[],
+            reasoning="",
+            content_start_seq=12,
+            reasoning_start_seq=None,
+        ),
+    ]
+
+    async def _get_pending_injections(exclude_part_ids=None, **_kwargs):
+        # The message lands DURING the first (final) turn: invisible at its
+        # top-of-turn check, visible from the completion recheck onward.
+        if not landed:
+            return []
+        excluded = exclude_part_ids or set()
+        return [] if late_part.id in excluded else [late_part]
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        nonlocal landed
+        result = turn_results.pop(0)
+        landed = True
+        yield None, result
+
+    async def _fake_persist_final(self, *, context, turn_result, phase_text, **_kwargs):  # noqa: ANN001
+        phases.append(phase_text)
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    async def _unexpected_forced_final(self, **_kwargs):  # noqa: ANN001
+        raise AssertionError("the recheck-granted turn should complete normally, not force a final turn")
+        yield None
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+    monkeypatch.setattr(Agent, "_run_forced_final_turn", _unexpected_forced_final)
+
+    async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
+        pass
+
+    assert phases == ["final", "final"]
+    assert run_state.turn_state.completion_injection_rechecks == 1
+    assert run_state.max_turns == 2
+    assert run_state.turn_state.completed is True
+    # The late message was consumed exactly once on the extra turn.
+    late_messages = [m for m in context.conversation_history if m.get("content") == late_part.content]
+    assert len(late_messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypatch):
+    """The completion recheck must be a no-op when nothing is pending: a normal
+    completion exits immediately without burning an extra turn."""
+    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
+    context = _sub_agent_context()
+    run_state = _run_state()
+    poll_calls = 0
+
+    async def _get_pending_injections(**_kwargs):
+        nonlocal poll_calls
+        poll_calls += 1
+        return []
+
+    async def _fake_process_chat_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Task complete.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=context.next_seq(),
+                reasoning_start_seq=None,
+            ),
+        )
+
+    async def _fake_persist_final(self, *, context, turn_result, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append({"role": "assistant", "content": turn_result.content})
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        _get_pending_injections,
+    )
+    monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
+    monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
+
+    async for _event in sub_agent._run_turn_loop(context=context, run_state=run_state):
+        pass
+
+    assert run_state.turn_state.completed is True
+    assert run_state.turn_state.completion_injection_rechecks == 0
+    # One turn-top check + one completion recheck, then exit (no extra turn).
+    assert poll_calls == 2
+
+
+@pytest.mark.asyncio
 async def test_parent_message_reply_extension_cap_forces_final_turn(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
     context = _sub_agent_context()
