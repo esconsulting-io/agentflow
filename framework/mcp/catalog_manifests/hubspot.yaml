@@ -1,0 +1,18 @@
+catalog_id: hubspot
+display_name: HubSpot
+category: crm
+description: HubSpot appears to host an MCP endpoint, but evidence is not enough for quick install.
+status: blocked
+status_reason: OAuth metadata is reachable, but DCR and official endpoint docs are incomplete.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=hubspot
+  - https://developers.hubspot.com/
+transport: streamable_http
+auth_type: oauth
+endpoint_url: null
+server_name: null
+icon: https://www.hubspot.com/favicon.ico
+risk_tier: high
+read_write_notes: CRM tools are likely write-capable and tenant-sensitive.
+supports_secretless_oauth_metadata: true
+validation_notes: Keep blocked until install captures OAuth client config and endpoint docs are confirmed.

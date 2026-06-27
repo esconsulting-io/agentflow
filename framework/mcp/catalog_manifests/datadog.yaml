@@ -1,0 +1,18 @@
+catalog_id: datadog
+display_name: Datadog
+category: observability
+description: Datadog's hosted MCP server for selected observability toolsets.
+status: beta
+status_reason: Hosted Streamable HTTP fits, but the Datadog URL is under an unstable API path.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=datadog
+  - https://docs.datadoghq.com/bits_ai/mcp_server/
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=apm,llmobs
+server_name: datadog
+icon: https://www.datadoghq.com/favicon.ico
+risk_tier: high
+read_write_notes: Catalog uses narrow APM/LLM Observability toolsets to avoid broad write surfaces.
+supports_secretless_oauth_metadata: true
+validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.

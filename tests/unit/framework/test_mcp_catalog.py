@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import pytest
+
+import framework.mcp.catalog as mcp_catalog
+from framework.mcp.catalog import MCP_CATALOG_MANIFESTS, get_mcp_catalog_manifest, list_mcp_catalog_manifests
+from framework.mcp.models import validate_streamable_http_endpoint
+
+pytestmark = pytest.mark.unit
+
+
+def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:
+    assert set(MCP_CATALOG_MANIFESTS) == {
+        "amplitude",
+        "asana",
+        "atlassian",
+        "datadog",
+        "figma",
+        "hubspot",
+        "linear",
+        "metabase",
+        "notion",
+        "posthog",
+        "snowflake",
+        "unleash",
+    }
+    assert [item.catalog_id for item in list_mcp_catalog_manifests()] == sorted(MCP_CATALOG_MANIFESTS)
+
+
+def test_mcp_catalog_uses_one_manifest_file_per_provider() -> None:
+    manifest_dir = mcp_catalog._MANIFESTS_DIR
+    manifest_files = sorted(path for path in manifest_dir.glob("*.yaml"))
+
+    assert manifest_files
+    assert {path.stem for path in manifest_files} == set(MCP_CATALOG_MANIFESTS)
+    for path in manifest_files:
+        assert MCP_CATALOG_MANIFESTS[path.stem].catalog_id == path.stem
+
+
+def test_mcp_catalog_loads_manifests_lazily_and_fails_on_access(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    mcp_catalog._get_mcp_catalog_manifests.cache_clear()
+    monkeypatch.setattr(mcp_catalog, "_MANIFESTS_DIR", tmp_path)
+
+    with pytest.raises(ValueError, match="MCP catalog must include at least one manifest"):
+        list_mcp_catalog_manifests()
+
+    mcp_catalog._get_mcp_catalog_manifests.cache_clear()
+
+
+def test_mcp_catalog_uses_canonical_provider_display_names() -> None:
+    assert get_mcp_catalog_manifest("datadog").display_name == "Datadog"
+    assert get_mcp_catalog_manifest("hubspot").display_name == "HubSpot"
+    assert get_mcp_catalog_manifest("posthog").display_name == "PostHog"
+    assert get_mcp_catalog_manifest("snowflake").display_name == "Snowflake"
+
+
+def test_mcp_catalog_installable_entries_fit_current_runtime_contract() -> None:
+    for manifest in MCP_CATALOG_MANIFESTS.values():
+        if not manifest.installable:
+            continue
+        assert manifest.transport == "streamable_http"
+        assert manifest.auth_type in {"oauth", "static_headers"}
+        assert manifest.endpoint_url is not None
+        assert validate_streamable_http_endpoint(manifest.endpoint_url) == manifest.endpoint_url
+        assert manifest.server_name is not None
+        assert manifest.next_action in {"oauth", "static_headers"}
+
+
+def test_mcp_catalog_keeps_blocked_and_unsupported_entries_non_installable() -> None:
+    blocked = {"asana", "hubspot", "metabase"}
+    unsupported = {"snowflake", "unleash"}
+
+    for catalog_id in blocked:
+        manifest = get_mcp_catalog_manifest(catalog_id)
+        assert manifest is not None
+        assert manifest.status == "blocked"
+        assert manifest.next_action == "blocked"
+        assert manifest.installable is False
+        assert manifest.endpoint_url is None
+
+    for catalog_id in unsupported:
+        manifest = get_mcp_catalog_manifest(catalog_id)
+        assert manifest is not None
+        assert manifest.status == "unsupported"
+        assert manifest.next_action == "unsupported"
+        assert manifest.installable is False
+        assert manifest.endpoint_url is None
+
+
+def test_mcp_catalog_records_validation_notes_and_official_sources() -> None:
+    for manifest in MCP_CATALOG_MANIFESTS.values():
+        assert manifest.source_urls
+        assert all(url.startswith("https://") for url in manifest.source_urls)
+        assert manifest.icon is not None
+        assert manifest.icon.startswith("https://")
+        assert manifest.validation_notes
+        assert manifest.read_write_notes

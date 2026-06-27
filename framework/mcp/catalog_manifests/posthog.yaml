@@ -1,0 +1,18 @@
+catalog_id: posthog
+display_name: PostHog
+category: analytics
+description: PostHog's hosted MCP server for product analytics and project operations.
+status: supported
+status_reason: Official registry entry exposes hosted Streamable HTTP with bearer-token headers.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=posthog
+  - https://posthog.com/docs
+transport: streamable_http
+auth_type: static_headers
+endpoint_url: https://mcp.posthog.com/mcp
+server_name: posthog
+icon: https://posthog.com/favicon.svg
+risk_tier: high
+read_write_notes: Registry describes personal API key scopes with read/write project operations.
+supports_secretless_oauth_metadata: true
+validation_notes: Catalog uses static_headers because the registry contract is bearer PAT based.

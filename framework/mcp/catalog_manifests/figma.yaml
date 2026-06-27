@@ -1,0 +1,20 @@
+catalog_id: figma
+display_name: Figma
+category: design
+description: Figma's hosted Dev Mode MCP server for design context.
+status: beta
+status_reason: Official Figma guide marks the MCP server beta; hosted Streamable HTTP fits the runtime.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=figma
+  - https://github.com/figma/mcp-server-guide
+  - https://help.figma.com/hc/en-us/articles/32132100833559-Guide-to-the-Dev-Mode-MCP-Server
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.figma.com/mcp
+server_name: figma
+icon: https://static.figma.com/app/icon/1/favicon.svg
+oauth_scopes: mcp:connect
+risk_tier: medium
+read_write_notes: Primarily design-context reads, with some Figma tools exempt from read rate limits.
+supports_secretless_oauth_metadata: true
+validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.

@@ -1,0 +1,17 @@
+catalog_id: unleash
+display_name: Unleash
+category: feature_flags
+description: Unleash publishes an official MCP server package, but no hosted remote endpoint is listed.
+status: unsupported
+status_reason: No remote Streamable HTTP endpoint; AgentFlow does not run local stdio servers.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=unleash
+  - https://github.com/Unleash/unleash-mcp
+transport: stdio
+auth_type: null
+endpoint_url: null
+server_name: null
+icon: https://www.getunleash.io/favicon.ico
+risk_tier: high
+read_write_notes: Feature-flag changes are production-sensitive and write-heavy.
+validation_notes: Do not expose until Unleash provides a hosted public Streamable HTTP endpoint.

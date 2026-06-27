@@ -1,0 +1,17 @@
+catalog_id: snowflake
+display_name: Snowflake
+category: warehouse
+description: Snowflake Labs publishes an OSS MCP server, but it is not a hosted remote endpoint.
+status: unsupported
+status_reason: No remote Streamable HTTP endpoint; AgentFlow does not run local stdio servers.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=snowflake
+  - https://github.com/Snowflake-Labs/mcp
+transport: stdio
+auth_type: null
+endpoint_url: null
+server_name: null
+icon: https://www.snowflake.com/favicon.ico
+risk_tier: high
+read_write_notes: Warehouse SQL access is high-risk; AgentFlow has a guarded native SnowflakeAgent.
+validation_notes: Keep on the native Snowflake rail unless a hosted Snowflake MCP endpoint becomes available.

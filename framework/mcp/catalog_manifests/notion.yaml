@@ -1,0 +1,18 @@
+catalog_id: notion
+display_name: Notion
+category: knowledge
+description: Notion's hosted MCP server for workspace content.
+status: supported
+status_reason: Official registry entry exposes hosted Streamable HTTP and OAuth metadata probes successfully.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=notion
+  - https://developers.notion.com/docs/mcp
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.notion.com/mcp
+server_name: notion
+icon: https://www.notion.so/images/favicon.ico
+risk_tier: medium
+read_write_notes: Workspace content access can include mutations depending on Notion-granted capabilities.
+supports_secretless_oauth_metadata: true
+validation_notes: Unauthenticated MCP discovery returns 401; OAuth metadata discovery works without secrets.

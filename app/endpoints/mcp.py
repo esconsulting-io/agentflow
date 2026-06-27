@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
@@ -16,6 +16,15 @@ from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.logging.enhanced_logger import get_logger
+from framework.mcp.catalog import (
+    McpCatalogManifest,
+    McpCatalogNextAction,
+    McpCatalogRiskTier,
+    McpCatalogStatus,
+    McpCatalogTransport,
+    get_mcp_catalog_manifest,
+    list_mcp_catalog_manifests,
+)
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
 from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
 from framework.mcp.models import (
@@ -54,6 +63,7 @@ from framework.security.redaction import redact_text
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 logger = get_logger()
+MCP_CATALOG_ID_PATH = Path(min_length=2, max_length=64, pattern=r"^[a-z][a-z0-9_]{1,63}$")
 
 
 class McpServerCreateRequest(BaseModel):
@@ -303,6 +313,48 @@ class McpToolImportResponse(BaseModel):
     assigned: bool
 
 
+class McpCatalogItemResponse(BaseModel):
+    catalog_id: str
+    display_name: str
+    category: str
+    description: str
+    status: McpCatalogStatus
+    status_reason: str
+    source_urls: list[str]
+    transport: McpCatalogTransport
+    auth_type: AuthType | None
+    endpoint_url: str | None
+    server_name: str | None
+    icon: str | None
+    allowed_credential_scopes: list[CredentialScope]
+    default_credential_scope: CredentialScope
+    next_action: McpCatalogNextAction
+    installable: bool
+    risk_tier: McpCatalogRiskTier
+    read_write_notes: str
+    supports_secretless_discovery: bool
+    supports_secretless_oauth_metadata: bool
+    validation_notes: str
+
+
+class McpCatalogListResponse(BaseModel):
+    items: list[McpCatalogItemResponse]
+
+
+class McpCatalogInstallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_credential_scope: CredentialScope | None = None
+
+
+class McpCatalogInstallResponse(BaseModel):
+    catalog: McpCatalogItemResponse
+    next_action: McpCatalogNextAction
+    message: str
+    server: McpServerResponse | None = None
+    provisioned_tool_names: list[str] = Field(default_factory=list)
+
+
 async def _require_mcp_admin(current_user: Auth0User) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for MCP changes.")
     require_tool_scope_for_machine(current_user, "tools:write")
@@ -540,6 +592,32 @@ def _catalog_tool_count(server: McpServerRecord) -> int:
     return len(tools) if isinstance(tools, list) else 0
 
 
+def _catalog_response(manifest: McpCatalogManifest) -> McpCatalogItemResponse:
+    return McpCatalogItemResponse(
+        catalog_id=manifest.catalog_id,
+        display_name=manifest.display_name,
+        category=manifest.category,
+        description=manifest.description,
+        status=manifest.status,
+        status_reason=manifest.status_reason,
+        source_urls=list(manifest.source_urls),
+        transport=manifest.transport,
+        auth_type=manifest.auth_type,
+        endpoint_url=manifest.endpoint_url,
+        server_name=manifest.server_name,
+        icon=manifest.icon,
+        allowed_credential_scopes=list(manifest.allowed_credential_scopes),
+        default_credential_scope=manifest.default_credential_scope,
+        next_action=manifest.next_action,
+        installable=manifest.installable,
+        risk_tier=manifest.risk_tier,
+        read_write_notes=manifest.read_write_notes,
+        supports_secretless_discovery=manifest.supports_secretless_discovery,
+        supports_secretless_oauth_metadata=manifest.supports_secretless_oauth_metadata,
+        validation_notes=manifest.validation_notes,
+    )
+
+
 def _credential_summary_response(credential: McpCredentialRecord) -> McpCredentialSummaryResponse:
     return McpCredentialSummaryResponse(
         credential_scope=credential.credential_scope,
@@ -603,6 +681,14 @@ def _server_response(
     )
 
 
+async def _find_mcp_server_by_name(name: str) -> McpServerRecord | None:
+    servers = await McpService.list_servers()
+    for server in servers:
+        if server.name == name:
+            return server
+    return None
+
+
 async def _server_response_with_lookups(server: McpServerRecord, current_user: Auth0User) -> McpServerResponse:
     imported_tools, credentials = await asyncio.gather(
         McpService.list_imported_tools(server.id),
@@ -650,6 +736,107 @@ async def _discovery_response(discovery, *, server_id: str) -> McpDiscoveryRespo
     )
 
 
+@router.get("/catalog", response_model=McpCatalogListResponse)
+async def list_mcp_catalog(
+    current_user: Annotated[Auth0User, Depends(get_current_user)],
+) -> McpCatalogListResponse:
+    await _require_mcp_admin(current_user)
+    return McpCatalogListResponse(items=[_catalog_response(manifest) for manifest in list_mcp_catalog_manifests()])
+
+
+@router.get("/catalog/{catalog_id}", response_model=McpCatalogItemResponse)
+async def get_mcp_catalog_item(
+    catalog_id: Annotated[str, MCP_CATALOG_ID_PATH],
+    current_user: Annotated[Auth0User, Depends(get_current_user)],
+) -> McpCatalogItemResponse:
+    await _require_mcp_admin(current_user)
+    manifest = get_mcp_catalog_manifest(catalog_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"MCP catalog item '{catalog_id}' not found")
+    return _catalog_response(manifest)
+
+
+@router.post("/catalog/{catalog_id}/install", response_model=McpCatalogInstallResponse)
+async def install_mcp_catalog_item(
+    request: McpCatalogInstallRequest,
+    catalog_id: Annotated[str, MCP_CATALOG_ID_PATH],
+    current_user: Annotated[Auth0User, Depends(get_current_user)],
+) -> McpCatalogInstallResponse:
+    await _require_mcp_admin(current_user)
+    manifest = get_mcp_catalog_manifest(catalog_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"MCP catalog item '{catalog_id}' not found")
+    catalog = _catalog_response(manifest)
+    if not manifest.installable:
+        return McpCatalogInstallResponse(
+            catalog=catalog,
+            next_action=manifest.next_action,
+            message=manifest.status_reason,
+        )
+    if manifest.endpoint_url is None or manifest.server_name is None or manifest.auth_type is None:
+        raise HTTPException(status_code=500, detail=f"MCP catalog item '{catalog_id}' is missing install metadata")
+    default_scope = request.default_credential_scope or manifest.default_credential_scope
+    try:
+        validate_credential_scope_allowed(
+            credential_scope=default_scope,
+            allowed_credential_scopes=manifest.allowed_credential_scopes,
+            field_name="default_credential_scope",
+        )
+        existing = await _find_mcp_server_by_name(manifest.server_name)
+        if existing is None:
+            server = await McpService.create_server(
+                name=manifest.server_name,
+                display_name=manifest.display_name,
+                description=manifest.description,
+                icon=manifest.icon,
+                endpoint_url=manifest.endpoint_url,
+                allowed_credential_scopes=manifest.allowed_credential_scopes,
+                default_credential_scope=default_scope,
+                tenant_context_header=manifest.tenant_context_header,
+            )
+        else:
+            server = await McpService.update_server(
+                existing.id,
+                display_name=manifest.display_name,
+                description=manifest.description,
+                icon=manifest.icon,
+                endpoint_url=manifest.endpoint_url,
+                allowed_credential_scopes=manifest.allowed_credential_scopes,
+                default_credential_scope=default_scope,
+                tenant_context_header=manifest.tenant_context_header,
+                status="active",
+            )
+            if server is None:
+                raise HTTPException(status_code=404, detail=f"MCP server '{existing.id}' not found")
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409, detail=f"MCP server named '{manifest.server_name}' already exists"
+        ) from exc
+    except (McpServiceError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    provisioned = await _auto_provision_existing_mcp_catalog_after_server_save(
+        server=server,
+        current_user=current_user,
+    )
+    if not provisioned:
+        _invalidate_tool_registry_after_committed_mcp_mutation("mcp catalog install")
+    server_response = _server_response(
+        server,
+        imported_tool_count=len(await McpService.list_imported_tools(server.id)),
+        credentials=await _credential_summaries(server.id, current_user),
+    )
+    return McpCatalogInstallResponse(
+        catalog=catalog,
+        next_action=manifest.next_action,
+        message=f"MCP server '{manifest.display_name}' is installed. Next action: {manifest.next_action}.",
+        server=server_response,
+        provisioned_tool_names=provisioned,
+    )
+
+
 @router.post("/servers", response_model=McpServerResponse, status_code=status.HTTP_201_CREATED)
 async def create_mcp_server(
     request: McpServerCreateRequest,
@@ -663,7 +850,7 @@ async def create_mcp_server(
             description=request.description,
             icon=request.icon,
             endpoint_url=request.endpoint_url,
-            allowed_credential_scopes=request.allowed_credential_scopes,
+            allowed_credential_scopes=tuple(request.allowed_credential_scopes),
             default_credential_scope=request.default_credential_scope,
             tenant_context_header=request.tenant_context_header,
             oauth_issuer=request.oauth_issuer,
@@ -1155,6 +1342,8 @@ async def import_mcp_tool(
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
+    if tool_data.tool_type != "mcp":
+        raise HTTPException(status_code=500, detail="MCP tool import returned a non-MCP tool type")
     return McpToolImportResponse(
         tool_id=tool_data.id,
         name=tool_data.name,

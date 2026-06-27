@@ -1,0 +1,19 @@
+catalog_id: amplitude
+display_name: Amplitude
+category: analytics
+description: Amplitude's hosted MCP server for product analytics workflows.
+status: supported
+status_reason: Official registry entry exposes hosted Streamable HTTP and OAuth metadata.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=amplitude
+  - https://amplitude.com/docs
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.amplitude.com/mcp
+server_name: amplitude
+icon: https://amplitude.com/favicon.ico
+oauth_scopes: mcp:read mcp:write offline_access
+risk_tier: high
+read_write_notes: OAuth scopes include write; keep approval required before broad auto-use.
+supports_secretless_oauth_metadata: true
+validation_notes: US and EU hosted endpoints exist; catalog defaults to the US endpoint.

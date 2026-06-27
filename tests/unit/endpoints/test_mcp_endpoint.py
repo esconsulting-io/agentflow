@@ -152,6 +152,165 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
     assert "payload" not in body
 
 
+async def test_list_mcp_catalog_returns_validation_statuses() -> None:
+    async with _client(_principal()) as client:
+        response = await client.get("/api/v1/mcp/catalog")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    by_id = {item["catalog_id"]: item for item in body["items"]}
+    assert "id" not in body["items"][0]
+    assert by_id["linear"]["status"] == "supported"
+    assert by_id["linear"]["next_action"] == "oauth"
+    assert by_id["linear"]["installable"] is True
+    assert by_id["asana"]["status"] == "blocked"
+    assert by_id["asana"]["next_action"] == "blocked"
+    assert by_id["asana"]["installable"] is False
+    assert by_id["snowflake"]["status"] == "unsupported"
+    assert by_id["snowflake"]["next_action"] == "unsupported"
+
+
+async def test_install_mcp_catalog_supported_item_creates_server_and_returns_oauth_next_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created_calls: list[dict[str, Any]] = []
+    invalidated: list[str] = []
+
+    async def _list_servers() -> list[McpServerRecord]:
+        return []
+
+    async def _create_server(**kwargs: Any) -> McpServerRecord:
+        created_calls.append(kwargs)
+        return _server(
+            name=kwargs["name"],
+            display_name=kwargs["display_name"],
+            endpoint_url=kwargs["endpoint_url"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+        )
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: invalidated.append("x"))
+
+    async with _client(_principal()) as client:
+        response = await client.post("/api/v1/mcp/catalog/linear/install", json={})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["catalog"]["catalog_id"] == "linear"
+    assert "id" not in body["catalog"]
+    assert body["next_action"] == "oauth"
+    assert body["server"]["name"] == "linear"
+    assert body["server"]["endpoint_url"] == "https://mcp.linear.app/mcp"
+    assert body["provisioned_tool_names"] == []
+    assert created_calls == [
+        {
+            "name": "linear",
+            "display_name": "Linear",
+            "description": "Linear's hosted MCP server for issues, projects, and workspace context.",
+            "icon": "https://linear.app/favicon.ico",
+            "endpoint_url": "https://mcp.linear.app/mcp",
+            "allowed_credential_scopes": ("tenant", "user"),
+            "default_credential_scope": "tenant",
+            "tenant_context_header": None,
+        }
+    ]
+    assert invalidated == ["x"]
+
+
+async def test_install_mcp_catalog_blocked_item_does_not_mutate_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _create_server(**_kwargs: Any) -> None:
+        raise AssertionError("blocked catalog entries must not create MCP servers")
+
+    async def _update_server(_server_id: str, **_kwargs: Any) -> None:
+        raise AssertionError("blocked catalog entries must not update MCP servers")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post("/api/v1/mcp/catalog/asana/install", json={})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["catalog"]["catalog_id"] == "asana"
+    assert body["catalog"]["status"] == "blocked"
+    assert body["next_action"] == "blocked"
+    assert body["server"] is None
+
+
+async def test_install_mcp_catalog_existing_server_updates_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing = _server(name="notion", display_name="Old Notion", endpoint_url="https://old.example.com/mcp")
+    updated_calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def _list_servers() -> list[McpServerRecord]:
+        return [existing]
+
+    async def _update_server(server_id: str, **kwargs: Any) -> McpServerRecord:
+        updated_calls.append((server_id, kwargs))
+        return _server(
+            id=existing.id,
+            name="notion",
+            display_name=kwargs["display_name"],
+            endpoint_url=kwargs["endpoint_url"],
+            allowed_credential_scopes=tuple(kwargs["allowed_credential_scopes"]),
+            default_credential_scope=kwargs["default_credential_scope"],
+        )
+
+    async def _list_credentials(**_kwargs: Any) -> list[McpCredentialRecord]:
+        return []
+
+    async def _list_imported_tools(_server_id: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+    monkeypatch.setattr(McpService, "list_credentials", _list_credentials)
+    monkeypatch.setattr(McpService, "list_imported_tools", _list_imported_tools)
+    monkeypatch.setattr(mcp_endpoint_module.tool_registry, "invalidate_tenant_state", lambda: None)
+
+    async with _client(_principal()) as client:
+        response = await client.post("/api/v1/mcp/catalog/notion/install", json={"default_credential_scope": "user"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["server"]["default_credential_scope"] == "user"
+    assert updated_calls == [
+        (
+            existing.id,
+            {
+                "display_name": "Notion",
+                "description": "Notion's hosted MCP server for workspace content.",
+                "icon": "https://www.notion.so/images/favicon.ico",
+                "endpoint_url": "https://mcp.notion.com/mcp",
+                "allowed_credential_scopes": ("tenant", "user"),
+                "default_credential_scope": "user",
+                "tenant_context_header": None,
+                "status": "active",
+            },
+        )
+    ]
+
+
+async def test_mcp_catalog_rejects_invalid_catalog_id_casing() -> None:
+    async with _client(_principal()) as client:
+        response = await client.get("/api/v1/mcp/catalog/Linear")
+
+    assert response.status_code == 422, response.text
+
+
 async def test_create_mcp_server_rejects_http_icon_url_before_service(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _create_server(**_kwargs: Any) -> McpServerRecord:
         raise AssertionError("service should not be called for an invalid icon")
@@ -398,8 +557,40 @@ async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch:
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()["tool_id"] == "tool_mcp_return_policy"
+    body = response.json()
+    assert body["tool_id"] == "tool_mcp_return_policy"
+    assert body["tool_type"] == "mcp"
     assert calls == [("import", server_id), ("invalidate", "mcp tool import")]
+
+
+async def test_import_mcp_tool_rejects_non_mcp_service_tool_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    server_id = str(uuid.uuid4())
+    invalidated: list[str] = []
+
+    async def _import_tool(**_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            id="tool_native_return_policy",
+            name="return_policy",
+            description="Return policy",
+            tool_type="native",
+        )
+
+    monkeypatch.setattr(McpService, "import_tool", _import_tool)
+    monkeypatch.setattr(
+        mcp_endpoint_module,
+        "_invalidate_tool_registry_after_committed_mcp_mutation",
+        lambda reason: invalidated.append(reason),
+    )
+
+    async with _client(_principal()) as client:
+        response = await client.post(
+            f"/api/v1/mcp/servers/{server_id}/tools/import",
+            json={"remote_tool_name": "return_policy"},
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "MCP tool import returned a non-MCP tool type"
+    assert invalidated == ["mcp tool import"]
 
 
 def test_mcp_registry_invalidation_helper_invalidates_tenant_state(monkeypatch: pytest.MonkeyPatch) -> None:

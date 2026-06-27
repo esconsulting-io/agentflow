@@ -1,0 +1,17 @@
+catalog_id: metabase
+display_name: Metabase
+category: analytics
+description: Metabase MCP uses each tenant's own Metabase host rather than a global hosted endpoint.
+status: blocked
+status_reason: Registry URL is templated; quick install requires a concrete public HTTPS endpoint.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=metabase
+  - https://www.metabase.com/docs
+transport: streamable_http
+auth_type: static_headers
+endpoint_url: null
+server_name: null
+icon: https://www.metabase.com/images/favicon.svg
+risk_tier: medium
+read_write_notes: Mostly analytics reads, but host-specific permissions depend on the Metabase API token.
+validation_notes: Manual server creation can work with a concrete public Metabase /api/mcp URL.

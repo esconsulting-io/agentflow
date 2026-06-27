@@ -1,0 +1,19 @@
+catalog_id: linear
+display_name: Linear
+category: project_management
+description: Linear's hosted MCP server for issues, projects, and workspace context.
+status: supported
+status_reason: Official registry entry exposes hosted Streamable HTTP and OAuth metadata probes successfully.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=linear
+  - https://linear.app/docs/mcp
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.linear.app/mcp
+server_name: linear
+icon: https://linear.app/favicon.ico
+oauth_scopes: read write
+risk_tier: high
+read_write_notes: Includes read and write scopes; default provisioning should keep approval required.
+supports_secretless_oauth_metadata: true
+validation_notes: MCP discovery returns 401 without credentials; OAuth metadata works without secrets.

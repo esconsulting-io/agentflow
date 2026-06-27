@@ -1,0 +1,18 @@
+catalog_id: atlassian
+display_name: Atlassian
+category: project_management
+description: Atlassian Rovo MCP for Jira and Confluence context.
+status: beta
+status_reason: Registry exposes a Streamable HTTP authv2 endpoint; older docs still show SSE.
+source_urls:
+  - https://registry.modelcontextprotocol.io/v0/servers?search=atlassian
+  - https://support.atlassian.com/rovo/docs/setting-up-ides/
+transport: streamable_http
+auth_type: oauth
+endpoint_url: https://mcp.atlassian.com/v1/mcp/authv2
+server_name: atlassian
+icon: https://www.atlassian.com/favicon.ico
+risk_tier: high
+read_write_notes: Jira and Confluence actions can mutate project data; keep approval required.
+supports_secretless_oauth_metadata: true
+validation_notes: The older /v1/mcp endpoint did not advertise OAuth metadata; /v1/mcp/authv2 did.
