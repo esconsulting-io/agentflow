@@ -557,3 +557,60 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     # The persisted bytes are the full result, not the preview placeholder.
     assert '"truncated"' not in str(captured["encoded_data"])
     assert '"items"' in str(captured["encoded_data"])
+
+
+@pytest.mark.asyncio
+async def test_small_unregistered_result_skips_serialization(monkeypatch):
+    """A tiny unregistered result returns None without serializing it."""
+    small_result = {"rows": [{"id": 1, "name": "Acme"}]}
+
+    real_dumps = json.dumps
+    payload_dumps_calls = 0
+
+    def _counting_dumps(obj, *args, **kwargs):
+        nonlocal payload_dumps_calls
+        if obj is small_result:
+            payload_dumps_calls += 1
+        return real_dumps(obj, *args, **kwargs)
+
+    def _explode():
+        raise AssertionError("cache must not be touched for a small result")
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", _explode)
+    monkeypatch.setattr(result_summarizers.json, "dumps", _counting_dumps)
+
+    summary = await result_summarizers.cache_large_result(
+        result=small_result,
+        tool_name="unregistered_small_fixture",
+        conversation_id="conv_small",
+    )
+
+    assert summary is None
+    assert payload_dumps_calls == 0
+
+
+def test_json_length_reaches_below_and_above_threshold():
+    assert not result_summarizers._json_length_reaches({"a": 1, "b": "x"}, 10000)
+    # An upper bound never under-reports, so a genuinely large payload reaches it.
+    big = {"rows": [{"id": i, "blob": "y" * 200} for i in range(500)]}
+    assert result_summarizers._json_length_reaches(big, 10000)
+
+
+def test_json_length_reaches_exits_early_on_huge_container():
+    # A million-element list must short-circuit on the structural count, not walk.
+    assert result_summarizers._json_length_reaches(list(range(1_000_000)), 10000)
+
+
+def test_json_length_reaches_is_a_true_upper_bound():
+    # Whenever it reports "below", the real serialized length is below too.
+    for payload in (
+        {},
+        {"k": "v"},
+        {"items": [1, 2, 3], "note": "short"},
+        ["a", "b", {"nested": True, "n": None}],
+        {"unicode": "café résumé", "num": 3.14159},
+    ):
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        if not result_summarizers._json_length_reaches(payload, 10000):
+            assert len(encoded) < 10000

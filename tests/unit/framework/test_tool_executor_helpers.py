@@ -17,6 +17,7 @@ from framework.agents.tool_executor import (
     _build_non_blocking_result,
     _emit_non_blocking_start,
     _get_call_display_metadata,
+    _is_tool_error_result,
     _is_well_formed_tool_call,
     _normalize_background_status,
     _read_max_concurrent_tools_from_env,
@@ -1290,3 +1291,29 @@ async def test_end_capture_filters_by_call_id_with_nested_dict_end():
     assert len(tool_messages) == 1
     assert "real-result" in tool_messages[0]["content"]
     assert "do-not-surface" not in tool_messages[0]["content"]
+
+
+# ---------------------------------------------------------------------------
+# _is_tool_error_result
+# ---------------------------------------------------------------------------
+
+
+def test_is_tool_error_result_classifies_real_error():
+    """A framework error result (error_message + error_type) is a failure."""
+    assert _is_tool_error_result({"error_message": "boom", "error_type": "ToolExecutionError"})
+
+
+def test_is_tool_error_result_ignores_benign_error_message_field():
+    """A success dict carrying an ``error_message``-named data field with no
+    ``error_type`` is NOT a failure (so it still caches and reports success)."""
+    assert not _is_tool_error_result({"rows": [{"error_message": "n/a"}], "error_message": "0 errors found"})
+
+
+def test_is_tool_error_result_requires_non_empty_message():
+    assert not _is_tool_error_result({"error_message": "", "error_type": "X"})
+    assert not _is_tool_error_result({"error_message": None, "error_type": "X"})
+
+
+def test_is_tool_error_result_non_dict_is_not_error():
+    assert not _is_tool_error_result("error_message")
+    assert not _is_tool_error_result(None)

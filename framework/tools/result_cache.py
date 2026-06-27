@@ -41,6 +41,24 @@ _NOT_EXPIRED = sa.or_(
 )
 
 
+class _ItemsNotTabular:
+    """Sentinel: the cache row is present but exposes no single list to tabulate.
+
+    Generic caching writes an empty ``items_key`` when a dict has zero or more
+    than one list field, so its result is not expandable as a table even though
+    the row is live. ``get_items`` returns this (not ``None``) for that case so
+    callers can tell "row present, not tabular" apart from "row missing/expired".
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "ITEMS_NOT_TABULAR"
+
+
+ITEMS_NOT_TABULAR = _ItemsNotTabular()
+
+
 @dataclass(frozen=True)
 class CachedResultRef:
     """Durable cache reference plus the metadata callers can safely show."""
@@ -170,8 +188,13 @@ class ResultCache:
             row = result.first()
         return row.data if row else None
 
-    async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None:
-        """Retrieve just the items array for artifact expansion. Returns None if expired."""
+    async def get_items(self, conversation_id: str, cache_id: str) -> list[Any] | None | _ItemsNotTabular:
+        """Retrieve the items array for artifact expansion.
+
+        Returns the list on success, ``None`` when the row is missing or expired,
+        and ``ITEMS_NOT_TABULAR`` when the row is live but resolves to no single
+        list (e.g. a generic cache with an empty ``items_key``).
+        """
         predicate = _scoped_predicate(conversation_id, cache_id)
         if predicate is None:
             return None
@@ -182,16 +205,18 @@ class ResultCache:
             )
             row = result.first()
 
-        if not row or not row.items_key:
+        if not row:
             return None
+        if not row.items_key:
+            return ITEMS_NOT_TABULAR
 
         obj: Any = row.data
         for part in row.items_key.split("."):
             if isinstance(obj, dict):
                 obj = obj.get(part)
             else:
-                return None
-        return obj if isinstance(obj, list) else None
+                return ITEMS_NOT_TABULAR
+        return obj if isinstance(obj, list) else ITEMS_NOT_TABULAR
 
     async def clear_conversation(self, conversation_id: str) -> None:
         """Delete this tenant's entries for a conversation.

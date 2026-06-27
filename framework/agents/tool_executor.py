@@ -367,6 +367,23 @@ def _fallback_tool_result(tool_name: str | None, *, cancelled: bool) -> dict[str
     }
 
 
+def _is_tool_error_result(result: Any) -> bool:
+    """Whether a tool result dict represents a failure.
+
+    Error results from the runner's ERROR events, ``_fallback_tool_result``,
+    and the executor's own exception handler all pair the stable
+    ``error_message``/``error_type`` keys (see the ERROR event built in
+    ``framework/models/executable.py``). Requiring both — with a non-empty
+    ``error_message`` string — keeps a success dict that merely carries a
+    benign ``error_message``-named data field from being read as a failure
+    (which would skip caching and mark the call failed).
+    """
+    if not isinstance(result, dict):
+        return False
+    message = result.get("error_message")
+    return isinstance(message, str) and bool(message) and "error_type" in result
+
+
 def _record_context_error(context: ExecutionContext, op: str, exc: BaseException) -> None:
     errors = context.get_custom_metrics().get("persistence_errors", [])
     if not isinstance(errors, list):
@@ -1987,7 +2004,7 @@ class ToolExecutor:
                 if not terminal_event_seen and final_result is None:
                     final_result = _fallback_tool_result(tool_name, cancelled=False)
                 if emit_synthetic_progress:
-                    failed = isinstance(final_result, dict) and "error_message" in final_result
+                    failed = _is_tool_error_result(final_result)
                     await batch.event_queue.put(
                         _synthetic_progress_event(
                             context=context,
@@ -2005,7 +2022,7 @@ class ToolExecutor:
 
             # Record result
             tool_result_ready_time = time.perf_counter()
-            is_error_result = isinstance(final_result, dict) and "error_message" in final_result
+            is_error_result = _is_tool_error_result(final_result)
             llm_result = final_result if final_result is not None else ""
 
             cached_summary = None

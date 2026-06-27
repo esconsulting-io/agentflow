@@ -42,6 +42,51 @@ def _unbounded_result(result: Any) -> Any:
     return getattr(result, "_unbounded_tool_result", result)
 
 
+def _json_length_reaches(obj: Any, limit: int) -> bool:
+    """Whether an upper bound on ``obj``'s serialized JSON length reaches ``limit``.
+
+    Accumulates a per-node upper bound on the character count
+    ``json.dumps(..., ensure_ascii=False, default=str)`` can emit, returning
+    True as soon as the bound reaches ``limit`` — so a multi-MB payload exits
+    after roughly ``limit`` chars instead of being fully walked. When it returns
+    False the real serialized length is guaranteed below ``limit``, so callers
+    can skip serialization entirely.
+    """
+    stack: list[Any] = [obj]
+    total = 0
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            total += len(node) * 6 + 2  # worst case every char escapes to \uXXXX, plus quotes
+        elif isinstance(node, bool):
+            total += 5  # "false"
+        elif node is None:
+            total += 4  # "null"
+        elif isinstance(node, (int, float)):
+            total += len(str(node))
+        elif isinstance(node, dict):
+            total += 2 + len(node)  # braces + per-item commas
+            if total >= limit:
+                return True
+            for key, value in node.items():
+                total += len(str(key)) * 6 + 3  # quoted/escaped key + colon
+                if total >= limit:
+                    return True
+                stack.append(value)
+            continue
+        elif isinstance(node, (list, tuple)):
+            total += 2 + len(node)  # brackets + commas
+            if total >= limit:
+                return True
+            stack.extend(node)
+            continue
+        else:
+            total += len(str(node)) * 6 + 2  # default=str fallback, quoted
+        if total >= limit:
+            return True
+    return False
+
+
 def _preview_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         return value[:GENERIC_SUMMARY_PREVIEW_CHARS] + (
@@ -577,6 +622,12 @@ async def cache_large_result(
         return None
 
     threshold = config.cache_threshold if config is not None and config.cache_threshold is not None else CACHE_THRESHOLD
+    # Unregistered tools cache only above ``threshold``. When an upper bound on
+    # the serialized length is already below it, the exact length is too — skip
+    # the off-thread json.dumps that every small result otherwise pays just to
+    # be discarded. Registered tools (and always-cache thresholds) are unchanged.
+    if config is None and threshold > ALWAYS_CACHE and not _json_length_reaches(full_result, threshold):
+        return None
     try:
         # Serialize the result exactly once for the whole cache path: the
         # threshold check below and ``ResultCache.store`` both consume this

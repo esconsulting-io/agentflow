@@ -63,6 +63,9 @@ _EXPIRED_CACHE_MSG = (
 )
 
 
+_NON_TABULAR_CACHE_MSG = "\n\n*The cached result ({cache_id}) is not a single table and cannot be expanded inline.*\n\n"
+
+
 def _json_for_xml(value: Any, *, attr: bool = False) -> str:
     """Serialize JSON so cache-ref payload cannot close or inject the surrounding XML.
 
@@ -615,7 +618,7 @@ class ArtifactMiddleware:
         ``<account_activity_timeline ref="cr_abc" />``
             → ``<account_activity_timeline>{...}</account_activity_timeline>``
         """
-        from framework.tools.result_cache import get_result_cache
+        from framework.tools.result_cache import ITEMS_NOT_TABULAR, get_result_cache
 
         cache = get_result_cache()
 
@@ -702,6 +705,12 @@ class ArtifactMiddleware:
                         data={"cache_id": cache_id, "conversation_id": self.conversation_id},
                     )
                     parts.append(_EXPIRED_CACHE_MSG.format(cache_id=cache_id))
+                elif data is ITEMS_NOT_TABULAR:
+                    logger.info(
+                        "Cache ref is live but not tabular",
+                        data={"cache_id": cache_id, "conversation_id": self.conversation_id},
+                    )
+                    parts.append(_NON_TABULAR_CACHE_MSG.format(cache_id=cache_id))
                 elif tag_name == "table":
                     data_json = _json_for_xml(data, attr=True)
                     parts.append(f"<table{attr_str} data='{data_json}' />")

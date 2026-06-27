@@ -912,3 +912,25 @@ async def test_record_spend_after_usage_settles_budget_reservations_in_caller_co
     finally:
         litellm_service._tenant_budget_reservations.reset(tenant_token)
         litellm_service._user_budget_reservations.reset(user_token)
+
+
+def test_join_completion_text_counts_tool_call_name_once_and_arguments():
+    """The token-count fallback reads the assigned slot name (counted once even
+    when a bridge resent it per delta) plus the streamed argument fragments."""
+    from framework.llm import litellm_service
+
+    slots = {
+        0: {
+            "id": "call_1",
+            "type": "function",
+            # Name was resent on every delta; the accounting slot assigns it, so
+            # ``function.name`` holds it exactly once (not ``search_websearch_web``).
+            "function": {"name": "search_web", "arguments": ""},
+            "_argument_parts": ['{"q":', '"hi"}'],
+        }
+    }
+
+    text = litellm_service._join_completion_text(["answer "], ["reasoning"], slots)
+
+    assert text == 'answer reasoningsearch_web{"q":"hi"}'
+    assert text.count("search_web") == 1

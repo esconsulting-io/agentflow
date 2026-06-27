@@ -1160,6 +1160,48 @@ class TestStreamingArtifacts:
         assert result == "Before  after."
 
     @pytest.mark.asyncio
+    async def test_table_cache_ref_renders_rows(self, middleware, monkeypatch):
+        class _Cache:
+            async def get_items(self, *_args, **_kwargs):
+                return [{"account": "Acme"}]
+
+        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+
+        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
+
+        assert "<table" in result and "Acme" in result
+        assert "no longer available" not in result
+        assert "not a single table" not in result
+
+    @pytest.mark.asyncio
+    async def test_table_cache_ref_non_tabular_is_not_reported_as_expired(self, middleware, monkeypatch):
+        from framework.tools.result_cache import ITEMS_NOT_TABULAR
+
+        class _Cache:
+            async def get_items(self, *_args, **_kwargs):
+                return ITEMS_NOT_TABULAR
+
+        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+
+        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
+
+        assert "not a single table" in result
+        assert "no longer available" not in result
+
+    @pytest.mark.asyncio
+    async def test_table_cache_ref_missing_row_reports_expired(self, middleware, monkeypatch):
+        class _Cache:
+            async def get_items(self, *_args, **_kwargs):
+                return None
+
+        monkeypatch.setattr("framework.tools.result_cache.get_result_cache", lambda: _Cache())
+
+        result = await middleware.process_chunk('<table ref="cr_123456abcdef" />')
+
+        assert "no longer available" in result
+        assert "not a single table" not in result
+
+    @pytest.mark.asyncio
     async def test_emit_streaming_artifact_marker_skips_when_active_id_exists(
         self,
         middleware,

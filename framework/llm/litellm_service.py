@@ -1020,7 +1020,9 @@ def _join_completion_text(
     """
     parts: list[str] = [*collected_content, *collected_reasoning]
     for slot in tool_call_slots.values():
-        parts.extend(slot.get("_name_parts", ()))
+        name = slot.get("function", {}).get("name")
+        if name:
+            parts.append(name)
         parts.extend(slot.get("_argument_parts", ()))
     return "".join(parts)
 
@@ -4470,7 +4472,6 @@ class LiteLLMService:
                         or None
                     )
                     for slot in tool_call_slots.values():
-                        slot["function"]["name"] = "".join(slot.pop("_name_parts", []))
                         slot["function"]["arguments"] = "".join(slot.pop("_argument_parts", []))
                     collected_tool_calls = [_serialize_tool_call(tc) for tc in tool_call_slots.values()]
                     annotate_llmobs_span(
@@ -4768,7 +4769,6 @@ class LiteLLMService:
                                         "id": tc_id or "",
                                         "type": "function",
                                         "function": {"name": "", "arguments": ""},
-                                        "_name_parts": [],
                                         "_argument_parts": [],
                                     }
                                     tool_call_slots[key] = slot
@@ -4778,7 +4778,11 @@ class LiteLLMService:
                                 if tc_fn is not None:
                                     fn_name = getattr(tc_fn, "name", None)
                                     if fn_name:
-                                        slot["_name_parts"].append(fn_name)
+                                        # The name arrives whole; some bridges resend it on
+                                        # every delta, so assign (don't accumulate) to avoid
+                                        # ``search_web`` -> ``search_websearch_web``. Arguments
+                                        # below legitimately stream as fragments.
+                                        slot["function"]["name"] = fn_name
                                     fn_args = getattr(tc_fn, "arguments", None)
                                     if fn_args:
                                         slot["_argument_parts"].append(fn_args)
