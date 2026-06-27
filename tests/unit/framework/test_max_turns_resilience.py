@@ -19,7 +19,6 @@ durable-row idempotency, not a re-implementation.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -88,17 +87,30 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
     async def _prepare_run(**_kwargs):  # noqa: ANN003
         return run_state
 
-    persist_trace_phase_completion = AsyncMock()
+    # Capture the dispatch decision directly rather than asserting on a
+    # backgrounded DB write after a drain — the latter is order-/timing-
+    # sensitive under asyncio scheduling and can flake. ``cr_frame.f_locals``
+    # exposes the ``(context, event)`` arguments bound on the (not-yet-run)
+    # coroutine. ``_do``'s ``finally`` also backgrounds ``_log_final_metrics``
+    # here, so filter to the trace-phase persistence coroutine.
+    dispatched: list[tuple] = []
+
+    def _capture(coro, **_kwargs):
+        if coro.cr_code.co_name == "_persist_trace_phase_completion_safe":
+            locals_ = coro.cr_frame.f_locals
+            dispatched.append((locals_["context"], locals_["event"]))
+        coro.close()
+
     monkeypatch.setattr(agent, "_prepare_run", _prepare_run)
-    monkeypatch.setattr("framework.agents.agent.persist_trace_phase_completion", persist_trace_phase_completion)
+    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _capture)
 
     events = [event async for event in agent._do("summarize tasks", context, max_turns=0)]
 
+    # Both phase events are still yielded into the stream unchanged...
     assert events == trace_events
-    assert [call.args for call in persist_trace_phase_completion.await_args_list] == [
-        (context, trace_events[0]),
-        (context, trace_events[1]),
-    ]
+    # ...but only the END phase event is dispatched for persistence; the
+    # START event is a no-op in persistence and must not be dispatched.
+    assert dispatched == [(context, trace_events[1])]
 
 
 @pytest.fixture

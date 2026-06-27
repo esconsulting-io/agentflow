@@ -53,6 +53,7 @@ from framework.agents.trace_phases import (
     TracePhase,
     TracePhaseRecorder,
     completed_phase_events,
+    is_trace_phase_event,
     persist_trace_phase_completion,
 )
 from framework.artifacts import Artifact, list_artifacts
@@ -225,6 +226,27 @@ async def _persist_trace_phase_completion_safe(context: ExecutionContext, event:
         await persist_trace_phase_completion(context, event)
     except Exception as exc:  # noqa: BLE001 - diagnostic traces must not break the agent stream
         _record_context_error(context, "Agent.persist trace phase", exc)
+
+
+def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
+    """Persist a completed trace phase off the event-stream critical path.
+
+    The pre-first-token phases (``build_model_request``, ``open_model_stream``)
+    end before any content delta is yielded, so awaiting their DB write inline
+    gates the first token on a sequential round-trip. Trace-phase rows carry
+    explicit ``seq``/``response_seq``, so timeline rehydration does not depend
+    on write order — backgrounding changes no correctness semantics. Failures
+    are still recorded on the context inside
+    ``_persist_trace_phase_completion_safe``. Only END trace-phase events ever
+    reach a DB write in ``persist_trace_phase_completion``; gating here keeps
+    the per-delta hot path from spawning no-op tasks.
+    """
+    if event.type != EventType.END or not is_trace_phase_event(event):
+        return
+    fire_and_forget(
+        _persist_trace_phase_completion_safe(context, event),
+        description="trace phase persistence",
+    )
 
 
 async def _complete_trace_phase(
@@ -1853,7 +1875,7 @@ class Agent(PromptMixin, Executable):
                     break
                 if type(event.seq) is int and context.seq_counter <= event.seq:
                     context.seq_counter = event.seq + 1
-                await _persist_trace_phase_completion_safe(context, event)
+                _dispatch_trace_phase_completion(context, event)
                 if event.type == EventType.DELTA:
                     if isinstance(event.content, str):
                         if is_reasoning_content_type(getattr(event.metadata, "content_type", None)):
@@ -2099,7 +2121,7 @@ class Agent(PromptMixin, Executable):
             raise
 
         for trace_event in run_state.trace_events:
-            await _persist_trace_phase_completion_safe(context, trace_event)
+            _dispatch_trace_phase_completion(context, trace_event)
             yield trace_event
 
         teardown_trace_events: list[Event] = []
