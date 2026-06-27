@@ -1541,14 +1541,14 @@ class ConversationService:
         same transaction so a failed regenerate never leaves a stale
         response_id pointing at a now-replaced response.
 
-        Artifacts the replaced parts streamed are driven to a terminal
-        status (mirroring the reflection-reject cleanup) so a regenerated
-        turn never leaves live ``complete``/actionable artifact rows
-        detached from any active text part. Returns the count of parts
+        Artifacts the replaced turn's agent calls produced are driven to a
+        terminal status (mirroring the reflection-reject cleanup) so a
+        regenerated turn never leaves live ``complete``/actionable artifact
+        rows detached from any active text part. Returns the count of parts
         replaced.
         """
         db = await get_database()
-        replaced_part_ids = await db.mark_conversation_parts_replaced(
+        replaced_parts = await db.mark_conversation_parts_replaced(
             conversation_id,
             from_seq,
             clear_metadata_keys=(
@@ -1557,26 +1557,43 @@ class ConversationService:
                 ConversationService.SCOPED_MEMORY_CHECKPOINTS_METADATA_KEY,
             ),
         )
-        if replaced_part_ids:
-            await ConversationService._supersede_replaced_part_artifacts(conversation_id, set(replaced_part_ids))
-        return len(replaced_part_ids)
+        if replaced_parts:
+            replaced_part_ids = {part_id for part_id, _call_id in replaced_parts}
+            replaced_call_ids = {call_id for _part_id, call_id in replaced_parts if call_id}
+            await ConversationService._supersede_replaced_part_artifacts(
+                conversation_id, replaced_part_ids, replaced_call_ids
+            )
+        return len(replaced_parts)
 
     @staticmethod
-    async def _supersede_replaced_part_artifacts(conversation_id: str, replaced_part_ids: set[str]) -> None:
-        """Drive artifacts created by ``replaced_part_ids`` to a terminal status.
+    async def _supersede_replaced_part_artifacts(
+        conversation_id: str, replaced_part_ids: set[str], replaced_call_ids: set[str]
+    ) -> None:
+        """Drive artifacts produced by the replaced turn to a terminal status.
 
-        A regenerate soft-replaces text parts but the artifact rows those
-        parts streamed (``created_by_part_id`` points at the now-replaced
-        part) stay live unless we supersede them, leaving the review gate
-        surfacing drafts from a turn the user discarded.
+        A regenerate soft-replaces a turn's parts but the artifacts those parts
+        produced stay live unless we supersede them, leaving the review gate
+        surfacing drafts from a turn the user discarded. Artifacts record their
+        origin under ``created_by_part_id`` in one of three schemes:
+          * streamed artifacts use ``artifact_creator_part_id(call_id)``;
+          * tool/automation artifacts use the raw ``call_id``;
+          * internal-tool artifacts (html_canvas, model_council, model_election,
+            podcast_episode) use the user-message part id, which IS one of the
+            replaced part row ids.
+        Match all three against the discarded turn's parts — and nothing else —
+        so exactly that turn's artifacts are superseded, never a still-active
+        turn's (no artifact is stamped with an assistant text-segment row id).
         """
         # Imported lazily: ``artifact_service`` -> ``context_writer`` ->
         # ``conversation_service`` is a module-level import cycle.
-        from framework.services.artifact_service import ArtifactService
+        from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
         from framework.streaming.artifact_middleware import supersede_streamed_artifacts
 
+        creator_ids = (
+            replaced_part_ids | {artifact_creator_part_id(call_id) for call_id in replaced_call_ids} | replaced_call_ids
+        )
         artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-        orphaned_ids = [a.id for a in artifacts if a.created_by_part_id in replaced_part_ids]
+        orphaned_ids = [a.id for a in artifacts if a.created_by_part_id in creator_ids]
         if orphaned_ids:
             await supersede_streamed_artifacts(orphaned_ids)
 

@@ -123,16 +123,24 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits()
     assert response_row["seq"] >= 4
 
 
-async def test_regenerate_supersedes_streamed_artifacts() -> None:
-    """Regenerate must drive a replaced part's artifacts to a terminal status."""
+async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
+    """Regenerate must drive the discarded turn's artifacts to a terminal status.
+
+    Artifacts stamp ``created_by_part_id`` from the producing agent ``call_id``
+    in two schemes — streamed artifacts use ``artifact_creator_part_id(call_id)``
+    while tool/automation artifacts use the raw ``call_id`` — and the part rows
+    carry that ``call_id`` (never the artifact's ``created_by_part_id`` string).
+    Both schemes must be superseded; an artifact from a different, still-active
+    turn must not be.
+    """
     # Imported lazily to avoid the artifact_service import cycle at module load.
-    from framework.services.artifact_service import ArtifactService
+    from framework.services.artifact_service import ArtifactService, artifact_creator_part_id
 
     database = await _make_database()
     suffix = uuid4().hex
     conversation_id = f"test_regen_art_{suffix}"
-    user_part_id = f"user_{suffix}"
-    assistant_part_id = f"asst_{suffix}"
+    replaced_call_id = f"call_replaced_{suffix}"
+    active_call_id = f"call_active_{suffix}"
 
     async with database.async_session_factory() as session:
         session.add(
@@ -140,26 +148,47 @@ async def test_regenerate_supersedes_streamed_artifacts() -> None:
                 id=conversation_id,
                 title="regenerate artifact test",
                 extra_metadata={},
-                next_conversation_part_seq=2,
+                next_conversation_part_seq=4,
             )
         )
         session.add_all(
             [
                 ConversationPart(
-                    id=user_part_id,
+                    id=f"active_text_{suffix}",
                     conversation_id=conversation_id,
-                    part_type="user",
+                    part_type="agent_text",
                     seq=0,
-                    content="please draft an email",
+                    content="prior, still-active turn",
+                    call_id=active_call_id,
                     display_metadata={},
                     extra_metadata={},
                 ),
                 ConversationPart(
-                    id=assistant_part_id,
+                    id=f"user_{suffix}",
+                    conversation_id=conversation_id,
+                    part_type="user",
+                    seq=1,
+                    content="please draft an email and an automation",
+                    display_metadata={},
+                    extra_metadata={},
+                ),
+                ConversationPart(
+                    id=f"asst_text_{suffix}",
                     conversation_id=conversation_id,
                     part_type="agent_text",
-                    seq=1,
+                    seq=2,
                     content="here is your draft",
+                    call_id=replaced_call_id,
+                    display_metadata={},
+                    extra_metadata={},
+                ),
+                ConversationPart(
+                    id=f"asst_tool_{suffix}",
+                    conversation_id=conversation_id,
+                    part_type="tool_request",
+                    seq=3,
+                    content="create_automation",
+                    call_id=replaced_call_id,
                     display_metadata={},
                     extra_metadata={},
                 ),
@@ -167,22 +196,60 @@ async def test_regenerate_supersedes_streamed_artifacts() -> None:
         )
         await session.commit()
 
-    # Artifact streamed by the assistant turn that the regenerate replaces.
-    artifact = await ArtifactService.create_artifact(
+    # Streamed artifact: created_by_part_id == artifact_creator_part_id(call_id).
+    streamed = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
         artifact_type="draft_email",
         content={"to": ["a@example.com"], "subject": "hi", "body": "draft"},
-        created_by_part_id=assistant_part_id,
+        created_by_part_id=artifact_creator_part_id(replaced_call_id),
+        state={"stream_status": "complete"},
+        validate_content=False,
+    )
+    # Tool/automation artifact: created_by_part_id == raw call_id.
+    raw = await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type="draft_email",
+        content={"to": ["b@example.com"], "subject": "bye", "body": "draft2"},
+        created_by_part_id=replaced_call_id,
+        state={"stream_status": "complete"},
+        validate_content=False,
+    )
+    # Internal-tool artifact (html_canvas/model_council/podcast/...): created_by_part_id
+    # is the user-message part id, which is one of the replaced part row ids.
+    internal_tool = await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type="draft_email",
+        content={"to": ["d@example.com"], "subject": "canvas", "body": "draft3"},
+        created_by_part_id=f"user_{suffix}",
+        state={"stream_status": "complete"},
+        validate_content=False,
+    )
+    # Artifact from the earlier, still-active turn — must be left untouched.
+    untouched = await ArtifactService.create_artifact(
+        conversation_id=conversation_id,
+        artifact_type="draft_email",
+        content={"to": ["c@example.com"], "subject": "keep", "body": "active"},
+        created_by_part_id=artifact_creator_part_id(active_call_id),
         state={"stream_status": "complete"},
         validate_content=False,
     )
 
+    # Regenerate from the user message: replaces seqs 1..3, leaves seq 0 active.
     replaced = await ConversationService.mark_parts_replaced_from_seq(
         conversation_id=conversation_id,
-        from_seq=0,
+        from_seq=1,
     )
-    assert replaced == 2
+    assert replaced == 3
 
-    refreshed = await ArtifactService.get_artifact(artifact.id)
-    assert refreshed is not None
-    assert refreshed.state.get("stream_status") == "error"
+    refreshed_streamed = await ArtifactService.get_artifact(streamed.id)
+    refreshed_raw = await ArtifactService.get_artifact(raw.id)
+    refreshed_internal_tool = await ArtifactService.get_artifact(internal_tool.id)
+    refreshed_untouched = await ArtifactService.get_artifact(untouched.id)
+    assert refreshed_streamed is not None
+    assert refreshed_raw is not None
+    assert refreshed_internal_tool is not None
+    assert refreshed_untouched is not None
+    assert refreshed_streamed.state.get("stream_status") == "error"
+    assert refreshed_raw.state.get("stream_status") == "error"
+    assert refreshed_internal_tool.state.get("stream_status") == "error"
+    assert refreshed_untouched.state.get("stream_status") == "complete"

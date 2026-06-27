@@ -1020,14 +1020,18 @@ class _ConversationPartsMixin:
         from_seq: int,
         *,
         clear_metadata_keys: Sequence[str] = (),
-    ) -> list[str]:
+    ) -> list[tuple[str, str | None]]:
         """Mark active parts at or above ``from_seq`` as replaced.
 
-        Returns the ids of the parts this call flipped to ``replaced_at``
-        (an empty list when nothing matched). The caller drives any
-        streamed artifacts those parts created to a terminal status so a
-        regenerated turn never leaves live artifact rows detached from an
-        active text part.
+        Returns ``(part_id, call_id)`` for each part this call flipped to
+        ``replaced_at`` (an empty list when nothing matched); ``call_id`` is
+        ``None`` for parts that carry no agent call (e.g. user messages). The
+        caller needs BOTH: artifacts are stamped with either the producing
+        ``call_id`` (streamed/tool artifacts) or the replaced part's own row id
+        (internal-tool artifacts keyed by the user-message part id), so it drives
+        any artifacts those parts produced to a terminal status — and a
+        regenerated turn never leaves live artifact rows detached from an active
+        text part.
 
         Takes a row-level ``SELECT ... FOR UPDATE`` on the conversations
         row before the cascade UPDATE so concurrent regenerates serialize
@@ -1047,7 +1051,7 @@ class _ConversationPartsMixin:
         """
         now = utc_now_naive()
         try:
-            replaced_part_ids: list[str] = []
+            replaced_parts: list[tuple[str, str | None]] = []
             async with self.async_session_factory() as session, session.begin():
                 # Lock the conversations row first so concurrent regenerates
                 # AND in-flight part inserts on this conversation serialize
@@ -1064,7 +1068,7 @@ class _ConversationPartsMixin:
                          WHERE conversation_id = :conversation_id
                            AND seq >= :from_seq
                            AND replaced_at IS NULL
-                        RETURNING id
+                        RETURNING id, call_id
                         """
                     ),
                     {
@@ -1073,8 +1077,10 @@ class _ConversationPartsMixin:
                         "from_seq": int(from_seq),
                     },
                 )
-                replaced_part_ids = [str(row.id) for row in result]
-                rows_affected = len(replaced_part_ids)
+                replaced_parts = [
+                    (str(row.id), str(row.call_id) if row.call_id is not None else None) for row in result
+                ]
+                rows_affected = len(replaced_parts)
                 if rows_affected:
                     params: dict[str, Any] = {
                         "now": now,
@@ -1098,9 +1104,9 @@ class _ConversationPartsMixin:
                         set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"
                     await session.execute(text(update_sql), params)
-            if replaced_part_ids:
+            if replaced_parts:
                 await notify_conversation_stream_changed(conversation_id)
-            return replaced_part_ids
+            return replaced_parts
         except SQLAlchemyError as e:
             logger.error(
                 f"Failed to mark conversation parts replaced conversation_id={conversation_id} from_seq={from_seq}: {e}"
