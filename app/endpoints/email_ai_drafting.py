@@ -861,6 +861,28 @@ def _text_to_html_paragraphs(text: str) -> str:
     return "".join(paragraphs) if paragraphs else ""
 
 
+_REPLY_DRAFT_MARKER_RE = re.compile(r"</?draft_email\b[^>]*>", re.IGNORECASE)
+_REPLY_PREAMBLE_RE = re.compile(r"^\s*here(?:'s| is)\s+your\s+draft\b[^\n:]*:[^\S\n]*\n+", re.IGNORECASE)
+
+
+def _parse_reply_draft(text: str) -> str:
+    """Validate the reply agent's free-text body contract.
+
+    The reply role outputs plain email body text only. Strip a leading
+    "Here is your draft:" preamble and any stray ``<draft_email>`` markers that
+    the shared chat skill can leak, then enforce a non-empty body with the same
+    loud error compose raises for an empty body.
+    """
+    body = _REPLY_DRAFT_MARKER_RE.sub("", text)
+    body = _REPLY_PREAMBLE_RE.sub("", body, count=1).strip()
+    if not body:
+        logger.warning(
+            "event=email.reply_draft.empty_body Reply draft collapsed to empty after stripping preamble/markers"
+        )
+        raise HTTPException(status_code=500, detail="Email drafting agent returned an empty body")
+    return body
+
+
 async def _build_draft_request_context(
     *,
     user: Any,
@@ -1052,9 +1074,10 @@ async def draft_reply_with_ai(
     )
 
     draft_text = await _run_draft_agent(agent_input, request_context)
+    reply_body = _parse_reply_draft(draft_text)
     return DraftReplyResponse(
         success=True,
-        body=_text_to_html_paragraphs(draft_text),
+        body=_text_to_html_paragraphs(reply_body),
         thread_id=reply_threading["thread_id"],
         reply_to_email_id=reply_threading["reply_to_email_id"],
         in_reply_to=reply_threading["in_reply_to"],

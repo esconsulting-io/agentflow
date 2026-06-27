@@ -451,6 +451,35 @@ def test_parse_structured_draft_requires_exact_json_contract():
         email_ai_drafting._parse_structured_draft('{"body":"Hello"}')
 
 
+def test_parse_reply_draft_enforces_non_empty_body_contract():
+    body = email_ai_drafting._parse_reply_draft("Hi Alice,\n\nConfirming Thursday at 2pm.\n\nBest,\nJordan")
+    assert body == "Hi Alice,\n\nConfirming Thursday at 2pm.\n\nBest,\nJordan"
+
+    # A leading "Here is your draft:" preamble is stripped, not emitted into the body.
+    assert email_ai_drafting._parse_reply_draft("Here is your draft reply:\n\nHi Alice,\n\nThanks!") == (
+        "Hi Alice,\n\nThanks!"
+    )
+
+    # Whitespace-only output raises the same loud error compose raises for an empty body.
+    with pytest.raises(HTTPException) as blank_exc_info:
+        email_ai_drafting._parse_reply_draft("   \n\t ")
+    assert blank_exc_info.value.status_code == 500
+    assert blank_exc_info.value.detail == "Email drafting agent returned an empty body"
+
+    # Output that collapses to nothing after stripping stray draft markers fails loud too.
+    with pytest.raises(HTTPException) as marker_exc_info:
+        email_ai_drafting._parse_reply_draft("<draft_email>\n</draft_email>")
+    assert marker_exc_info.value.status_code == 500
+    assert marker_exc_info.value.detail == "Email drafting agent returned an empty body"
+
+
+def test_parse_reply_draft_preserves_legit_body_starting_with_draft():
+    # The preamble strip is anchored on "your draft", so a real body that merely
+    # begins with the word "draft" must pass through verbatim, not be stripped.
+    legit = "Here is the draft agenda:\n\n1. Kickoff\n2. Timeline\n\nBest,\nJordan"
+    assert email_ai_drafting._parse_reply_draft(legit) == legit
+
+
 @pytest.mark.asyncio
 async def test_fetch_thread_emails_fetches_explicit_reply_target_outside_thread_page(monkeypatch):
     target_email = {
