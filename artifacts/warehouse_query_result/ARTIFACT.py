@@ -29,7 +29,11 @@ ColumnTypeFamily = Literal["numeric", "string", "temporal", "boolean", "variant"
 
 
 class WarehouseColumn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # Populated from the raw `execute_sql` tool result (`_columns_from_description`),
+    # not from LLM-emitted XML. The SPA renderer reads only the known keys below, so
+    # an additive column key the warehouse boundary starts emitting is benign — ignore
+    # extras rather than turning every result into an error artifact.
+    model_config = ConfigDict(extra="ignore")
 
     name: str = Field(description="Column name in display order (lowercased).")
     type: str | None = Field(default=None, description="Warehouse-native type name, when available.")
@@ -43,7 +47,13 @@ class WarehouseColumn(BaseModel):
 
 
 class WarehouseQueryResultContent(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # This content is validated against the FULL raw `execute_sql` cache payload that the
+    # streaming middleware inlines into the artifact tag (the summarizer output goes only to
+    # the LLM). The producer tool lives in a different module, so forbidding extras turns any
+    # benign additive return key (e.g. `row_count`) into an `ArtifactContentValidationError`
+    # error artifact even though the data is fine. The SPA renders only the known keys below;
+    # ignore (and drop) anything else.
+    model_config = ConfigDict(extra="ignore")
 
     records: list[dict[str, Any]] = Field(default_factory=list, description="Returned result rows.")
     fields: list[str] = Field(default_factory=list, description="Column names in display order.")

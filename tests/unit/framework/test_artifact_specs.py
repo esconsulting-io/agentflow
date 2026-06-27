@@ -880,6 +880,45 @@ class TestGroupBContentSchemas:
         )
         assert as_str["attendees"] == "a@example.com,b@example.com"
 
+    def test_warehouse_query_result_ignores_additive_tool_keys(self):
+        """A drift-additive key in the raw execute_sql payload must not break rendering.
+
+        The streaming middleware inlines the FULL raw cached tool result into the
+        artifact tag, so the content schema validates the tool's dict directly. The
+        producer tool lives in a different module; an extra return key it adds later
+        must be dropped, not raised as an ArtifactContentValidationError.
+        """
+        assert get_content_schema("warehouse_query_result") is not None
+        tool_result = {
+            "records": [{"id": 1, "name": "Acme"}],
+            "fields": ["id", "name"],
+            "columns": [
+                {
+                    "name": "id",
+                    "type": "NUMBER",
+                    "type_family": "numeric",
+                    "nullable": False,
+                    "comment": "warehouse-added column metadata",  # additive nested key
+                }
+            ],
+            "total": 1,
+            "truncated": False,
+            "effective_limit": 100,
+            "sql_executed": "SELECT id, name FROM accounts LIMIT 100",
+            "validation_issues": [],
+            "query_id": "01b2c3",
+            "dialect": "snowflake",
+            "row_count": 1,  # additive top-level key
+            "executed_at": "2026-06-27T00:00:00Z",  # additive top-level key
+        }
+        normalized = normalize_artifact_content("warehouse_query_result", tool_result)
+        assert normalized["total"] == 1
+        assert normalized["records"] == [{"id": 1, "name": "Acme"}]
+        assert normalized["columns"][0]["name"] == "id"
+        assert "row_count" not in normalized
+        assert "executed_at" not in normalized
+        assert "comment" not in normalized["columns"][0]
+
 
 class TestGroupCSlackNonStreaming:
     """Regression: slack history artifacts are non-streaming canvas results.
