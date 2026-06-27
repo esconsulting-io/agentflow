@@ -2612,7 +2612,7 @@ class TestArtifactWorkflowHardeningRegression:
         # state forever); the fix marks it terminal-error so the SPA recovers.
         captured = _streaming_artifact_fakes(monkeypatch, artifact_id="art_bad_parse")
 
-        def _explode(artifact_type, xml):
+        def _explode(artifact_type, xml, *, partial=False):
             return {"raw_xml": xml, "parse_error": "no element found"}
 
         monkeypatch.setattr("framework.streaming.artifact_middleware.parse_artifact_xml", _explode)

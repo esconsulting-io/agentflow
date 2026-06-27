@@ -18,6 +18,7 @@ from typing import Any, cast
 from xml.parsers.expat import ExpatError
 
 import asyncpg
+import jiter
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
@@ -233,8 +234,18 @@ def get_all_buffered_tags() -> set[str]:
     return get_artifact_types() | UI_COMPONENT_TAGS
 
 
-def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: str) -> str | None:
-    """Extract inner content from <artifact_type ...>...</artifact_type>."""
+def _extract_inner_content_from_artifact_xml(
+    artifact_type: str,
+    xml_content: str,
+    *,
+    partial: bool = False,
+) -> str | None:
+    """Extract inner content from <artifact_type ...>...</artifact_type>.
+
+    When ``partial`` is True and the closing tag has not arrived yet, return
+    everything after the opening tag so an in-flight artifact body can still be
+    shaped — the streaming caller relies on this tolerance.
+    """
     if not isinstance(xml_content, str) or not artifact_type:
         return None
 
@@ -249,7 +260,7 @@ def _extract_inner_content_from_artifact_xml(artifact_type: str, xml_content: st
     closing_tag = f"</{artifact_type}>"
     closing_tag_index = xml_content.find(closing_tag, opening_tag_match.end())
     if closing_tag_index == -1:
-        return None
+        return xml_content[opening_tag_match.end() :] if partial else None
 
     return xml_content[opening_tag_match.end() : closing_tag_index]
 
@@ -267,7 +278,87 @@ def _merge_calendar_attrs(parsed_payload: dict[str, Any], xml_content: str) -> d
     return parsed_payload
 
 
-def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
+def _balance_partial_json_object(trimmed: str) -> dict[str, Any] | None:
+    """Recover the largest complete prefix of an unterminated JSON object.
+
+    Walks top-level structure to find offsets where the object would be valid
+    if closed (a balanced ``}`` or a depth-1 comma that drops a half-written
+    trailing field), then returns the first such prefix that parses to a dict.
+    """
+    candidate_positions: list[tuple[int, bool]] = []
+    depth = 0
+    in_string = False
+    escape_next = False
+
+    for idx, char in enumerate(trimmed):
+        if escape_next:
+            escape_next = False
+            continue
+        if char == "\\":
+            escape_next = True
+            continue
+        if char == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+
+        if char == "{":
+            depth += 1
+            continue
+        if char == "}":
+            depth -= 1
+            if depth == 0:
+                candidate_positions.append((idx + 1, False))
+            continue
+        if char == "," and depth == 1:
+            candidate_positions.append((idx, True))
+
+    for end_idx, requires_closing_brace in reversed(candidate_positions):
+        if end_idx <= 1:
+            continue
+        candidate = trimmed[:end_idx]
+        if requires_closing_brace:
+            candidate = candidate.rstrip()
+            if candidate.endswith(","):
+                candidate = candidate[:-1]
+            candidate = f"{candidate}}}"
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _loads_json_payload(stripped_payload: str, *, partial: bool) -> Any | None:
+    """Decode a JSON object/array string, tolerating truncation when ``partial``.
+
+    Strict mode (``partial=False``) is a plain ``json.loads``. Partial mode lets
+    a mid-stream artifact body shape into the same structure it will have once
+    complete: ``jiter`` completes trailing strings, and an object that ``jiter``
+    cannot recover falls back to prefix balancing.
+    """
+    if not partial:
+        try:
+            return json.loads(stripped_payload)
+        except json.JSONDecodeError:
+            return None
+
+    try:
+        parsed = jiter.from_json(stripped_payload.encode("utf-8"), partial_mode="trailing-strings")
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, (dict, list)):
+        return parsed
+
+    if stripped_payload.startswith("{"):
+        return _balance_partial_json_object(stripped_payload)
+    return None
+
+
+def _parse_json_payload(raw_payload: str, *, partial: bool = False) -> dict[str, Any] | None:
     """
     Parse a JSON object/array payload from artifact inner text.
 
@@ -276,6 +367,10 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
       - list payloads wrapped as {"items": [...]}
       - scalar payloads wrapped as {"value": ...}
       - None when payload is not JSON-shaped or invalid JSON
+
+    When ``partial`` is True, truncated input is tolerated (see
+    ``_loads_json_payload``) so a streamed body shapes identically to its
+    completed form.
     """
     if not isinstance(raw_payload, str):
         return None
@@ -287,9 +382,8 @@ def _parse_json_payload(raw_payload: str) -> dict[str, Any] | None:
     if not (stripped_payload.startswith("{") or stripped_payload.startswith("[")):
         return None
 
-    try:
-        parsed_payload = json.loads(stripped_payload)
-    except json.JSONDecodeError:
+    parsed_payload = _loads_json_payload(stripped_payload, partial=partial)
+    if parsed_payload is None:
         return None
 
     if isinstance(parsed_payload, dict):
@@ -343,18 +437,27 @@ def _parse_magazine_content(xml_content: str) -> dict[str, Any]:
     return content
 
 
-def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
+def parse_artifact_xml(artifact_type: str, xml_content: str, *, partial: bool = False) -> dict[str, Any]:
     """Parse artifact XML into structured dict using generic XML parsing.
 
     Args:
         artifact_type: The type of artifact (e.g., "draft_email")
         xml_content: The full XML content including tags
+        partial: When True, shape an in-flight (unterminated) artifact body
+            using the exact same field/JSON rules as the completed parse. The
+            inner-content and JSON extractors tolerate truncation, while the
+            xmltodict fallback is skipped because partial XML is not well-formed
+            — a not-yet-renderable draft simply yields ``{}``. This guarantees a
+            field's shape (int vs string, list vs last-wins, inline markup) does
+            not change when the artifact settles from streaming to final.
 
     Returns:
         Structured artifact content as a dict
     """
     if artifact_type == "magazine":
-        return _parse_magazine_content(xml_content)
+        # A magazine is one complete HTML document; partial fragments are not
+        # useful to render or persist, so nothing settles mid-stream.
+        return {} if partial else _parse_magazine_content(xml_content)
 
     try:
         # Fast path: many artifacts embed raw JSON inside the tag body.
@@ -363,9 +466,10 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
         inner_content = _extract_inner_content_from_artifact_xml(
             artifact_type,
             xml_content,
+            partial=partial,
         )
         if inner_content is not None:
-            parsed_json_payload = _parse_json_payload(inner_content)
+            parsed_json_payload = _parse_json_payload(inner_content, partial=partial)
             if parsed_json_payload is not None:
                 if artifact_type == "calendar":
                     return _merge_calendar_attrs(parsed_json_payload, xml_content)
@@ -377,6 +481,9 @@ def parse_artifact_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
             parsed_fields = _parse_xml_text_fields(inner_content)
             if parsed_fields is not None:
                 return parsed_fields
+
+        if partial:
+            return {}
 
         # Parse XML to dict
         parsed = xmltodict.parse(xml_content)

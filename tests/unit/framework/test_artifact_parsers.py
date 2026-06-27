@@ -136,6 +136,83 @@ def test_parse_magazine_uses_first_closing_tag() -> None:
     assert "outside the artifact" not in parsed["html"]
 
 
+@pytest.mark.parametrize(
+    "artifact_type,xml_content",
+    [
+        (
+            "draft_email",
+            "<draft_email><to>alex@example.com</to><subject>Test subject</subject>"
+            "<body>Hello world</body></draft_email>",
+        ),
+        (
+            "draft_slack_message",
+            "<draft_slack_message><thread_ts>1772209677.883789</thread_ts>"
+            "<priority>1</priority><send_now>true</send_now></draft_slack_message>",
+        ),
+        (
+            "report",
+            '<report id="art_report_123"><title lang="en">Weekly Update</title>'
+            '<content format="markdown">Has <cite>Source A</cite> inline</content></report>',
+        ),
+        (
+            "draft_plan",
+            '<draft_plan>{"steps": [{"content": "Step one"}, {"content": "Step two"}], '
+            '"priority": 1, "status": "draft"}</draft_plan>',
+        ),
+    ],
+)
+def test_partial_parser_matches_final_parser_at_complete_boundary(artifact_type: str, xml_content: str) -> None:
+    """At a complete tag boundary the partial path must yield the SAME field
+    shapes as the final path — same int-vs-string, last-wins, and inline-markup
+    rules — so a field never changes shape when the artifact settles."""
+    final = parse_artifact_xml(artifact_type, xml_content)
+    partial = parse_artifact_xml(artifact_type, xml_content, partial=True)
+
+    assert partial == final
+
+
+def test_partial_parser_keeps_xml_fields_as_raw_strings_with_inline_markup() -> None:
+    """Mid-stream XML fields must not coerce ``1`` to int, drop inline tags, or
+    list-merge duplicate keys — the divergences that caused render flicker."""
+    xml_content = (
+        "<report><priority>1</priority><note>See <cite>Source A</cite></note>"
+        "<status>draft</status><status>final</status>"
+    )
+
+    partial = parse_artifact_xml("report", xml_content, partial=True)
+
+    # Numeric-looking field stays a string (not coerced to int 1).
+    assert partial["priority"] == "1"
+    # Inline markup survives instead of being stripped to plain text.
+    assert partial["note"] == "See <cite>Source A</cite>"
+    # Duplicate keys are last-wins, not merged into a list.
+    assert partial["status"] == "final"
+
+
+def test_partial_parser_tolerates_truncated_json_object() -> None:
+    """An unterminated JSON body shapes to its largest complete prefix without
+    raising, and that prefix matches what the completed object would contain."""
+    truncated = '<draft_plan>{"status": "draft", "steps": [{"content": "Step one"}], "title": "Quart'
+
+    partial = parse_artifact_xml("draft_plan", truncated, partial=True)
+
+    assert partial["status"] == "draft"
+    assert partial["steps"] == [{"content": "Step one"}]
+
+
+def test_partial_magazine_yields_empty_until_complete() -> None:
+    """A magazine is one complete HTML document — a mid-stream fragment has
+    nothing renderable to settle, so the partial parse yields ``{}`` while the
+    completed parse returns the full document."""
+    complete = "<magazine><!DOCTYPE html><html><body><h1>Issue</h1></body></html></magazine>"
+    partial_fragment = "<magazine><!DOCTYPE html><html><body><h1>Iss"
+
+    assert parse_artifact_xml("magazine", partial_fragment, partial=True) == {}
+    # The same in-flight fragment, once complete, parses to the full document.
+    assert parse_artifact_xml("magazine", complete, partial=True) == {}
+    assert parse_artifact_xml("magazine", complete)["html"].startswith("<!DOCTYPE html>")
+
+
 def test_malformed_xml_raising_expat_error_is_caught_not_propagated() -> None:
     """Regression: a payload xmltodict can't tokenize must not crash the stream.
 

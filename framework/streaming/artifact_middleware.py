@@ -29,8 +29,6 @@ import re
 import time
 from typing import Any
 
-import jiter
-
 from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
 from framework.artifacts.progress import (
     artifact_progress_payload,
@@ -1158,28 +1156,12 @@ class ArtifactMiddleware:
         return prefix + output
 
     def _advance_markdown_code_context(self, text: str) -> None:
-        """Advance markdown code-span state for emitted text."""
+        """Advance the instance's markdown code-span state over emitted text."""
         if not text:
             return
-
-        idx = 0
-        text_len = len(text)
-        while idx < text_len:
-            if text[idx] != "`":
-                idx += 1
-                continue
-
-            run_len = 1
-            while idx + run_len < text_len and text[idx + run_len] == "`":
-                run_len += 1
-
-            if run_len >= 3 and not self.in_inline_code_span:
-                self.in_fenced_code_block = not self.in_fenced_code_block
-            elif not self.in_fenced_code_block:
-                # Covers single and multi-backtick inline code spans.
-                self.in_inline_code_span = not self.in_inline_code_span
-
-            idx += run_len
+        self.in_fenced_code_block, self.in_inline_code_span = self._scan_markdown_state(
+            text, self.in_fenced_code_block, self.in_inline_code_span
+        )
 
     def _is_position_inside_markdown_code(self, position: int) -> bool:
         """Return True when the given buffer position is inside markdown code context."""
@@ -1692,131 +1674,18 @@ class ArtifactMiddleware:
         if isinstance(content, dict) and content.get("parse_error"):
             raise ValueError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
 
-    def _extract_artifact_inner_content(self, artifact_type: str, artifact_xml: str) -> str:
-        opening_end = artifact_xml.find(">")
-        if opening_end == -1:
-            return ""
-        inner_content = artifact_xml[opening_end + 1 :]
-        closing_tag = f"</{artifact_type}>"
-        closing_idx = inner_content.find(closing_tag)
-        if closing_idx != -1:
-            inner_content = inner_content[:closing_idx]
-        return inner_content
-
-    def _append_partial_field(
-        self,
-        fields: dict[str, Any],
-        key: str,
-        value: Any,
-    ) -> None:
-        if key not in fields:
-            fields[key] = value
-            return
-        existing = fields[key]
-        if isinstance(existing, list):
-            existing.append(value)
-            return
-        fields[key] = [existing, value]
-
-    def _parse_partial_xml_fields(self, inner_content: str) -> dict[str, Any]:
-        matches = re.finditer(r"<([a-zA-Z_][a-zA-Z0-9_]*)>([\s\S]*?)</\1>", inner_content)
-        fields: dict[str, Any] = {}
-        for match in matches:
-            key = match.group(1)
-            raw_value = match.group(2).strip()
-            if not raw_value:
-                continue
-            try:
-                parsed_value = json.loads(raw_value)
-                self._append_partial_field(fields, key, parsed_value)
-                continue
-            except (json.JSONDecodeError, KeyError, TypeError):
-                pass
-
-            normalized_value = re.sub(r"<[^>]+>", " ", raw_value)
-            normalized_value = re.sub(r"\s+", " ", normalized_value).strip()
-            if not normalized_value:
-                continue
-            self._append_partial_field(fields, key, normalized_value)
-        return fields
-
-    def _parse_partial_json_object(self, inner_content: str) -> dict[str, Any]:
-        trimmed = inner_content.strip()
-        if not trimmed.startswith("{"):
-            return {}
-
-        try:
-            parsed = jiter.from_json(trimmed.encode("utf-8"), partial_mode="trailing-strings")
-            if isinstance(parsed, dict):
-                return parsed
-        except (ValueError, TypeError):
-            pass
-
-        candidate_positions: list[tuple[int, bool]] = []
-        depth = 0
-        in_string = False
-        escape_next = False
-
-        for idx, char in enumerate(trimmed):
-            if escape_next:
-                escape_next = False
-                continue
-            if char == "\\":
-                escape_next = True
-                continue
-            if char == '"':
-                in_string = not in_string
-                continue
-            if in_string:
-                continue
-
-            if char == "{":
-                depth += 1
-                continue
-            if char == "}":
-                depth -= 1
-                if depth == 0:
-                    candidate_positions.append((idx + 1, False))
-                continue
-            if char == "," and depth == 1:
-                candidate_positions.append((idx, True))
-
-        for end_idx, requires_closing_brace in reversed(candidate_positions):
-            if end_idx <= 1:
-                continue
-            candidate = trimmed[:end_idx]
-            if requires_closing_brace:
-                candidate = candidate.rstrip()
-                if candidate.endswith(","):
-                    candidate = candidate[:-1]
-                candidate = f"{candidate}}}"
-            try:
-                parsed = json.loads(candidate)
-            except (json.JSONDecodeError, KeyError, TypeError):
-                continue
-            if isinstance(parsed, dict):
-                return parsed
-        return {}
-
     def _parse_partial_streaming_artifact_content(
         self,
         artifact_type: str,
         artifact_xml: str,
     ) -> dict[str, Any]:
-        if artifact_type == "magazine":
-            # A magazine is one complete HTML document. Partial fragments are
-            # not useful to render or persist; stream progress separately.
-            return {}
+        """Shape an in-flight artifact body using the canonical parser.
 
-        inner_content = self._extract_artifact_inner_content(artifact_type, artifact_xml)
-        if not inner_content.strip():
-            return {}
-
-        partial_xml_fields = self._parse_partial_xml_fields(inner_content)
-        if partial_xml_fields:
-            return partial_xml_fields
-
-        return self._parse_partial_json_object(inner_content)
+        Delegates to ``parse_artifact_xml(..., partial=True)`` so a field's
+        shape is identical mid-stream and at final render — the same extraction
+        rules run, made tolerant of truncated input.
+        """
+        return parse_artifact_xml(artifact_type, artifact_xml, partial=True)
 
     def _build_artifact_marker(
         self,
