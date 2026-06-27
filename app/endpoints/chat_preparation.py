@@ -1007,7 +1007,18 @@ async def _prepare_agent_chat_run(
     def timeout_label(name: str) -> str:
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
-    if not is_new_conversation and not request.regenerate_after_user_part_id:
+    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+
+    async def _auto_skip_pending_questions() -> None:
+        """Resolve stale pending-question markers ahead of the history rebuild.
+
+        History is the only prep step that reads pending-question state, so the
+        skip is chained directly in front of the rebuild. KB search, recall,
+        user-profile, and prompt-block loading do not read that state and run
+        concurrently with this skip.
+        """
+        if is_new_conversation or request.regenerate_after_user_part_id:
+            return
         step_start = time.perf_counter()
         await _with_timeout(
             agent_chat_runtime.auto_skip_pending_question_requests(
@@ -1020,19 +1031,22 @@ async def _prepare_agent_chat_run(
         )
         record_preparation_timing("auto_skip_pending_questions", step_start)
 
-    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
-    history_task = create_preparation_task(
-        "history",
-        _rebuild_chat_history_for_request(
-            request=request,
-            agent=agent,
-            conversation=conversation,
-            conversation_id=conversation_id,
-            is_new_conversation=is_new_conversation,
-            origin_type=origin_type,
-            current_user=current_user,
-        ),
-    )
+    async def _rebuild_history_after_auto_skip():
+        await _auto_skip_pending_questions()
+        return await timed_preparation_step(
+            "history",
+            _rebuild_chat_history_for_request(
+                request=request,
+                agent=agent,
+                conversation=conversation,
+                conversation_id=conversation_id,
+                is_new_conversation=is_new_conversation,
+                origin_type=origin_type,
+                current_user=current_user,
+            ),
+        )
+
+    history_task = asyncio.create_task(_rebuild_history_after_auto_skip(), name=f"{gather_label}_history")
 
     file_contents_task = create_preparation_task(
         "attachments",
