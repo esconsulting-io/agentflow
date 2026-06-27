@@ -320,8 +320,16 @@ async def test_email_threads_sends_account_only_graphql_variables(monkeypatch):
 
     assert captured["operation_name"] == "SearchSynclyEmails"
     assert captured["kwargs"]["tool_name"] == "email_threads"
-    # (offset + limit) * 5 = 30, well under the MAX_EMAIL_THREAD_SCAN cap.
-    assert captured["variables"] == {"input": {"limit": 30, "accountId": "account-1"}}
+    # (offset + limit) * 5 = 30, well under the MAX_EMAIL_THREAD_SCAN cap. The
+    # newest-first sort ensures the bounded scan window covers the most recent
+    # threads for high-volume accounts instead of an arbitrary server order.
+    assert captured["variables"] == {
+        "input": {
+            "limit": 30,
+            "accountId": "account-1",
+            "sorting": {"field": "messageTimestamp", "order": "desc"},
+        }
+    }
 
 
 @pytest.mark.asyncio
@@ -673,3 +681,32 @@ async def test_get_thread_participants_rejects_repaired_identifiers(monkeypatch)
 
     with pytest.raises(ToolError, match="sender_email cannot contain surrounding whitespace"):
         await emails_tools.get_thread_participants("thread-1", sender_email=" sender@example.com ")
+
+
+def test_html_to_plain_text_applies_explicit_length_cap():
+    text = emails_tools.html_to_plain_text("<p>" + ("x" * 20) + "</p>", max_chars=5)
+
+    assert text == "xxxxx..."
+
+
+def test_html_to_plain_text_preserves_paragraph_structure():
+    html = "<p>Please <b>confirm</b> the meeting.</p><p>Thanks,<br>Jordan</p>"
+    text = emails_tools.html_to_plain_text(html)
+
+    assert text == "Please confirm the meeting.\n\nThanks,\nJordan"
+
+
+def test_html_to_plain_text_separates_adjacent_block_elements():
+    # List/div/table boundaries must stay separated, not concatenated into one
+    # token run (the regression when get_text() used the default "" separator).
+    html = "<ul><li>First point</li><li>Second point</li></ul>"
+    text = emails_tools.html_to_plain_text(html)
+
+    assert text == "First point Second point"
+
+
+def test_html_to_plain_text_unlimited_when_max_chars_zero():
+    body = "y" * 9000
+    text = emails_tools.html_to_plain_text(f"<p>{body}</p>", max_chars=0)
+
+    assert text == body

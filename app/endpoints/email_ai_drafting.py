@@ -18,7 +18,6 @@ from pathlib import Path
 import re
 from typing import Any
 
-from bs4 import BeautifulSoup
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,23 +79,6 @@ tools when you need information beyond what is already provided (e.g., knowledge
 calendar availability, transcript details).
 </pre_compiled_context>
 
-<voice>
-Write like a sharp CSM replying between meetings — direct, warm, natural, and specific. The reader should \
-feel like a real person wrote intentionally, not that a system generated it.
-
-Guiding principles:
-- Lead with the point. First sentence answers the question, confirms the action, or states the purpose.
-- Be specific over polite. "I'll send the SSO doc by Thursday" beats \
-"I wanted to follow up regarding the documentation we discussed."
-- Use short sentences. Vary length naturally — some fragments are fine.
-- One idea per paragraph. White space is your friend.
-- Use the recipient's first name once at most (at the opener). Don't repeat it.
-- Reference real, concrete details from the thread or context — a meeting date, \
-a ticket number, a specific feature. This is what makes an email feel personal.
-- When you don't know something, say so plainly: "I need to check on that — I'll get back to you by EOD."
-- End with a clear next step or ask. No "please don't hesitate to reach out" closers.
-</voice>
-
 <output_rules>
 - Output ONLY the email body text — no subject line, no preamble like \
 "Here is your draft", no formal signature block (no title/company/phone lines).
@@ -116,18 +98,30 @@ support tickets), weave in a specific reference when it's relevant — not force
 
 """
 
-# Load the email reply drafting skill at module init — single source of truth for
-# tool workflows, hallucination rules, and quality checks.
-_SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "email-reply-drafting" / "SKILL.md"
-_DRAFT_REPLY_SKILL_CONTENT = ""
-if _SKILL_PATH.is_file():
-    _raw = _SKILL_PATH.read_text(encoding="utf-8")
-    # Strip YAML frontmatter
-    if _raw.startswith("---"):
-        _end = _raw.find("---", 3)
-        if _end != -1:
-            _raw = _raw[_end + 3 :]
-    _DRAFT_REPLY_SKILL_CONTENT = _raw.strip()
+# The draft skills are shared with the in-chat agents, where they teach the
+# `<draft_email>` artifact emission and revision flow. These endpoints have a
+# plain-text / JSON output contract instead, so the chat-only sections (marked
+# with the chat-only sentinels in SKILL.md) are stripped before the skill is
+# appended to the endpoint role. The shared sections (context gathering, voice,
+# anti-hallucination, quality checks) remain the single source of truth.
+_SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
+_CHAT_ONLY_RE = re.compile(r"<!-- chat-only:start -->.*?<!-- chat-only:end -->\n*", re.DOTALL)
+
+
+def _load_endpoint_skill(name: str) -> str:
+    """Return a draft skill body with YAML frontmatter and chat-only sections removed."""
+    path = _SKILLS_DIR / name / "SKILL.md"
+    if not path.is_file():
+        return ""
+    raw = path.read_text(encoding="utf-8")
+    if raw.startswith("---"):
+        end = raw.find("---", 3)
+        if end != -1:
+            raw = raw[end + 3 :]
+    return _CHAT_ONLY_RE.sub("", raw).strip()
+
+
+_DRAFT_REPLY_SKILL_CONTENT = _load_endpoint_skill("email-reply-drafting")
 
 _DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE
 if _DRAFT_REPLY_SKILL_CONTENT:
@@ -293,6 +287,8 @@ async def _fetch_thread_emails(
     credentials: HTTPAuthorizationCredentials | None,
 ) -> list[dict[str, Any]]:
     """Fetch thread emails, loading full bodies only for recent messages and the explicit reply target."""
+    from tools.emails.emails_tools import html_to_plain_text
+
     thread_id = _validate_optional_id(thread_id, field_name="thread_id")
     reply_to_email_id = _validate_optional_id(reply_to_email_id, field_name="reply_to_email_id")
     if not thread_id and not reply_to_email_id:
@@ -385,7 +381,7 @@ async def _fetch_thread_emails(
                 body_rows = search_result.get("data") if isinstance(search_result, dict) else None
                 body_email = body_rows[0] if isinstance(body_rows, list) and body_rows else None
                 raw = body_email.get("body") if isinstance(body_email, dict) else None
-                email["body"] = _strip_html(raw, max_length=MAX_DRAFT_THREAD_BODY_CHARS) if raw else None
+                email["body"] = html_to_plain_text(raw, max_chars=MAX_DRAFT_THREAD_BODY_CHARS) if raw else None
             except ToolError as exc:
                 _log_tool_error(f"Failed to fetch email body for {email.get('emailId')}", exc)
                 raise
@@ -411,23 +407,6 @@ def _first_email_address(recipients: list[dict[str, Any]] | None) -> str | None:
         if addr:
             return addr
     return None
-
-
-def _strip_html(html: str, max_length: int = 0) -> str:
-    """Convert HTML email body to plain text for prompt inclusion."""
-    # Inject newlines at <br> and paragraph boundaries up front so
-    # block-level structure survives. Doing this with regex (instead of
-    # BS4's ``separator="\n"``) avoids dropping a newline between every
-    # adjacent string node, which would shred inline runs like
-    # ``<p>Please <b>confirm</b> the meeting</p>`` into one word per line.
-    text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
-    text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
-    # BS4 handles the rest: drop remaining tags + decode HTML entities.
-    text = BeautifulSoup(text, "html.parser").get_text()
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if max_length and len(text) > max_length:
-        text = text[:max_length] + "..."
-    return text
 
 
 MAX_RECENT_FULL_BODY_EMAILS = 8
@@ -1095,19 +1074,6 @@ If context about the recipient or their account is provided below, use it direct
 re-fetch with tools. Call tools only for information beyond what is provided.
 </pre_compiled_context>
 
-<voice>
-Write like a sharp CSM composing a purposeful email — direct, warm, and specific. The reader \
-should feel like a real person wrote this intentionally.
-
-Guiding principles:
-- Lead with the purpose. First sentence states why you're writing.
-- Be specific over polite. Reference concrete details (a meeting, a feature, a date).
-- Use short sentences. Vary length naturally.
-- One idea per paragraph.
-- Use the recipient's first name once at most.
-- End with a clear next step or ask.
-</voice>
-
 <output_rules>
 Output valid JSON with exactly these keys:
 - "subject": a clear, factual subject line specific to the email's purpose. Not clickbait.
@@ -1123,15 +1089,7 @@ Do not send, save, update, delete, or manage emails from this endpoint. Draft JS
 
 """
 
-_COMPOSITION_SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "email-composition" / "SKILL.md"
-_DRAFT_EMAIL_SKILL_CONTENT = ""
-if _COMPOSITION_SKILL_PATH.is_file():
-    _raw_comp = _COMPOSITION_SKILL_PATH.read_text(encoding="utf-8")
-    if _raw_comp.startswith("---"):
-        _end_comp = _raw_comp.find("---", 3)
-        if _end_comp != -1:
-            _raw_comp = _raw_comp[_end_comp + 3 :]
-    _DRAFT_EMAIL_SKILL_CONTENT = _raw_comp.strip()
+_DRAFT_EMAIL_SKILL_CONTENT = _load_endpoint_skill("email-composition")
 
 _DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE
 if _DRAFT_EMAIL_SKILL_CONTENT:

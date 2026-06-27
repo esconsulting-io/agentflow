@@ -347,10 +347,30 @@ def test_build_reply_threading_metadata_rejects_unknown_source_without_rfc_messa
     assert "missing an RFC Message-ID header" in exc_info.value.detail
 
 
-def test_strip_html_applies_explicit_length_cap():
-    text = email_ai_drafting._strip_html("<p>" + ("x" * 20) + "</p>", max_length=5)
+def test_endpoint_skill_strips_chat_only_artifact_sections():
+    """The plain-text/JSON draft endpoints must not inherit the chat-only
+    `<draft_email>` emission/revision guidance, or their output contract
+    becomes self-contradictory."""
+    reply_skill = email_ai_drafting._load_endpoint_skill("email-reply-drafting")
+    compose_skill = email_ai_drafting._load_endpoint_skill("email-composition")
 
-    assert text == "xxxxx..."
+    assert reply_skill
+    assert compose_skill
+    for body in (reply_skill, compose_skill):
+        assert "<draft_email" not in body
+        assert "Revising an Existing Draft" not in body
+        assert "chat-only" not in body
+
+    # Shared, endpoint-safe guidance survives the strip.
+    assert "Hallucination Prevention" in reply_skill
+    assert "Voice and Tone" in reply_skill
+
+
+def test_endpoint_role_does_not_duplicate_voice_block():
+    """Voice guidance lives once, in the appended skill — not also in the role."""
+    assert "<voice>" not in email_ai_drafting._DRAFT_REPLY_ROLE
+    assert "<voice>" not in email_ai_drafting._DRAFT_EMAIL_ROLE
+    assert "Voice and Tone" in email_ai_drafting.DRAFT_REPLY_SYSTEM_PROMPT
 
 
 def test_recipient_context_serializes_untrusted_crm_values():

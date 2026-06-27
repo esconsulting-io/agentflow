@@ -384,10 +384,25 @@ _TEXT_ATTACHMENT_EXTENSIONS = (".csv", ".htm", ".html", ".ics", ".json", ".md", 
 _IMAGE_ATTACHMENT_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
-def _html_to_plain_text(raw: str, max_chars: int = _MAX_BODY_CHARS) -> str:
-    text = BeautifulSoup(raw, "html.parser").get_text(separator=" ", strip=True)
-    text = _WHITESPACE_RE.sub(" ", text).strip()
-    if len(text) > max_chars:
+def html_to_plain_text(html: str, max_chars: int = _MAX_BODY_CHARS) -> str:
+    """Convert an HTML email body to plain text for prompt/LLM inclusion.
+
+    Inject newlines at ``<br>`` and paragraph boundaries before parsing so
+    paragraph structure survives, then extract with ``separator=" "`` so every
+    other block boundary (``<li>``, ``<div>``, ``<td>`` …) stays space-separated
+    rather than concatenated (``<li>a</li><li>b</li>`` → ``"a b"``, not ``"ab"``)
+    while inline runs like ``<p>Please <b>confirm</b> the meeting</p>`` are kept
+    on one line. Whitespace is then normalized: space runs collapse, spaces
+    around newlines are trimmed, and blank-line runs are capped at one.
+    ``max_chars=0`` disables the length cap.
+    """
+    text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
+    text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
+    text = BeautifulSoup(text, "html.parser").get_text(separator=" ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if max_chars and len(text) > max_chars:
         text = text[:max_chars] + "..."
     return text
 
@@ -416,7 +431,7 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
     if include_body:
         raw_body = email.get("body")
         if isinstance(raw_body, str) and raw_body.strip():
-            body = _html_to_plain_text(raw_body)
+            body = html_to_plain_text(raw_body)
             compact["body"] = body
             compact["body_char_count"] = len(raw_body)
             compact["body_truncated"] = len(body) > _MAX_BODY_CHARS
@@ -929,6 +944,7 @@ async def email_threads(
     query_input: dict[str, Any] = {
         "limit": min((offset + limit) * 5, MAX_EMAIL_THREAD_SCAN),
         "accountId": account_id,
+        "sorting": {"field": "messageTimestamp", "order": "desc"},
     }
 
     response = await execute_graphql(

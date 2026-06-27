@@ -125,6 +125,7 @@ Before producing the final reply, verify:
 
 When called via the sidebar draft-reply endpoint: output ONLY the email body text. Subject line, recipients, and threading headers are handled by the UI.
 
+<!-- chat-only:start -->
 When emitting a `<draft_email>` artifact in chat: include the canonical reply target so the draft lands in the correct thread. Use `get_email` to retrieve the target email's `email_id`, `source`, and `thread_id` fields, then include them in the artifact:
 - `<thread_id>` — the provider thread ID (from the `thread_id` field in email_threads or get_email results)
 - `<reply_to_email_id>` — the Syncly email ID of the email being replied to (from the `email_id` field)
@@ -162,3 +163,4 @@ Jordan</body>
 - Re-emitting the same draft without an `id` attribute creates a brand-new
   artifact and leaves the user staring at an unchanged composer panel — never
   do this when the user is asking for changes to an existing draft.
+<!-- chat-only:end -->

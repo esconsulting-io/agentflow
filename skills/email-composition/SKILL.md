@@ -114,6 +114,7 @@ Output valid JSON with these keys:
 
 Use null for any field you cannot determine. No markdown fences or explanation — just the JSON object.
 
+<!-- chat-only:start -->
 ## Revising an Existing Draft
 
 Revisions skip the JSON output step — emit the `<draft_email>` artifact tag
@@ -146,3 +147,4 @@ Jordan</body>
 - Re-emitting the same draft without an `id` attribute creates a brand-new
   artifact and leaves the user staring at an unchanged composer panel — never
   do this when the user is asking for changes to an existing draft.
+<!-- chat-only:end -->
