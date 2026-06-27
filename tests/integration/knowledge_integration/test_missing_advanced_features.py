@@ -398,7 +398,7 @@ The system supports title_alpha weighting and field_alphas configuration for fin
 
             title_results = await kb.search(
                 query="Advanced Multi-Vector",
-                params=SearchParams(search_type="hybrid", limit=2, title_alpha=0.8),  # Heavy title weighting
+                params=SearchParams(search_type="hybrid", top_k=2, title_alpha=0.8),  # Heavy title weighting
             )
 
             # Test field-weighted search
@@ -473,7 +473,7 @@ Risk mitigation involves identifying at-risk accounts and implementing retention
             from framework.knowledge.search_models import SearchParams
 
             results = await kb.search(
-                query="customer onboarding process", params=SearchParams(search_type="hybrid", limit=2)
+                query="customer onboarding process", params=SearchParams(search_type="hybrid", top_k=2)
             )
 
             print("📊 Contextual Retrieval Test Results:")
@@ -568,7 +568,7 @@ Strategy selection impacts both chunking quality and search effectiveness.
 
                     search_results = await kb.search(
                         query="chunking strategy implementation",
-                        params=SearchParams(search_type="hybrid", limit=2),
+                        params=SearchParams(search_type="hybrid", top_k=2),
                     )
 
                     chunking_results[f"{strategy}_{backend}"] = {

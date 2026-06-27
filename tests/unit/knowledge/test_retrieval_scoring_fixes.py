@@ -62,7 +62,7 @@ class _StubHybridSearch(HybridSearchMixin):
     async def _semantic_search(self, query_embedding, top_k, metadata_filters=None, **kwargs):
         return list(self._semantic)
 
-    async def _keyword_search(self, query, top_k, metadata_filters=None, filters_sql=None):
+    async def _keyword_search(self, query, top_k, metadata_filters=None):
         return []
 
     async def fetch_document_by_id(self, doc_id):

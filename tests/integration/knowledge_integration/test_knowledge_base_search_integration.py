@@ -228,7 +228,7 @@ class TestKnowledgeBaseSearchIntegration:
         # This MUST NOT FAIL - if it does, search with reranking is broken
         results = await kb.search(
             query="machine learning algorithms",
-            params=SearchParams(search_type="hybrid", limit=5),
+            params=SearchParams(search_type="hybrid", top_k=5),
         )
 
         # Basic functionality checks
@@ -293,7 +293,7 @@ class TestKnowledgeBaseSearchIntegration:
 
         # Test each search type with accuracy validation
         for search_type in ["semantic", "keyword", "hybrid"]:
-            results = await kb.search(query=query, params=SearchParams(search_type=search_type, limit=3))
+            results = await kb.search(query=query, params=SearchParams(search_type=search_type, top_k=3))
 
             assert isinstance(results, list), f"{search_type} search failed"
             assert len(results) > 0, f"{search_type} search returned no results"
@@ -341,13 +341,13 @@ class TestKnowledgeBaseSearchIntegration:
         # Get results with reranking
         results_with_reranking = await kb_with_reranking.search(
             query=query,
-            params=SearchParams(search_type="hybrid", limit=5),
+            params=SearchParams(search_type="hybrid", top_k=5),
         )
 
         # Get results without reranking
         results_without_reranking = await kb_without_reranking.search(
             query=query,
-            params=SearchParams(search_type="hybrid", limit=5),
+            params=SearchParams(search_type="hybrid", top_k=5),
         )
 
         # Both should return results

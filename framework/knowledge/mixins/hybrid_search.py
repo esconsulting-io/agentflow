@@ -27,6 +27,15 @@ logger = logging.getLogger(__name__)
 _THRESHOLD_CANDIDATE_MULTIPLIER = 4
 
 
+def _semantic_candidate_k(top_k: int, threshold: float) -> int:
+    """Candidate fan-out for the semantic branch.
+
+    A positive threshold gates the semantic results, so the branch over-fetches
+    candidates to leave enough survivors to fill ``top_k`` after gating.
+    """
+    return top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k
+
+
 class HybridSearchMixin(MetadataFilterMixin):
     """
     Mixin providing shared hybrid search functionality for vector databases.
@@ -51,7 +60,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         query_embedding: list[float],
         top_k: int,
         metadata_filters: dict | None = None,
-        filters_sql: str | None = None,
         title_alpha: float | None = None,
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
@@ -62,7 +70,7 @@ class HybridSearchMixin(MetadataFilterMixin):
 
     @abstractmethod
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None, filters_sql: str | None = None
+        self, query: str, top_k: int, metadata_filters: dict | None = None
     ) -> list[tuple[Document, float]]:
         """Perform keyword search using FTS/BM25."""
         pass
@@ -81,7 +89,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
         context_window: int = 0,
         metadata_filters: dict | None = None,
-        filters_sql: str | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
         freshness_boost: bool | None = None,
@@ -136,14 +143,12 @@ class HybridSearchMixin(MetadataFilterMixin):
             List of (document, score) tuples
         """
         half_life = freshness_half_life_days or 30.0
-        semantic_top_k = top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k
 
         if search_type == "semantic":
             results = await self._semantic_search(
                 query_embedding,
-                semantic_top_k,
+                _semantic_candidate_k(top_k, threshold),
                 metadata_filters,
-                filters_sql=filters_sql,
                 title_alpha=title_alpha,
                 field_alphas=field_alphas,
                 query_title_embedding=query_title_embedding,
@@ -157,7 +162,7 @@ class HybridSearchMixin(MetadataFilterMixin):
             if freshness_boost:
                 results = apply_freshness_boost(results, half_life)
         elif search_type == "keyword":
-            results = await self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
+            results = await self._keyword_search(query, top_k, metadata_filters)
             if freshness_boost:
                 results = apply_freshness_boost(results, half_life)
         else:  # hybrid
@@ -167,7 +172,6 @@ class HybridSearchMixin(MetadataFilterMixin):
                 top_k=top_k,
                 threshold=threshold,
                 metadata_filters=metadata_filters,
-                filters_sql=filters_sql,
                 alpha=alpha,
                 rrf_k=rrf_k,
                 freshness_boost=bool(freshness_boost),
@@ -209,7 +213,6 @@ class HybridSearchMixin(MetadataFilterMixin):
         top_k: int,
         threshold: float,
         metadata_filters: dict | None,
-        filters_sql: str | None,
         alpha: float | None,
         rrf_k: int | None,
         freshness_boost: bool,
@@ -234,15 +237,14 @@ class HybridSearchMixin(MetadataFilterMixin):
         # Run both searches in parallel
         semantic_task = self._semantic_search(
             query_embedding,
-            top_k * _THRESHOLD_CANDIDATE_MULTIPLIER if threshold > 0.0 else top_k,
+            _semantic_candidate_k(top_k, threshold),
             metadata_filters,
-            filters_sql=filters_sql,
             title_alpha=title_alpha,
             field_alphas=field_alphas,
             query_title_embedding=query_title_embedding,
             query_field_embeddings=query_field_embeddings,
         )
-        keyword_task = self._keyword_search(query, top_k, metadata_filters, filters_sql=filters_sql)
+        keyword_task = self._keyword_search(query, top_k, metadata_filters)
         semantic_results, keyword_results = await asyncio.gather(semantic_task, keyword_task)
 
         # Gate the semantic branch on the undecayed relevance score before any

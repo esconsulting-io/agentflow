@@ -639,13 +639,13 @@ for relevance scoring.
 
                 feature_tests = {
                     "hybrid_search": await kb.search(
-                        "database technology", params=SearchParams(search_type="hybrid", limit=2)
+                        "database technology", params=SearchParams(search_type="hybrid", top_k=2)
                     ),
                     "query_expansion": await kb.search(
-                        "ML algorithms", params=SearchParams(enable_query_expansion=True, limit=2)
+                        "ML algorithms", params=SearchParams(enable_query_expansion=True, top_k=2)
                     ),
                     "hyde": await kb.search(
-                        "What is customer success?", params=SearchParams(enable_hyde=True, limit=2)
+                        "What is customer success?", params=SearchParams(enable_hyde=True, top_k=2)
                     ),
                     "surrounding_chunks": await kb.search(
                         "database",
@@ -656,10 +656,10 @@ for relevance scoring.
                         ),
                     ),
                     "title_weighting": await kb.search(
-                        "Database Technology", params=SearchParams(title_alpha=0.6, limit=2)
+                        "Database Technology", params=SearchParams(title_alpha=0.6, top_k=2)
                     ),
                     "metadata_filtering": await kb.search(
-                        "customer", params=SearchParams(metadata_filters={"domain": "technology"}, limit=2)
+                        "customer", params=SearchParams(metadata_filters={"domain": "technology"}, top_k=2)
                     ),
                 }
 

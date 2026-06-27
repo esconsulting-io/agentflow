@@ -91,7 +91,7 @@ Created: 2025-09-24
 
             search_results = await kb.search(
                 query="metadata enhancement",
-                params=SearchParams(search_type="hybrid", limit=5),
+                params=SearchParams(search_type="hybrid", top_k=5),
             )
 
             print("📊 Metadata Enhancement Test Results:")
@@ -208,7 +208,7 @@ This section explains system architecture and implementation approaches.
 
             results = await kb.search(
                 query="customer success strategies",
-                params=SearchParams(search_type="hybrid", limit=3),
+                params=SearchParams(search_type="hybrid", top_k=3),
             )
 
             print("📊 Contextual Processor Test Results:")
@@ -314,7 +314,7 @@ Keywords: vector database, semantic search, embeddings, similarity, algorithms, 
 
             results = await kb.search(
                 query="vector database search",
-                params=SearchParams(search_type="hybrid", limit=5),
+                params=SearchParams(search_type="hybrid", top_k=5),
             )
 
             print("📊 Header/Keyword Extraction Test Results:")
@@ -444,7 +444,7 @@ The system should merge global defaults with per-file customizations.
 
             results = await kb.search(
                 query="test document metadata",
-                params=SearchParams(search_type="hybrid", limit=4),
+                params=SearchParams(search_type="hybrid", top_k=4),
             )
 
             print("📊 Custom Metadata Merging Test Results:")

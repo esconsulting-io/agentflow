@@ -161,18 +161,6 @@ class PGVectorDB(HybridSearchMixin):
         # implicitly when add_document_chunks writes a fresh _cached_kb_dim.
         self._dim_check_disabled: bool = False
 
-    @staticmethod
-    def _sanitize_filters_sql(raw: str | None) -> str | None:
-        """Reject legacy raw SQL filters.
-
-        Public search APIs and ``SearchParams`` reject ``filters_sql`` before
-        query execution. This remains as a final guard for direct vector DB
-        calls so raw predicates are never spliced into SQL.
-        """
-        if not raw or not raw.strip():
-            return None
-        raise ValueError("filters_sql is no longer supported; use metadata_filters instead")
-
     async def _ensure_pool(self):
         current_loop = asyncio.get_running_loop()
         dsn = self._dsn
@@ -1035,7 +1023,6 @@ class PGVectorDB(HybridSearchMixin):
         query_embedding: list[float],
         top_k: int,
         metadata_filters: dict | None = None,
-        filters_sql: str | None = None,
         title_alpha: float | None = None,
         field_alphas: dict[str, float] | None = None,
         query_title_embedding: list[float] | None = None,
@@ -1087,9 +1074,6 @@ class PGVectorDB(HybridSearchMixin):
         if meta_where:
             where_parts.append(meta_where)
             params.extend(meta_params)
-        fs = self._sanitize_filters_sql(filters_sql)
-        if fs:
-            where_parts.append(f"({fs})")
         where_clause = " AND ".join(where_parts)
 
         local_title_alpha = max(0.0, float(title_alpha) if title_alpha is not None else 0.0)
@@ -1167,7 +1151,15 @@ class PGVectorDB(HybridSearchMixin):
             if norm_weights[w_name] >= _FIELD_PROBE_MIN_WEIGHT and col not in {c for c, _ in probes}:
                 probes.append((col, field_ph))
 
+        # The blended re-rank runs over the union of PK candidate sets, so the
+        # effective ef_search must be at least the per-probe candidate count or
+        # the HNSW graph traversal silently caps each probe below ``cand``.
+        # ef_search is itself bounded by _HNSW_EF_SEARCH_MAX, so the per-probe
+        # ``LIMIT`` is clamped to that same ceiling — asking for more candidates
+        # than the graph traversal can surface would silently truncate.
         cand = top_k * _SEMANTIC_OVERFETCH
+        effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
+        cand = min(cand, effective_ef)
         bind_params.append(cand)
         cand_ph = f"${len(bind_params)}"
 
@@ -1197,11 +1189,6 @@ class PGVectorDB(HybridSearchMixin):
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
             f"ORDER BY similarity DESC NULLS LAST, t.id ASC LIMIT {outer_limit_ph}"
         )
-
-        # The blended re-rank runs over the union of PK candidate sets, so the
-        # effective ef_search must be at least the per-probe candidate count or
-        # the HNSW graph traversal silently caps each probe below ``cand``.
-        effective_ef = min(max(int(ef_search), cand), _HNSW_EF_SEARCH_MAX)
 
         results: list[tuple[Document, float]] = []
         async with self._pool.acquire() as conn:
@@ -1252,7 +1239,7 @@ class PGVectorDB(HybridSearchMixin):
         return embeddings
 
     async def _keyword_search(
-        self, query: str, top_k: int, metadata_filters: dict | None = None, filters_sql: str | None = None
+        self, query: str, top_k: int, metadata_filters: dict | None = None
     ) -> list[tuple[Document, float]]:
         """
         Perform keyword search using PostgreSQL full-text search (FTS).
@@ -1262,7 +1249,6 @@ class PGVectorDB(HybridSearchMixin):
             top_k: Number of results to return
             metadata_filters: Optional metadata filters (pushed into the SQL
                 WHERE clause so they apply before ``LIMIT top_k``)
-            filters_sql: Deprecated raw SQL filter clause; non-empty values are rejected.
 
         Returns:
             List of (document, score) tuples from keyword search
@@ -1283,10 +1269,6 @@ class PGVectorDB(HybridSearchMixin):
         if meta_where:
             where_parts.append(meta_where)
             params.extend(meta_params)
-
-        fs = self._sanitize_filters_sql(filters_sql)
-        if fs:
-            where_parts.append(f"({fs})")
 
         where_clause = " AND ".join(where_parts)
 
@@ -1554,7 +1536,6 @@ class PGVectorDB(HybridSearchMixin):
         search_type: Literal["semantic", "keyword", "hybrid"] = "hybrid",
         context_window: int = 0,
         metadata_filters: dict | None = None,
-        filters_sql: str | None = None,
         alpha: float | None = None,
         rrf_k: int | None = None,
         freshness_boost: bool | None = None,
@@ -1573,7 +1554,6 @@ class PGVectorDB(HybridSearchMixin):
             search_type=search_type,
             context_window=context_window,
             metadata_filters=metadata_filters,
-            filters_sql=filters_sql,
             alpha=alpha,
             rrf_k=rrf_k,
             freshness_boost=freshness_boost,

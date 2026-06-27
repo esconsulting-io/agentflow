@@ -345,3 +345,44 @@ async def test_rerank_propagates_budget_release_cancellation(monkeypatch, budget
         await LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="doc 1")])
 
     release_budget_reservation.assert_awaited_once_with("tenant-a", "user-a")
+
+
+@pytest.mark.parametrize("bad_index", [5, -1, None, "0"])
+@pytest.mark.asyncio
+async def test_rerank_rejects_invalid_result_index(monkeypatch, budget_reservations, bad_index):
+    """A malformed provider response (missing/non-int index, or index out of
+    range) must raise a typed VectorDBError naming the model rather than an
+    opaque TypeError/IndexError."""
+    from framework.knowledge.base.document import Document
+    from framework.knowledge.exceptions import VectorDBError
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "rerank-token-priced",
+        {
+            "input_cost_per_token": 0.000001,
+            "mode": "rerank",
+        },
+    )
+    monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: "tenant-a")
+    monkeypatch.setattr(
+        reranker_module,
+        "resolve_tenant_model",
+        AsyncMock(return_value=SimpleNamespace(model="rerank-token-priced")),
+    )
+    monkeypatch.setattr(reranker_module, "resolve_tenant_api_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(reranker_module, "record_llm_usage_event", AsyncMock())
+    monkeypatch.setattr(reranker_module, "resolve_usage_user_id", lambda: "user-a")
+
+    response = SimpleNamespace(
+        usage={"prompt_tokens": 500},
+        results=[SimpleNamespace(index=bad_index, relevance_score=0.9)],
+    )
+    monkeypatch.setattr(reranker_module.litellm, "arerank", AsyncMock(return_value=response))
+
+    with pytest.raises(VectorDBError, match="rerank-token-priced"):
+        await LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="doc 1")])
+
+    # The budget reservation must still be released on the index-guard path.
+    budget_key = budget_reservations._budget_key("tenant-a")
+    assert budget_reservations._budget_reservation_balances.get(budget_key, 0.0) == pytest.approx(0.0)

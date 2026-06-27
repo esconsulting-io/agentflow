@@ -19,6 +19,7 @@ import litellm
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import Document
+from framework.knowledge.exceptions import VectorDBError
 from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
@@ -318,7 +319,24 @@ class LiteLLMReranker:
                 index = result.index
                 relevance_score = result.relevance_score
 
-            # result.index points to original document position
+            # result.index points to original document position. A malformed or
+            # partial provider response (missing/non-int index, or index out of
+            # range) must surface as a typed error naming the model rather than
+            # an opaque TypeError/IndexError, mirroring the provider-call
+            # failure path above.
+            if not isinstance(index, int) or not (0 <= index < len(documents)):
+                logger.warning(
+                    f"Rerank response returned invalid document index {index!r} for {self.model}",
+                    event="rerank.invalid_result_index",
+                    data={"model": self.model, "index": index, "document_count": len(documents)},
+                )
+                raise VectorDBError(
+                    message=(
+                        f"Rerank model {self.model} returned an invalid document index "
+                        f"{index!r} (expected 0 <= index < {len(documents)})"
+                    ),
+                    operation="rerank",
+                )
             original_doc = documents[index]
 
             # Update score in metadata (metadata is now always a dict)

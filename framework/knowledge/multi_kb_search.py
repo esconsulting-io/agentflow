@@ -145,7 +145,7 @@ async def search_multiple_kbs(
 
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
-    search_params = replace(params, top_k=effective_per_kb_limit, limit=None)
+    search_params = replace(params, top_k=effective_per_kb_limit)
     processing_kb = knowledge_bases[0]
     can_precompute_queries = hasattr(processing_kb, "query_rewriter") and (
         search_type == "keyword" or hasattr(processing_kb, "embedder")

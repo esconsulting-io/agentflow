@@ -111,6 +111,89 @@ async def test_rerank_false_overrides_configured_reranker():
 
 
 @pytest.mark.asyncio
+async def test_reranking_honors_top_k_above_reranker_top_n():
+    """``reranker_top_n`` is a floor, not a ceiling: a caller requesting more
+    than the KB default must still receive up to ``top_k`` results. A reranker
+    enabled KB must not silently cap below a rerank-disabled KB."""
+
+    class _CapturingReranker:
+        def __init__(self) -> None:
+            self.top_n: int | None = None
+
+        async def rerank(self, query: str, documents: list[Document], top_n: int | None = None) -> list[Document]:
+            self.top_n = top_n
+            return documents[:top_n] if top_n is not None else documents
+
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a")
+    assert kb.reranker_top_n == 10  # KB default — the floor we must exceed
+    reranker = _CapturingReranker()
+    kb._reranker = reranker
+
+    processor = ResultProcessor(kb)
+    search_results = [
+        SearchResult(
+            document=Document(id=f"doc{i}", content=f"content {i}", metadata={"source": "semantic"}),
+            score=1.0 - i / 100.0,
+            source_query="q",
+            source_type="semantic",
+        )
+        for i in range(15)
+    ]
+
+    docs = await processor.process_results(
+        search_results,
+        SearchParams(top_k=15),
+        processed_query=ProcessedQuery(original_query="q", processed_query="q"),
+    )
+
+    assert reranker.top_n == 15
+    assert len(docs) == 15
+
+
+@pytest.mark.asyncio
+async def test_reranking_floor_holds_when_top_k_below_reranker_top_n():
+    """Inverse of the above: when ``top_k < reranker_top_n`` the floor still
+    applies — rerank receives ``max(top_k, reranker_top_n)`` so the reranker
+    scores the full floor's worth of candidates and never under-returns the
+    final ``top_k`` slice."""
+
+    class _CapturingReranker:
+        def __init__(self) -> None:
+            self.top_n: int | None = None
+
+        async def rerank(self, query: str, documents: list[Document], top_n: int | None = None) -> list[Document]:
+            self.top_n = top_n
+            return documents[:top_n] if top_n is not None else documents
+
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[], reranker_model="reranker", tenant="tenant-a")
+    assert kb.reranker_top_n == 10  # KB default — the floor, larger than top_k below
+    reranker = _CapturingReranker()
+    kb._reranker = reranker
+
+    processor = ResultProcessor(kb)
+    search_results = [
+        SearchResult(
+            document=Document(id=f"doc{i}", content=f"content {i}", metadata={"source": "semantic"}),
+            score=1.0 - i / 100.0,
+            source_query="q",
+            source_type="semantic",
+        )
+        for i in range(15)
+    ]
+
+    docs = await processor.process_results(
+        search_results,
+        SearchParams(top_k=3),
+        processed_query=ProcessedQuery(original_query="q", processed_query="q"),
+    )
+
+    # Floor applies: rerank scores max(3, 10) = 10 candidates, then the final
+    # top_k=3 slice is taken — not shrunk to 3 at the rerank layer.
+    assert reranker.top_n == 10
+    assert len(docs) == 3
+
+
+@pytest.mark.asyncio
 async def test_keyword_search_with_default_mmr_does_not_embed_for_mmr(monkeypatch):
     kb = KnowledgeBase(name="kb", description="test", source_paths=[], tenant="tenant-a")
     kb._embedder = AsyncMock()

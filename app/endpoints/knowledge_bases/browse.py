@@ -145,8 +145,8 @@ async def browse_kb_content(
                 total_count = 0
 
         else:
-            params = SearchParams(limit=page_size, similarity_threshold=0.0)  # type: ignore[assignment]
-            docs = await kb.search(query="*", params=params)
+            search_params = SearchParams(top_k=page_size, similarity_threshold=0.0)
+            docs = await kb.search(query="*", params=search_params)
             documents = docs
             total_count = len(docs)
 

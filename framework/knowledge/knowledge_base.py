@@ -14,7 +14,7 @@ Usage:
     await kb.save_to_database()
     await kb.initialize()
 
-    params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
+    params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
     results = await kb.search("query", params=params)
 """
 
@@ -1379,7 +1379,7 @@ class KnowledgeBase:
             from framework.knowledge.search_models import SearchParams
 
             # With explicit params
-            params = SearchParams(limit=10, search_type="hybrid", enable_mmr=True)
+            params = SearchParams(top_k=10, search_type="hybrid", enable_mmr=True)
             results = await kb.search("my query", params=params)
 
             # With default params

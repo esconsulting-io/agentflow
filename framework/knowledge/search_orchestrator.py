@@ -478,7 +478,6 @@ class SearchExecutor:
                 search_type=search_type.value,
                 context_window=(request.neighboring_chunks_count if request.enable_surrounding_chunks else 0),
                 metadata_filters=request.get_enhanced_filters(),
-                filters_sql=request.filters_sql,
                 alpha=request.alpha,
                 rrf_k=request.rrf_k,
                 freshness_boost=request.freshness_boost,
@@ -555,7 +554,7 @@ class ResultProcessor:
             from framework.utils.timeout_utils import get_timeout
 
             documents = await asyncio.wait_for(
-                self._apply_reranking(documents, processed_query.processed_query),
+                self._apply_reranking(documents, processed_query.processed_query, request),
                 timeout=get_timeout("knowledge_reranking"),
             )
 
@@ -611,10 +610,16 @@ class ResultProcessor:
             for result in results
         ]
 
-    async def _apply_reranking(self, documents: list[Document], query: str) -> list[Document]:
-        """Apply reranking if reranker is available."""
-        reranked = await self.kb.reranker.rerank(query, documents)
-        return reranked[: self.kb.reranker_top_n]
+    async def _apply_reranking(self, documents: list[Document], query: str, request: SearchParams) -> list[Document]:
+        """Apply reranking if reranker is available.
+
+        ``reranker_top_n`` is a floor, not a ceiling: a caller requesting more
+        than the KB default must still receive up to ``request.top_k`` results.
+        The reranker's ``top_n`` is the single source of truth for the cap, so
+        the returned list is not re-sliced here.
+        """
+        top_n = max(request.top_k, self.kb.reranker_top_n)
+        return await self.kb.reranker.rerank(query, documents, top_n=top_n)
 
 
 class SearchOrchestrator:
