@@ -77,7 +77,8 @@ def test_generate_runs_generator_and_returns_recs(monkeypatch):
         "account_id": "acct-123",
         "recommendations": [{"uuid": "rec-1", "title": "Schedule QBR", "type": "schedule_qbr_ebr"}],
     }
-    generate_mock.assert_awaited_once_with("acct-123")
+    # The explicit-generate endpoint always regenerates (bypasses the freshness gate).
+    generate_mock.assert_awaited_once_with("acct-123", force_refresh=True)
 
 
 def test_generate_rejects_user_principal(monkeypatch):

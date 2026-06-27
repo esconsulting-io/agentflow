@@ -149,7 +149,7 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
     with main_agent_usage_attribution():
         for account_id in account_ids:
             try:
-                await generate_recommendations_for_account(account_id)
+                await generate_recommendations_for_account(account_id, force_refresh=True)
                 results.append({"account_id": account_id, "status": "ok"})
             except (ToolError, ValueError, TypeError, RuntimeError) as e:
                 failed += 1

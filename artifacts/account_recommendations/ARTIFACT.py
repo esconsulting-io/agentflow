@@ -24,9 +24,11 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     """
     recs = result.get("recommendations", [])
     total = len(recs)
+    # An empty list is a successful "nothing to recommend" outcome (the account
+    # data was too thin to ground a next action), not an error — say so plainly.
     summary: dict[str, Any] = {
         "title": "Recommendations",
-        "subtitle": f"{total} item{'s' if total != 1 else ''}" if total else "None surfaced",
+        "subtitle": f"{total} item{'s' if total != 1 else ''}" if total else "Nothing to recommend right now",
         "account_id": result.get("account_id"),
         "total": total,
         "preview": [

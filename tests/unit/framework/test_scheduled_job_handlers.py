@@ -27,7 +27,9 @@ def patch_generator(monkeypatch):
     """
     calls: list[str] = []
 
-    async def fake_generator(account_id: str) -> dict[str, Any]:
+    async def fake_generator(account_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
+        # The daily scheduled job must force regeneration past the freshness gate.
+        assert force_refresh is True
         calls.append(account_id)
         return {"account_id": account_id, "recommendations": []}
 
@@ -98,7 +100,7 @@ async def test_per_account_tool_error_does_not_cascade(monkeypatch):
 
     calls: list[str] = []
 
-    async def flaky_generator(account_id: str) -> dict[str, Any]:
+    async def flaky_generator(account_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
         calls.append(account_id)
         if account_id == "boom":
             raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
@@ -127,7 +129,7 @@ async def test_all_accounts_failed_raises(monkeypatch):
 
     calls: list[str] = []
 
-    async def always_fails(account_id: str) -> dict[str, Any]:
+    async def always_fails(account_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
         calls.append(account_id)
         raise ToolError("generator failed", tool_name="generate_account_recommendations", error_type="LLM_ERROR")
 

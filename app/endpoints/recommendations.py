@@ -51,7 +51,11 @@ async def generate_recommendations(
 
     try:
         with main_agent_usage_attribution():
-            result = await generate_recommendations_for_account(request.account_id)
+            # This endpoint is the explicit user/Core-triggered "generate" action
+            # (the SPA refresh path reaches generation through it), so it always
+            # regenerates. The freshness gate applies to the agent-tool path, whose
+            # callers opt into caching via force_refresh=False.
+            result = await generate_recommendations_for_account(request.account_id, force_refresh=True)
     except ToolError as exc:
         logger.warning(
             f"On-demand recommendation generation failed for account {request.account_id}: {exc}",

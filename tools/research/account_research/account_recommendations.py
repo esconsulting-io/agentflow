@@ -13,6 +13,8 @@ source of truth for persisted, assignable recommendations.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+import json
 from typing import Any
 
 from config.settings import (
@@ -33,12 +35,23 @@ from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
+from tools.internal.field_writer import read_account_field, write_account_field
 from tools.research.account_research._contracts import RECOMMENDATION_TYPES, AccountId, require_account_id
+from tools.research.account_research.sources._utils import is_cache_fresh
 
 logger = get_logger()
 
 _TOOL_NAME = "generate_account_recommendations"
 _RECOMMENDATION_SOURCE = "agent"
+
+# Freshness gate: skip regenerating (a fresh LLM pass + re-upsert) when a recent
+# generation already ran for the account. Mirrors ``account_summary``'s cache —
+# the payload and its timestamp are stored in account custom fields. The daily
+# scheduled job forces regeneration; on-demand/chat callers honor the gate.
+RECOMMENDATIONS_CACHE_MAX_AGE_DAYS = 7
+_RECOMMENDATIONS_FIELD = "account_recommendations"
+_RECOMMENDATIONS_GENERATED_AT_FIELD = "account_recommendations_generated_at"
+_FIELD_IO_ERRORS = (ToolError, RuntimeError, ValueError, KeyError, TypeError, ConnectionError, TimeoutError)
 
 _RECOMMENDATIONS_SCHEMA = strict_json_schema(
     "account_recommendations",
@@ -108,7 +121,8 @@ _RECOMMENDATION_TYPE_BULLETS = "\n".join(
 RECOMMENDATIONS_SYSTEM_PROMPT = f"""\
 You are a customer success manager planning concrete next steps for an account.
 
-Produce 2-3 specific, actionable recommendations grounded only in the provided data.
+Produce 0-3 recommendations, only where the provided data supports a concrete next action.
+If the account data is too thin to ground a real recommendation, return an empty array — do not invent one.
 Focus on relationship health, engagement, adoption, and renewal — not system metrics.
 
 Guidelines:
@@ -141,6 +155,7 @@ Choose the most appropriate recommendation type from the list. Use \
 )
 def get_account_recommendations(
     account_id: AccountId,
+    force_refresh: bool = False,
 ) -> AwaitableToolStream:
     """
     Generate fresh, persisted recommendations for an account.
@@ -150,24 +165,32 @@ def get_account_recommendations(
     each recommendation to the account's owner(s). Emit the result as an
     ``<account_recommendations ref="CACHE_ID" />`` artifact tag.
 
+    Returns cached results when a recent generation exists unless force_refresh
+    is True. An account with no groundable next action is a valid outcome: the
+    tool returns an empty ``recommendations`` list and persists nothing.
+
     Args:
         account_id: The Syncly account ID.
+        force_refresh: Skip the freshness gate and regenerate.
     """
-    return AwaitableToolStream(lambda: _generate_recommendations_stream(account_id=account_id))
+    return AwaitableToolStream(
+        lambda: _generate_recommendations_stream(account_id=account_id, force_refresh=force_refresh)
+    )
 
 
-async def generate_recommendations_for_account(account_id: str) -> dict[str, Any]:
+async def generate_recommendations_for_account(account_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
     """Generate and persist recommendations for one account in the current context.
 
     Awaits the generator tool and returns its final payload
     (``account_id`` / ``account_name`` / ``recommendations``). Tenant and auth
     context (system context for headless runs, where the Core API assigns each
     recommendation to the account owner) must already be established by the
-    caller. Shared by the scheduled ``recommendation_generation`` handler and
-    the on-demand generate endpoint so both run identical logic.
+    caller. Shared by the scheduled ``recommendation_generation`` handler (which
+    forces regeneration) and the on-demand generate endpoint (which honors the
+    freshness gate) so both run identical logic.
     """
     account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
-    result = await get_account_recommendations(account_id=account_id)
+    result = await get_account_recommendations(account_id=account_id, force_refresh=force_refresh)
     if not isinstance(result, dict):
         raise ToolError(
             f"Recommendation generation returned no result for account {account_id}.",
@@ -180,8 +203,17 @@ async def generate_recommendations_for_account(account_id: str) -> dict[str, Any
 async def _generate_recommendations_stream(
     *,
     account_id: str,
+    force_refresh: bool,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
     account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
+
+    if not force_refresh:
+        yield ToolProgress(phase="checking_cache", status="Checking for recent recommendations")
+        cached_payload = await _read_cached_recommendations(account_id)
+        if cached_payload is not None:
+            yield ToolProgress(phase="cached", status="Using recent recommendations")
+            yield cached_payload
+            return
 
     yield ToolProgress(phase="loading_context", status="Loading account activity and CRM context")
     gql_data = await execute_graphql(
@@ -235,12 +267,17 @@ async def _generate_recommendations_stream(
         recommendations=recommendations,
     )
 
-    yield ToolProgress(phase="complete", status="Recommendations ready")
-    yield {
+    generated_at = datetime.now(timezone.utc).isoformat()
+    payload: dict[str, Any] = {
         "account_id": canonical_account_id,
         "account_name": account_name,
         "recommendations": saved,
+        "generated_at": generated_at,
     }
+    await _write_recommendations_cache(payload)
+
+    yield ToolProgress(phase="complete", status="Recommendations ready")
+    yield payload
 
 
 async def _generate_recommendations(*, account_id: str, user_prompt: str) -> list[dict[str, Any]]:
@@ -277,12 +314,15 @@ async def _generate_recommendations(*, account_id: str, user_prompt: str) -> lis
             error_type="PARSE_ERROR",
         )
     recommendations = parsed.get("recommendations")
-    if not isinstance(recommendations, list) or not recommendations:
+    if not isinstance(recommendations, list):
         raise ToolError(
-            f"LLM returned no recommendations for account {account_id}.",
+            f"LLM returned a non-list recommendations field for account {account_id}.",
             tool_name=_TOOL_NAME,
             error_type="PARSE_ERROR",
         )
+    # An empty list is a valid, trustworthy outcome: the account data was too
+    # thin to ground a real next action, so the model returned nothing rather
+    # than inventing one. Callers persist nothing and surface ``[]``.
     return [_validate_recommendation(item, account_id=account_id) for item in recommendations]
 
 
@@ -353,6 +393,11 @@ async def _persist_recommendations(
     account_id: str,
     recommendations: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    # Nothing to recommend is a valid outcome: skip the upsert entirely so no
+    # empty mutation is sent, and surface [] to the caller.
+    if not recommendations:
+        return []
+
     response = await execute_graphql(
         "UpsertGeneratedRecommendations",
         UPSERT_RECOMMENDATIONS_MUTATION,
@@ -398,4 +443,74 @@ def _flatten_persisted(entity: Any, *, account_id: str) -> dict[str, Any]:
         "type": rec_type,
         "customType": entity.get("customType"),
         "proposedAction": entity.get("proposedAction"),
+    }
+
+
+async def _write_recommendations_cache(payload: dict[str, Any]) -> None:
+    """Persist the generation result + timestamp to account fields for the freshness gate.
+
+    Mirrors ``account_summary``: a write failure (e.g. the custom field is not
+    defined for the tenant) is logged and tolerated — the gate simply degrades
+    to always-regenerate rather than failing the generation that already ran.
+    """
+    account_id = payload["account_id"]
+    generated_at = payload["generated_at"]
+    try:
+        await write_account_field(account_id, _RECOMMENDATIONS_FIELD, json.dumps(payload), tool_name=_TOOL_NAME)
+        await write_account_field(account_id, _RECOMMENDATIONS_GENERATED_AT_FIELD, generated_at, tool_name=_TOOL_NAME)
+    except _FIELD_IO_ERRORS as e:
+        logger.warning(f"Failed to persist recommendations cache for {account_id}: {e}")
+
+
+async def _read_cached_recommendations(account_id: str) -> dict[str, Any] | None:
+    """Return a fresh cached generation result, or None to trigger regeneration.
+
+    A missing field, malformed payload, or a stale timestamp is a cache miss
+    (None), so the caller regenerates. An empty ``recommendations`` list is a
+    valid cache hit — it records "nothing to recommend" so a thin account is not
+    re-run on every open within the TTL.
+    """
+    try:
+        cached = await read_account_field(account_id, _RECOMMENDATIONS_FIELD, tool_name=_TOOL_NAME)
+    except _FIELD_IO_ERRORS as e:
+        logger.warning(f"Failed to read cached recommendations for {account_id}: {e}")
+        return None
+    if not cached:
+        return None
+    parsed = safe_json_loads(cached, fallback=None)
+    if not isinstance(parsed, dict):
+        return None
+
+    recommendations = parsed.get("recommendations")
+    # Shape guard only — trust the persisted payload, mirroring the sibling cache
+    # readers (account_summary / company_news) and the fresh path, which returns
+    # _flatten_persisted output without re-validating. Re-validating here against
+    # the stricter _validate_recommendation contract would diverge from the fresh
+    # path and could reject a Core-API-echoed item on every read, busting the
+    # gate into perpetual regeneration.
+    if not isinstance(recommendations, list) or not all(isinstance(item, dict) for item in recommendations):
+        return None
+    try:
+        cached_account_id = require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
+    except ToolError:
+        return None
+    account_name = parsed.get("account_name")
+    if not isinstance(account_name, str) or not account_name.strip():
+        return None
+
+    try:
+        generated_at = await read_account_field(account_id, _RECOMMENDATIONS_GENERATED_AT_FIELD, tool_name=_TOOL_NAME)
+    except _FIELD_IO_ERRORS as e:
+        logger.warning(f"Failed to read cached recommendations timestamp for {account_id}: {e}")
+        return None
+    generated_at = generated_at or parsed.get("generated_at")
+    if not is_cache_fresh(generated_at, max_age_days=RECOMMENDATIONS_CACHE_MAX_AGE_DAYS):
+        return None
+
+    return {
+        "account_id": cached_account_id,
+        "account_name": account_name.strip(),
+        "recommendations": recommendations,
+        "generated_at": generated_at or "",
+        "cached": True,
     }

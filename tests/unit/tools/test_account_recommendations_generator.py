@@ -5,6 +5,7 @@ Mocks the LLM service and GraphQL transport — no real API or LLM calls.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,12 @@ def _prompt_payload() -> dict[str, Any]:
 
 
 def _install(monkeypatch, *, llm_payload: dict[str, Any], mutation_result: list[dict[str, Any]]) -> dict[str, Any]:
-    """Wire up context, a fake LLM, and a fake GraphQL transport. Returns captured calls."""
+    """Wire up context, a fake LLM, and a fake GraphQL transport. Returns captured calls.
+
+    The freshness-gate field IO is stubbed: reads return a cache miss (None) so
+    generation always runs, and writes are captured. Tests exercising the gate
+    override ``read_account_field`` to return a fresh payload.
+    """
     set_tenant_context(_TENANT_ID, _USER_ID)
     captured: dict[str, Any] = {}
 
@@ -57,12 +63,21 @@ def _install(monkeypatch, *, llm_payload: dict[str, Any], mutation_result: list[
         raise AssertionError(f"Unexpected operation {operation_name}")
 
     monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
+
+    async def fake_read_account_field(account_id, field_name, **_kwargs):
+        return None
+
+    async def fake_write_account_field(account_id, field_name, value, **_kwargs):
+        captured.setdefault("field_writes", []).append({"field": field_name, "value": value})
+
+    monkeypatch.setattr(generator, "read_account_field", fake_read_account_field)
+    monkeypatch.setattr(generator, "write_account_field", fake_write_account_field)
     return captured
 
 
-async def _run(account_id: str = _ACCOUNT_ID) -> dict[str, Any]:
+async def _run(account_id: str = _ACCOUNT_ID, *, force_refresh: bool = False) -> dict[str, Any]:
     final: dict[str, Any] | None = None
-    async for item in generator._generate_recommendations_stream(account_id=account_id):
+    async for item in generator._generate_recommendations_stream(account_id=account_id, force_refresh=force_refresh):
         if isinstance(item, dict):
             final = item
     assert final is not None
@@ -387,8 +402,162 @@ async def test_rejects_unclean_account_id_before_any_io(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_empty_llm_recommendations_is_rejected(monkeypatch):
-    _install(monkeypatch, llm_payload={"recommendations": []}, mutation_result=[])
+async def test_empty_llm_recommendations_is_a_success(monkeypatch):
+    """A thin account where the model grounds no action returns [] and persists nothing."""
+    captured = _install(monkeypatch, llm_payload={"recommendations": []}, mutation_result=[])
 
-    with pytest.raises(ToolError, match="no recommendations"):
+    result = await _run()
+
+    assert result["recommendations"] == []
+    assert result["account_id"] == _ACCOUNT_ID
+    assert result["account_name"] == "Acme"
+    # No upsert mutation is sent for an empty result.
+    assert not any(c["operation_name"] == "UpsertGeneratedRecommendations" for c in captured["graphql"])
+    # The empty outcome is still cached so the gate skips re-running a thin account.
+    written_fields = {w["field"] for w in captured.get("field_writes", [])}
+    assert "account_recommendations" in written_fields
+    assert "account_recommendations_generated_at" in written_fields
+
+
+@pytest.mark.asyncio
+async def test_non_list_recommendations_is_rejected(monkeypatch):
+    _install(monkeypatch, llm_payload={"recommendations": "nope"}, mutation_result=[])
+
+    with pytest.raises(ToolError, match="non-list recommendations"):
         await _run()
+
+
+@pytest.mark.asyncio
+async def test_freshness_gate_skips_regeneration_when_cached(monkeypatch):
+    """A fresh cached payload short-circuits the LLM + upsert entirely."""
+    captured = _install(
+        monkeypatch,
+        llm_payload={"recommendations": []},
+        mutation_result=[],
+    )
+
+    cached_payload = {
+        "account_id": _ACCOUNT_ID,
+        "account_name": "Acme",
+        "recommendations": [{"uuid": "rec-cached", "title": "Schedule QBR", "type": "schedule_qbr_ebr"}],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    async def fresh_read(account_id, field_name, **_kwargs):
+        if field_name == "account_recommendations":
+            return json.dumps(cached_payload)
+        if field_name == "account_recommendations_generated_at":
+            return cached_payload["generated_at"]
+        raise AssertionError(f"Unexpected field {field_name}")
+
+    monkeypatch.setattr(generator, "read_account_field", fresh_read)
+
+    result = await _run()
+
+    assert result["cached"] is True
+    assert result["recommendations"] == cached_payload["recommendations"]
+    # No LLM call and no GraphQL prompt/upsert ran.
+    assert "llm_kwargs" not in captured
+    assert "graphql" not in captured
+
+
+@pytest.mark.asyncio
+async def test_corrupt_cached_payload_triggers_regeneration(monkeypatch):
+    """A cached payload whose items aren't objects is a cache miss, not a silent hit."""
+    llm_payload = {
+        "recommendations": [
+            {
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "type": "schedule_qbr_ebr",
+                "customType": None,
+                "proposedAction": None,
+            }
+        ]
+    }
+    captured = _install(
+        monkeypatch,
+        llm_payload=llm_payload,
+        mutation_result=[
+            {
+                "uuid": "rec-fresh",
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "schedule_qbr_ebr"},
+            }
+        ],
+    )
+
+    # Cached payload whose recommendations list contains a non-object item.
+    cached_payload = {
+        "account_id": _ACCOUNT_ID,
+        "account_name": "Acme",
+        "recommendations": ["not-a-recommendation-object"],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    async def corrupt_read(account_id, field_name, **_kwargs):
+        if field_name == "account_recommendations":
+            return json.dumps(cached_payload)
+        if field_name == "account_recommendations_generated_at":
+            return cached_payload["generated_at"]
+        raise AssertionError(f"Unexpected field {field_name}")
+
+    monkeypatch.setattr(generator, "read_account_field", corrupt_read)
+
+    result = await _run()
+
+    # The corrupt cache was rejected, so a fresh generation ran.
+    assert result.get("cached") is not True
+    assert "llm_kwargs" in captured
+    assert [r["uuid"] for r in result["recommendations"]] == ["rec-fresh"]
+
+
+@pytest.mark.asyncio
+async def test_force_refresh_ignores_fresh_cache(monkeypatch):
+    """force_refresh regenerates even when a fresh cache exists."""
+    llm_payload = {
+        "recommendations": [
+            {
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "type": "schedule_qbr_ebr",
+                "customType": None,
+                "proposedAction": None,
+            }
+        ]
+    }
+    captured = _install(
+        monkeypatch,
+        llm_payload=llm_payload,
+        mutation_result=[
+            {
+                "uuid": "rec-fresh",
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "schedule_qbr_ebr"},
+            }
+        ],
+    )
+
+    async def fresh_read(account_id, field_name, **_kwargs):
+        return json.dumps(
+            {
+                "account_id": _ACCOUNT_ID,
+                "account_name": "Acme",
+                "recommendations": [{"uuid": "rec-stale", "title": "Old", "type": "other"}],
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+    monkeypatch.setattr(generator, "read_account_field", fresh_read)
+
+    result = await _run(force_refresh=True)
+
+    assert result.get("cached") is not True
+    assert [r["uuid"] for r in result["recommendations"]] == ["rec-fresh"]
+    assert any(c["operation_name"] == "UpsertGeneratedRecommendations" for c in captured["graphql"])
