@@ -77,6 +77,34 @@ def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix
     assert fake_client.secret_ids == [expected_secret_id]
 
 
+def _botocore_unavailable_errors():
+    from botocore.exceptions import EndpointConnectionError, NoCredentialsError
+
+    return [
+        NoCredentialsError(),
+        EndpointConnectionError(endpoint_url="https://secretsmanager.us-east-1.amazonaws.com/"),
+    ]
+
+
+@pytest.mark.parametrize("boto_error", _botocore_unavailable_errors())
+def test_secrets_manager_returns_none_when_aws_unavailable(boto_error):
+    from framework.services import secrets_manager as module
+
+    class _UnavailableClient:
+        def get_secret_value(self, *, SecretId: str):
+            raise boto_error
+
+    service = module.SecretsManagerService()
+    service.environment = "prod"
+    service.client = _UnavailableClient()
+
+    # NoCredentialsError and EndpointConnectionError are BotoCoreError subclasses
+    # (a separate hierarchy from ClientError) and must degrade to None so the
+    # env-key fallback runs in credential-less / network-disconnected
+    # environments (local dev, CI, some deploys).
+    assert service._fetch_secret("openai") is None
+
+
 def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
     from framework.services import s3_service as module
 

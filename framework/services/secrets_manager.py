@@ -7,7 +7,7 @@ import threading
 import time
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -108,6 +108,10 @@ class SecretsManagerService:
                 logger.error(f"Access denied to secret {secret_name}. Check AWS permissions.")
             else:
                 logger.error(f"AWS error fetching secret {secret_name}: {error_code} - {e}")
+            return None
+
+        except BotoCoreError as e:
+            logger.warning(f"AWS unavailable fetching secret for {provider}: {type(e).__name__}: {e}")
             return None
 
         except (ValueError, TypeError, RuntimeError) as e:
