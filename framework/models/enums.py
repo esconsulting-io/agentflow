@@ -18,6 +18,18 @@ from typing import Any
 # it without an import cycle.
 INJECTED_CONTINUATION_KEY = "_injected_continuation"
 
+# Sidecar key stamped on the system message dict by the prompt mixin when the
+# system prompt has both an agent-static prefix and a per-user session-static
+# remainder. Its value is the character offset where the agent-static prefix
+# ends within the joined ``content`` string (``content[:offset]`` is the
+# agent-static prefix, ``content[offset:]`` the session-static remainder). The
+# Anthropic cache helper is the sole reader: it splits ``content`` at this
+# offset so the agent-static prefix becomes a cross-user-shareable cached block
+# and per-user identity stays outside it. Every dispatch path strips the key
+# before the provider call. Defined on this low, dependency-free module so both
+# the LLM layer and the agents layer can import it without an import cycle.
+SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY = "_cache_breakpoint_offset"
+
 
 class MessageRole(str, Enum):
     """Standard roles used in chat messages."""

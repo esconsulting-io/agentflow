@@ -2,17 +2,56 @@
 
 These guard the per-turn LLM-input construction that makes multi-turn Claude
 conversations pay ~10% cached-input-token cost on turn 2+.
+
+The system prompt stays a plain string for every consumer. When it has both an
+agent-static prefix and a per-user session-static remainder, the prompt mixin
+attaches a ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar (the character offset
+where the agent-static prefix ends). The Anthropic cache helper is the sole
+reader: it splits the string at that offset and caches the agent-static prefix
+across users. Every dispatch path strips the sidecar before the provider call.
 """
 
 import pytest
 
+from framework.agents.sub_agent import SubAgent
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.litellm_service import (
+    LiteLLMService,
     _apply_anthropic_prompt_cache,
+    _apply_anthropic_tool_cache,
     _mark_content_parts_for_cache,
+    _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
 )
+from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 pytestmark = pytest.mark.unit
+
+# An agent-static prefix and a per-user session-static remainder. The joined
+# string is what ``_build_system_messages`` emits as ``content``; the sidecar
+# offset is ``len(_AGENT_STATIC)``.
+_AGENT_STATIC = "BASE PROMPT"
+_SESSION_STATIC = "\n\n<current_user>\nName: Ada\n</current_user>"
+
+
+def _system_message_with_sidecar(remainder: str = _SESSION_STATIC) -> dict:
+    """A system message as the mixin emits it: a joined string plus the
+    cache-breakpoint offset sidecar."""
+    return {
+        "role": "system",
+        "content": _AGENT_STATIC + remainder,
+        SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY: len(_AGENT_STATIC),
+    }
+
+
+def _count_cache_markers(content) -> int:
+    if not isinstance(content, list):
+        return 0
+    return sum(1 for part in content if isinstance(part, dict) and "cache_control" in part)
+
+
+def _has_sidecar(messages) -> bool:
+    return any(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY in msg for msg in messages)
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +165,9 @@ def test_apply_prompt_cache_is_noop_for_uncacheable_bedrock_claude():
     assert result is messages
 
 
-def test_apply_prompt_cache_tags_first_system_message_for_anthropic():
+def test_apply_prompt_cache_wraps_single_segment_string_for_anthropic():
+    # A system message with no sidecar (single-segment prompt) is wrapped whole
+    # in one cache-marked text part.
     messages = [
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello"},
@@ -138,6 +179,7 @@ def test_apply_prompt_cache_tags_first_system_message_for_anthropic():
     assert result[1] is messages[1]  # untouched
     cached_parts = result[0]["content"]
     assert isinstance(cached_parts, list)
+    assert len(cached_parts) == 1
     assert cached_parts[0]["text"] == "You are a helpful assistant."
     assert cached_parts[0]["cache_control"] == {"type": "ephemeral"}
 
@@ -176,22 +218,192 @@ def test_apply_prompt_cache_skips_when_no_system_message():
     assert result[1] is messages[1]
 
 
-def test_apply_prompt_cache_preserves_existing_content_parts():
-    messages = [
-        {
-            "role": "system",
-            "content": [
-                {"type": "text", "text": "part 1"},
-                {"type": "text", "text": "part 2"},
-            ],
-        },
-        {"role": "user", "content": "ask"},
-    ]
-    result = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+# ---------------------------------------------------------------------------
+# Sidecar-offset split: cross-user prefix sharing, breakpoint placement, and the
+# sidecar never reaching a provider on any path.
+# ---------------------------------------------------------------------------
+
+
+def test_apply_prompt_cache_splits_string_at_sidecar_offset():
+    # With the sidecar, the string is split at the offset into two text parts;
+    # cache_control lands on the agent-static prefix only.
+    result = _apply_anthropic_prompt_cache(
+        [_system_message_with_sidecar(), {"role": "user", "content": "ask"}],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
     parts = result[0]["content"]
-    assert parts[0] == {"type": "text", "text": "part 1"}
-    assert parts[1] == {
+    assert parts[0] == {
         "type": "text",
-        "text": "part 2",
+        "text": _AGENT_STATIC,
         "cache_control": {"type": "ephemeral"},
     }
+    assert parts[1] == {"type": "text", "text": _SESSION_STATIC}
+    # The split reproduces the original joined string byte-for-byte.
+    assert parts[0]["text"] + parts[1]["text"] == _AGENT_STATIC + _SESSION_STATIC
+    # The sidecar key never survives the split.
+    assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in result[0]
+
+
+def test_split_prefix_caches_across_users_with_breakpoint_before_identity():
+    # Two users share the same agent-static base prompt but differ on identity.
+    # The breakpoint sits AFTER the base prompt and BEFORE the identity, so the
+    # cached agent-static segment is byte-identical across users.
+    result_ada = _apply_anthropic_prompt_cache(
+        [
+            _system_message_with_sidecar("\n\n<current_user>\nName: Ada\n</current_user>"),
+            {"role": "user", "content": "hi"},
+        ],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+    result_bo = _apply_anthropic_prompt_cache(
+        [
+            _system_message_with_sidecar("\n\n<current_user>\nName: Bo\n</current_user>"),
+            {"role": "user", "content": "hi"},
+        ],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+
+    ada_parts = result_ada[0]["content"]
+    bo_parts = result_bo[0]["content"]
+    # Breakpoint is on the agent-static prefix (part 0), not the identity part.
+    assert ada_parts[0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in ada_parts[1]
+    # The cached segment is byte-identical across users; the identity diverges.
+    assert ada_parts[0] == bo_parts[0]
+    assert ada_parts[1] != bo_parts[1]
+
+
+def test_split_prefix_uses_exactly_one_system_breakpoint():
+    # The system message must carry exactly one breakpoint; the tools array
+    # carries its own single breakpoint — total budget unchanged.
+    tagged = _apply_anthropic_prompt_cache(
+        [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+    assert _count_cache_markers(tagged[0]["content"]) == 1
+
+    tools = [{"type": "function", "function": {"name": "a"}}, {"type": "function", "function": {"name": "b"}}]
+    cached_tools = _apply_anthropic_tool_cache(tools, "anthropic/claude-sonnet-4-5-20250929")
+    assert sum(1 for t in cached_tools if "cache_control" in t) == 1
+
+
+def test_sidecar_stripped_for_anthropic_chat_dispatch():
+    # Anthropic: the split drops the sidecar, and the strip pass is a no-op.
+    messages = [_system_message_with_sidecar(), {"role": "user", "content": "hi"}]
+    tagged = _apply_anthropic_prompt_cache(messages, "anthropic/claude-sonnet-4-5-20250929")
+    dispatched = _strip_system_cache_breakpoint_offset(tagged)
+    assert not _has_sidecar(dispatched)
+
+
+def test_sidecar_stripped_for_non_anthropic_chat_dispatch():
+    # Non-Anthropic: the cache helper is a no-op (content stays a string with the
+    # sidecar), so the strip pass is what removes the key before dispatch.
+    messages = [_system_message_with_sidecar(), {"role": "user", "content": "hi"}]
+    tagged = _apply_anthropic_prompt_cache(messages, "openai/gpt-5.4")
+    assert tagged is messages  # no-op for non-Anthropic
+    dispatched = _strip_system_cache_breakpoint_offset(tagged)
+    assert not _has_sidecar(dispatched)
+    # Content is left a plain string for the non-Anthropic provider.
+    assert dispatched[0]["content"] == _AGENT_STATIC + _SESSION_STATIC
+    assert isinstance(dispatched[0]["content"], str)
+
+
+def test_strip_is_noop_when_no_sidecar_present():
+    messages = [{"role": "system", "content": "plain"}, {"role": "user", "content": "q"}]
+    assert _strip_system_cache_breakpoint_offset(messages) is messages
+
+
+# ---------------------------------------------------------------------------
+# Responses path: developer item carries the sidecar through conversion, the
+# Anthropic split lands on the agent-static part, and the sidecar is stripped.
+# ---------------------------------------------------------------------------
+
+
+def test_responses_path_carries_sidecar_onto_developer_item():
+    # The conversion preserves the offset on the developer item so the Anthropic
+    # split can read it; the developer content is the plain string.
+    api_input = LiteLLMService._messages_to_responses_input(
+        [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
+        model="anthropic/claude-sonnet-4-5-20250929",
+    )
+    developer = next(item for item in api_input if item.get("role") == "developer")
+    assert developer["content"] == _AGENT_STATIC + _SESSION_STATIC
+    assert developer[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] == len(_AGENT_STATIC)
+
+
+def test_responses_path_anthropic_breaks_at_agent_static_developer_part():
+    # On the Responses path for Anthropic, the split lands on the first
+    # (agent-static) part and the sidecar is stripped before dispatch.
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    api_input = LiteLLMService._messages_to_responses_input(
+        [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
+        model=model,
+    )
+    tagged = _apply_anthropic_prompt_cache(api_input, model)
+    dispatched = _strip_system_cache_breakpoint_offset(tagged)
+    developer = next(item for item in dispatched if item.get("role") == "developer")
+    parts = developer["content"]
+    assert parts[0]["text"] == _AGENT_STATIC
+    assert parts[0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in parts[1]
+    assert parts[1]["text"] == _SESSION_STATIC
+    assert not _has_sidecar(dispatched)
+
+
+def test_responses_path_non_anthropic_developer_item_is_a_plain_string():
+    # Non-Anthropic Responses dispatch: the cache helper is a no-op, the strip
+    # removes the sidecar, and the developer item content stays a plain string.
+    model = "openai/gpt-5.4"
+    api_input = LiteLLMService._messages_to_responses_input(
+        [_system_message_with_sidecar(), {"role": "user", "content": "hi"}],
+        model=model,
+    )
+    dispatched = _strip_system_cache_breakpoint_offset(api_input)
+    developer = next(item for item in dispatched if item.get("role") == "developer")
+    assert developer["content"] == _AGENT_STATIC + _SESSION_STATIC
+    assert isinstance(developer["content"], str)
+    assert not _has_sidecar(dispatched)
+
+
+# ---------------------------------------------------------------------------
+# _build_system_messages contract: plain string content + sidecar offset.
+# ---------------------------------------------------------------------------
+
+
+def test_build_system_messages_string_content_with_sidecar_offset():
+    # Both layers present (agent-static base prompt + per-user session-static):
+    # content is a plain string and the sidecar offset equals len(agent_static).
+    sub_agent = SubAgent(name="SplitSubAgent", system_prompt="SHARED BASE PROMPT")
+
+    msg_ada = sub_agent._build_system_messages(
+        request_context=RuntimeContext(user_name="Ada", user_email="ada@example.com")
+    )[0]
+    msg_bo = sub_agent._build_system_messages(
+        request_context=RuntimeContext(user_name="Bo", user_email="bo@example.com")
+    )[0]
+
+    content = msg_ada["content"]
+    assert isinstance(content, str)
+    offset = msg_ada[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    assert offset == len("SHARED BASE PROMPT")
+    # The prefix is exactly the agent-static base prompt; the remainder is the
+    # "\n\n"-led session-static block carrying per-user identity.
+    assert content[:offset] == "SHARED BASE PROMPT"
+    assert content[offset:].startswith("\n\n")
+    assert "Ada" in content[offset:]
+    assert "Ada" not in content[:offset]
+
+    # Cross-user: prefix + offset are byte-identical, remainder diverges.
+    assert msg_bo["content"][: msg_bo[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]] == content[:offset]
+    assert msg_ada[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] == msg_bo[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    assert msg_ada["content"] != msg_bo["content"]
+
+
+def test_build_system_messages_omits_sidecar_for_single_segment():
+    # Only the session-static layer is present (empty base prompt): a single
+    # segment, so no sidecar and content is a plain string.
+    sub_agent = SubAgent(name="EmptyBaseSubAgent", system_prompt="   ")
+
+    msg = sub_agent._build_system_messages(request_context=RuntimeContext())[0]
+    assert isinstance(msg["content"], str)
+    assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in msg

@@ -106,7 +106,7 @@ from framework.llm.usage_helpers import embedding_input_pricing, usage_details, 
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
-from framework.models.enums import INJECTED_CONTINUATION_KEY
+from framework.models.enums import INJECTED_CONTINUATION_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
     annotate_llmobs_span,
@@ -3530,10 +3530,20 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
 
     Strategy (first cache breakpoint):
 
-    - Mark the first system/developer message. This is typically the largest
-      stable segment (base system prompt + session context + runtime blocks),
-      so a single ephemeral cache breakpoint captures ~100% of the reusable
-      token budget on turn 2+ of a conversation.
+    - When the first system/developer message carries a
+      ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar, split its string content
+      at that character offset into two text parts and place ``cache_control``
+      on the FIRST (agent-static) part only. The prompt mixin sets the offset at
+      the end of the agent-static prefix (base system prompt + custom
+      instructions), identical across every user of an agent, so the cached
+      prefix is cross-user-shareable while per-user identity/preferences in the
+      second part stay outside it.
+    - Without the sidecar (single-segment system prompt), the whole content is
+      wrapped in one text part and marked.
+
+    The sidecar key is stripped from the returned system/developer message on
+    every branch; callers also run an unconditional strip pass so non-Anthropic
+    dispatch (where this helper is a no-op) never forwards it to a provider.
 
     Anthropic supports up to 4 breakpoints total. Other breakpoints layer
     in via dedicated helpers: tool definitions via
@@ -3559,15 +3569,60 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
         if role_str not in ("system", "developer"):
             updated.append(msg)
             continue
-        marked_content = _mark_content_parts_for_cache(msg.get("content"))
-        if marked_content is msg.get("content"):
-            updated.append(msg)
-            continue
+        content = msg.get("content")
+        offset = msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
+        if isinstance(offset, int) and isinstance(content, str):
+            # Split at the agent-static/session-static boundary; cache_control on
+            # the agent-static prefix only so it caches across users.
+            marked_content: Any = [
+                {"type": "text", "text": content[:offset], "cache_control": _cache_control_marker()},
+                {"type": "text", "text": content[offset:]},
+            ]
+        else:
+            marked_content = _mark_content_parts_for_cache(content)
+            if marked_content is content:
+                updated.append(_without_cache_breakpoint_offset(msg))
+                continue
+        # Always a fresh copy: never mutate the caller's message in place.
         new_msg = dict(msg)
+        new_msg.pop(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, None)
         new_msg["content"] = marked_content
         updated.append(new_msg)
         applied = True
     return updated
+
+
+def _without_cache_breakpoint_offset(msg: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy of ``msg`` with the cache-breakpoint sidecar key
+    removed, or the input unchanged when the key is absent."""
+    if SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in msg:
+        return msg
+    stripped = dict(msg)
+    stripped.pop(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, None)
+    return stripped
+
+
+def _strip_system_cache_breakpoint_offset(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove the ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar from every
+    system/developer message before dispatch.
+
+    Only ``_apply_anthropic_prompt_cache`` reads the sidecar (and it already
+    drops the key when it splits). This unconditional pass covers the
+    non-Anthropic path, where the cache helper is a no-op, so no provider ever
+    receives the internal key. Returns the input unchanged when no message
+    carries it.
+    """
+    stripped: list[dict[str, Any]] = []
+    changed = False
+    for msg in messages:
+        role = msg.get("role")
+        role_str = role.value if hasattr(role, "value") else str(role) if role is not None else ""
+        if role_str in ("system", "developer") and SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY in msg:
+            stripped.append(_without_cache_breakpoint_offset(msg))
+            changed = True
+            continue
+        stripped.append(msg)
+    return stripped if changed else messages
 
 
 # Identity-keyed cache for ``_apply_anthropic_tool_cache``. Same shape as
@@ -5127,13 +5182,17 @@ class LiteLLMService:
                 nm["tool_calls"] = _tool_calls_without_thought_signatures(nm["tool_calls"])
             normalized_messages.append(nm)
 
-        # Anthropic prompt caching: tag the system message with an ephemeral
+        # Anthropic prompt caching: split the system message at the agent-static
+        # boundary and tag the agent-static prefix with an ephemeral
         # cache_control marker so multi-turn conversations pay ~10% cached-token
-        # cost on turn 2+, then (opt-in) tag the last stable non-user message
-        # so the entire conversation history up to turn N-1 is cached too.
-        # Both helpers are no-ops for non-Anthropic providers.
+        # cost on turn 2+ and the prefix caches across users, then (opt-in) tag
+        # the last stable non-user message so the entire conversation history up
+        # to turn N-1 is cached too. Both helpers are no-ops for non-Anthropic
+        # providers. The strip pass then drops the internal cache-breakpoint
+        # sidecar key so no provider ever receives it.
         cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
         cache_tagged_messages = _apply_anthropic_prior_turn_cache(cache_tagged_messages, target_model)
+        cache_tagged_messages = _strip_system_cache_breakpoint_offset(cache_tagged_messages)
 
         litellm_params = {
             "model": target_model,
@@ -6136,12 +6195,17 @@ class LiteLLMService:
             content = msg.get("content", "")
 
             if role == "system":
-                items.append(
-                    {
-                        "role": "developer",
-                        "content": _normalize_responses_input_content(content, model),
-                    }
-                )
+                developer_item: dict[str, Any] = {
+                    "role": "developer",
+                    "content": _normalize_responses_input_content(content, model),
+                }
+                # Carry the cache-breakpoint sidecar onto the developer item so
+                # the Anthropic split can read it after conversion; the dispatch
+                # strip pass removes it before the provider call on every path.
+                offset = msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
+                if offset is not None:
+                    developer_item[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = offset
+                items.append(developer_item)
             elif role == "user":
                 items.append(
                     {
@@ -6800,6 +6864,10 @@ class LiteLLMService:
             if not use_previous:
                 api_input = _apply_anthropic_prompt_cache(api_input, target_model)
                 api_input = _apply_anthropic_prior_turn_cache(api_input, target_model)
+            # Strip the internal cache-breakpoint sidecar on every path (the
+            # Anthropic split already drops it; this covers the non-Anthropic and
+            # ``use_previous`` paths) so no provider receives the internal key.
+            api_input = _strip_system_cache_breakpoint_offset(api_input)
 
             params: dict[str, Any] = {
                 "model": target_model,

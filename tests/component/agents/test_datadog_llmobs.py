@@ -1,4 +1,5 @@
 import asyncio
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -630,6 +631,29 @@ def test_build_prompt_metadata_uses_operation_parameter():
         operation="create_chat_completion",
     )
     assert meta_custom["id"] == "agentflow.litellm_service.create_chat_completion"
+
+
+def test_build_prompt_metadata_captures_string_system_content(monkeypatch):
+    """The system message content is a plain string, so prompt tracking captures
+    it (the cache-breakpoint sidecar is carried separately, not on content)."""
+    import framework.observability.llmobs as llmobs_module
+
+    monkeypatch.setattr(llmobs_module, "llmobs_capture_content_enabled", lambda: True)
+
+    meta = llmobs_module.build_prompt_metadata(
+        messages=[
+            {"role": "system", "content": "BASE PROMPT\n\n<current_user>\nName: Ada\n</current_user>"},
+            {"role": "user", "content": "hi"},
+        ],
+        model="anthropic/claude-sonnet-4-5-20250929",
+        stream=False,
+        tool_choice=None,
+        tool_count=0,
+        reasoning_effort=None,
+        reasoning_summary=None,
+    )
+    template = json.loads(meta["chat_template"])
+    assert template["system_messages"] == ["BASE PROMPT\n\n<current_user>\nName: Ada\n</current_user>"]
 
 
 # ---------------------------------------------------------------------------

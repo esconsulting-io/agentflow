@@ -14,7 +14,12 @@ from framework.agents._models import RuntimeContextInvariants
 from framework.context.tool_context import bind_resource_scopes_from_request_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType, MessageRole, normalize_role
+from framework.models.enums import (
+    SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
+    ExecutionType,
+    MessageRole,
+    normalize_role,
+)
 from framework.models.executable import ExecutionContext
 from framework.personalization import (
     normalize_style,
@@ -168,9 +173,17 @@ class PromptMixin:
         """Build a single system message combining agent prompt and session context.
 
         Uses one system message for cross-provider compatibility (Anthropic only
-        supports a single system parameter). Internal structure separates
-        agent-static content from session-static content so provider-level cache
-        breakpoints can be added later without changing the message contract.
+        supports a single system parameter). ``content`` is a plain joined string
+        for every consumer. When the system prompt has both an agent-static
+        prefix and a per-user session-static remainder, the message also carries
+        a ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar: the character offset
+        where the agent-static prefix ends within ``content``. The Anthropic
+        cache helper is the sole reader — it splits ``content`` at that offset so
+        the agent-static prefix (identical across every user of an agent) becomes
+        a cross-user-shareable cached block while per-user identity stays outside
+        it. The sidecar is omitted when there is no real split point (a single
+        segment or empty), and every dispatch path strips it before the provider
+        call, so no consumer ever has to handle it.
 
         Layer 1 (agent static): base prompt blocks, custom instructions
         Layer 2 (session static): user identity, personalization, runtime blocks
@@ -195,28 +208,41 @@ class PromptMixin:
             default_prompt = self._build_default_system_prompt_with_overrides(prompt_block_overrides)
             base_prompt = default_prompt if default_prompt is not None else self.system_prompt
 
-        parts: list[str] = [base_prompt] if base_prompt.strip() else []
+        agent_static = base_prompt if base_prompt.strip() else ""
 
+        session_parts: list[str] = []
         session_context = self._build_session_context_block(request_context)
         if session_context:
-            parts.append(session_context)
+            session_parts.append(session_context)
 
         agent_response_preferences = self._build_agent_response_preferences_block(request_context)
         if agent_response_preferences:
-            parts.append(agent_response_preferences)
+            session_parts.append(agent_response_preferences)
 
         if self.role == ExecutionType.SUB_AGENT and self.config.max_turns:
-            parts.append(
+            session_parts.append(
                 f"You have a limit of {self.config.max_turns} tool-calling turns per invocation. Plan accordingly."
             )
         if self.role == ExecutionType.SUB_AGENT:
-            parts.append(
+            session_parts.append(
                 "If the parent agent sends you a message while you are working in the background, treat it as live "
                 "parent feedback. Answer briefly when helpful, incorporate any new instruction, then continue the "
                 "original delegated task unless the parent explicitly changes, cancels, or completes it."
             )
 
-        return [{"role": MessageRole.SYSTEM, "content": "\n\n".join(parts)}]
+        parts: list[str] = [agent_static] if agent_static else []
+        parts.extend(session_parts)
+        content = "\n\n".join(parts)
+
+        message: dict[str, Any] = {"role": MessageRole.SYSTEM, "content": content}
+        if agent_static and session_parts:
+            # Real split point: carry the character offset where the agent-static
+            # prefix ends so the Anthropic cache helper can break there.
+            # ``content[:offset]`` is the agent-static prefix and
+            # ``content[offset:]`` the "\n\n"-led session-static remainder.
+            message[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = len(agent_static)
+
+        return [message]
 
     def _build_agent_response_preferences_block(self, request_context: RuntimeContext | None) -> str | None:
         """Render per-agent response defaults.
