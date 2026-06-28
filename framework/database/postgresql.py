@@ -94,6 +94,8 @@ from framework.database.migration_models import (
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
+    ARCHIVAL_SCOPE_CANDIDATES_SQL,
+    ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
     ArchivalMemoryMatch,
     fuse_archival_matches,
@@ -3315,13 +3317,29 @@ class PostgreSQLDatabase(
                             Memory.id.in_(target_ids),
                             Memory.deleted_at.is_(None),
                         )
+                        # Deterministic lock-acquisition order: concurrent same-user
+                        # consolidations that touch overlapping rows would otherwise
+                        # take FOR UPDATE locks in arbitrary order and risk a
+                        # Postgres deadlock (which aborts the whole cycle).
+                        .order_by(Memory.id)
                         .with_for_update()
                     )
                     result = await session.execute(stmt)
                     existing_by_id = {str(row.id): row for row in result.scalars().all()}
-                    missing_ids = [str(target_id) for target_id in target_ids if str(target_id) not in existing_by_id]
+                    missing_ids = {str(target_id) for target_id in target_ids if str(target_id) not in existing_by_id}
                     if missing_ids:
-                        raise ValueError(f"memory operation target not found: {', '.join(missing_ids)}")
+                        # A dedup-redirect update whose probed target vanished
+                        # between probe and write falls back to a fresh insert in
+                        # the loop below; only LLM-named update/delete targets
+                        # that vanish are real invariant violations.
+                        redirect_missing = {
+                            operation.id
+                            for operation in operations
+                            if operation.action == "update" and operation.dedup_redirect and operation.id in missing_ids
+                        }
+                        hard_missing = missing_ids - redirect_missing
+                        if hard_missing:
+                            raise ValueError(f"memory operation target not found: {', '.join(sorted(hard_missing))}")
 
                 now = utc_now_naive()
                 result_rows: list[Memory] = []
@@ -3350,7 +3368,27 @@ class PostgreSQLDatabase(
                     elif operation.action == "update":
                         if operation.id is None:
                             raise ValueError("update memory operation requires id")
-                        row = existing_by_id[operation.id]
+                        row = existing_by_id.get(operation.id)
+                        if row is None:
+                            # Only reachable for a dedup-redirect whose target
+                            # vanished (hard-missing updates raised above). Insert
+                            # the original add, which carries the full row state.
+                            if operation.kind is None or operation.content is None:
+                                raise ValueError("dedup redirect fallback requires kind and content")
+                            row = Memory(
+                                owner_user_id=owner_user_id,
+                                scope=operation.scope,
+                                agent_id=operation.agent_id,
+                                kind=operation.kind,
+                                content=operation.content,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                            session.add(row)
+                            result_rows.append(row)
+                            if operation.content_embedding is not None:
+                                embedding_writes.append((row, operation.content_embedding))
+                            continue
                         if operation.content is not None:
                             row.content = operation.content
                         if operation.kind is not None:
@@ -3519,4 +3557,98 @@ class PostgreSQLDatabase(
                 return fuse_archival_matches(semantic_matches, keyword_matches, limit=limit)
         except SQLAlchemyError as e:
             logger.error(f"Failed to recall archival memories for {user_id}: {e}")
+            raise
+
+    async def select_archival_candidates(
+        self,
+        user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        query_embedding: list[float],
+        limit: int,
+    ) -> list[MemoryData]:
+        """Return the ``limit`` archival rows in one scope nearest ``query_embedding``."""
+        if limit <= 0:
+            raise ValueError(f"select_archival_candidates: limit must be a positive integer, got {limit}")
+        try:
+            async with self.async_session_factory() as session:
+                # Pure-vector probe with no keyword backstop: raise HNSW ef_search
+                # above pgvector's default (40) so the single-scope post-filter
+                # doesn't drop the true nearest candidates at scale. Floor to the
+                # LIMIT, cap at the shared max. SET LOCAL survives only inside a
+                # transaction; the session's autobegin transaction (opened by this
+                # SET LOCAL and never committed on this read path) carries it to
+                # the SELECT below.
+                effective_ef = min(max(HNSW_EF_SEARCH, limit), HNSW_EF_SEARCH_MAX)
+                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+                result = await session.execute(
+                    text(ARCHIVAL_SCOPE_CANDIDATES_SQL),
+                    {
+                        "user_id": user_id,
+                        "scope": scope,
+                        "agent_id": agent_id,
+                        "query_embedding": vector_literal(query_embedding),
+                        "limit": limit,
+                    },
+                )
+                return [
+                    MemoryData(
+                        id=row["id"],
+                        owner_user_id=row["owner_user_id"],
+                        scope=row["scope"],
+                        agent_id=row["agent_id"],
+                        kind=row["kind"],
+                        content=row["content"],
+                        created_at=row["created_at"],
+                        updated_at=row["updated_at"],
+                        deleted_at=row["deleted_at"],
+                    )
+                    for row in result.mappings().all()
+                ]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to select archival candidates for {user_id}: {e}")
+            raise
+
+    async def find_nearest_archival(
+        self,
+        user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        query_embedding: list[float],
+    ) -> tuple[str, float] | None:
+        """Return the nearest existing archival row in one scope and its cosine similarity.
+
+        ``None`` when the scope holds no embedded archival rows. Used by write-time
+        dedup to decide whether an archival ``add`` collapses into an existing row.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                # The G7 dedup probe (LIMIT 1) has no keyword backstop: if HNSW's
+                # default ef_search=40 misses the true nearest row under the
+                # single-scope post-filter, dedup silently fails and duplicates
+                # accumulate. Use the full ef_search depth (well above LIMIT 1),
+                # capped at the shared max. SET LOCAL survives only inside a
+                # transaction; the session's autobegin transaction (opened by this
+                # SET LOCAL, never committed here) carries it to the SELECT below.
+                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
+                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+                result = await session.execute(
+                    text(ARCHIVAL_SCOPE_NEAREST_SQL),
+                    {
+                        "user_id": user_id,
+                        "scope": scope,
+                        "agent_id": agent_id,
+                        "query_embedding": vector_literal(query_embedding),
+                    },
+                )
+                row = result.mappings().first()
+                if row is None:
+                    return None
+                # The branch SQL always projects a concrete similarity; a NULL
+                # means the query regressed — fail rather than coerce to 0.0.
+                return row["memory_id"], float(row["similarity"])
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to find nearest archival memory for {user_id}: {e}")
             raise

@@ -84,6 +84,14 @@ CREATION_DELAY_SECONDS = 30
 # from firing repeatedly on the same transcript slice.
 MIN_NEW_PARTS = 2
 
+# Per-scope cap on archival rows shown to the consolidation LLM. Core rows are
+# sparse and always shown in full; archival rows are not, so we surface only the
+# N nearest (by embedding) to the conversation under review. This bounds prompt
+# size and preserves LLM precision regardless of how large archival memory grows.
+# The LLM can only update/delete rows it sees — far-away stale-row cleanup is a
+# separate concern, and write-time dedup backstops the add-a-duplicate risk.
+ARCHIVAL_CANDIDATE_LIMIT = 40
+
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
 This memory carries across all conversations. Review the conversation below and
@@ -518,7 +526,9 @@ async def _run_sleep_time_creation(
     # The LLM produced a non-empty response. Persist the creation count
     # now so malformed/oversized outputs don't trigger repeated retries
     # (the LLM will produce the same bad output). Only truly empty
-    # responses (above) allow a retry.
+    # responses (above) allow a retry. Capture the prior checkpoint first so a
+    # transient infra failure in apply_memory_operations below can roll it back.
+    previous_creation_count = await _get_last_creation_count(conversation_id)
     await _set_last_creation_count(conversation_id, substantive_count)
     try:
         payload = json.loads(raw_content)
@@ -542,9 +552,18 @@ async def _run_sleep_time_creation(
     try:
         results = await apply_memory_operations(user_id, operations)
     except ValueError as e:
+        # Deterministic LLM-output failure (malformed/oversize): retrying produces
+        # the same bad output, so it consumes the checkpoint bumped above.
         outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
         outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
+    except Exception:
+        # Transient infra failure (embedder outage, SQLAlchemyError) lands after
+        # the checkpoint bump; without rollback the cycle is dropped forever
+        # behind the outer "error" outcome. Restore the prior checkpoint so the
+        # next turn retries this slice.
+        await _set_last_creation_count(conversation_id, previous_creation_count)
+        raise
 
     outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(results))
 
@@ -616,6 +635,36 @@ async def _run_wiki_curation(
     )
 
 
+async def _select_archival_candidates(
+    user_id: str,
+    conversation_text: str,
+    *,
+    agent_id: str | None,
+) -> tuple[list[MemoryData], list[MemoryData]]:
+    """Embed the conversation slice once and pick its nearest archival rows per scope.
+
+    Returns ``(user_candidates, agent_candidates)``; the agent list is empty when
+    no agent is active. A non-substantive (empty) slice yields no candidates —
+    nothing to consolidate against, so the LLM sees core rows only. Embedding
+    failures propagate so the cycle fails loudly rather than consolidating blind.
+    """
+    from framework.memory.embedding import embed_memory_query
+    from framework.memory.memory_service import select_archival_candidates
+
+    slice_text = conversation_text.strip()
+    if not slice_text:
+        return [], []
+
+    embedding = await embed_memory_query(slice_text)
+    user_candidates = await select_archival_candidates(user_id, embedding, scope="user", limit=ARCHIVAL_CANDIDATE_LIMIT)
+    if agent_id is None:
+        return user_candidates, []
+    agent_candidates = await select_archival_candidates(
+        user_id, embedding, scope="agent", agent_id=agent_id, limit=ARCHIVAL_CANDIDATE_LIMIT
+    )
+    return user_candidates, agent_candidates
+
+
 async def _create_user_only(
     *,
     conversation_id: str,
@@ -625,11 +674,14 @@ async def _create_user_only(
     outcome: Any,
 ) -> None:
     """User-scope-only sleep-time path (no agent_id captured)."""
-    from framework.memory.memory_service import list_memories
+    from framework.memory.memory_service import list_core_memories
 
-    memories = await list_memories(user_id, scope="user")
+    core_memories, (archival_candidates, _) = await asyncio.gather(
+        list_core_memories(user_id, scope="user"),
+        _select_archival_candidates(user_id, conversation_text, agent_id=None),
+    )
     prompt = _CREATION_PROMPT.format(
-        current_memories=_format_current_memories(memories),
+        current_memories=_format_current_memories([*core_memories, *archival_candidates]),
         conversation=conversation_text,
     )
     await _run_sleep_time_creation(
@@ -654,18 +706,19 @@ async def _create_with_agent_scope(
     outcome: Any,
 ) -> None:
     """Agent-aware sleep-time path: routes facts across user + agent scopes."""
-    from framework.memory.memory_service import list_memories
+    from framework.memory.memory_service import list_core_memories
 
-    agent_label, user_memories, agent_memories = await asyncio.gather(
+    agent_label, user_core, agent_core, (user_archival, agent_archival) = await asyncio.gather(
         _resolve_agent_label(db, agent_id),
-        list_memories(user_id, scope="user"),
-        list_memories(user_id, scope="agent", agent_id=agent_id),
+        list_core_memories(user_id, scope="user"),
+        list_core_memories(user_id, scope="agent", agent_id=agent_id),
+        _select_archival_candidates(user_id, conversation_text, agent_id=agent_id),
     )
 
     prompt = _CREATION_PROMPT_WITH_AGENT.format(
         agent_label=agent_label,
         agent_id=agent_id,
-        current_memories=_format_current_memories([*user_memories, *agent_memories]),
+        current_memories=_format_current_memories([*user_core, *user_archival, *agent_core, *agent_archival]),
         conversation=conversation_text,
     )
     await _run_sleep_time_creation(

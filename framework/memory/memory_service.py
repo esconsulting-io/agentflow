@@ -23,6 +23,16 @@ MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
 CORE_MEMORY_PROMPT_MAX_CHARS = 12000
 
+# Write-time archival dedup floor. An archival ``add`` whose embedding is at
+# least this cosine-similar to an existing archival row in the SAME
+# (owner, scope, agent) updates that row in place instead of inserting a
+# near-duplicate. Set high and conservative: genuine restatements of one fact
+# embed at ~0.92+, while distinct-but-related facts typically sit below ~0.9, so
+# this collapses true duplicates without merging separate facts. This backstops
+# the bounded sleep-time candidate set: the LLM sees only the nearest archival
+# rows, so it can't dedup across the rows it never receives.
+ARCHIVAL_DEDUP_COSINE_THRESHOLD = 0.92
+
 
 @dataclass(kw_only=True)
 class MemoryOperation:
@@ -117,6 +127,59 @@ async def _embed_archival_content(content: str, kind: MemoryKind) -> list[float]
     return (await embed_memory_contents([content]))[0]
 
 
+async def _dedup_archival_add_target(
+    user_id: str,
+    *,
+    scope: Scope,
+    agent_id: str | None,
+    content_embedding: list[float],
+    excluded_ids: frozenset[str] = frozenset(),
+) -> str | None:
+    """Return the id of a near-duplicate archival row to update in place, else None.
+
+    Compares ``content_embedding`` against existing non-deleted archival rows in
+    the SAME (owner, scope, agent) and returns the nearest row's id when its
+    cosine similarity clears ``ARCHIVAL_DEDUP_COSINE_THRESHOLD``. ``excluded_ids``
+    are rows already targeted by other operations in the same batch — never
+    redirect onto them (avoids two writes to one row). DB errors propagate.
+
+    Dedup is a best-effort backstop, not a uniqueness guarantee: the probe and
+    the follow-up write are separate transactions, so between them
+    (1) the redirect target can be DELETED (both callers fall back to a fresh
+        insert rather than dropping the fact),
+    (2) the target can be concurrently UPDATED — the redirect write then clobbers
+        that update last-writer-wins; bounded because both contents are
+        >= ARCHIVAL_DEDUP_COSINE_THRESHOLD (0.92) similar, and the next
+        consolidation pass reconciles them, and
+    (3) two concurrent near-identical adds can each MISS the other and skip the
+        merge.
+    The high threshold keeps any missed/clobbered pair near-identical, and the
+    next consolidation pass re-merges it.
+    """
+    db = await get_database()
+    nearest = await db.find_nearest_archival(user_id, scope=scope, agent_id=agent_id, query_embedding=content_embedding)
+    if nearest is None:
+        return None
+    nearest_id, similarity = nearest
+    if similarity >= ARCHIVAL_DEDUP_COSINE_THRESHOLD and nearest_id not in excluded_ids:
+        # Emit on every redirect so dedup frequency and similarity are auditable
+        # in production (the redirect otherwise rewrites an add into an update
+        # with no other visible signal).
+        logger.info(
+            "archival add deduplicated onto existing row",
+            event="memory_archival_dedup_redirect",
+            data={
+                "user_id": user_id,
+                "scope": scope,
+                "agent_id": agent_id,
+                "target_id": nearest_id,
+                "similarity": round(similarity, 4),
+            },
+        )
+        return nearest_id
+    return None
+
+
 async def create_memory(
     user_id: str,
     content: str,
@@ -131,6 +194,21 @@ async def create_memory(
     _validate_content(content, checked_kind)
     content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
+    if checked_kind == "archival":
+        assert content_embedding is not None
+        target_id = await _dedup_archival_add_target(
+            user_id, scope=checked_scope, agent_id=agent_id, content_embedding=content_embedding
+        )
+        if target_id is not None:
+            # Near-duplicate of an existing row: replace it in place. ``None`` here
+            # means it was deleted between the probe and the write — fall through
+            # to a fresh insert rather than silently dropping the fact.
+            updated = await db.update_memory(
+                user_id, target_id, content=content, kind=checked_kind, content_embedding=content_embedding
+            )
+            if updated is not None:
+                _invalidate_memory_prompt_cache(user_id)
+                return updated
     result = await db.create_memory(
         user_id,
         checked_scope,
@@ -264,6 +342,31 @@ async def list_core_memories(
     return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core")
 
 
+async def select_archival_candidates(
+    user_id: str,
+    query_embedding: list[float],
+    *,
+    scope: Scope = "user",
+    agent_id: str | None = None,
+    limit: int,
+) -> list[MemoryData]:
+    """Return the ``limit`` archival rows in one scope nearest ``query_embedding``.
+
+    Used by sleep-time consolidation to bound the archival rows shown to the LLM:
+    only the candidates most relevant to the conversation under review, instead
+    of every archival row the user owns.
+    """
+    checked_scope = _validate_scope(scope, agent_id)
+    db = await get_database()
+    return await db.select_archival_candidates(
+        user_id,
+        scope=checked_scope,
+        agent_id=agent_id,
+        query_embedding=query_embedding,
+        limit=limit,
+    )
+
+
 def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
     """Render memory rows as a compact prompt list."""
     lines: list[str] = []
@@ -303,11 +406,20 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
             raise ValueError(f"memory operation scope does not match existing row {memory_id}")
         return existing
 
-    # ``add`` operations are fully validated at ``MemoryOperation`` construction;
-    # only update/delete need their target row resolved and scope-checked here.
-    for operation in operations:
+    # Validate every operation and, in the same pass, collect the final-state
+    # content of each archival add/update for batched embedding below. ``add``
+    # ops are fully validated at ``MemoryOperation`` construction; only
+    # update/delete need their target row resolved and scope-checked here. Core
+    # rows and deletes carry no vector; an archival→core update clears it.
+    archival_indices: list[int] = []
+    archival_contents: list[str] = []
+    for index, operation in enumerate(operations):
         checked_operation_id: str | None = None
-        if operation.action == "update":
+        final_content: str | None = None
+        final_kind: MemoryKind | None = None
+        if operation.action == "add":
+            final_content, final_kind = operation.content, operation.kind
+        elif operation.action == "update":
             assert operation.id is not None
             checked_memory_id = operation.id
             checked_operation_id = checked_memory_id
@@ -322,6 +434,8 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 _validate_content(operation.content, _validate_kind(existing.kind))
             elif checked_kind is not None:
                 _validate_content(existing.content, checked_kind)
+            final_content = operation.content if operation.content is not None else existing.content
+            final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)
         elif operation.action == "delete":
             assert operation.id is not None
             checked_memory_id = operation.id
@@ -331,23 +445,6 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
             touched_ids.add(checked_memory_id)
             await _validate_existing_scope(operation, checked_memory_id)
         canonical_ids.append(checked_operation_id)
-
-    # Embed the final state of every archival add/update in one batched call so
-    # the rows land with their vectors. Core rows and deletes carry no vector;
-    # an archival→core update clears it (None below).
-    archival_indices: list[int] = []
-    archival_contents: list[str] = []
-    for index, operation in enumerate(operations):
-        if operation.action == "add":
-            final_content, final_kind = operation.content, operation.kind
-        elif operation.action == "update":
-            assert operation.id is not None  # update ops always carry an id
-            existing = existing_by_id[operation.id]  # validated non-None above
-            assert existing is not None
-            final_content = operation.content if operation.content is not None else existing.content
-            final_kind = operation.kind if operation.kind is not None else _validate_kind(existing.kind)
-        else:
-            continue
         if final_kind == "archival":
             assert final_content is not None
             archival_indices.append(index)
@@ -358,18 +455,46 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
         vectors = await embed_memory_contents(archival_contents)
         embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
-    mutations = [
-        MemoryMutationData(
-            action=operation.action,
-            id=canonical_id,
+    # Write-time dedup (G7): an archival ``add`` near-identical to an existing
+    # archival row in its scope is rewritten as an update of that row, so the
+    # bounded sleep-time candidate set can't grow silent duplicates. Probe in
+    # operation order; reserve each chosen target (plus rows explicitly touched
+    # above) so two adds never collapse onto the same EXISTING row. This does not
+    # cover two near-identical NOVEL adds in one batch that match no existing row:
+    # each probes clean, both insert, and the next consolidation pass re-merges
+    # them.
+    dedup_targets: dict[int, str] = {}
+    reserved_ids = set(touched_ids)
+    for index in archival_indices:
+        operation = operations[index]
+        if operation.action != "add":
+            continue
+        target_id = await _dedup_archival_add_target(
+            user_id,
             scope=operation.scope,
             agent_id=operation.agent_id,
-            kind=operation.kind,
-            content=operation.content,
-            content_embedding=embeddings_by_index.get(index),
+            content_embedding=embeddings_by_index[index],
+            excluded_ids=frozenset(reserved_ids),
         )
-        for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True))
-    ]
+        if target_id is not None:
+            dedup_targets[index] = target_id
+            reserved_ids.add(target_id)
+
+    mutations: list[MemoryMutationData] = []
+    for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True)):
+        redirect_id = dedup_targets.get(index)
+        mutations.append(
+            MemoryMutationData(
+                action="update" if redirect_id is not None else operation.action,
+                id=redirect_id if redirect_id is not None else canonical_id,
+                scope=operation.scope,
+                agent_id=operation.agent_id,
+                kind=operation.kind,
+                content=operation.content,
+                content_embedding=embeddings_by_index.get(index),
+                dedup_redirect=redirect_id is not None,
+            )
+        )
     if not mutations:
         return []
 

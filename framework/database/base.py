@@ -747,6 +747,12 @@ class MemoryMutationData(BaseModel):
     # searched, and for deletes). Populated by the memory service before the
     # write so the row and its vector land in one transaction.
     content_embedding: list[float] | None = None
+    # True when this ``update`` is a write-time dedup redirect of an archival
+    # ``add`` onto a near-duplicate row probed in a separate session. If that
+    # target was soft-deleted between probe and write, the batch reverts this
+    # mutation to an insert of the original add rather than aborting — the add's
+    # scope/agent/kind/content/embedding are all carried on this row.
+    dedup_redirect: bool = False
 
 
 class WikiPageData(BaseModel):
@@ -1514,6 +1520,31 @@ class DatabaseInterface(ABC):
         empty list means "memories exist but nothing cleared ``min_score``" so
         the tool surface can distinguish "no data" from "no match".
         """
+        pass
+
+    @abstractmethod
+    async def select_archival_candidates(
+        self,
+        user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        query_embedding: list[float],
+        limit: int,
+    ) -> list[MemoryData]:
+        """Return the ``limit`` archival rows in one scope nearest ``query_embedding``."""
+        pass
+
+    @abstractmethod
+    async def find_nearest_archival(
+        self,
+        user_id: str,
+        *,
+        scope: str,
+        agent_id: str | None,
+        query_embedding: list[float],
+    ) -> tuple[str, float] | None:
+        """Return the nearest archival row in one scope and its cosine similarity, or None."""
         pass
 
     # Wiki operations

@@ -67,6 +67,57 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     mock_inv.assert_called_once_with(user_id="u1")
 
 
+async def test_create_memory_archival_near_duplicate_updates_in_place():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival = AsyncMock(return_value=(TEST_OTHER_MEMORY_ID, 0.97))
+    mock_db.update_memory = AsyncMock(return_value=_make_memory(content="acme", kind="archival"))
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        result = await memory_service.create_memory("u1", "acme", "archival")
+
+    mock_db.find_nearest_archival.assert_awaited_once_with(
+        "u1", scope="user", agent_id=None, query_embedding=[0.1, 0.2]
+    )
+    mock_db.update_memory.assert_awaited_once_with(
+        "u1", TEST_OTHER_MEMORY_ID, content="acme", kind="archival", content_embedding=[0.1, 0.2]
+    )
+    mock_db.create_memory.assert_not_called()
+    assert result.kind == "archival"
+
+
+async def test_create_memory_archival_below_threshold_inserts_new_row():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival = AsyncMock(return_value=(TEST_OTHER_MEMORY_ID, 0.5))
+    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="acme", kind="archival"))
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.create_memory("u1", "acme", "archival")
+
+    mock_db.create_memory.assert_awaited_once_with("u1", "user", None, "archival", "acme", content_embedding=[0.1, 0.2])
+    mock_db.update_memory.assert_not_called()
+
+
+async def test_create_memory_core_skips_dedup_probe():
+    mock_db = AsyncMock()
+    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="x", kind="core"))
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.create_memory("u1", "x", "core")
+
+    mock_db.find_nearest_archival.assert_not_called()
+
+
 async def test_update_memory_uses_existing_kind_for_content_validation():
     mock_db = AsyncMock()
     mock_db.get_memory = AsyncMock(return_value=_make_memory(kind="core"))
@@ -234,6 +285,53 @@ async def test_apply_memory_operations_add_update_delete():
     ]
     assert [memory.content for memory in result] == ["added", "updated"]
     mock_inv.assert_called_once_with(user_id="u1")
+
+
+async def test_apply_memory_operations_archival_add_dedups_to_existing_row():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival = AsyncMock(return_value=(TEST_OTHER_MEMORY_ID, 0.95))
+    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("acme", kind="archival")])
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.apply_memory_operations(
+            "u1",
+            [MemoryOperation(action="add", kind="archival", content="acme")],
+        )
+
+    mock_db.find_nearest_archival.assert_awaited_once_with(
+        "u1", scope="user", agent_id=None, query_embedding=[0.1, 0.2]
+    )
+    mutations = mock_db.apply_memory_operations.await_args.args[1]
+    assert [(m.action, m.id, m.content, m.content_embedding, m.dedup_redirect) for m in mutations] == [
+        ("update", TEST_OTHER_MEMORY_ID, "acme", [0.1, 0.2], True)
+    ]
+
+
+async def test_apply_memory_operations_archival_add_inserts_below_threshold():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival = AsyncMock(return_value=(TEST_OTHER_MEMORY_ID, 0.4))
+    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("acme", kind="archival")])
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.apply_memory_operations(
+            "u1",
+            [MemoryOperation(action="add", kind="archival", content="acme", scope="agent", agent_id="agent-x")],
+        )
+
+    # Scope is threaded strictly through to the nearest-row probe.
+    mock_db.find_nearest_archival.assert_awaited_once_with(
+        "u1", scope="agent", agent_id="agent-x", query_embedding=[0.1, 0.2]
+    )
+    mutations = mock_db.apply_memory_operations.await_args.args[1]
+    assert [(m.action, m.id, m.dedup_redirect) for m in mutations] == [("add", None, False)]
 
 
 async def test_apply_memory_operations_canonicalizes_mutation_ids():

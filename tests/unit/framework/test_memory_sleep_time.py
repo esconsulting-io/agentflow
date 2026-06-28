@@ -238,7 +238,8 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_memories", new=list_mock),
+        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
         patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -253,6 +254,72 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     assert [(op.action, op.scope, op.kind, op.content) for op in operations] == [
         ("add", "user", "core", "prefers concise replies")
     ]
+
+
+def _single_add_llm() -> AsyncMock:
+    return AsyncMock(
+        return_value=_llm_response(
+            {
+                "operations": [
+                    {
+                        "action": "add",
+                        "id": None,
+                        "scope": "user",
+                        "agent_id": None,
+                        "kind": "core",
+                        "content": "prefers concise replies",
+                    }
+                ]
+            }
+        )
+    )
+
+
+async def _drive_user_consolidation(monkeypatch, apply_mock: AsyncMock) -> None:
+    captured: list = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=_single_add_llm())
+        schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
+        # The background task swallows any failure into the "error" outcome, so
+        # awaiting it never raises — assert on the checkpoint side effect instead.
+        await captured[0]
+
+
+@pytest.mark.asyncio
+async def test_transient_apply_failure_restores_checkpoint(monkeypatch):
+    # A non-ValueError (embedder outage / DB blip) after the checkpoint bump must
+    # roll the checkpoint back so the cycle retries on the next turn instead of
+    # being silently dropped. Six substantive parts → checkpoint would advance to
+    # 6; the restore returns it to the prior value (0).
+    apply_mock = AsyncMock(side_effect=RuntimeError("embedder outage"))
+    await _drive_user_consolidation(monkeypatch, apply_mock)
+
+    apply_mock.assert_awaited_once()
+    assert _last_creation_count.get("conv-user", 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_deterministic_apply_failure_consumes_checkpoint(monkeypatch):
+    # A ValueError is a deterministic LLM-output failure (malformed/oversize):
+    # retrying produces the same bad output, so the checkpoint stays consumed at
+    # the substantive count (6) to avoid a retry loop.
+    apply_mock = AsyncMock(side_effect=ValueError("memory operation target not found: x"))
+    await _drive_user_consolidation(monkeypatch, apply_mock)
+
+    apply_mock.assert_awaited_once()
+    assert _last_creation_count.get("conv-user") == 6
 
 
 @pytest.mark.asyncio
@@ -292,9 +359,11 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
         )
     )
 
+    candidates_mock = AsyncMock(return_value=([], []))
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_memories", new=list_mock),
+        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch.object(sleep_time, "_select_archival_candidates", new=candidates_mock),
         patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -306,6 +375,8 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     assert list_mock.await_args_list[0].kwargs == {"scope": "user"}
     assert list_mock.await_args_list[1].args == ("u1",)
     assert list_mock.await_args_list[1].kwargs == {"scope": "agent", "agent_id": "agent-emails"}
+    candidates_mock.assert_awaited_once()
+    assert candidates_mock.await_args.kwargs == {"agent_id": "agent-emails"}
     _, operations = apply_mock.await_args.args
     assert [(op.scope, op.agent_id, op.kind) for op in operations] == [("agent", "agent-emails", "archival")]
 
@@ -341,7 +412,8 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_memories", new=list_mock),
+        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)

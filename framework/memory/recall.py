@@ -150,6 +150,58 @@ LIMIT :limit
 """
 
 
+# Strict single-scope filter shared by the two write-/sleep-path cosine queries
+# below (sleep-time candidate selection and write-time dedup). Unlike the recall
+# branches above — which union user scope with an optional agent scope via
+# ``_ARCHIVAL_SCOPE_FILTER`` — these paths address exactly one (owner, scope,
+# agent) bucket: candidate selection preserves the prompt's user-vs-agent split,
+# and dedup must never collapse a fact across scopes. ``agent_id`` is NULL for
+# user scope and matched exactly for agent scope; ``IS NOT DISTINCT FROM`` makes
+# the NULL case compare correctly.
+_ARCHIVAL_SINGLE_SCOPE_FILTER = """\
+    owner_user_id = :user_id
+  AND kind = 'archival'
+  AND deleted_at IS NULL
+  AND content_embedding IS NOT NULL
+  AND scope = :scope
+  AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)"""
+
+
+# Sleep-time consolidation candidate selection (G6). Returns the archival rows in
+# one scope nearest the conversation slice's embedding, projecting the full
+# ``MemoryData`` shape so the caller renders them exactly like a listed row.
+ARCHIVAL_SCOPE_CANDIDATES_SQL = f"""
+SELECT
+    id::text AS id,
+    owner_user_id,
+    scope,
+    agent_id,
+    kind,
+    content,
+    created_at,
+    updated_at,
+    deleted_at
+FROM memories
+WHERE {_ARCHIVAL_SINGLE_SCOPE_FILTER}
+ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
+LIMIT :limit
+"""
+
+
+# Write-time dedup probe (G7). The single nearest existing archival row in one
+# scope and its cosine similarity (``1 - distance``); ``id`` tie-breaks for a
+# deterministic pick when two rows are equidistant.
+ARCHIVAL_SCOPE_NEAREST_SQL = f"""
+SELECT
+    id::text AS memory_id,
+    (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS similarity
+FROM memories
+WHERE {_ARCHIVAL_SINGLE_SCOPE_FILTER}
+ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
+LIMIT 1
+"""
+
+
 def fuse_archival_matches(
     semantic_matches: list[ArchivalMemoryMatch],
     keyword_matches: list[ArchivalMemoryMatch],
