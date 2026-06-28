@@ -83,6 +83,14 @@ def batch_worker_poll_interval_seconds() -> float:
     return _positive_float_env("BATCH_WORKER_POLL_INTERVAL_SECONDS", DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS)
 
 
+def _request_payload_from_job(job: dict[str, Any], metadata: dict[str, Any] | None) -> dict[str, Any]:
+    request_payload = job.get("request_payload")
+    if isinstance(request_payload, dict):
+        return dict(request_payload)
+    config = metadata.get("config") if isinstance(metadata, dict) else None
+    return dict(config) if isinstance(config, dict) else {}
+
+
 class BatchJobWorker(PollingWorker):
     """
     Worker that processes batch jobs for a tenant.
@@ -275,14 +283,7 @@ class BatchJobWorker(PollingWorker):
         operation = metadata.get("operation") if isinstance(metadata, dict) else None
 
         try:
-            request_payload = job.get("request_payload")
-            if not isinstance(request_payload, dict):
-                config = (
-                    metadata.get("config")
-                    if isinstance(metadata, dict) and isinstance(metadata.get("config"), dict)
-                    else {}
-                )
-                request_payload = dict(config)
+            request_payload = _request_payload_from_job(job, metadata if isinstance(metadata, dict) else None)
             if operation == "kb_ingest":
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
@@ -313,7 +314,7 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
-            elif operation in {"sub_agent_async", "tool_async"}:
+            elif operation in {"sub_agent_async", "tool_async", "goal_continuation_follow_up"}:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
                 if not self._has_background_capacity():
@@ -416,10 +417,7 @@ class BatchJobWorker(PollingWorker):
             logger.error("Submitted provider batch job missing id, skipping")
             return
         metadata = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
-        request_payload = job.get("request_payload")
-        if not isinstance(request_payload, dict):
-            config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
-            request_payload = dict(config)
+        request_payload = _request_payload_from_job(job, metadata)
         await poll_submitted_provider_batch_job(
             job_id=job_id,
             request_payload=request_payload,

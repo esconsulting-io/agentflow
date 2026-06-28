@@ -25,6 +25,7 @@ from framework.services import conversation_service as conversation_service_modu
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import (
     GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY,
+    GoalContinuationFollowUpEnqueueError,
     GoalContinuationRequestRecord,
     GoalService,
     GoalServiceError,
@@ -41,6 +42,7 @@ def _now() -> datetime:
 class _Session:
     def __init__(self) -> None:
         self.committed = False
+        self.rolled_back = False
 
     async def __aenter__(self) -> _Session:
         return self
@@ -50,6 +52,9 @@ class _Session:
 
     async def commit(self) -> None:
         self.committed = True
+
+    async def rollback(self) -> None:
+        self.rolled_back = True
 
 
 class _Db:
@@ -1652,10 +1657,11 @@ async def test_close_open_continuations_uses_boolean_timestamp_markers() -> None
     }
 
 
-async def test_record_continuation_workflow_run_id_persists_api_runner_link(
+async def test_record_continuation_workflow_link_persists_generated_primitive_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     row = _continuation().model_dump()
+    row["workflow_id"] = "journey_1"
     row["workflow_run_id"] = "inst_1"
     session = _CloseContinuationSession(row)
 
@@ -1665,16 +1671,21 @@ async def test_record_continuation_workflow_run_id_persists_api_runner_link(
     monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
 
-    result = await GoalService.record_continuation_workflow_run_id("gcont_1", "inst_1")
+    result = await GoalService.record_continuation_workflow_link(
+        "gcont_1",
+        workflow_id="journey_1",
+        workflow_run_id="inst_1",
+    )
 
+    assert result.workflow_id == "journey_1"
     assert result.workflow_run_id == "inst_1"
     assert session.sql is not None
-    assert "{_ACTIVE_CONTINUATION_STATUS_SQL}" not in session.sql
-    assert "SET workflow_run_id = :workflow_run_id" in session.sql
-    assert "status IN ('active')" in session.sql
+    assert "SET workflow_id = :workflow_id" in session.sql
+    assert "workflow_id IS NULL OR workflow_id = :workflow_id" in session.sql
     assert "workflow_run_id IS NULL OR workflow_run_id = :workflow_run_id" in session.sql
     assert session.params == {
         "continuation_id": "gcont_1",
+        "workflow_id": "journey_1",
         "workflow_run_id": "inst_1",
         "updated_at": _now(),
     }
@@ -1776,6 +1787,145 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     assert result.metadata == {"message_id": "stored_msg_1"}
     assert session.committed is True
     assert notifications == []
+
+
+async def test_record_continuation_request_and_enqueue_follow_up_commits_after_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_jobs
+
+    session = _Session()
+    db_session = session
+    call_order: list[str] = []
+    record = GoalContinuationRequestRecord(
+        snapshot=GoalSnapshot(goal=_goal().model_copy(update={"status": "waiting", "created_by_user_id": "user_1"})),
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        event_type="continuation_requested",
+        continuation_status="active",
+    )
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _record_in_session(_session: _Session, **_kwargs: Any) -> object:
+        assert _session is db_session
+        call_order.append("record")
+        return goal_service_module._GoalContinuationRequestMutation(record=record)
+
+    async def _enqueue(
+        record_arg: GoalContinuationRequestRecord,
+        *,
+        session: _Session,
+        user_id: str,
+    ) -> str:
+        assert record_arg is record
+        assert session is db_session
+        assert user_id == "user_1"
+        call_order.append("enqueue")
+        return "goal_continuation_job_1"
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+
+    result = await GoalService.record_continuation_request_and_enqueue_follow_up(
+        "gcont_1",
+        GoalContinuationRequest(idempotency_key="reply_1"),
+    )
+
+    assert result is record
+    assert call_order == ["record", "enqueue"]
+    assert session.committed is True
+
+
+async def test_record_continuation_request_and_enqueue_follow_up_does_not_commit_without_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_jobs
+
+    session = _Session()
+    db_session = session
+    record = GoalContinuationRequestRecord(
+        snapshot=GoalSnapshot(goal=_goal().model_copy(update={"status": "waiting", "created_by_user_id": "user_1"})),
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        event_type="continuation_requested",
+        source_event_id="reply_1",
+        continuation_status="active",
+    )
+    notifications: list[str] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _record_in_session(_session: _Session, **_kwargs: Any) -> object:
+        assert _session is db_session
+        return goal_service_module._GoalContinuationRequestMutation(record=record, event_sequence=11)
+
+    async def _enqueue(*_args: object, **_kwargs: object) -> str:
+        raise RuntimeError("queue offline")
+
+    async def _notify(conversation_id: str) -> None:
+        notifications.append(conversation_id)
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+
+    with pytest.raises(GoalContinuationFollowUpEnqueueError):
+        await GoalService.record_continuation_request_and_enqueue_follow_up(
+            "gcont_1",
+            GoalContinuationRequest(idempotency_key="reply_1"),
+        )
+
+    assert session.committed is False
+    assert session.rolled_back is True
+    assert notifications == []
+
+
+async def test_record_continuation_request_and_enqueue_follow_up_requires_goal_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_jobs
+
+    session = _Session()
+    db_session = session
+    record = GoalContinuationRequestRecord(
+        snapshot=_snapshot(status="waiting"),
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        event_type="continuation_requested",
+        continuation_status="active",
+    )
+    enqueue_called = False
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _record_in_session(_session: _Session, **_kwargs: Any) -> object:
+        assert _session is db_session
+        return goal_service_module._GoalContinuationRequestMutation(record=record)
+
+    async def _enqueue(*_args: object, **_kwargs: object) -> str:
+        nonlocal enqueue_called
+        enqueue_called = True
+        return "goal_continuation_job_1"
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(GoalService, "_record_continuation_request_in_session", staticmethod(_record_in_session))
+    monkeypatch.setattr(goal_continuation_jobs, "enqueue_goal_continuation_follow_up", _enqueue)
+
+    with pytest.raises(GoalServiceError, match="requires a goal owner"):
+        await GoalService.record_continuation_request_and_enqueue_follow_up(
+            "gcont_1",
+            GoalContinuationRequest(idempotency_key="reply_1"),
+        )
+
+    assert enqueue_called is False
+    assert session.committed is False
+    assert session.rolled_back is True
 
 
 def test_continuation_request_record_does_not_auto_continue_blocked_goal() -> None:

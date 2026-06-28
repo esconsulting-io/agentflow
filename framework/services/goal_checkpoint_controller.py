@@ -612,8 +612,8 @@ Rules:
 - Do not infer external waiting from assistant prose. External wait state is created only by successful goal
   continuation tool output or workflow_event callback evidence.
 - If the objective or criteria require a delay, scheduled follow-up, external event, reply, webhook, workflow, or
-  waiting for the real world, require tool_result or workflow_event evidence that request_goal_continuation succeeded
-  before treating that wait as real progress.
+  waiting for the real world, require tool_result or workflow_event evidence that a goal wait tool succeeded before
+  treating that wait as real progress.
 - If the assistant claims it is watching, monitoring, waiting for a reply, will continue later, or has waited, require
   continuation evidence before treating that claim as real progress.
 - Without continuation evidence, do not mark wait-related criteria satisfied and do not complete wait-related goals.

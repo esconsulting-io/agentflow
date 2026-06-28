@@ -193,7 +193,7 @@ class TestAgentSelectedToolResolution:
         self.agent.tool_manager.register_tool(mock_tool)
 
     def _register_goal_mode_tool(self) -> None:
-        self._register_tool("request_goal_continuation", "goal-tool-123", runtime_visibility="goal_mode")
+        self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
 
     def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
         self._register_goal_mode_tool()
@@ -214,7 +214,7 @@ class TestAgentSelectedToolResolution:
             request_context=RuntimeContext(goal_mode_active=True),
         )
 
-        assert "request_goal_continuation" in self.agent._tool_names_from_definitions(tools)
+        assert "wait_until" in self.agent._tool_names_from_definitions(tools)
 
     def test_resolves_selected_tool_ids_to_runtime_names(self):
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])

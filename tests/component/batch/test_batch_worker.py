@@ -8,6 +8,7 @@ import pytest
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.provider_batches import ProviderBatchError
+from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.workers.batch_worker import (
     CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
@@ -132,6 +133,42 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
 
 
 @pytest.mark.asyncio
+async def test_batch_worker_dispatches_goal_continuation_from_metadata_config():
+    worker = BatchJobWorker(tenant="tenant_a")
+    request_payload = {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "continuation_id": "gcont_1",
+        "goal_id": "goal_1",
+        "idempotency_key": "wake_1",
+    }
+
+    with patch("framework.workers.batch_worker.process_async_job", new=AsyncMock()) as process_async_mock:
+        await worker._process_job(
+            {
+                "id": "job_goal_1",
+                "created_by_user_id": "user_goal_owner",
+                "metadata": {
+                    "operation": GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
+                    "tenant_id": "tenant_a",
+                    "config": request_payload,
+                },
+            }
+        )
+        await worker._async_job_tasks["job_goal_1"]
+
+    process_async_mock.assert_awaited_once_with(
+        job_id="job_goal_1",
+        request_payload={
+            **request_payload,
+            "operation": GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
+        },
+        tenant_id="tenant_a",
+        user_id="user_goal_owner",
+    )
+
+
+@pytest.mark.asyncio
 async def test_batch_worker_logs_when_recovery_mark_failed_raises():
     worker = BatchJobWorker(tenant="tenant_a")
 
@@ -238,6 +275,47 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
         request_payload={"tool_name": "search_web", "operation": "tool_async"},
         tenant_id="tenant_a",
         user_id="auth0|user_123",
+    )
+    process_batch_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "goal_continuation_job_123",
+        "created_by_user_id": "svc|workflow",
+        "request_payload": {
+            "conversation_id": "conv_1",
+            "continuation_id": "gcont_1",
+            "idempotency_key": "wake_1",
+        },
+        "metadata": {"operation": "goal_continuation_follow_up"},
+    }
+
+    with (
+        patch(
+            "framework.workers.batch_worker.process_async_job",
+            new=AsyncMock(return_value=None),
+        ) as process_async_mock,
+        patch(
+            "framework.workers.batch_worker.process_batch_job",
+            new=AsyncMock(return_value=None),
+        ) as process_batch_mock,
+    ):
+        await worker._process_job(job)
+        await asyncio.sleep(0)
+
+    process_async_mock.assert_awaited_once_with(
+        job_id="goal_continuation_job_123",
+        request_payload={
+            "conversation_id": "conv_1",
+            "continuation_id": "gcont_1",
+            "idempotency_key": "wake_1",
+            "operation": "goal_continuation_follow_up",
+        },
+        tenant_id="tenant_a",
+        user_id="svc|workflow",
     )
     process_batch_mock.assert_not_awaited()
 

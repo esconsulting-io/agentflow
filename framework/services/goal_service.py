@@ -141,6 +141,10 @@ class GoalServiceError(ValueError):
     """Base class for goal service errors."""
 
 
+class GoalContinuationFollowUpEnqueueError(RuntimeError):
+    """Raised when a continuation callback cannot queue its follow-up job."""
+
+
 class GoalNotFoundError(LookupError):
     """Raised when a goal id does not exist."""
 
@@ -183,6 +187,12 @@ class GoalContinuationRequestRecord:
             and self.snapshot.goal.status in _CONTINUATION_FOLLOW_UP_STATUSES
             and self.continuation_status in GOAL_ACTIVE_CONTINUATION_STATUS_VALUES
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _GoalContinuationRequestMutation:
+    record: GoalContinuationRequestRecord
+    event_sequence: int | None = None
 
 
 def _new_id(prefix: str) -> str:
@@ -679,7 +689,7 @@ class GoalService:
         try:
             async with db.async_session_factory() as session:
                 goal = await GoalService._fetch_goal_for_update(session, payload.goal_id)
-                if goal.archived_at is not None or goal.status not in {"in_progress", "waiting"}:
+                if goal.archived_at is not None or goal.status not in GOAL_ACTIVE_STATUSES:
                     raise GoalServiceError(f"Cannot create a continuation while goal {goal.id} is {goal.status}")
 
                 if payload.idempotency_key is not None:
@@ -918,11 +928,15 @@ class GoalService:
             raise
 
     @staticmethod
-    async def record_continuation_workflow_run_id(
+    async def record_continuation_workflow_link(
         continuation_id: str,
+        *,
+        workflow_id: str,
         workflow_run_id: str,
     ) -> GoalContinuationData:
-        """Persist the external workflow run id returned by the API bridge."""
+        """Persist both external workflow ids returned by a generated primitive."""
+        if not isinstance(workflow_id, str) or not workflow_id or workflow_id != workflow_id.strip():
+            raise GoalServiceError("workflow_id must be a non-empty exact string")
         if not isinstance(workflow_run_id, str) or not workflow_run_id or workflow_run_id != workflow_run_id.strip():
             raise GoalServiceError("workflow_run_id must be a non-empty exact string")
         now = utc_now_naive()
@@ -933,16 +947,19 @@ class GoalService:
                     sa.text(
                         f"""
                         UPDATE goal_continuations
-                        SET workflow_run_id = :workflow_run_id,
+                        SET workflow_id = :workflow_id,
+                            workflow_run_id = :workflow_run_id,
                             updated_at = :updated_at
                         WHERE id = :continuation_id
                           AND status IN {_ACTIVE_CONTINUATION_STATUS_SQL}
+                          AND (workflow_id IS NULL OR workflow_id = :workflow_id)
                           AND (workflow_run_id IS NULL OR workflow_run_id = :workflow_run_id)
                         RETURNING *
                         """
                     ),
                     {
                         "continuation_id": continuation_id,
+                        "workflow_id": workflow_id,
                         "workflow_run_id": workflow_run_id,
                         "updated_at": now,
                     },
@@ -950,7 +967,7 @@ class GoalService:
                 row = result.mappings().one_or_none()
                 if row is None:
                     raise GoalServiceError(
-                        f"Continuation {continuation_id} is not active or already has a different workflow_run_id"
+                        f"Continuation {continuation_id} is not active or already has a different workflow link"
                     )
                 continuation = GoalService._continuation_from_row(row)
                 await session.commit()
@@ -959,7 +976,7 @@ class GoalService:
             raise
         except SQLAlchemyError as exc:
             logger.error(
-                f"Failed to record workflow run id for goal continuation {continuation_id}: {exc}",
+                f"Failed to record workflow link for goal continuation {continuation_id}: {exc}",
                 exc_info=True,
             )
             raise
@@ -973,109 +990,246 @@ class GoalService:
         db = await get_database()
         try:
             async with db.async_session_factory() as session:
-                # Serializes callback event decisions for this continuation; same-key retries can still re-run
-                # the follow-up if a prior recorded callback failed after commit.
-                continuation = await GoalService._fetch_continuation_for_update(session, continuation_id)
-                goal = await GoalService._fetch_goal_for_update(session, continuation.goal_id)
-                if goal.conversation_id != continuation.conversation_id:
-                    raise GoalNotFoundError(f"Continuation {continuation_id} not found")
-
-                existing_event = await GoalService._fetch_event_by_idempotency_key(
+                mutation = await GoalService._record_continuation_request_in_session(
                     session,
-                    goal_id=goal.id,
-                    idempotency_key=payload.idempotency_key,
-                )
-                if existing_event is not None:
-                    snapshot = await GoalService._fetch_snapshot(session, goal.id)
-                    await session.commit()
-                    existing_payload = existing_event.payload
-                    existing_summary = existing_payload.get("summary")
-                    existing_metadata = existing_payload.get("metadata")
-                    return GoalContinuationRequestRecord(
-                        snapshot=snapshot,
-                        continuation_id=continuation.id,
-                        idempotency_key=payload.idempotency_key,
-                        event_type=existing_event.event_type,
-                        summary=existing_summary if isinstance(existing_summary, str) else payload.summary,
-                        source_event_id=existing_event.source_event_id,
-                        actor_id=existing_event.actor_id,
-                        metadata=existing_metadata if isinstance(existing_metadata, dict) else payload.metadata,
-                        continuation_status=continuation.status,
-                        duplicate=True,
-                    )
-
-                event_type, ignore_reason = GoalService._continuation_request_event_type(
-                    goal=goal,
-                    continuation=continuation,
+                    continuation_id=continuation_id,
                     payload=payload,
-                )
-                event_payload: dict[str, Any] = {"continuation_id": continuation.id}
-                if payload.summary is not None:
-                    event_payload["summary"] = payload.summary
-                if payload.metadata:
-                    event_payload["metadata"] = payload.metadata
-                if event_type == "continuation_ignored":
-                    event_payload["reason"] = ignore_reason
-
-                event_sequence = await GoalService._append_event(
-                    session,
-                    event_type=event_type,
-                    goal_id=goal.id,
-                    conversation_id=goal.conversation_id,
-                    actor_type=payload.actor_type,
-                    actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
-                    from_status=None,
-                    to_status=None,
-                    from_version=goal.version,
-                    to_version=goal.version,
-                    source_event_id=payload.source_event_id,
-                    idempotency_key=payload.idempotency_key,
-                    payload=event_payload,
-                    evidence=[],
                     now=now,
                 )
-                await GoalService._project_conversation_goal_snapshot(
-                    session,
-                    conversation_id=goal.conversation_id,
-                    goal_id=goal.id,
-                    status=goal.status,
-                    version=goal.version,
-                    event_sequence=event_sequence,
-                    now=now,
-                )
-                snapshot = await GoalService._fetch_snapshot(session, goal.id)
                 await session.commit()
-                _log_goal_state_change(
-                    "Recorded goal continuation callback",
-                    event="goal_continuation_callback_recorded",
-                    goal_id=goal.id,
-                    conversation_id=goal.conversation_id,
-                    status=snapshot.goal.status,
-                    version=snapshot.goal.version,
-                    event_sequence=event_sequence,
-                    data={
-                        "continuation_id": continuation.id,
-                        "callback_event_type": event_type,
-                        "continuation_status": continuation.status,
-                    },
-                )
-                await notify_conversation_stream_changed(goal.conversation_id)
-                return GoalContinuationRequestRecord(
-                    snapshot=snapshot,
-                    continuation_id=continuation.id,
-                    idempotency_key=payload.idempotency_key,
-                    event_type=event_type,
-                    summary=payload.summary,
-                    source_event_id=payload.source_event_id,
-                    actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
-                    metadata=payload.metadata,
-                    continuation_status=continuation.status,
-                )
         except (GoalNotFoundError, GoalServiceError):
             raise
         except SQLAlchemyError as exc:
             logger.error(f"Failed to record request for goal continuation {continuation_id}: {exc}", exc_info=True)
             raise
+        await GoalService._publish_continuation_request_commit(mutation)
+        return mutation.record
+
+    @staticmethod
+    async def record_continuation_request_and_enqueue_follow_up(
+        continuation_id: str,
+        payload: GoalContinuationRequest,
+    ) -> GoalContinuationRequestRecord:
+        """Record the callback and enqueue its follow-up in one database transaction."""
+        now = utc_now_naive()
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                try:
+                    mutation = await GoalService._record_continuation_request_in_session(
+                        session,
+                        continuation_id=continuation_id,
+                        payload=payload,
+                        now=now,
+                    )
+                    if mutation.record.should_run_follow_up:
+                        owner_user_id = mutation.record.snapshot.goal.created_by_user_id
+                        if not owner_user_id:
+                            raise GoalServiceError("Goal continuation follow-up requires a goal owner.")
+                        try:
+                            from framework.services.goal_continuation_jobs import enqueue_goal_continuation_follow_up
+
+                            await enqueue_goal_continuation_follow_up(
+                                mutation.record,
+                                session=session,
+                                user_id=owner_user_id,
+                            )
+                        except Exception as exc:  # noqa: BLE001 - rollback the callback with the queued follow-up.
+                            logger.error(
+                                "Goal continuation follow-up enqueue failed before callback commit",
+                                event="goal_continuation_follow_up_enqueue_failed",
+                                data={
+                                    "goal_id": mutation.record.snapshot.goal.id,
+                                    "conversation_id": mutation.record.snapshot.goal.conversation_id,
+                                    "continuation_id": mutation.record.continuation_id,
+                                    "event_type": mutation.record.event_type,
+                                    "source_event_id": mutation.record.source_event_id,
+                                },
+                                conversation_id=mutation.record.snapshot.goal.conversation_id,
+                                exc_info=True,
+                            )
+                            raise GoalContinuationFollowUpEnqueueError(
+                                "Goal continuation follow-up could not be queued."
+                            ) from exc
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+        except (GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError):
+            raise
+        except SQLAlchemyError as exc:
+            logger.error(
+                f"Failed to record request for goal continuation {continuation_id}: {exc}",
+                exc_info=True,
+            )
+            raise
+        await GoalService._publish_continuation_request_commit(mutation)
+        return mutation.record
+
+    @staticmethod
+    async def _record_continuation_request_in_session(
+        session: Any,
+        *,
+        continuation_id: str,
+        payload: GoalContinuationRequest,
+        now: datetime,
+    ) -> _GoalContinuationRequestMutation:
+        # Serializes callback event decisions for this continuation; same-key retries can still re-run
+        # the follow-up if a prior recorded callback failed after commit.
+        continuation = await GoalService._fetch_continuation_for_update(session, continuation_id)
+        goal = await GoalService._fetch_goal_for_update(session, continuation.goal_id)
+        if goal.conversation_id != continuation.conversation_id:
+            raise GoalNotFoundError(f"Continuation {continuation_id} not found")
+
+        existing_event = await GoalService._fetch_event_by_idempotency_key(
+            session,
+            goal_id=goal.id,
+            idempotency_key=payload.idempotency_key,
+        )
+        if existing_event is not None:
+            snapshot = await GoalService._fetch_snapshot(session, goal.id)
+            existing_payload = existing_event.payload
+            existing_summary = existing_payload.get("summary")
+            existing_metadata = existing_payload.get("metadata")
+            return _GoalContinuationRequestMutation(
+                record=GoalContinuationRequestRecord(
+                    snapshot=snapshot,
+                    continuation_id=continuation.id,
+                    idempotency_key=payload.idempotency_key,
+                    event_type=existing_event.event_type,
+                    summary=existing_summary if isinstance(existing_summary, str) else payload.summary,
+                    source_event_id=existing_event.source_event_id,
+                    actor_id=existing_event.actor_id,
+                    metadata=existing_metadata if isinstance(existing_metadata, dict) else payload.metadata,
+                    continuation_status=continuation.status,
+                    duplicate=True,
+                )
+            )
+
+        event_type, ignore_reason = GoalService._continuation_request_event_type(
+            goal=goal,
+            continuation=continuation,
+            payload=payload,
+        )
+        event_payload: dict[str, Any] = {"continuation_id": continuation.id}
+        if payload.summary is not None:
+            event_payload["summary"] = payload.summary
+        if payload.metadata:
+            event_payload["metadata"] = payload.metadata
+        if event_type == "continuation_ignored":
+            event_payload["reason"] = ignore_reason
+
+        event_sequence = await GoalService._append_event(
+            session,
+            event_type=event_type,
+            goal_id=goal.id,
+            conversation_id=goal.conversation_id,
+            actor_type=payload.actor_type,
+            actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+            from_status=None,
+            to_status=None,
+            from_version=goal.version,
+            to_version=goal.version,
+            source_event_id=payload.source_event_id,
+            idempotency_key=payload.idempotency_key,
+            payload=event_payload,
+            evidence=[],
+            now=now,
+        )
+        await GoalService._project_conversation_goal_snapshot(
+            session,
+            conversation_id=goal.conversation_id,
+            goal_id=goal.id,
+            status=goal.status,
+            version=goal.version,
+            event_sequence=event_sequence,
+            now=now,
+        )
+        snapshot = await GoalService._fetch_snapshot(session, goal.id)
+        return _GoalContinuationRequestMutation(
+            record=GoalContinuationRequestRecord(
+                snapshot=snapshot,
+                continuation_id=continuation.id,
+                idempotency_key=payload.idempotency_key,
+                event_type=event_type,
+                summary=payload.summary,
+                source_event_id=payload.source_event_id,
+                actor_id=payload.actor_id or continuation.workflow_run_id or continuation.workflow_id,
+                metadata=payload.metadata,
+                continuation_status=continuation.status,
+            ),
+            event_sequence=event_sequence,
+        )
+
+    @staticmethod
+    async def _publish_continuation_request_commit(mutation: _GoalContinuationRequestMutation) -> None:
+        if mutation.event_sequence is None:
+            return
+        record = mutation.record
+        snapshot = record.snapshot
+        _log_goal_state_change(
+            "Recorded goal continuation callback",
+            event="goal_continuation_callback_recorded",
+            goal_id=snapshot.goal.id,
+            conversation_id=snapshot.goal.conversation_id,
+            status=snapshot.goal.status,
+            version=snapshot.goal.version,
+            event_sequence=mutation.event_sequence,
+            data={
+                "continuation_id": record.continuation_id,
+                "callback_event_type": record.event_type,
+                "continuation_status": record.continuation_status,
+            },
+        )
+        await notify_conversation_stream_changed(snapshot.goal.conversation_id)
+
+    @staticmethod
+    async def get_continuation_request_record(
+        continuation_id: str,
+        *,
+        idempotency_key: str,
+    ) -> GoalContinuationRequestRecord:
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                continuation = await GoalService._fetch_continuation_for_update(session, continuation_id)
+                goal = await GoalService._fetch_goal_for_update(session, continuation.goal_id)
+                if goal.conversation_id != continuation.conversation_id:
+                    raise GoalNotFoundError(f"Continuation {continuation_id} not found")
+                event = await GoalService._fetch_event_by_idempotency_key(
+                    session,
+                    goal_id=goal.id,
+                    idempotency_key=idempotency_key,
+                )
+                if event is None:
+                    raise GoalNotFoundError(
+                        f"Continuation request {idempotency_key!r} for continuation {continuation_id!r} not found"
+                    )
+                snapshot = await GoalService._fetch_snapshot(session, goal.id)
+                await session.commit()
+        except (GoalNotFoundError, GoalServiceError):
+            raise
+        except SQLAlchemyError as exc:
+            logger.error(
+                f"Failed to fetch request for goal continuation {continuation_id}: {exc}",
+                exc_info=True,
+            )
+            raise
+
+        event_payload = event.payload
+        summary = event_payload.get("summary")
+        metadata = event_payload.get("metadata")
+        return GoalContinuationRequestRecord(
+            snapshot=snapshot,
+            continuation_id=continuation.id,
+            idempotency_key=idempotency_key,
+            event_type=event.event_type,
+            summary=summary if isinstance(summary, str) else None,
+            source_event_id=event.source_event_id,
+            actor_id=event.actor_id,
+            metadata=metadata if isinstance(metadata, dict) else None,
+            continuation_status=continuation.status,
+        )
 
     @staticmethod
     async def complete_continuation(continuation_id: str) -> GoalContinuationData | None:

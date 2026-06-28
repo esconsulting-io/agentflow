@@ -69,6 +69,10 @@ def _machine_has_scope(current_principal: Auth0User, required_scope: str) -> boo
     return principal_has_scope(current_principal, required_scope)
 
 
+def is_dev_bypass_principal(current_principal: Auth0User) -> bool:
+    return current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS
+
+
 def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
     if current_principal.principal_type != "machine":
@@ -175,7 +179,7 @@ async def require_tenant_admin_principal(current_principal: Auth0User, *, detail
     if _auth_service_user_has_tenant_admin_scope(current_principal):
         return
 
-    if current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS:
+    if is_dev_bypass_principal(current_principal):
         return
 
     permission_type = await get_user_permission_type(

@@ -56,7 +56,7 @@ Then choose one of these:
 
 - Act now: use tools or artifacts when the step is timely and grounded.
 - Ask/review: use structured question, approval, or `wait_for_artifact_response` when the user owns the next decision.
-- Wait: use `request_goal_continuation` for workflow-backed delays, waits, reply listeners, webhook listeners, cron checks, or other external-condition nodes.
+- Wait: use `delay`, `wait_until`, or `wait_for_any` for durable workflow-backed time, object, event, or race waits.
 - Block: explain the obstacle when the system cannot automate the wait or action.
 - Complete: summarize only when the criteria are actually satisfied.
 
@@ -88,7 +88,9 @@ When in doubt, wait and re-check state before deciding whether a follow-up is st
 
 Use the right waiting mechanism:
 
-- `request_goal_continuation`: for waits that should be owned durably by a workflow delay/wait node, reply listener, webhook, cron check, or object-backed condition. Call `list_goal_continuation_options` first when you do not know the `continuation_key`.
+- `delay`: when the goal should resume after a fixed duration.
+- `wait_until`: when the goal should resume after one timer, date, object-property, or event condition.
+- `wait_for_any`: when the goal should resume after the first matching branch wins, such as a reply/event branch racing a timeout branch.
 - `wait_for_artifact_response`: when the next step is the user's review/send/approve/edit decision on an artifact.
 - `ask_question` or approval tools: when missing information or explicit permission is the next blocker.
 

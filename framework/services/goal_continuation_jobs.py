@@ -1,0 +1,80 @@
+"""Durable background jobs for goal continuation follow-up."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from framework.batch.job_store import JobMetadata, create_job, create_job_in_session
+from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
+from framework.services.goal_service import GoalContinuationRequestRecord
+
+GOAL_CONTINUATION_FOLLOW_UP_OPERATION = "goal_continuation_follow_up"
+logger = get_logger()
+
+
+def goal_continuation_follow_up_job_id(*, continuation_id: str, idempotency_key: str) -> str:
+    # batch_jobs.id is unique and create_job upserts, so retries for the same callback reuse one resume job.
+    digest = hashlib.sha256(f"{continuation_id}|{idempotency_key}".encode()).hexdigest()
+    return f"goal_continuation_{digest[:32]}"
+
+
+async def enqueue_goal_continuation_follow_up(
+    record: GoalContinuationRequestRecord,
+    *,
+    session: Any | None = None,
+    user_id: str,
+) -> str:
+    job_id = goal_continuation_follow_up_job_id(
+        continuation_id=record.continuation_id,
+        idempotency_key=record.idempotency_key,
+    )
+    request_payload = {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": record.snapshot.goal.conversation_id,
+        "continuation_id": record.continuation_id,
+        "goal_id": record.snapshot.goal.id,
+        "idempotency_key": record.idempotency_key,
+    }
+    items = [
+        {
+            "continuation_id": record.continuation_id,
+            "idempotency_key": record.idempotency_key,
+        }
+    ]
+    metadata = JobMetadata(
+        operation=GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
+        config=request_payload,
+        tenant_id=get_current_tenant(),
+        idempotency_key=f"{GOAL_CONTINUATION_FOLLOW_UP_OPERATION}:{record.continuation_id}:{record.idempotency_key}",
+    )
+    if session is not None:
+        await create_job_in_session(
+            session,
+            job_id=job_id,
+            user_id=user_id,
+            items=items,
+            metadata=metadata,
+        )
+    else:
+        await create_job(
+            job_id=job_id,
+            user_id=user_id,
+            items=items,
+            metadata=metadata,
+        )
+    logger.info(
+        "Goal continuation follow-up job enqueued",
+        event="goal_continuation_follow_up_job_enqueued",
+        data={
+            "job_id": job_id,
+            "conversation_id": record.snapshot.goal.conversation_id,
+            "continuation_id": record.continuation_id,
+            "goal_id": record.snapshot.goal.id,
+            "idempotency_key": record.idempotency_key,
+            "tenant_id": metadata.tenant_id,
+            "user_id": user_id,
+        },
+    )
+    return job_id

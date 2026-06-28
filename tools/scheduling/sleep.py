@@ -72,8 +72,7 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
     description=(
         "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "
         "Use only for short same-conversation pauses outside active goals, such as waiting 10 minutes or resuming "
-        "in an hour. For active goals, use request_goal_continuation with the appropriate workflow wait, delay, "
-        "listener, cron, or external-condition option instead. "
+        "in an hour. For active goals, use delay, wait_until, or wait_for_any instead. "
         "Use tasks for user-owned reminders and create_automation for recurring work, event listeners, "
         "or future customer follow-ups that should run automatically. "
         "You may include a note that will be shown to the agent when the wake-up fires. "
@@ -108,8 +107,7 @@ async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> d
     active_goal = await GoalService.get_active_goal(conversation_id)
     if active_goal is not None:
         raise ToolError(
-            "sleep is for simple non-goal pauses. Active goals must use request_goal_continuation with a "
-            "workflow-backed wait, delay, listener, cron, or external-condition option.",
+            "sleep is for simple non-goal pauses. Active goals must use delay, wait_until, or wait_for_any.",
             tool_name="sleep",
             is_retryable=False,
             error_type="VALIDATION_ERROR",

@@ -32,7 +32,7 @@ Use external waits when progress depends on something outside the current turn:
 - a webhook or workflow event arrives;
 - a scheduled check should run later.
 
-Use `request_goal_continuation` for durable external waits, including workflow-backed delay/wait nodes, reply listeners, webhook listeners, cron checks, or object-backed conditions. The continuation summary should say what to re-check before deciding the next action.
+Use `delay`, `wait_until`, or `wait_for_any` for durable external waits, including workflow-backed time, object-property, event, and race waits. The wait purpose should say what to re-check before deciding the next action.
 
 ## Action Evidence
 

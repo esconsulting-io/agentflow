@@ -51,7 +51,9 @@ Poor next step:
 
 Better next step:
 
-- If a reply, event, delay, or check-later workflow exists, use `request_goal_continuation`.
+- If the next step is a simple check-later pause, use `delay`.
+- If the next step depends on a reply, calendar response, webhook, or object change, use `wait_until`.
+- If a reply or event should race a timeout, use `wait_for_any`.
 - If the system cannot watch or schedule the external wait, explain the limitation and ask for the manual next update.
 
 ## Timing Heuristics

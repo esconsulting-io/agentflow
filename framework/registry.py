@@ -26,9 +26,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
-from framework.tools.tool import Tool
+from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 
 logger = get_logger()
+
+
+def _tool_runtime_visibility(tool: Tool) -> str:
+    visibility = getattr(tool, "runtime_visibility", TOOL_RUNTIME_VISIBILITY_ALWAYS)
+    if not isinstance(visibility, str) or visibility not in TOOL_RUNTIME_VISIBILITY_VALUES:
+        return TOOL_RUNTIME_VISIBILITY_ALWAYS
+    return visibility
+
+
+def _is_runtime_visible_tool(tool: Tool) -> bool:
+    return _tool_runtime_visibility(tool) != TOOL_RUNTIME_VISIBILITY_ALWAYS
 
 
 def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
@@ -202,6 +213,8 @@ class TenantToolState:
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
                     target_agents = sorted(all_targets.get(tool_name, set()))
+                    runtime_visibility = _tool_runtime_visibility(tool)
+                    runtime_visible_tool = runtime_visibility != TOOL_RUNTIME_VISIBILITY_ALWAYS
                     approval_config = getattr(tool, "approval_config", None)
                     approval_payload = (
                         approval_config.model_dump()
@@ -229,7 +242,7 @@ class TenantToolState:
                         "evictable": bool(getattr(tool, "evictable", False)),
                         "auth": tool.auth,
                         "supports_async": tool.supports_async,
-                        "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+                        "runtime_visibility": runtime_visibility,
                         "integration_dependencies": integration_dependencies_to_dicts(
                             getattr(tool, "integration_dependencies", ()),
                             include_runtime_only=True,
@@ -264,6 +277,8 @@ class TenantToolState:
                                         ELSE '{}'::jsonb
                                     END,
                                 is_active = CASE
+                                    WHEN :runtime_visible_tool
+                                    THEN true
                                     WHEN tools.configuration->>'disabled_reason' = 'removed_from_code'
                                     THEN true
                                     ELSE tools.is_active
@@ -275,6 +290,7 @@ class TenantToolState:
                             "name": tool_name,
                             "description": tool.description or f"Tool: {tool_name}",
                             "config": config,
+                            "runtime_visible_tool": runtime_visible_tool,
                         },
                     )
                     tools_synced += result.rowcount or 0
@@ -308,25 +324,35 @@ class TenantToolState:
                                 VALUES (:agent_id, :tool_name, '{}'::jsonb, true)
                                 ON CONFLICT (agent_id, tool_name) DO UPDATE SET
                                     config = CASE
+                                        WHEN :runtime_visible_tool
+                                        THEN agent_tools.config - 'disabled_reason'
                                         WHEN agent_tools.config->>'disabled_reason'
                                             IN ('moved_from_decorator_target', 'removed_from_code')
                                         THEN agent_tools.config - 'disabled_reason'
                                         ELSE agent_tools.config
                                     END,
                                     is_active = CASE
+                                        WHEN :runtime_visible_tool
+                                        THEN true
                                         WHEN agent_tools.config->>'disabled_reason'
                                             IN ('moved_from_decorator_target', 'removed_from_code')
                                         THEN true
                                         ELSE agent_tools.is_active
                                     END,
                                     updated_at = CASE
+                                        WHEN :runtime_visible_tool
+                                        THEN CURRENT_TIMESTAMP
                                         WHEN agent_tools.config->>'disabled_reason'
                                             IN ('moved_from_decorator_target', 'removed_from_code')
                                         THEN CURRENT_TIMESTAMP
                                         ELSE agent_tools.updated_at
                                     END
                             """),
-                            {"agent_id": agent_id, "tool_name": tool_name},
+                            {
+                                "agent_id": agent_id,
+                                "tool_name": tool_name,
+                                "runtime_visible_tool": _is_runtime_visible_tool(all_tools[tool_name]),
+                            },
                         )
                         assignments_synced += result.rowcount or 0
 
@@ -479,11 +505,16 @@ class TenantToolState:
         """
         available_tools = []
 
-        # Add code tools based on merged decorator + tenant DB assignments
+        # Add code tools based on merged decorator + tenant DB assignments.
         for tool_name, tool in code_tools.items():
-            if self._active_system_tool_names is not None and tool_name not in self._active_system_tool_names:
+            runtime_visible_tool = _is_runtime_visible_tool(tool)
+            if (
+                self._active_system_tool_names is not None
+                and tool_name not in self._active_system_tool_names
+                and not runtime_visible_tool
+            ):
                 continue
-            if agent_name in self._disabled_tool_target_agents.get(tool_name, set()):
+            if agent_name in self._disabled_tool_target_agents.get(tool_name, set()) and not runtime_visible_tool:
                 continue
             decorator_targets = (global_targets or {}).get(tool_name, set())
             if not decorator_targets or agent_name in decorator_targets:

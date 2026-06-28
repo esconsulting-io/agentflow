@@ -51,7 +51,7 @@ async def test_sleep_rejects_active_goal_pause_before_scheduling():
     with (
         patch.object(sleep_module.GoalService, "get_active_goal", new=get_active_goal),
         patch.object(sleep_module, "create_scheduled_wakeup", new=create_wakeup),
-        pytest.raises(ToolError, match="Active goals must use request_goal_continuation") as exc_info,
+        pytest.raises(ToolError, match="Active goals must use delay, wait_until, or wait_for_any") as exc_info,
     ):
         await sleep_module.sleep(
             60,

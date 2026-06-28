@@ -1143,10 +1143,14 @@ def _runtime_context_payload(value: Any) -> dict[str, Any] | None:
     return value
 
 
-def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
+def _require_async_job_internal_auth_marker(request_payload: dict[str, Any]) -> None:
     auth_mode = request_payload.get("background_auth_mode")
     if auth_mode != "internal_proxy":
         raise ValueError("Async jobs must declare background_auth_mode='internal_proxy'")
+
+
+def _require_async_job_internal_auth(request_payload: dict[str, Any]) -> None:
+    _require_async_job_internal_auth_marker(request_payload)
     if not get_internal_api_token():
         raise ValueError("INTERNAL_API_TOKEN is required to process async tool/sub-agent jobs")
 
@@ -1192,8 +1196,11 @@ async def process_async_job(
         )
         return
 
-    _require_async_job_internal_auth(request_payload)
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
+    if operation == "goal_continuation_follow_up":
+        _require_async_job_internal_auth_marker(request_payload)
+    else:
+        _require_async_job_internal_auth(request_payload)
     conversation_id = request_payload.get("conversation_id")
     agent_id = request_payload.get("agent_id")
     resolved_agent_id: str | None = None
@@ -1226,6 +1233,15 @@ async def process_async_job(
         ),
     )
     try:
+        if operation == "goal_continuation_follow_up":
+            await process_goal_continuation_follow_up_job(
+                job_id=job_id,
+                continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
+                idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
+                user_id=resolved_user_id,
+            )
+            return
+
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
         tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
@@ -1322,6 +1338,106 @@ async def process_async_job(
         raise ValueError(f"Unsupported async operation '{operation}'")
     finally:
         clear_context()
+
+
+async def process_goal_continuation_follow_up_job(
+    *,
+    job_id: str,
+    continuation_id: str,
+    idempotency_key: str,
+    user_id: str,
+) -> None:
+    """Run a persisted goal continuation follow-up from the async worker."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(f"mark_processing raised for goal continuation job {job_id}; cleaning up", exc_info=True)
+        return
+    if not started:
+        logger.info(
+            "Skipping goal continuation follow-up job because job is not queued",
+            extra={"job_id": job_id, "continuation_id": continuation_id},
+        )
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="goal-continuation", stop_event=heartbeat_stop),
+        name=f"goal_continuation_heartbeat_{job_id}",
+    )
+    try:
+        from framework.services.goal_continuation_runner import run_goal_continuation_follow_up
+        from framework.services.goal_service import GoalService
+
+        record = await GoalService.get_continuation_request_record(
+            continuation_id,
+            idempotency_key=idempotency_key,
+        )
+        _validate_goal_continuation_job_owner(record, user_id)
+        logger.info(
+            "Goal continuation follow-up job started",
+            event="goal_continuation_follow_up_job_started",
+            data={
+                "job_id": job_id,
+                "continuation_id": continuation_id,
+                "idempotency_key": idempotency_key,
+                "goal_id": record.snapshot.goal.id,
+                "conversation_id": record.snapshot.goal.conversation_id,
+            },
+        )
+        handled_snapshot = await run_goal_continuation_follow_up(record)
+        result = {
+            "status": "completed",
+            "continuation_id": continuation_id,
+            "goal_id": record.snapshot.goal.id,
+            "goal_status": (
+                handled_snapshot.goal.status if handled_snapshot is not None else record.snapshot.goal.status
+            ),
+        }
+        await save_results(job_id, _single_result(True, result))
+        await mark_completed(job_id)
+        logger.info(
+            "Goal continuation follow-up job completed",
+            event="goal_continuation_follow_up_job_completed",
+            data={
+                "job_id": job_id,
+                "continuation_id": continuation_id,
+                "idempotency_key": idempotency_key,
+                "goal_id": record.snapshot.goal.id,
+                "conversation_id": record.snapshot.goal.conversation_id,
+                "goal_status": result["goal_status"],
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for durable callback processing.
+        logger.error(
+            "Goal continuation follow-up job failed",
+            event="goal_continuation_follow_up_job_failed",
+            data={
+                "job_id": job_id,
+                "continuation_id": continuation_id,
+                "idempotency_key": idempotency_key,
+                "error_type": type(exc).__name__,
+            },
+            exc_info=True,
+        )
+        error = {
+            "error_message": str(exc),
+            "error_type": type(exc).__name__,
+            "continuation_id": continuation_id,
+        }
+        with contextlib.suppress(Exception):
+            await save_results(job_id, _single_result(False, error))
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
+def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
+    goal_owner_user_id = record.snapshot.goal.created_by_user_id
+    if goal_owner_user_id is not None and goal_owner_user_id != user_id:
+        raise ValueError("Goal continuation follow-up job user does not match the goal owner")
 
 
 async def process_artifact_goal_follow_up_job(
@@ -2697,6 +2813,7 @@ __all__ = [
     "process_provider_batch_submission",
     "poll_submitted_provider_batch_job",
     "process_async_job",
+    "process_goal_continuation_follow_up_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",
     "process_tool_job",

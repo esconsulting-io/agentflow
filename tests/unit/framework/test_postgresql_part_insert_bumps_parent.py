@@ -134,12 +134,11 @@ class _CapturingSession:
 
             return SimpleNamespace(scalars=lambda: _AttachmentScalars())
 
+        first_row = None
         if "RETURNING next_conversation_part_seq - :block_size AS start_seq" in sql:
-            first_row = SimpleNamespace(start_seq=2, seq=2)
+            first_row = SimpleNamespace(start_seq=2)
         elif "RETURNING next_conversation_part_seq - 1 AS seq" in sql:
             first_row = SimpleNamespace(seq=2)
-        else:
-            first_row = None
 
         class _Result:
             def first(_self):
@@ -499,8 +498,12 @@ async def test_complete_execution_part_atomic_bumps_parent_updated_at():
     # only moves on user-visible parts (the conditional CASE expression is
     # specific to ``create_conversation_part`` + ``update_conversation_part``).
     assert "last_message_at" not in str(bump["stmt"])
+    reservations = _seq_reservation_executes(captured)
     assert len(_replay_version_executes(captured)) == 1
-    assert len(_seq_reservation_executes(captured)) == 1
+    assert len(reservations) == 1
+    reservation_sql = str(reservations[0]["stmt"])
+    assert "SELECT COALESCE(MAX(seq), -1) + 1" in reservation_sql
+    assert "GREATEST(" in reservation_sql
 
 
 @pytest.mark.asyncio

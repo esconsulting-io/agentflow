@@ -19,7 +19,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
-ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async"}
+ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async", "goal_continuation_follow_up"}
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
@@ -174,7 +174,37 @@ async def create_job(
     created the job. Lets callers detect a re-dispatch of the same logical job
     without a separate ``get_status`` round trip.
     """
+    if status_at_creation not in {"queued", "processing"}:
+        raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
 
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            existing = await create_job_in_session(
+                session,
+                job_id=job_id,
+                user_id=user_id,
+                items=items,
+                metadata=metadata,
+                status_at_creation=status_at_creation,
+            )
+            await session.commit()
+            return existing
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def create_job_in_session(
+    session: Any,
+    *,
+    job_id: str,
+    user_id: str | None,
+    items: Iterable[dict[str, Any]],
+    metadata: JobMetadata,
+    status_at_creation: str = "queued",
+) -> dict[str, Any] | None:
+    """Insert a job row using the caller's transaction."""
     if status_at_creation not in {"queued", "processing"}:
         raise ValueError(f"Unsupported batch job creation status: {status_at_creation!r}")
 
@@ -186,99 +216,88 @@ async def create_job(
         metadata_payload["processing_lease_at"] = now.isoformat()
     metadata_json = json.dumps(metadata_payload)
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        try:
-            inserted = await session.execute(
-                sa.text(
-                    """
-                    INSERT INTO batch_jobs (
-                        id,
-                        created_by_user_id,
-                        status,
-                        total_items,
-                        processed_items,
-                        metadata,
-                        created_at,
-                        started_at
-                    ) VALUES (
-                        :job_id,
-                        :user_id,
-                        :status,
-                        :total,
-                        0,
-                        :metadata,
-                        :created,
-                        :started_at
-                    )
-                    ON CONFLICT (id) DO NOTHING
-                    RETURNING id
-                    """
-                ),
-                {
-                    "job_id": job_id,
-                    "user_id": user_id,
-                    "status": status_at_creation,
-                    "total": len(item_list),
-                    "metadata": metadata_json,
-                    "created": now,
-                    "started_at": started_at,
-                },
+    inserted = await session.execute(
+        sa.text(
+            """
+            INSERT INTO batch_jobs (
+                id,
+                created_by_user_id,
+                status,
+                total_items,
+                processed_items,
+                metadata,
+                created_at,
+                started_at
+            ) VALUES (
+                :job_id,
+                :user_id,
+                :status,
+                :total,
+                0,
+                :metadata,
+                :created,
+                :started_at
             )
-            if inserted.first() is None:
-                # Job already existed: leave it (and its items) untouched and
-                # hand the caller the current row so it can resume.
-                existing = await session.execute(
-                    sa.text(
-                        """
-                        SELECT id, created_by_user_id, status,
-                               total_items, processed_items, created_at,
-                               started_at, completed_at, error, metadata
-                        FROM batch_jobs
-                        WHERE id = :job_id
-                        """
-                    ),
-                    {"job_id": job_id},
-                )
-                row = existing.first()
-                await session.commit()
-                return dict(row._mapping) if row else None
-
-            item_insert = sa.text(
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id
+            """
+        ),
+        {
+            "job_id": job_id,
+            "user_id": user_id,
+            "status": status_at_creation,
+            "total": len(item_list),
+            "metadata": metadata_json,
+            "created": now,
+            "started_at": started_at,
+        },
+    )
+    if inserted.first() is None:
+        existing = await session.execute(
+            sa.text(
                 """
-                INSERT INTO batch_job_items (
-                    job_id,
-                    item_index,
-                    item_data,
-                    status
-                ) VALUES (
-                    :job_id,
-                    :index,
-                    :data,
-                    'pending'
-                )
-                ON CONFLICT (job_id, item_index) DO NOTHING
+                SELECT id, created_by_user_id, status,
+                       total_items, processed_items, created_at,
+                       started_at, completed_at, error, metadata
+                FROM batch_jobs
+                WHERE id = :job_id
                 """
-            )
-            for chunk_start, item_chunk in enumerate(_chunked(item_list, JOB_ITEM_WRITE_CHUNK_SIZE)):
-                item_params = [
-                    {
-                        "job_id": job_id,
-                        "index": chunk_start * JOB_ITEM_WRITE_CHUNK_SIZE + offset,
-                        "data": json.dumps(item),
-                    }
-                    for offset, item in enumerate(item_chunk)
-                ]
-                await session.execute(
-                    item_insert,
-                    item_params,
-                )
+            ),
+            {"job_id": job_id},
+        )
+        row = existing.first()
+        return dict(row._mapping) if row else None
 
-            await session.commit()
-            return None
-        except Exception:
-            await session.rollback()
-            raise
+    item_insert = sa.text(
+        """
+        INSERT INTO batch_job_items (
+            job_id,
+            item_index,
+            item_data,
+            status
+        ) VALUES (
+            :job_id,
+            :index,
+            :data,
+            'pending'
+        )
+        ON CONFLICT (job_id, item_index) DO NOTHING
+        """
+    )
+    for chunk_start, item_chunk in enumerate(_chunked(item_list, JOB_ITEM_WRITE_CHUNK_SIZE)):
+        item_params = [
+            {
+                "job_id": job_id,
+                "index": chunk_start * JOB_ITEM_WRITE_CHUNK_SIZE + offset,
+                "data": json.dumps(item),
+            }
+            for offset, item in enumerate(item_chunk)
+        ]
+        await session.execute(
+            item_insert,
+            item_params,
+        )
+    return None
 
 
 def parse_metadata_dict(metadata: Any) -> dict[str, Any] | None:
@@ -1203,8 +1222,14 @@ async def recover_stale_batch_jobs(
                 WHERE status = 'processing'
                   AND started_at IS NOT NULL
                   AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
-                  AND (metadata->>'operation' IS NULL
-                       OR metadata->>'operation' NOT IN ('tool_async', 'sub_agent_async'))
+                  AND (
+                      metadata->>'operation' IS NULL
+                      OR metadata->>'operation' NOT IN (
+                          'tool_async',
+                          'sub_agent_async',
+                          'goal_continuation_follow_up'
+                      )
+                  )
                   AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
                   {tenant_clause}
                 """
@@ -1416,7 +1441,14 @@ async def recover_stale_async_jobs(
                                 sa.text(
                                     """
                                     UPDATE conversations
-                                    SET next_conversation_part_seq = next_conversation_part_seq + 1
+                                    SET next_conversation_part_seq = GREATEST(
+                                        next_conversation_part_seq,
+                                        (
+                                            SELECT COALESCE(MAX(seq), -1) + 1
+                                            FROM conversation_parts
+                                            WHERE conversation_id = :conversation_id
+                                        )
+                                    ) + 1
                                     WHERE id = :conversation_id
                                     RETURNING next_conversation_part_seq - 1 AS reserved_seq
                                     """
@@ -1424,7 +1456,9 @@ async def recover_stale_async_jobs(
                                 {"conversation_id": conversation_id.strip()},
                             )
                             seq_row = seq_result.fetchone()
-                            reserved_seq = int(seq_row.reserved_seq) if seq_row is not None else 0
+                            if seq_row is None:
+                                raise ValueError(f"Conversation not found: {conversation_id.strip()}")
+                            reserved_seq = int(seq_row.reserved_seq)
                             duration_ms = None
                             if request_row.started_at is not None:
                                 duration_ms = int((now - request_row.started_at).total_seconds() * 1000)
@@ -1558,6 +1592,7 @@ __all__ = [
     "public_async_job_status",
     "validate_async_job_access",
     "create_job",
+    "create_job_in_session",
     "count_item_statuses",
     "count_results",
     "delete_job",

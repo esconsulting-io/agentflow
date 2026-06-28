@@ -107,7 +107,7 @@ def _artifact_sort_key(artifact: Any) -> tuple[str, str, str]:
     description=(
         "Put the active goal into waiting while the user responds to an artifact in this conversation. "
         "Use this only when a specific artifact is the next user-owned decision for the goal. "
-        "Do not use this for external real-world waits; use request_goal_continuation for those."
+        "Do not use this for external real-world waits; use delay, wait_until, or wait_for_any for those."
     ),
     tags=["goal", "artifact", "review"],
     group="Goals",
