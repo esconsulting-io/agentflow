@@ -23,6 +23,13 @@ logger = get_logger()
 
 ACCOUNT_BATCH_SIZE = 50
 
+# Recommendation generation is freshness-gated (force_refresh=False), so re-running
+# an already-fresh account is a cheap no-op. That lets the recommendation job cover
+# a much wider account set than the summary/news refreshers (which always
+# regenerate) without inflating steady-state cost — only stale accounts incur an
+# LLM call on any given day.
+RECOMMENDATION_BATCH_SIZE = 200
+
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
@@ -34,16 +41,16 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _resolve_batch_size(config: dict[str, Any]) -> int:
+def _resolve_batch_size(config: dict[str, Any], default: int = ACCOUNT_BATCH_SIZE) -> int:
     """Resolve the account batch size from job config.
 
     Honors a configured ``batch_size`` whenever it is a positive int; falls back
-    to ``ACCOUNT_BATCH_SIZE`` only when the key is genuinely unset (absent or
-    null). A non-positive or non-int value is invalid config, so reject it.
+    to ``default`` only when the key is genuinely unset (absent or null). A
+    non-positive or non-int value is invalid config, so reject it.
     """
     batch_size = config.get("batch_size")
     if batch_size is None:
-        return ACCOUNT_BATCH_SIZE
+        return default
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size <= 0:
         raise ValueError(f"batch_size must be a positive integer, got {batch_size!r}")
     return batch_size
@@ -138,7 +145,7 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
 
     account_ids = config.get("account_ids") or []
     if not account_ids:
-        account_ids = await _get_active_account_ids(_resolve_batch_size(config))
+        account_ids = await _get_active_account_ids(_resolve_batch_size(config, default=RECOMMENDATION_BATCH_SIZE))
 
     if not account_ids:
         logger.info(f"No accounts found for recommendation generation (tenant {tenant_id})")
@@ -149,7 +156,10 @@ async def handle_recommendation_generation(tenant_id: str, config: dict[str, Any
     with main_agent_usage_attribution():
         for account_id in account_ids:
             try:
-                await generate_recommendations_for_account(account_id, force_refresh=True)
+                # Freshness-gated: accounts whose recommendations are still within
+                # the cache window short-circuit without an LLM call, so the daily
+                # cron only pays to regenerate stale accounts.
+                await generate_recommendations_for_account(account_id, force_refresh=False)
                 results.append({"account_id": account_id, "status": "ok"})
             except (ToolError, ValueError, TypeError, RuntimeError) as e:
                 failed += 1

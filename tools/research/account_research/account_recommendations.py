@@ -186,8 +186,9 @@ async def generate_recommendations_for_account(account_id: str, *, force_refresh
     context (system context for headless runs, where the Core API assigns each
     recommendation to the account owner) must already be established by the
     caller. Shared by the scheduled ``recommendation_generation`` handler (which
-    forces regeneration) and the on-demand generate endpoint (which honors the
-    freshness gate) so both run identical logic.
+    honors the freshness gate, so already-fresh accounts short-circuit) and the
+    on-demand generate endpoint (which forces regeneration) so both run identical
+    logic; the caller chooses caching via ``force_refresh``.
     """
     account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
     result = await get_account_recommendations(account_id=account_id, force_refresh=force_refresh)

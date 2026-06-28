@@ -28,8 +28,9 @@ def patch_generator(monkeypatch):
     calls: list[str] = []
 
     async def fake_generator(account_id: str, *, force_refresh: bool = False) -> dict[str, Any]:
-        # The daily scheduled job must force regeneration past the freshness gate.
-        assert force_refresh is True
+        # The daily scheduled job is freshness-gated: it must NOT force regeneration,
+        # so already-fresh accounts short-circuit without an LLM call.
+        assert force_refresh is False
         calls.append(account_id)
         return {"account_id": account_id, "recommendations": []}
 
@@ -78,6 +79,25 @@ async def test_falls_back_to_active_account_ids(monkeypatch, patch_generator):
             {"account_id": "b2", "status": "ok"},
         ],
     }
+
+
+@pytest.mark.asyncio
+async def test_defaults_to_wide_recommendation_batch(monkeypatch, patch_generator):
+    """With no configured batch_size the recommendation job covers the wide
+    RECOMMENDATION_BATCH_SIZE set (not the shared summary/news ACCOUNT_BATCH_SIZE),
+    relying on the freshness gate to keep re-runs cheap."""
+    seen_limit: list[int] = []
+
+    async def fake_active_ids(limit: int) -> list[str]:
+        seen_limit.append(limit)
+        return ["c1"]
+
+    monkeypatch.setattr(handlers, "_get_active_account_ids", fake_active_ids)
+
+    await handlers.handle_recommendation_generation(_TENANT_ID, {})
+
+    assert seen_limit == [handlers.RECOMMENDATION_BATCH_SIZE]
+    assert handlers.RECOMMENDATION_BATCH_SIZE > handlers.ACCOUNT_BATCH_SIZE
 
 
 @pytest.mark.asyncio
