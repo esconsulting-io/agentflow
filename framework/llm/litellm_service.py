@@ -3442,44 +3442,39 @@ def _tool_calls_without_thought_signatures(tool_calls: list[Any]) -> list[Any]:
     return cleaned if changed else tool_calls
 
 
-# Anthropic prompt-cache TTL: 1h by default, 5m via opt-out. 1h costs more on
-# writes but offsets after repeated hits in interactive sessions with
-# multi-minute pauses. Toggle via ANTHROPIC_CACHE_TTL.
+# Anthropic prompt-cache TTL: 5m by default, 1h via opt-in. 5m writes cost
+# 1.25x base vs 1h's 2x, and stay warm off reads inside active sub-5-minute
+# sessions; 1h only helps across pauses longer than 5 minutes. Toggle via
+# ANTHROPIC_CACHE_TTL.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
 
 
 def _effective_anthropic_cache_ttl() -> str:
-    """Return the Anthropic prompt-cache TTL AgentFlow will send."""
+    """Return the Anthropic prompt-cache TTL AgentFlow will send.
+
+    Defaults to 5m when unset; ``ANTHROPIC_CACHE_TTL=1h`` opts into the long
+    TTL. A set-but-unrecognized value fails loud rather than silently
+    reverting, so an ops typo can't quietly change cache cost — matching the
+    sibling ``_prior_turn_cache_min_turns``.
+    """
     raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
-    if raw == "5m":
+    if not raw:
         return "5m"
-    if raw and raw != "1h" and raw not in _VALID_ANTHROPIC_CACHE_TTLS:
-        # Log once per process at warn level so misconfigs are visible
-        # without spamming the hot path; subsequent invalid reads fall
-        # through to the default silently.
-        global _LOGGED_INVALID_CACHE_TTL
-        if not _LOGGED_INVALID_CACHE_TTL:
-            logger.warning(
-                f"ANTHROPIC_CACHE_TTL={raw!r} is not supported "
-                f"(valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)}); defaulting to 1h"
-            )
-            _LOGGED_INVALID_CACHE_TTL = True
-    return "1h"
+    if raw not in _VALID_ANTHROPIC_CACHE_TTLS:
+        raise ValueError(f"ANTHROPIC_CACHE_TTL={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
+    return raw
 
 
 def _cache_control_marker() -> dict[str, Any]:
     """Build the Anthropic ``cache_control`` marker, honouring
-    ANTHROPIC_CACHE_TTL (default 1h, override to 5m). Env is read each
-    call so deployments can rotate without restart and tests can
-    monkeypatch; cost is one os.environ.get. Unknown values fall back to
-    1h and warn-once.
+    ANTHROPIC_CACHE_TTL (default 5m, opt into 1h via ANTHROPIC_CACHE_TTL=1h).
+    Env is read each call so deployments can rotate without restart and tests
+    can monkeypatch; cost is one os.environ.get. A set-but-unrecognized value
+    raises ``ValueError`` (see :func:`_effective_anthropic_cache_ttl`).
     """
     if _effective_anthropic_cache_ttl() == "5m":
         return {"type": "ephemeral"}
     return {"type": "ephemeral", "ttl": "1h"}
-
-
-_LOGGED_INVALID_CACHE_TTL: bool = False
 
 
 # Identity-keyed cache for ``_tools_to_responses_format``. Each entry is
