@@ -53,6 +53,10 @@ async def test_present_when_tenant_user_and_token(monkeypatch):
     assert "blocking by default" in result
     assert "fetch_sub_agent_progress" in result
     assert "message_sub_agent" in result
+    assert "background work is the only outstanding work" in result
+    assert "do not call sleep, schedule a heartbeat, or re-dispatch" in result
+    assert "result is persisted and a completion follow-up wakes you automatically" in result
+    assert "if the user returns before that follow-up appears" in result
 
 
 async def test_present_without_explicit_prompt_context(monkeypatch):

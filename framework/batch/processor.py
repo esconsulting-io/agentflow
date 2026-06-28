@@ -2405,7 +2405,14 @@ async def _finalize_background_job(
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.error(
                 f"Failed to trigger background {role} follow-up",
-                extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+                extra={
+                    "job_id": job_id,
+                    "conversation_id": conversation_id,
+                    "role": role,
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "error": str(exc),
+                },
             )
 
 

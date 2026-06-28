@@ -1415,14 +1415,25 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
     assert wake_throttle.interim_wake_slot().locked()
 
     completion_ran = asyncio.Event()
+    events: list[tuple[str, Any]] = []
 
-    async def _trigger_completion(**_kwargs):
+    async def _trigger_completion(**kwargs):
+        events.append(("trigger_followup", kwargs))
         completion_ran.set()
 
     async def _reserve(_conversation_id, block_size=1):
         return 99
 
-    async def _noop(*_args, **_kwargs):
+    async def _mark_completed(job_id):
+        events.append(("mark_completed", job_id))
+        return True
+
+    async def _complete_execution_part(**kwargs):
+        events.append(("complete_execution_part", kwargs))
+        return None
+
+    async def _clear_last_response_id(conversation_id):
+        events.append(("clear_last_response_id", conversation_id))
         return None
 
     async def _get_status(_job_id):
@@ -1436,12 +1447,18 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
         return _DB()
 
     monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_completion)
-    monkeypatch.setattr("framework.batch.processor.mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
     )
-    monkeypatch.setattr("framework.services.execution_service.ExecutionService.complete_execution_part", _noop)
-    monkeypatch.setattr("framework.services.conversation_service.ConversationService.clear_last_response_id", _noop)
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.complete_execution_part",
+        _complete_execution_part,
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.clear_last_response_id",
+        _clear_last_response_id,
+    )
     monkeypatch.setattr("framework.batch.processor.get_status", _get_status)
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
 
@@ -1461,9 +1478,91 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
         # The completion follow-up ran even though the interim slot stays held.
         assert completion_ran.is_set()
         assert wake_throttle.interim_wake_slot().locked()
+        assert [event[0] for event in events] == [
+            "mark_completed",
+            "complete_execution_part",
+            "clear_last_response_id",
+            "trigger_followup",
+        ]
+        assert events[-1][1] == {
+            "job_id": "sub_agent_done",
+            "conversation_id": "conv_done",
+            "role": "sub-agent",
+            "tool_name": "ResearchAgent",
+            "tool_call_id": "sub_call_done",
+            "success": True,
+            "result": {"ok": True},
+            "trigger_type": "background_sub_agent",
+            "trigger_display": "Background sub-agent completed",
+        }
     finally:
         held.set()
         await asyncio.wait_for(hold_task, timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
+    from framework.batch.processor import _finalize_background_job
+
+    async def _mark_completed(_job_id):
+        return True
+
+    async def _reserve(_conversation_id, block_size=1):
+        return 99
+
+    async def _noop(*_args, **_kwargs):
+        return None
+
+    async def _trigger_failure(**_kwargs):
+        raise RuntimeError("wake failed")
+
+    async def _get_database():
+        class _DB:
+            async def get_parts_by_call_id(self, _call_id):
+                return []
+
+        return _DB()
+
+    logged_errors: list[tuple[str, dict[str, Any]]] = []
+
+    def _log_error(message, **kwargs):
+        logged_errors.append((message, kwargs))
+
+    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+    )
+    monkeypatch.setattr("framework.services.execution_service.ExecutionService.complete_execution_part", _noop)
+    monkeypatch.setattr("framework.services.conversation_service.ConversationService.clear_last_response_id", _noop)
+    monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
+    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_failure)
+    monkeypatch.setattr("framework.batch.processor.logger.error", _log_error)
+
+    await _finalize_background_job(
+        job_id="sub_agent_done",
+        role="sub-agent",
+        tool_call_id="sub_call_done",
+        tool_name="ResearchAgent",
+        conversation_id="conv_done",
+        success=True,
+        background_result={"ok": True},
+    )
+
+    assert logged_errors == [
+        (
+            "Failed to trigger background sub-agent follow-up",
+            {
+                "extra": {
+                    "job_id": "sub_agent_done",
+                    "conversation_id": "conv_done",
+                    "role": "sub-agent",
+                    "tool_name": "ResearchAgent",
+                    "tool_call_id": "sub_call_done",
+                    "error": "wake failed",
+                }
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
