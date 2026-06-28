@@ -291,9 +291,10 @@ async def test_runs_without_authenticated_user(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_multi_owner_fan_out_returns_all_persisted_rows(monkeypatch):
-    """The Core API fans one recommendation out to every owner; more rows than the
-    single LLM recommendation must not raise — all canonical rows are returned."""
+async def test_multi_owner_fan_out_collapses_to_unique_recommendations(monkeypatch):
+    """The Core API fans one recommendation out to every owner. The chat surface
+    must show one row per logical recommendation, not owners × recommendations, so
+    the per-owner copies are collapsed to the first occurrence (stable uuid)."""
     llm_payload = {
         "recommendations": [
             {
@@ -330,8 +331,75 @@ async def test_multi_owner_fan_out_returns_all_persisted_rows(monkeypatch):
 
     result = await _run()
 
-    assert [r["uuid"] for r in result["recommendations"]] == ["rec-owner-a", "rec-owner-b"]
-    assert all(r["type"] == "schedule_qbr_ebr" for r in result["recommendations"])
+    assert [r["uuid"] for r in result["recommendations"]] == ["rec-owner-a"]
+    assert result["recommendations"][0]["type"] == "schedule_qbr_ebr"
+
+
+@pytest.mark.asyncio
+async def test_distinct_recommendations_survive_dedup(monkeypatch):
+    """Dedup keys on content, so genuinely different recommendations fanned out to
+    the same owners are all preserved — only identical copies collapse."""
+    llm_payload = {
+        "recommendations": [
+            {
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "type": "schedule_qbr_ebr",
+                "customType": None,
+                "proposedAction": None,
+            },
+            {
+                "title": "Expand reach",
+                "description": "Engage more contacts.",
+                "type": "get_wider",
+                "customType": None,
+                "proposedAction": None,
+            },
+        ]
+    }
+    _install(
+        monkeypatch,
+        llm_payload=llm_payload,
+        mutation_result=[
+            {
+                "uuid": "qbr-owner-a",
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "schedule_qbr_ebr"},
+            },
+            {
+                "uuid": "qbr-owner-b",
+                "title": "Schedule QBR",
+                "description": "Reconnect before renewal.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "schedule_qbr_ebr"},
+            },
+            {
+                "uuid": "wider-owner-a",
+                "title": "Expand reach",
+                "description": "Engage more contacts.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "get_wider"},
+            },
+            {
+                "uuid": "wider-owner-b",
+                "title": "Expand reach",
+                "description": "Engage more contacts.",
+                "proposedAction": None,
+                "customType": None,
+                "recommendationType": {"type": "get_wider"},
+            },
+        ],
+    )
+
+    result = await _run()
+
+    assert [r["uuid"] for r in result["recommendations"]] == ["qbr-owner-a", "wider-owner-a"]
+    assert [r["type"] for r in result["recommendations"]] == ["schedule_qbr_ebr", "get_wider"]
 
 
 @pytest.mark.asyncio

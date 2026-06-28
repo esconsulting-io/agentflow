@@ -420,10 +420,46 @@ async def _persist_recommendations(
 
     # The Core API fans each recommendation out to every account owner, so it
     # returns owners × recommendations canonical rows (and [] when the account
-    # has no resolvable owner — a valid no-op). The persisted rows are the source
-    # of truth; flatten the nested recommendationType into a scalar ``type`` so
-    # the artifact summarizer renders without re-querying.
-    return [_flatten_persisted(entity, account_id=account_id) for entity in persisted]
+    # has no resolvable owner — a valid no-op). Flatten the nested
+    # recommendationType into a scalar ``type`` so the artifact summarizer renders
+    # without re-querying, then collapse the per-owner fan-out back to one row per
+    # logical recommendation: the multiplied rows are an owner-assignment detail
+    # the chat surface must not expose, or the user sees "6 items" (and duplicate
+    # previews) for 3 recommendations and the agent over-counts them in prose.
+    flattened = [_flatten_persisted(entity, account_id=account_id) for entity in persisted]
+    return _dedupe_fanned_out_recommendations(flattened)
+
+
+def _dedupe_fanned_out_recommendations(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse owner-fanned-out rows to one entry per logical recommendation.
+
+    Each fanned-out copy carries identical content with only the ``uuid`` differing
+    per owner, so two rows with the same content are the same recommendation. Keep
+    the first occurrence (preserving order and a stable ``uuid`` for task actions).
+    """
+    seen: set[tuple[Any, ...]] = set()
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        signature = (
+            row.get("title"),
+            row.get("description"),
+            row.get("type"),
+            row.get("customType"),
+            row.get("proposedAction"),
+        )
+        if signature in seen:
+            continue
+        seen.add(signature)
+        unique.append(row)
+
+    collapsed = len(rows) - len(unique)
+    if collapsed:
+        logger.debug(
+            f"Collapsed {collapsed} owner-fanned-out recommendation row(s) into {len(unique)} unique",
+            event="recommendations.dedupe_fanned_out",
+            data={"input_rows": len(rows), "unique_rows": len(unique), "collapsed": collapsed},
+        )
+    return unique
 
 
 def _flatten_persisted(entity: Any, *, account_id: str) -> dict[str, Any]:
