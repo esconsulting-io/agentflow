@@ -1,0 +1,537 @@
+"""Unit tests for ``_apply_anthropic_history_cache`` and its helpers.
+
+The history-cache helper places up to two sliding ``cache_control`` breakpoints
+over the conversation history in a single backward pass:
+
+* a **prior-turn** breakpoint on the last stable non-user message before the
+  active turn, so Anthropic caches the whole history up to turn N-1; and
+* an **intermediate** breakpoint ~18 content blocks earlier, so a tool-heavy
+  turn (which can append ~20 ``tool_use``/``tool_result`` blocks at once) cannot
+  push the prior-turn breakpoint outside Anthropic's 20-content-block cache
+  lookback window. With two anchors ~18 blocks apart the chain tolerates a
+  per-turn growth of up to ~36 blocks before both reads miss.
+
+Enabled by default; ``ANTHROPIC_PRIOR_TURN_CACHE=0`` disables it. The prior-turn
+breakpoint slides forward one turn per request (each new position is a billed
+cache write), so it is gated on a minimum completed-user-turn count
+(``ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS``, default 4). The marking-mechanics
+tests pin that threshold to 1 via ``_enable_prior_turn`` so they exercise the
+walk in isolation; the gating behavior has its own tests.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from framework.llm.litellm_service import (
+    _apply_anthropic_history_cache,
+    _apply_anthropic_prompt_cache,
+    _content_already_cache_marked,
+    _count_message_content_blocks,
+    _count_user_turns,
+    _is_message_user_role,
+    _prior_turn_cache_enabled,
+    _prior_turn_cache_min_turns,
+)
+
+pytestmark = pytest.mark.unit
+
+MODEL = "anthropic/claude-sonnet-4-5-20250929"
+
+
+@pytest.fixture(autouse=True)
+def _short_ttl(monkeypatch):
+    """Pin short TTL so cache-control assertions stay deterministic even if the
+    project-wide default flips. These tests assert the marker shape
+    (``{"type": "ephemeral"}``) — pinning 5m keeps that stable.
+    """
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    yield
+
+
+@pytest.fixture()
+def _enable_prior_turn(monkeypatch):
+    """Enable history caching and lower the min-turn gate to 1 so fixtures
+    don't need four real user turns to place the prior-turn breakpoint.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "1")
+    yield
+
+
+def _marked_indices(messages: list[dict[str, Any]]) -> list[int]:
+    return [i for i, m in enumerate(messages) if _content_already_cache_marked(m.get("content"))]
+
+
+def _block_distance(messages: list[dict[str, Any]], lo_idx: int, hi_idx: int) -> int:
+    """Content blocks strictly after ``lo_idx`` up to and including ``hi_idx`` —
+    the lookback distance from the ``hi_idx`` breakpoint to the ``lo_idx`` one.
+    """
+    return sum(_count_message_content_blocks(messages[i]) for i in range(lo_idx + 1, hi_idx + 1))
+
+
+def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = _apply_anthropic_prompt_cache(messages, MODEL)
+    return _apply_anthropic_history_cache(out, MODEL)
+
+
+# ---------------------------------------------------------------------------
+# Feature-flag parsing — history caching defaults ON; explicit off-values off.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "  off  "])
+def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    assert _prior_turn_cache_enabled() is False
+
+
+@pytest.mark.parametrize("value", ["", "1", "true", "yes", "on", "maybe"])
+def test_prior_turn_cache_enabled_for_non_off_values(monkeypatch, value):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    assert _prior_turn_cache_enabled() is True
+
+
+def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    assert _prior_turn_cache_enabled() is True
+
+
+# ---------------------------------------------------------------------------
+# Min-turn gate parsing
+# ---------------------------------------------------------------------------
+
+
+def test_prior_turn_cache_min_turns_default_when_unset(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    assert _prior_turn_cache_min_turns() == 4
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("2", 2), ("  6  ", 6), ("10", 10)])
+def test_prior_turn_cache_min_turns_parses_env(monkeypatch, raw, expected):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    assert _prior_turn_cache_min_turns() == expected
+
+
+@pytest.mark.parametrize("raw", ["abc", "1.5"])
+def test_prior_turn_cache_min_turns_malformed_fails_loud(monkeypatch, raw):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS"):
+        _prior_turn_cache_min_turns()
+
+
+@pytest.mark.parametrize("raw", ["0", "-1"])
+def test_prior_turn_cache_min_turns_below_one_fails_loud(monkeypatch, raw):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raw)
+    with pytest.raises(ValueError, match=">= 1"):
+        _prior_turn_cache_min_turns()
+
+
+# ---------------------------------------------------------------------------
+# Role / counting helpers
+# ---------------------------------------------------------------------------
+
+
+def test_is_user_role_matches_string_and_enum():
+    class _R:
+        @property
+        def value(self):
+            return "user"
+
+    assert _is_message_user_role({"role": "user", "content": "hi"}) is True
+    assert _is_message_user_role({"role": _R(), "content": "hi"}) is True
+
+
+def test_is_user_role_false_for_other_roles_and_responses_items():
+    assert _is_message_user_role({"role": "assistant", "content": "hi"}) is False
+    assert _is_message_user_role({"role": "system", "content": "hi"}) is False
+    assert _is_message_user_role({"role": "tool", "tool_call_id": "t", "content": "r"}) is False
+    assert _is_message_user_role({"type": "function_call", "call_id": "c", "name": "n"}) is False
+    assert _is_message_user_role({"type": "function_call_output", "call_id": "c", "output": "o"}) is False
+
+
+def test_count_user_turns_counts_only_user_role():
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"type": "function_call", "call_id": "t1"},
+        {"role": "tool", "tool_call_id": "t1", "content": "r"},
+        {"role": "user", "content": "u2"},
+    ]
+    assert _count_user_turns(messages) == 2
+
+
+def test_count_blocks_semantics():
+    assert _count_message_content_blocks({"role": "assistant", "content": "hi"}) == 1
+    assert _count_message_content_blocks({"role": "assistant", "content": "   "}) == 0
+    assert _count_message_content_blocks({"role": "user", "content": [{"type": "text"}, {"type": "image"}]}) == 2
+    assert _count_message_content_blocks({"role": "assistant", "content": "x", "tool_calls": [{"id": "a"}]}) == 2
+    assert _count_message_content_blocks({"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]}) == 2
+    assert _count_message_content_blocks({"role": "tool", "tool_call_id": "t", "content": "r"}) == 1
+    assert _count_message_content_blocks({"type": "function_call", "call_id": "c", "name": "n"}) == 1
+    assert _count_message_content_blocks({"type": "function_call_output", "call_id": "c", "output": "o"}) == 1
+
+
+def test_content_already_cache_marked():
+    assert (
+        _content_already_cache_marked([{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]) is True
+    )
+    assert _content_already_cache_marked([{"type": "text", "text": "x"}]) is False
+    assert _content_already_cache_marked("x") is False
+    assert _content_already_cache_marked(None) is False
+    assert _content_already_cache_marked([{"type": "image", "image_url": "x"}]) is False
+
+
+# ---------------------------------------------------------------------------
+# (e) Gating — non-Anthropic, flag off, below min-turns, short conversation.
+# ---------------------------------------------------------------------------
+
+
+def test_noop_for_non_anthropic(_enable_prior_turn):
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [{"role": "user", "content": "active"}]
+    assert _apply_anthropic_history_cache(messages, "openai/gpt-5.4") is messages
+
+
+def test_noop_when_flag_off(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", "0")
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+    ]
+    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+
+
+def test_noop_below_min_turns(monkeypatch):
+    """Default threshold (4): a 2-user-turn chat must NOT get the sliding
+    prior-turn write — that write would never be reused.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},  # only 2 user turns
+    ]
+    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+
+
+def test_noop_for_short_conversation(_enable_prior_turn):
+    """< 3 messages → no prior turn to cache."""
+    assert _apply_anthropic_history_cache([], MODEL) == []
+    two = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
+    assert _apply_anthropic_history_cache(two, MODEL) is two
+
+
+def test_noop_when_all_messages_are_user(_enable_prior_turn):
+    messages = [
+        {"role": "user", "content": "u1"},
+        {"role": "user", "content": "u2"},
+        {"role": "user", "content": "u3"},
+    ]
+    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+
+
+def test_applies_at_default_min_turn_threshold(monkeypatch):
+    """Once the conversation reaches the default threshold (4 user turns) the
+    prior-turn breakpoint is placed on the last non-user message.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+        {"role": "assistant", "content": "a3"},
+        {"role": "user", "content": "u4"},  # 4 user turns
+    ]
+    result = _apply_anthropic_history_cache(messages, MODEL)
+    assert result is not messages
+    assert result[6]["content"][0]["text"] == "a3"
+    assert result[6]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+# ---------------------------------------------------------------------------
+# (g) Prior-turn-only placement is byte-identical to the pre-rework behavior
+# for a history with <= 20 stable blocks (no intermediate placed).
+# ---------------------------------------------------------------------------
+
+
+def test_prior_turn_only_placement_is_byte_identical(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},  # active turn
+    ]
+    expected = [
+        {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": [{"type": "text", "text": "a1", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "u2"},
+    ]
+    assert _chain(messages) == expected
+
+
+def test_prior_turn_marks_for_bedrock_claude(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+    ]
+    result = _apply_anthropic_history_cache(messages, "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")
+    assert result is not messages
+    assert result[2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_prior_turn_walks_past_tool_calls_only_message(_enable_prior_turn):
+    """Assistant entries with only tool_calls and no text content are walked
+    past so the prior-turn breakpoint lands on actual markable content.
+    """
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "checking...", "tool_calls": [{"id": "t1"}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "result"},
+        {"role": "assistant", "tool_calls": [{"id": "t2"}]},  # no text → skipped
+        {"role": "user", "content": "next question"},  # active turn
+    ]
+    result = _apply_anthropic_history_cache(messages, MODEL)
+    assert result[4] is messages[4]  # tool_calls-only assistant untouched
+    assert result[3]["content"][0]["text"] == "result"
+    assert result[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_prior_turn_skips_already_marked_system_no_op(_enable_prior_turn):
+    """Regression for the #211 Bugbot finding: when the only non-user content
+    between system and the active turn is unmarkable, the walk must NOT fall
+    back onto the already-marked system message — it returns unchanged.
+    """
+    marked_system = [{"type": "text", "text": "stable system prompt", "cache_control": {"type": "ephemeral"}}]
+    messages = [
+        {"role": "system", "content": marked_system},
+        {"role": "assistant", "tool_calls": [{"id": "t1"}]},  # no markable content
+        {"role": "user", "content": "next question"},
+    ]
+    assert _apply_anthropic_history_cache(messages, MODEL) is messages
+
+
+def test_does_not_mutate_caller(_enable_prior_turn):
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [{"role": "user", "content": "active"}]
+    snapshot = [dict(m) for m in messages]
+    _chain(messages)
+    assert messages == snapshot
+    for msg in messages:
+        assert "cache_control" not in str(msg.get("content", ""))
+
+
+# ---------------------------------------------------------------------------
+# (a) Long history (> 20 markable blocks) → BOTH breakpoints, <= 20 apart,
+# total <= 4, distinct positions.
+# ---------------------------------------------------------------------------
+
+
+def test_both_breakpoints_on_long_history(_enable_prior_turn):
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]  # idx 2..25
+    messages += [{"role": "user", "content": "active"}]  # idx 26
+
+    result = _chain(messages)
+    assert result is not _apply_anthropic_prompt_cache(messages, MODEL)
+    marked = _marked_indices(result)
+    assert len(marked) == 3  # system + intermediate + prior-turn
+    assert len(marked) <= 4  # tools is the 4th breakpoint; never exceed Anthropic's limit
+    front_idx, intermediate_idx, prior_idx = marked
+    assert front_idx == 0
+    assert front_idx < intermediate_idx < prior_idx  # distinct, ordered
+    assert result[intermediate_idx]["role"] == "assistant"
+    distance = _block_distance(result, intermediate_idx, prior_idx)
+    assert 18 <= distance <= 20  # inside the lookback window, at the back of it
+
+
+def test_both_breakpoints_on_tool_heavy_history(_enable_prior_turn):
+    """Realistic tool-heavy history (assistant text → tool_use → tool_result
+    cycles) still places exactly one extra breakpoint within the window.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    for i in range(1, 9):  # 8 cycles
+        messages.append({"role": "assistant", "content": f"thinking {i}", "tool_calls": [{"id": f"c{i}"}]})
+        messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"result {i}"})
+        messages.append({"role": "assistant", "content": f"answer {i}"})
+    messages.append({"role": "user", "content": "active"})
+
+    result = _chain(messages)
+    marked = _marked_indices(result)
+    assert len(marked) == 3
+    assert len(marked) <= 4
+    front_idx, intermediate_idx, prior_idx = marked
+    assert front_idx < intermediate_idx < prior_idx
+    assert result[intermediate_idx].get("role") != "user"
+    assert 18 <= _block_distance(result, intermediate_idx, prior_idx) <= 20
+
+
+# ---------------------------------------------------------------------------
+# (b) Short history → only the prior-turn breakpoint, no intermediate.
+# ---------------------------------------------------------------------------
+
+
+def test_no_intermediate_on_short_history(_enable_prior_turn):
+    """Stable history <= 20 blocks: the front breakpoints' own 20-block
+    lookback already reaches the prior-turn breakpoint, so no intermediate.
+    """
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "u3"},
+        {"role": "assistant", "content": "a3"},
+        {"role": "user", "content": "active"},
+    ]
+    result = _chain(messages)
+    assert _marked_indices(result) == [0, 6]  # system + prior-turn only
+
+
+# ---------------------------------------------------------------------------
+# (c) Dead-band — only markable candidate is > 20 blocks back → no intermediate
+# placed, prior-turn still placed.
+# ---------------------------------------------------------------------------
+
+
+def test_dead_band_no_intermediate_when_only_candidate_beyond_window(_enable_prior_turn):
+    """idx 4..11 are unmarkable (tool_calls-only); the nearest markable
+    non-user candidate (idx 3) sits 22 blocks from the prior-turn breakpoint
+    at idx 25 — beyond the 20-block window. The intermediate must NOT be
+    placed there; the prior-turn breakpoint is still placed.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    for i in range(2, 26):  # idx 2..25, single-block each
+        if 4 <= i <= 11:
+            messages.append({"role": "assistant", "tool_calls": [{"id": f"t{i}"}]})
+        else:
+            messages.append({"role": "assistant", "content": f"a{i}"})
+    messages.append({"role": "user", "content": "active"})  # idx 26
+
+    result = _chain(messages)
+    assert _marked_indices(result) == [0, 25]  # system + prior-turn; idx 3 NOT marked
+
+
+# ---------------------------------------------------------------------------
+# (d) Unmarkable run in the window → walk to the next markable, or no-op;
+# never mark a user or the system message.
+# ---------------------------------------------------------------------------
+
+
+def test_walks_past_unmarkable_anchor_to_next_markable(_enable_prior_turn):
+    """When the ~18-blocks-back position is unmarkable (assistant with only
+    tool_calls), the back-walk continues to the next markable non-user message
+    still inside the window.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    for i in range(2, 26):  # idx 2..25, single-block each
+        if i == 7:
+            messages.append({"role": "assistant", "tool_calls": [{"id": "t1"}]})  # unmarkable
+        else:
+            messages.append({"role": "assistant", "content": f"a{i}"})
+    messages.append({"role": "user", "content": "active"})  # idx 26
+
+    result = _chain(messages)
+    marked = _marked_indices(result)
+    assert len(marked) == 3
+    front_idx, intermediate_idx, prior_idx = marked
+    assert intermediate_idx != 7  # the unmarkable position was skipped
+    assert result[intermediate_idx].get("role") != "user"
+    assert front_idx < intermediate_idx < prior_idx
+    assert _block_distance(result, intermediate_idx, prior_idx) <= 20
+
+
+def test_never_marks_user_when_window_is_all_users(_enable_prior_turn):
+    """If the whole window of the back-walk is user messages, place nothing
+    rather than marking a user turn — only system + prior-turn remain.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "assistant", "content": "early"}]
+    messages += [{"role": "user", "content": f"u{i}"} for i in range(1, 24)]  # idx 2..24
+    messages.append({"role": "assistant", "content": "final"})  # idx 25 — prior-turn breakpoint
+    messages.append({"role": "user", "content": "active"})  # idx 26
+
+    result = _chain(messages)
+    assert _marked_indices(result) == [0, 25]
+    for idx in _marked_indices(result):
+        assert result[idx].get("role") != "user"
+
+
+# ---------------------------------------------------------------------------
+# Sidecar-split system front (interaction with the #499 prompt-cache split).
+# ---------------------------------------------------------------------------
+
+
+def test_treats_sidecar_split_system_as_front_breakpoint(_enable_prior_turn):
+    """`_apply_anthropic_prompt_cache` (sidecar split) emits a system message
+    whose content is TWO text parts with `cache_control` on the first
+    (agent-static) part only. `_apply_anthropic_history_cache` must recognize
+    that split system message as the already-marked front breakpoint: skip it
+    in the prior-turn walk, break the intermediate walk on it (never cross it,
+    never re-mark it), and keep the total at <= 4.
+    """
+    split_system = {
+        "role": "system",
+        "content": [
+            {"type": "text", "text": "agent-static prefix", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "per-user suffix"},  # outside the cached prefix
+        ],
+    }
+    messages: list[dict[str, Any]] = [split_system]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]  # idx 1..24
+    messages += [{"role": "user", "content": "active"}]  # idx 25
+
+    # Run the history pass directly on the already-(split-)marked input.
+    result = _apply_anthropic_history_cache(messages, MODEL)
+
+    marked = _marked_indices(result)
+    assert len(marked) == 3  # split-system front + intermediate + prior-turn
+    front_idx, intermediate_idx, prior_idx = marked
+    assert front_idx == 0
+    assert front_idx < intermediate_idx < prior_idx  # never crossed/re-marked the front
+    # The split system message is untouched: same object, still exactly one
+    # cache_control marker on the first part, none on the per-user suffix.
+    assert result[0] is messages[0]
+    sys_parts = result[0]["content"]
+    assert [p.get("cache_control") for p in sys_parts] == [{"type": "ephemeral"}, None]
+    assert _block_distance(result, intermediate_idx, prior_idx) <= 20
+
+
+# ---------------------------------------------------------------------------
+# (f) Idempotency / no double-marking within a single pass.
+# ---------------------------------------------------------------------------
+
+
+def test_single_pass_marks_each_position_once(_enable_prior_turn):
+    """One pass marks distinct positions only: the system breakpoint keeps its
+    single mark, and the prior-turn and intermediate positions are distinct —
+    no message is marked twice and the total never exceeds 4.
+    """
+    messages: list[dict[str, Any]] = [{"role": "system", "content": "sys"}, {"role": "user", "content": "u1"}]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [{"role": "user", "content": "active"}]
+
+    result = _chain(messages)
+    marked = _marked_indices(result)
+    assert len(marked) == len(set(marked)) == 3
+    assert len(marked) <= 4
+    # The system breakpoint carries exactly one cache_control marker.
+    sys_marks = sum(1 for part in result[0]["content"] if isinstance(part, dict) and "cache_control" in part)
+    assert sys_marks == 1

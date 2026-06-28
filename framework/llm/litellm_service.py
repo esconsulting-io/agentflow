@@ -3542,9 +3542,9 @@ def _apply_anthropic_prompt_cache(messages: list[dict[str, Any]], model_name: st
 
     Anthropic supports up to 4 breakpoints total. Other breakpoints layer
     in via dedicated helpers: tool definitions via
-    ``_apply_anthropic_tool_cache``, prior conversation turns via
-    ``_apply_anthropic_prior_turn_cache`` (opt-in). Each lives or dies on
-    its own measurable hit rate.
+    ``_apply_anthropic_tool_cache``, prior conversation turns (and the
+    intermediate lookback-window anchor) via ``_apply_anthropic_history_cache``
+    (opt-in). Each lives or dies on its own measurable hit rate.
 
     The returned list is a shallow copy with the system/developer entry
     replaced if caching applied; other entries keep their original dict
@@ -3869,9 +3869,9 @@ def _content_already_cache_marked(content: Any) -> bool:
     """Return True when *content* already carries a ``cache_control`` marker
     on any text-like part.
 
-    Used by ``_apply_anthropic_prior_turn_cache`` to detect messages that
+    Used by ``_apply_anthropic_history_cache`` to detect messages that
     ``_apply_anthropic_prompt_cache`` (or a previous pass) has already
-    tagged, so the prior-turn walk doesn't redundantly re-mark the same
+    tagged, so the history walk doesn't redundantly re-mark the same
     position and waste the breakpoint budget.
 
     A bare string is never "already marked" — only list-shaped content
@@ -3887,55 +3887,115 @@ def _content_already_cache_marked(content: Any) -> bool:
     return False
 
 
-def _apply_anthropic_prior_turn_cache(
+def _count_message_content_blocks(msg: dict[str, Any]) -> int:
+    """Count the Anthropic content blocks a single outbound message contributes.
+
+    Anthropic's prompt-cache lookback window is measured in **content
+    blocks**, not messages: each text / image / tool_use / tool_result part
+    is one block. This mirrors how AgentFlow's outbound message shapes expand
+    into Anthropic Messages-API content blocks:
+
+    - an assistant ``tool_calls`` list → one ``tool_use`` block per call,
+      plus a text block when the message also carries non-empty text content;
+    - a ``tool`` role message (chat shape) or ``function_call_output`` item
+      (Responses shape) → one ``tool_result`` block;
+    - a ``function_call`` item (Responses shape) → one ``tool_use`` block;
+    - string ``content`` → one text block (empty/whitespace-only → zero);
+    - list ``content`` → one block per part.
+
+    Used by ``_apply_anthropic_history_cache`` to position the intermediate
+    breakpoint the same way Anthropic walks the lookback window.
+    """
+    item_type = msg.get("type")
+    if item_type == "function_call":
+        return 1
+    if _is_message_tool_role(msg):  # role == tool OR type == function_call_output
+        return 1
+
+    count = 0
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list):
+        count += len(tool_calls)
+
+    content = msg.get("content")
+    if isinstance(content, str):
+        if content.strip():
+            count += 1
+    elif isinstance(content, list):
+        count += len(content)
+    return count
+
+
+_HISTORY_INTERMEDIATE_BACK_BLOCKS = 18
+_HISTORY_LOOKBACK_BLOCKS = 20
+
+
+def _apply_anthropic_history_cache(
     messages: list[dict[str, Any]],
     model_name: str,
 ) -> list[dict[str, Any]]:
-    """Mark the last stable non-user message before the active user turn
-    with a ``cache_control`` breakpoint, caching the ENTIRE conversation
-    history up to turn N-1.
+    """Place up to two sliding ``cache_control`` breakpoints over the
+    conversation history in a single backward pass: a *prior-turn* breakpoint
+    that caches the whole history up to turn N-1, and an *intermediate*
+    breakpoint that keeps the prior-turn breakpoint inside Anthropic's
+    20-content-block cache lookback window on tool-heavy turns.
 
-    Strategy (second/third cache breakpoint):
+    Two-breakpoint strategy
+    -----------------------
+    Anthropic resolves a cache *read* by walking back at most **20 content
+    blocks** from each ``cache_control`` breakpoint to find a prior cache
+    write. Multi-turn chat re-sends the entire history every request, so a
+    breakpoint on the last stable (non-active) message lets turn N+1 pay the
+    ~0.1x cached-token rate on everything up to turn N-1 instead of full input
+    price. That is the **prior-turn** breakpoint; it slides forward one turn
+    per request.
 
-    - Walks backwards past the trailing user message(s) — those are the
-      "active turn" and must not be cached (they're the new input).
-    - Finds the last non-user message and marks its content with
-      ``cache_control``. On turn N+1, Anthropic hits this breakpoint and
-      pays ~10% cached-token cost on the ENTIRE prior history, not just
-      the system+tools prefix.
-    - If the last non-user message has no markable text content (e.g. an
-      assistant entry with only tool_calls), walks further back — still
-      skipping user messages — until it finds one. Function-call and
-      function-call-output items in the Responses-API shape are skipped
-      since they don't carry a text content block.
-    - Skips any position whose content is already cache-marked by an
-      earlier helper (typically the system message tagged by
-      ``_apply_anthropic_prompt_cache``). Placing a second breakpoint at
-      the same position as the first doesn't give us a new cache layer
-      — Anthropic treats it as one — so we'd be wasting the prior-turn
-      breakpoint on a no-op.
+    In an agentic loop a single round-trip can append ~20 blocks at once (e.g.
+    10 parallel ``tool_use`` + 10 ``tool_result``). That slides the prior-turn
+    breakpoint 20+ blocks past its previous write, the lookback misses, and the
+    ENTIRE history silently re-writes (1.25x) instead of reading (0.1x). The
+    **intermediate** breakpoint, anchored ``_HISTORY_INTERMEDIATE_BACK_BLOCKS``
+    (18) blocks back from the prior-turn one, adds a second anchor with its own
+    20-block lookback.
 
-    Enabled by default (see ``_prior_turn_cache_enabled``). Set
-    ``ANTHROPIC_PRIOR_TURN_CACHE=0`` to opt out on workloads where
-    single-turn traffic dominates and the per-turn cache-write cost
-    outweighs the hit rate.
+    Covered range and the dead-band residual
+    -----------------------------------------
+    Two anchors ~18 blocks apart, each carrying a 20-block lookback, tolerate a
+    per-turn growth of up to ~36 content blocks before both reads miss —
+    roughly double the ~20 the prior-turn breakpoint provides alone. The
+    intermediate is placed only when a markable anchor lands in the window
+    ``[_HISTORY_INTERMEDIATE_BACK_BLOCKS, _HISTORY_LOOKBACK_BLOCKS]`` (18-20
+    blocks back): closer than 18 wastes the slot (the prior-turn lookback
+    already covers it), and an anchor more than 20 blocks back would sit
+    outside the prior-turn breakpoint's lookback, leaving an irreducible
+    dead-band of turn sizes that *neither* breakpoint can read. When the only
+    markable candidate falls in that dead-band, the intermediate is not placed
+    — an accepted, documented partial miss, not full coverage.
 
-    The breakpoint position slides forward one turn per request, so each
-    turn pays the Anthropic cache-write premium for that turn's history
-    delta and only recoups it if a later turn reuses the prefix. Short
-    chats that stop after a turn or two never reuse the write, so the
-    breakpoint is gated on a minimum completed-user-turn count
-    (``_prior_turn_cache_min_turns``, default 4) — below that, only the
-    stable system/tool breakpoints apply.
+    Breakpoint budget
+    -----------------
+    Anthropic allows at most **4** ``cache_control`` breakpoints per request.
+    This pass places at most two (prior-turn + intermediate); together with the
+    system-prompt breakpoint (``_apply_anthropic_prompt_cache``) and the
+    tool-definition breakpoint (``_apply_anthropic_tool_cache``) that is exactly
+    the budget. The intermediate walk stops at the front (already-marked system)
+    breakpoint and at message index 0, so it can never cross the system
+    breakpoint, mark the same message twice, or exceed the budget.
 
-    Coexists with ``_apply_anthropic_prompt_cache`` and
-    ``_apply_anthropic_tool_cache`` — Anthropic supports up to 4 cache
-    breakpoints per request. Safe to chain all three helpers.
+    Gating and no-ops
+    -----------------
+    Returns the input unchanged for non-Anthropic models, conversations shorter
+    than 3 messages, when ``_prior_turn_cache_enabled`` is off, when the
+    conversation has fewer than ``_prior_turn_cache_min_turns`` completed user
+    turns, and when no markable non-user content distinct from the system
+    breakpoint exists. The "only place the intermediate when stable history
+    exceeds 20 blocks" rule falls out of the single walk: if the front
+    breakpoint (or index 0) is reached before 18 blocks accumulate, the front's
+    own 20-block lookback already reaches the prior-turn breakpoint and no
+    intermediate is placed.
 
-    Returns the input unchanged for non-Anthropic models, conversations
-    shorter than 3 messages, conversations below the minimum user-turn
-    threshold, when the feature flag is off, and when no markable
-    non-user content exists distinct from the system breakpoint.
+    The returned list is a shallow copy with only the marked messages replaced
+    by new dicts; the caller's list and message dicts are never mutated.
     """
     if not _supports_anthropic_prompt_cache(model_name) or len(messages) < 3:
         return messages
@@ -3944,42 +4004,73 @@ def _apply_anthropic_prior_turn_cache(
     if _count_user_turns(messages) < _prior_turn_cache_min_turns():
         return messages
 
-    # Walk back past the active turn boundary; the LAST non-user/tool message is
-    # the end of the stable prior-turn segment.
+    # Skip the trailing active turn once: the trailing user message(s) plus any
+    # tool-result tail are the new input and must not be cached.
     idx = len(messages) - 1
     while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
         idx -= 1
 
-    if idx < 0:
-        # No prior turn with stable markable content.
-        return messages
-
-    # Walk back to find the last NON-USER message with markable text
-    # content that isn't already cache-marked. Skipping already-marked
-    # content avoids re-placing the breakpoint on the same position that
-    # prompt_cache owns (wasted slot). Skipping users matches the
-    # "non-user" intent in the docstring — a mid-conversation user turn
-    # is still part of a prior turn but we prefer marking the assistant
-    # or tool output that ends that turn.
+    # Prior-turn breakpoint: continue back, skipping user messages and the
+    # already-marked system breakpoint, and mark the first markable non-user
+    # message. Skipping already-marked content avoids re-placing on the slot
+    # ``_apply_anthropic_prompt_cache`` owns (Anthropic treats a second mark at
+    # the same position as one breakpoint — a wasted slot).
+    prior_turn_idx: int | None = None
+    prior_turn_content: Any = None
     while idx >= 0:
         target = messages[idx]
         if _is_message_user_role(target):
             idx -= 1
             continue
-        target_content = target.get("content")
-        if _content_already_cache_marked(target_content):
+        content = target.get("content")
+        if _content_already_cache_marked(content):
             idx -= 1
             continue
-        marked_content = _mark_content_parts_for_cache(target_content)
-        if marked_content is not target_content:
-            updated = list(messages)
-            updated[idx] = {**target, "content": marked_content}
-            return updated
+        marked = _mark_content_parts_for_cache(content)
+        if marked is not content:
+            prior_turn_idx = idx
+            prior_turn_content = marked
+            break
         idx -= 1
 
-    # Walked all the way back without finding markable non-user content
-    # distinct from the system breakpoint — nothing to do.
-    return messages
+    if prior_turn_idx is None:
+        # No markable non-user content distinct from the system breakpoint.
+        return messages
+
+    # Intermediate breakpoint: keep stepping back from the prior-turn position,
+    # accumulating the content-block distance of each message stepped over.
+    # Place the first markable, non-user, not-already-marked message whose
+    # distance lands in [BACK_BLOCKS, LOOKBACK_BLOCKS] (18-20). Stop at the
+    # front breakpoint (already-marked system) or index 0, and stop if the
+    # distance overshoots LOOKBACK_BLOCKS before a candidate is found (the
+    # dead-band: a marker past 20 blocks is unreadable by the prior-turn
+    # breakpoint).
+    intermediate_idx: int | None = None
+    intermediate_content: Any = None
+    distance = 0
+    m = prior_turn_idx - 1
+    while m >= 0:
+        candidate = messages[m]
+        candidate_content = candidate.get("content")
+        if _content_already_cache_marked(candidate_content):
+            # Reached the front (system) breakpoint — never cross it.
+            break
+        distance += _count_message_content_blocks(messages[m + 1])
+        if distance > _HISTORY_LOOKBACK_BLOCKS:
+            break
+        if distance >= _HISTORY_INTERMEDIATE_BACK_BLOCKS and not _is_message_user_role(candidate):
+            marked = _mark_content_parts_for_cache(candidate_content)
+            if marked is not candidate_content:
+                intermediate_idx = m
+                intermediate_content = marked
+                break
+        m -= 1
+
+    updated = list(messages)
+    updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
+    if intermediate_idx is not None:
+        updated[intermediate_idx] = {**messages[intermediate_idx], "content": intermediate_content}
+    return updated
 
 
 class LiteLLMService:
@@ -5180,13 +5271,15 @@ class LiteLLMService:
         # Anthropic prompt caching: split the system message at the agent-static
         # boundary and tag the agent-static prefix with an ephemeral
         # cache_control marker so multi-turn conversations pay ~10% cached-token
-        # cost on turn 2+ and the prefix caches across users, then (opt-in) tag
-        # the last stable non-user message so the entire conversation history up
-        # to turn N-1 is cached too. Both helpers are no-ops for non-Anthropic
-        # providers. The strip pass then drops the internal cache-breakpoint
-        # sidecar key so no provider ever receives it.
+        # cost on turn 2+ and the prefix caches across users, then (opt-in) place
+        # up to two sliding history breakpoints in one pass — the prior-turn
+        # breakpoint caches the conversation up to turn N-1, and an intermediate
+        # anchor keeps it inside Anthropic's 20-block cache lookback window on
+        # tool-heavy turns. Both helpers are no-ops for non-Anthropic providers.
+        # The strip pass then drops the internal cache-breakpoint sidecar key so
+        # no provider ever receives it.
         cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
-        cache_tagged_messages = _apply_anthropic_prior_turn_cache(cache_tagged_messages, target_model)
+        cache_tagged_messages = _apply_anthropic_history_cache(cache_tagged_messages, target_model)
         cache_tagged_messages = _strip_system_cache_breakpoint_offset(cache_tagged_messages)
 
         litellm_params = {
@@ -6850,15 +6943,17 @@ class LiteLLMService:
             # Anthropic prompt caching on the Responses path: tag the developer
             # (system) role item with an ephemeral cache_control marker so
             # multi-turn conversations hit the server-side cache on turn 2+, and
-            # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) tag the last stable message
-            # from the prior turn so the entire conversation history up to turn
-            # N-1 is cached too. LiteLLM's Responses→Anthropic bridge forwards
-            # cache_control markers into the Messages API request. No-op for
-            # non-Anthropic providers and no-op when ``previous_response_id``
-            # chains state server-side instead (OpenAI/xAI).
+            # (opt-in via ANTHROPIC_PRIOR_TURN_CACHE) place up to two sliding
+            # history breakpoints in one pass — the prior-turn breakpoint caches
+            # the conversation up to turn N-1, and an intermediate anchor keeps
+            # it inside Anthropic's 20-block lookback window on tool-heavy turns.
+            # LiteLLM's Responses→Anthropic bridge forwards cache_control markers
+            # into the Messages API request. No-op for non-Anthropic providers
+            # and no-op when ``previous_response_id`` chains state server-side
+            # instead (OpenAI/xAI).
             if not use_previous:
                 api_input = _apply_anthropic_prompt_cache(api_input, target_model)
-                api_input = _apply_anthropic_prior_turn_cache(api_input, target_model)
+                api_input = _apply_anthropic_history_cache(api_input, target_model)
             # Strip the internal cache-breakpoint sidecar on every path (the
             # Anthropic split already drops it; this covers the non-Anthropic and
             # ``use_previous`` paths) so no provider receives the internal key.
