@@ -896,7 +896,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
             "message_id": "m_f1_direct",
             "stream": False,
             "verbose": True,
-            "memory_policy": {"conversation_auto_recall": True},
+            "memory_policy": {"archival_auto_recall": True, "conversation_auto_recall": True},
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",

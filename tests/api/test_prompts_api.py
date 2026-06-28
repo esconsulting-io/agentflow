@@ -1014,9 +1014,9 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
         agent_id: {"context": "snapshot"},
         agent.name: {"context": "snapshot"},
     }
-    prompt_api_harness["recall_archival"].assert_awaited_once()
-    recall_kwargs = prompt_api_harness["recall_archival"].await_args.kwargs
-    assert recall_kwargs["memory_policy"] is None
+    # No memory policy on the request → the recall coroutine is never created.
+    prompt_api_harness["recall_archival"].assert_not_awaited()
+    prompt_api_harness["recall_conversations"].assert_not_awaited()
     assert "<archival_memory>" not in data["messages"][-1]["content"]
 
 
@@ -1338,9 +1338,10 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
 
 
 async def test_full_prompt_preview_skips_conversation_recall_by_default(prompt_api_harness):
-    """Default policy has both auto-recall flags off; preview must not call conversation recall."""
+    """No memory policy on the request → preview schedules neither recall coroutine."""
     agent_id = prompt_api_harness["agent_id"]
     recall_conversations = prompt_api_harness["recall_conversations"]
+    recall_archival = prompt_api_harness["recall_archival"]
 
     resp = await _request(
         "POST",
@@ -1349,13 +1350,38 @@ async def test_full_prompt_preview_skips_conversation_recall_by_default(prompt_a
     )
 
     assert resp.status_code == 200
-    # Function is invoked but short-circuits on missing policy — assert no reminder.
     user_content = resp.json()["messages"][-1]["content"]
     assert "<past_conversations>" not in user_content
-    # The shared function is called with memory_policy=None and returns None.
-    recall_conversations.assert_awaited_once()
-    kwargs = recall_conversations.await_args.kwargs
-    assert kwargs["memory_policy"] is None
+    assert "<archival_memory>" not in user_content
+    # Opt-in is off (no policy), so neither recall coroutine is created — zero work.
+    recall_conversations.assert_not_awaited()
+    recall_archival.assert_not_awaited()
+
+
+async def test_full_prompt_preview_skips_recall_when_flags_off(prompt_api_harness):
+    """An explicit memory policy with both flags ``False`` still schedules no recall."""
+    agent_id = prompt_api_harness["agent_id"]
+    recall_conversations = prompt_api_harness["recall_conversations"]
+    recall_archival = prompt_api_harness["recall_archival"]
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Hello there",
+            "memory_policy": {
+                "archival_auto_recall": False,
+                "conversation_auto_recall": False,
+            },
+        },
+    )
+
+    assert resp.status_code == 200
+    user_content = resp.json()["messages"][-1]["content"]
+    assert "<past_conversations>" not in user_content
+    assert "<archival_memory>" not in user_content
+    recall_conversations.assert_not_awaited()
+    recall_archival.assert_not_awaited()
 
 
 async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations(prompt_api_harness, monkeypatch):

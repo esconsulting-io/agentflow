@@ -1136,27 +1136,40 @@ async def _prepare_agent_chat_run(
         ),
     )
     kb_search_task = create_preparation_task("kb_search", kb_search_awaitable)
-    archival_recall_task = create_preparation_task(
-        "archival_recall",
-        recall_archival_for_memory_policy(
-            memory_policy=request.memory_policy,
-            user_id=current_user.auth0_user_id,
-            message=model_message,
-            agent_id=agent_db_id,
-            timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
-            label=f"{gather_label} archival_recall",
-        ),
+    # Auto-recall is opt-in: when the request carries no memory policy, or the
+    # matching flag is off, the recall coroutine is never created — no task, no
+    # awaitable, zero work. ``recall_*_for_memory_policy`` keeps its own
+    # short-circuit as defense-in-depth.
+    memory_policy = request.memory_policy
+    archival_recall_task = (
+        create_preparation_task(
+            "archival_recall",
+            recall_archival_for_memory_policy(
+                memory_policy=memory_policy,
+                user_id=current_user.auth0_user_id,
+                message=model_message,
+                agent_id=agent_db_id,
+                timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
+                label=f"{gather_label} archival_recall",
+            ),
+        )
+        if memory_policy is not None and memory_policy.archival_auto_recall
+        else None
     )
-    conversation_recall_task = create_preparation_task(
-        "conversation_recall",
-        recall_conversations_for_memory_policy(
-            memory_policy=request.memory_policy,
-            user_id=current_user.auth0_user_id,
-            agent_id=agent_db_id,
-            query=model_message,
-            timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-            label=f"{gather_label} conversation_recall",
-        ),
+    conversation_recall_task = (
+        create_preparation_task(
+            "conversation_recall",
+            recall_conversations_for_memory_policy(
+                memory_policy=memory_policy,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                query=model_message,
+                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+                label=f"{gather_label} conversation_recall",
+            ),
+        )
+        if memory_policy is not None and memory_policy.conversation_auto_recall
+        else None
     )
     user_profile_task = create_preparation_task(
         "user_profile",
@@ -1167,10 +1180,12 @@ async def _prepare_agent_chat_run(
         file_contents_task,
         context_refs_task,
         kb_search_task,
-        archival_recall_task,
-        conversation_recall_task,
         user_profile_task,
     ]
+    # Gathered for cancel-drain safety, but their results are read back from the
+    # task handles (below) rather than positionally — a skipped recall is absent
+    # from this list, not a ``None`` placeholder.
+    recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
         _with_timeout_tracked(
@@ -1203,25 +1218,25 @@ async def _prepare_agent_chat_run(
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
+    fixed_tasks = [
+        *pre_llm_tasks,
+        prompt_configs_task,
+        all_db_prompt_blocks_task,
+        prompt_blocks_task,
+    ]
+    gathered = await _gather_or_cancel([*fixed_tasks, *recall_tasks])
     (
         conv_history_result,
         file_contents,
         context_resolution,
         kb_search,
-        archival_recall_results,
-        conversation_recall_matches,
         user_profile,
         prompt_configs_outcome,
         all_db_prompt_blocks_outcome,
         prompt_block_sources,
-    ) = await _gather_or_cancel(
-        [
-            *pre_llm_tasks,
-            prompt_configs_task,
-            all_db_prompt_blocks_task,
-            prompt_blocks_task,
-        ]
-    )
+    ) = gathered[: len(fixed_tasks)]
+    archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
+    conversation_recall_matches = conversation_recall_task.result() if conversation_recall_task is not None else None
     prompt_configs = prompt_configs_outcome.value
     all_db_prompt_blocks = all_db_prompt_blocks_outcome.value
     prompt_config = _prompt_config_for_agent(prompt_configs, agent)

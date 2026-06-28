@@ -452,28 +452,44 @@ async def preview_system_prompt(
         )
         context_refs_task = asyncio.create_task(_resolve_context_refs())
         kb_results_task = asyncio.create_task(_search_kb())
-        archival_recall_task = asyncio.create_task(
-            recall_archival_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                message=request.message,
-                agent_id=agent_db_id,
-                timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
-                label="prompt_preview archival_recall",
+        # Auto-recall is opt-in: when the request carries no memory policy, or
+        # the matching flag is off, the recall coroutine is never created — no
+        # task, no awaitable, zero work. ``recall_*_for_memory_policy`` keeps its
+        # own short-circuit as defense-in-depth.
+        memory_policy = request.memory_policy
+        archival_recall_task = (
+            asyncio.create_task(
+                recall_archival_for_memory_policy(
+                    memory_policy=memory_policy,
+                    user_id=current_user.auth0_user_id,
+                    message=request.message,
+                    agent_id=agent_db_id,
+                    timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
+                    label="prompt_preview archival_recall",
+                )
             )
+            if memory_policy is not None and memory_policy.archival_auto_recall
+            else None
         )
-        conversation_recall_task = asyncio.create_task(
-            recall_conversations_for_memory_policy(
-                memory_policy=request.memory_policy,
-                user_id=current_user.auth0_user_id,
-                agent_id=agent_db_id,
-                query=request.message or "",
-                timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
-                label="prompt_preview conversation_recall",
+        conversation_recall_task = (
+            asyncio.create_task(
+                recall_conversations_for_memory_policy(
+                    memory_policy=memory_policy,
+                    user_id=current_user.auth0_user_id,
+                    agent_id=agent_db_id,
+                    query=request.message or "",
+                    timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
+                    label="prompt_preview conversation_recall",
+                )
             )
+            if memory_policy is not None and memory_policy.conversation_auto_recall
+            else None
         )
         user_profile_task = asyncio.create_task(_fetch_user_profile())
 
+        # Skipped recalls are absent from the gather; their results are read back
+        # from the task handles (below), defaulting to ``None`` when not scheduled.
+        recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
         preview_results = await asyncio.gather(
             cast(Awaitable[Any], file_contents_task),
             cast(Awaitable[Any], context_refs_task),
@@ -486,9 +502,8 @@ async def preview_system_prompt(
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                 ),
             ),
-            cast(Awaitable[Any], archival_recall_task),
-            cast(Awaitable[Any], conversation_recall_task),
             cast(Awaitable[Any], user_profile_task),
+            *(cast(Awaitable[Any], task) for task in recall_tasks),
         )
         file_contents = cast(list[dict[str, Any]], preview_results[0])
         all_entities = cast(list[dict[str, Any]], preview_results[1])
@@ -497,9 +512,15 @@ async def preview_system_prompt(
             tuple[dict[str, str], list[dict[str, Any]]],
             preview_results[3],
         )
-        archival_recall_results = cast(list[str] | None, preview_results[4])
-        conversation_recall_matches = cast(list[ConversationRecallMatch] | None, preview_results[5])
-        user_profile = cast(dict[str, Any] | None, preview_results[6])
+        user_profile = cast(dict[str, Any] | None, preview_results[4])
+        archival_recall_results = (
+            cast(list[str] | None, archival_recall_task.result()) if archival_recall_task is not None else None
+        )
+        conversation_recall_matches = (
+            cast(list[ConversationRecallMatch] | None, conversation_recall_task.result())
+            if conversation_recall_task is not None
+            else None
+        )
 
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
