@@ -77,6 +77,7 @@ from framework.agents.conversation_memory import (
 )
 from framework.cancellation import is_call_active
 from framework.context.tool_context import (
+    get_tenant_id,
     set_agent_id,
     set_agent_name,
     set_artifacts,
@@ -94,13 +95,18 @@ from framework.database.base import (
 from framework.database.connection import get_database, set_current_tenant
 from framework.execution.request_preparation import (
     _extract_personalization,
+    _load_prompt_configs,
     _load_user_settings,
 )
+from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
+from framework.models.enums import ExecutionType
 from framework.observability.tracing import tag_span
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
+    registered_prompt_block_overrides,
 )
 from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
@@ -112,6 +118,7 @@ from framework.services.conversation_service import (
     ConversationService,
 )
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
+from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
@@ -1456,6 +1463,154 @@ async def chat_with_agent(
         current_user=current_user,
         credentials=credentials,
     )
+
+
+# Smallest output budget the OpenAI Responses API accepts (``max_output_tokens``
+# floor). max_tokens=0 — the Anthropic prefill knob — is rejected by OpenAI, but
+# the automatic prefix cache is written regardless of output size, so the warm
+# request only needs the minimum valid budget. The request returns ``incomplete``
+# (no useful output); we never read it.
+_OPENAI_PREWARM_MAX_OUTPUT_TOKENS = 16
+
+
+async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
+    """Build the request context that produces the agent-static cacheable prefix.
+
+    Only the inputs ``_build_system_messages`` reads to assemble the agent-static
+    base prompt (layer 1) are populated: the user's effective prompt
+    configuration and the tenant's registered prompt-block overrides. Per-user
+    session context (identity, personalization) and per-turn volatile blocks
+    (datetime, page, selection) are deliberately left unset — they land *after*
+    the cache breakpoint, so excluding them keeps the warmed prefix byte-identical
+    to the real turn's cacheable region without fragmenting the cache per user or
+    per navigation.
+    """
+    request_context = RuntimeContext()
+    prompt_configs = await _load_prompt_configs(user_id)
+    if prompt_configs:
+        request_context.prompt_configs = prompt_configs
+    all_db_prompt_blocks = await load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False)
+    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    if prompt_block_overrides:
+        request_context.set_prompt_block_overrides(prompt_block_overrides)
+    return request_context
+
+
+@router.post("/{id}/prewarm", status_code=202)
+async def prewarm_agent_cache(
+    id: str = Path(..., description="The agent ID"),
+    current_user: Auth0User = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> dict[str, Any]:
+    """Pre-warm the provider prompt cache for an agent's stable prefix.
+
+    Fired fire-and-forget by the SPA on chat-input focus. Assembles the *same*
+    system message + tool definitions a real chat turn produces for this
+    agent/tenant (via the agent's own prompt + tool builders) and schedules one
+    near-empty completion that writes the cacheable prefix to the provider cache.
+    When the user's first real message arrives moments later it reads the warm
+    cache instead of cold-processing the prefix, cutting first-token latency.
+
+    The provider prefill is the multi-second cold cost this feature moves off the
+    critical path, so the warm call is scheduled as a background task and the
+    request returns ``202 Accepted`` immediately — it never holds the connection
+    open for the prefill. Authentication, agent load, model resolution, prefix
+    assembly, and the provider-support check all run synchronously so a
+    misconfigured request still fails loud to the caller; only the LLM call is
+    backgrounded. Warm failures are logged by ``fire_and_forget`` and never
+    surfaced to the client (the SPA does not consume the warm result).
+    """
+    require_user_or_scoped_machine_principal_any(
+        current_user,
+        required_scopes=(MACHINE_AGENT_CHAT_SCOPE,),
+        detail="Machine token is missing required scope for agent chat execution.",
+    )
+    user_settings, agent = await _init_authenticated_request(
+        current_user=current_user,
+        credentials=credentials,
+        agent_id=id,
+    )
+    agent._ensure_initialized()
+    if agent._db_agent_id:
+        set_agent_id(agent._db_agent_id)
+    set_agent_name(agent.name)
+
+    # Resolve the model the same way a real first turn does when the request
+    # carries no override: the user's persisted default, else the agent's
+    # configured model. The SPA must warm with — and then send — the same model
+    # for the prefixes to match.
+    selected_model = user_settings.get("model", {}).get("selectedModel")
+    requested_model = (
+        normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
+        if selected_model is not None
+        else agent.config.llm_config["model"]
+    )
+    tenant_id = get_tenant_id()
+    resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
+    target_model = resolved.model
+    provider = extract_provider(target_model, default=None)
+
+    request_context = await _build_prewarm_request_context(user_id=current_user.auth0_user_id)
+    system_messages = agent._build_system_messages(request_context=request_context)
+    tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
+    # The single user message sits after the cache breakpoint; its content is
+    # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
+    warm_messages = [*system_messages, {"role": "user", "content": "."}]
+    temperature = agent.config.llm_config["temperature"]
+    real_use_case = "sub_agent" if agent.role == ExecutionType.SUB_AGENT else "agent"
+
+    if provider == "anthropic":
+        # max_tokens=0 prefills and writes the system+tools cache, returning
+        # empty content. Anthropic's cache is content-addressed (no
+        # prompt_cache_key), so model_use_case does not affect which prefix is
+        # cached — use "sub_agent" so the default chat reasoning effort (which
+        # maps to extended thinking, and is incompatible with max_tokens=0) is
+        # not applied. Toggling thinking does not invalidate the tools+system
+        # cache tier, so the real turn's adaptive thinking still reads this
+        # warmed prefix.
+        warm_coro = agent.llm_service.create_chat_completion(
+            messages=warm_messages,
+            model=target_model,
+            temperature=temperature,
+            stream=False,
+            tools=tools,
+            tool_choice="auto",
+            max_tokens=0,
+            tenant_id=tenant_id,
+            model_use_case="sub_agent",
+            _resolved_model=resolved,
+        )
+    elif provider == "openai":
+        # OpenAI goes through the Responses API on the real chat path, so the
+        # warm must too — the Responses-API prefix differs from the
+        # chat-completions one and writes a separate cache. Match the real turn's
+        # model_use_case so ``prompt_cache_key`` (tenant/model/agent/use_case)
+        # routes both requests to the same cache.
+        warm_coro = agent.llm_service.create_response(
+            messages=warm_messages,
+            model=target_model,
+            temperature=temperature,
+            stream=False,
+            tools=tools,
+            tool_choice="auto",
+            max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
+            tenant_id=tenant_id,
+            model_use_case=real_use_case,
+        )
+    else:
+        # Fail loud — no silent fallback. A provider we haven't validated a warm
+        # parameterization for would either error opaquely or warm nothing.
+        raise HTTPException(
+            status_code=400,
+            detail=f"Prompt-cache pre-warming is not supported for provider '{provider}' (model '{target_model}').",
+        )
+
+    # Background the prefill (bounded by the LLM service's request timeout) and
+    # return immediately — the warm must never hold the HTTP request open for
+    # the cold prefill it exists to hide. ``fire_and_forget`` keeps a strong task
+    # reference and logs any failure.
+    fire_and_forget(warm_coro, description=f"prompt_cache_prewarm:{agent.name}:{target_model}")
+    return {"status": "scheduled", "model": target_model}
 
 
 async def _chat_with_agent_impl(

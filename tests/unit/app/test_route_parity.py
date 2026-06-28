@@ -35,6 +35,7 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
         ("POST", "/api/v1/agent/context/preload", "preload_context", "preload_current_user_context"),
         ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
+        ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),
         (
             "POST",
             "/api/v1/agent/{id}/conversations/{conversation_id}/compress",
@@ -59,7 +60,7 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # equivalents under /api/v1/slack/tenants/{tenant_id}/*, plus the tenant-admin
 # Slack control-plane routes. When you intentionally add or remove a non-doc
 # route, bump this count to match.
-EXPECTED_NON_DOC_ROUTE_COUNT = 356
+EXPECTED_NON_DOC_ROUTE_COUNT = 357
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4
