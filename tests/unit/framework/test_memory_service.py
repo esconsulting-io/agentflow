@@ -62,7 +62,7 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     ):
         result = await memory_service.create_memory("u1", "new", "core")
 
-    mock_db.create_memory.assert_awaited_once_with("u1", "user", None, "core", "new")
+    mock_db.create_memory.assert_awaited_once_with("u1", "user", None, "core", "new", content_embedding=None)
     assert result.content == "new"
     mock_inv.assert_called_once_with(user_id="u1")
 
@@ -76,7 +76,9 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
         result = await memory_service.update_memory("u1", TEST_MEMORY_ID, content="new")
 
     mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
-    mock_db.update_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID, content="new", kind=None)
+    mock_db.update_memory.assert_awaited_once_with(
+        "u1", TEST_MEMORY_ID, content="new", kind=None, content_embedding=None
+    )
     assert result is not None
     assert result.content == "new"
 
@@ -91,7 +93,9 @@ async def test_update_memory_canonicalizes_uuid_before_db_calls():
         result = await memory_service.update_memory("u1", raw_memory_id, content="new")
 
     mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
-    mock_db.update_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID, content="new", kind=None)
+    mock_db.update_memory.assert_awaited_once_with(
+        "u1", TEST_MEMORY_ID, content="new", kind=None, content_embedding=None
+    )
     assert result is not None
     assert result.content == "new"
 
@@ -322,19 +326,53 @@ async def test_apply_memory_operations_rejects_scope_mismatch_before_write():
     mock_db.apply_memory_operations.assert_not_called()
 
 
-async def test_recall_archival_threads_agent_id_and_min_score_to_db_layer():
+async def test_recall_archival_threads_embedding_and_min_score_to_db_layer():
     mock_db = AsyncMock()
     mock_db.recall_archival_memories = AsyncMock(return_value=[])
-    with patch.object(memory_service, "get_database", return_value=mock_db):
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_query", new=AsyncMock(return_value=[0.1, 0.2])) as mock_embed,
+    ):
         await memory_service.recall_archival("u1", "acme", agent_id="agent-x", limit=5, min_score=0.1)
 
+    mock_embed.assert_awaited_once_with("acme")
     mock_db.recall_archival_memories.assert_awaited_once_with(
         "u1",
         "acme",
         agent_id="agent-x",
         limit=5,
         min_score=0.1,
+        query_embedding=[0.1, 0.2],
     )
+
+
+async def test_recall_archival_degrades_to_keyword_only_on_embedding_failure():
+    mock_db = AsyncMock()
+    mock_db.recall_archival_memories = AsyncMock(return_value=[])
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_query", new=AsyncMock(side_effect=RuntimeError("embedder down"))),
+    ):
+        # The failure must not propagate — recall degrades to keyword-only.
+        result = await memory_service.recall_archival("u1", "acme", limit=5)
+
+    assert result == []
+    _, kwargs = mock_db.recall_archival_memories.await_args
+    assert kwargs["query_embedding"] is None
+
+
+async def test_recall_archival_empty_query_skips_embedding():
+    mock_db = AsyncMock()
+    mock_db.recall_archival_memories = AsyncMock(return_value=[])
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_query", new=AsyncMock()) as mock_embed,
+    ):
+        await memory_service.recall_archival("u1", "   ", limit=5)
+
+    mock_embed.assert_not_awaited()
+    _, kwargs = mock_db.recall_archival_memories.await_args
+    assert kwargs["query_embedding"] is None
 
 
 async def test_recall_archival_entries_preserve_scope_metadata():
@@ -344,7 +382,7 @@ async def test_recall_archival_entries_preserve_scope_metadata():
     mock_db.recall_archival_memories = AsyncMock(
         return_value=[
             ArchivalMemoryMatch(
-                memory_id=TEST_MEMORY_ID,
+                id=TEST_MEMORY_ID,
                 scope="agent",
                 agent_id="agent-x",
                 kind="archival",
@@ -354,7 +392,10 @@ async def test_recall_archival_entries_preserve_scope_metadata():
             )
         ]
     )
-    with patch.object(memory_service, "get_database", return_value=mock_db):
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_query", new=AsyncMock(return_value=[0.1, 0.2])),
+    ):
         results = await memory_service.recall_archival_entries("u1", "acme", agent_id="agent-x")
 
     assert results is not None

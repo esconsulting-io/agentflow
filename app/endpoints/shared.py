@@ -684,19 +684,25 @@ def _inject_memory_reminders(
 class MemoryPolicy(BaseModel):
     """Per-request memory retrieval and injection controls.
 
-    ``min_score`` is the unified PG FTS ``ts_rank`` threshold applied to both
-    archival recall and conversation auto-recall (Stage 4). The default was
-    calibrated against seeded archival memories and conversation parts via
-    ``scripts/calibrate_recall_min_score.py``: scores above this cut had clear
-    topical overlap with the query; below it ranked at conversational-stopword
-    noise.
+    ``min_score`` is the relevance floor applied to recall. Archival recall is
+    hybrid: ``min_score`` floors the *semantic* (cosine, 0..1) branch pre-fusion,
+    while the keyword branch is unfiltered. Conversation auto-recall (Stage 4)
+    applies the same value as a PG FTS ``ts_rank`` floor. Auto-recall is opt-in
+    (off by default), so the default is tuned for the cosine-scale archival path.
+
+    The default ``0.25`` is a deliberate cosine-scale floor: a bare ``ts_rank``
+    value here would be near-inert against cosine similarities. Because both
+    auto-recall flags default to ``False``, no live recall path consumes this
+    default — callers that want the old behavior pass an explicit ``min_score``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     archival_auto_recall: bool = False
     conversation_auto_recall: bool = False
-    min_score: float = Field(default=0.05, ge=0.0)
+    # Cosine-scale (0..1) floor for the semantic archival branch; conversation
+    # auto-recall reuses it as a ts_rank floor.
+    min_score: float = Field(default=0.25, ge=0.0)
     archival_limit: int = Field(default=10, ge=1, le=50)
     conversation_limit: int = Field(default=1, ge=1, le=5)
     conversation_max_chars: int = Field(default=3000, ge=500, le=12000)

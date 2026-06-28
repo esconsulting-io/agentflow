@@ -1,36 +1,27 @@
 """User memory service."""
 
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
+from framework.memory.embedding import embed_memory_contents, embed_memory_query
+from framework.memory.recall import ArchivalMemoryMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+
+logger = get_logger()
 
 MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
 
 MEMORY_KINDS: frozenset[str] = frozenset({"core", "archival"})
 MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
-MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 8000}
+MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
 CORE_MEMORY_PROMPT_MAX_CHARS = 12000
-
-
-@dataclass(kw_only=True)
-class MemoryRecallResult:
-    """Structured archival-memory recall match."""
-
-    id: str
-    content: str
-    score: float
-    kind: MemoryKind
-    scope: Scope
-    agent_id: str | None
-    updated_at: datetime
 
 
 @dataclass(kw_only=True)
@@ -115,6 +106,17 @@ def _invalidate_memory_prompt_cache(user_id: str) -> None:
     invalidate_user_prompt_block_cache(user_id=user_id)
 
 
+async def _embed_archival_content(content: str, kind: MemoryKind) -> list[float] | None:
+    """Embed archival content synchronously; ``core`` rows are never searched.
+
+    Raises if embedding fails so the write fails loudly rather than persisting an
+    archival row with a NULL vector that hybrid recall would silently miss.
+    """
+    if kind != "archival":
+        return None
+    return (await embed_memory_contents([content]))[0]
+
+
 async def create_memory(
     user_id: str,
     content: str,
@@ -127,8 +129,16 @@ async def create_memory(
     checked_kind = _validate_kind(kind)
     checked_scope = _validate_scope(scope, agent_id)
     _validate_content(content, checked_kind)
+    content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
-    result = await db.create_memory(user_id, checked_scope, agent_id, checked_kind, content)
+    result = await db.create_memory(
+        user_id,
+        checked_scope,
+        agent_id,
+        checked_kind,
+        content,
+        content_embedding=content_embedding,
+    )
     _invalidate_memory_prompt_cache(user_id)
     return result
 
@@ -159,7 +169,20 @@ async def update_memory(
         _validate_content(content, content_kind)
     elif checked_kind is not None and existing is not None:
         _validate_content(existing.content, checked_kind)
-    result = await db.update_memory(user_id, checked_memory_id, content=content, kind=checked_kind)
+    # Recompute the embedding from the row's final state (an update always
+    # changes content and/or kind). When either side is unchanged, ``existing``
+    # is the fetched row — present here because we returned None above when a
+    # partial update found no row.
+    final_content = content if content is not None else existing.content  # type: ignore[union-attr]
+    final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)  # type: ignore[union-attr]
+    content_embedding = await _embed_archival_content(final_content, final_kind)
+    result = await db.update_memory(
+        user_id,
+        checked_memory_id,
+        content=content,
+        kind=checked_kind,
+        content_embedding=content_embedding,
+    )
     if result is not None:
         _invalidate_memory_prompt_cache(user_id)
     return result
@@ -280,13 +303,11 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
             raise ValueError(f"memory operation scope does not match existing row {memory_id}")
         return existing
 
+    # ``add`` operations are fully validated at ``MemoryOperation`` construction;
+    # only update/delete need their target row resolved and scope-checked here.
     for operation in operations:
         checked_operation_id: str | None = None
-        if operation.action == "add":
-            assert operation.kind is not None
-            assert operation.content is not None
-            _validate_content(operation.content, operation.kind)
-        elif operation.action == "update":
+        if operation.action == "update":
             assert operation.id is not None
             checked_memory_id = operation.id
             checked_operation_id = checked_memory_id
@@ -309,9 +330,33 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
             touched_ids.add(checked_memory_id)
             await _validate_existing_scope(operation, checked_memory_id)
-        else:
-            raise ValueError(f"unknown memory operation action {operation.action!r}")
         canonical_ids.append(checked_operation_id)
+
+    # Embed the final state of every archival add/update in one batched call so
+    # the rows land with their vectors. Core rows and deletes carry no vector;
+    # an archival→core update clears it (None below).
+    archival_indices: list[int] = []
+    archival_contents: list[str] = []
+    for index, operation in enumerate(operations):
+        if operation.action == "add":
+            final_content, final_kind = operation.content, operation.kind
+        elif operation.action == "update":
+            assert operation.id is not None  # update ops always carry an id
+            existing = existing_by_id[operation.id]  # validated non-None above
+            assert existing is not None
+            final_content = operation.content if operation.content is not None else existing.content
+            final_kind = operation.kind if operation.kind is not None else _validate_kind(existing.kind)
+        else:
+            continue
+        if final_kind == "archival":
+            assert final_content is not None
+            archival_indices.append(index)
+            archival_contents.append(final_content)
+
+    embeddings_by_index: dict[int, list[float]] = {}
+    if archival_contents:
+        vectors = await embed_memory_contents(archival_contents)
+        embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
     mutations = [
         MemoryMutationData(
@@ -321,8 +366,9 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
             agent_id=operation.agent_id,
             kind=operation.kind,
             content=operation.content,
+            content_embedding=embeddings_by_index.get(index),
         )
-        for operation, canonical_id in zip(operations, canonical_ids, strict=True)
+        for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True))
     ]
     if not mutations:
         return []
@@ -341,7 +387,11 @@ async def recall_archival(
     limit: int = 10,
     min_score: float = 0.0,
 ) -> list[str] | None:
-    """Return matching archival memories ranked by PG FTS."""
+    """Return matching archival memories ranked by hybrid (vector + FTS) recall.
+
+    ``min_score`` floors ONLY the semantic (cosine, 0..1) branch pre-fusion; the
+    keyword branch is never floored. See :func:`recall_archival_entries`.
+    """
     entries = await recall_archival_entries(
         user_id,
         query,
@@ -361,30 +411,41 @@ async def recall_archival_entries(
     agent_id: str | None = None,
     limit: int = 10,
     min_score: float = 0.0,
-) -> list[MemoryRecallResult] | None:
-    """Structured archival recall across user scope plus optional agent scope."""
+) -> list[ArchivalMemoryMatch] | None:
+    """Structured hybrid archival recall across user scope plus optional agent scope.
+
+    ``min_score`` is the pre-fusion relevance floor on the semantic (cosine,
+    0..1) branch ONLY; the keyword (FTS) branch is returned unfiltered, so a high
+    floor never discards a strong keyword-only hit. The returned ``score`` is the
+    fused/branch score for whichever path produced a match and is NOT comparable
+    across the hybrid, keyword-degraded, and empty-query ("view all") paths.
+    """
+    # Embed the query for the semantic branch; empty/whitespace queries are the
+    # "view all" path and skip the vector branch (the DB layer orders by
+    # scope-then-recency in that case). A read-path embedding failure degrades
+    # to keyword-only recall (the DB layer skips the vector branch when
+    # query_embedding is None) so an embedder outage can't crash a caller that
+    # bypasses the shared.py enrichment guard (e.g. the recall_memory tool).
+    # Writes still fail loudly — they must never persist a NULL archival vector.
+    search_text = query.strip()
+    query_embedding: list[float] | None = None
+    if search_text:
+        try:
+            query_embedding = await embed_memory_query(search_text)
+        except Exception as exc:  # noqa: BLE001 — degrade to keyword-only when the embedder is unavailable
+            logger.warning(
+                "archival recall query embedding failed; falling back to keyword-only",
+                event="memory_recall_embedding_failed",
+                data={"error": str(exc)},
+            )
     db = await get_database()
-    rows = await db.recall_archival_memories(
+    # The DB recall SQL hard-filters ``kind='archival'`` and the union scope, so
+    # the returned matches already carry a trusted shape — return them directly.
+    return await db.recall_archival_memories(
         user_id,
         query,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,
+        query_embedding=query_embedding,
     )
-    if rows is None:
-        return None
-
-    results: list[MemoryRecallResult] = []
-    for row in rows:
-        results.append(
-            MemoryRecallResult(
-                id=row.memory_id,
-                content=row.content,
-                score=row.score,
-                kind=_validate_kind(row.kind),
-                scope=_validate_scope(row.scope, row.agent_id),
-                agent_id=row.agent_id,
-                updated_at=row.updated_at,
-            )
-        )
-    return results

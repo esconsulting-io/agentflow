@@ -48,6 +48,8 @@ from framework.database.base import (
     CONVERSATION_PART_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     CONVERSATION_TENANT_GRANTEE_ID,
+    HNSW_EF_SEARCH,
+    HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
     ArtifactData,
     AttachmentData,
@@ -90,7 +92,13 @@ from framework.database.migration_models import (
     UserSettings,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import ARCHIVAL_RECALL_SQL, ArchivalMemoryMatch
+from framework.memory.recall import (
+    ARCHIVAL_RECALL_SQL,
+    ARCHIVAL_VECTOR_SQL,
+    ArchivalMemoryMatch,
+    fuse_archival_matches,
+    vector_literal,
+)
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -3095,6 +3103,27 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get memory {memory_id} for {owner_user_id}: {e}")
             raise
 
+    @staticmethod
+    async def _write_memory_embedding(
+        session: AsyncSession, memory_id: uuid.UUID, embedding: list[float] | None
+    ) -> None:
+        """Set or clear a memory row's ``content_embedding`` in the same session.
+
+        Vectors are written as pgvector text literals cast with
+        ``CAST(... AS vector)`` — the codebase has no SQLAlchemy vector type, so
+        all vector I/O goes through raw casts (mirrors ``pgvector_db``).
+        """
+        if embedding is None:
+            await session.execute(
+                text("UPDATE memories SET content_embedding = NULL WHERE id = :id"),
+                {"id": memory_id},
+            )
+            return
+        await session.execute(
+            text("UPDATE memories SET content_embedding = CAST(:embedding AS vector) WHERE id = :id"),
+            {"embedding": vector_literal(embedding), "id": memory_id},
+        )
+
     async def create_memory(
         self,
         owner_user_id: str,
@@ -3102,8 +3131,10 @@ class PostgreSQLDatabase(
         agent_id: str | None,
         kind: str,
         content: str,
+        *,
+        content_embedding: list[float] | None = None,
     ) -> MemoryData:
-        """Create a memory row."""
+        """Create a memory row, storing ``content_embedding`` for archival rows."""
         try:
             async with self.async_session_factory() as session:
                 now = utc_now_naive()
@@ -3117,6 +3148,9 @@ class PostgreSQLDatabase(
                     updated_at=now,
                 )
                 session.add(row)
+                if content_embedding is not None:
+                    await session.flush()
+                    await self._write_memory_embedding(session, row.id, content_embedding)
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -3130,8 +3164,9 @@ class PostgreSQLDatabase(
         *,
         content: str | None = None,
         kind: str | None = None,
+        content_embedding: list[float] | None = None,
     ) -> MemoryData | None:
-        """Update an active memory by id."""
+        """Update an active memory by id, rewriting its ``content_embedding``."""
         try:
             async with self.async_session_factory() as session:
                 memory_uuid = uuid.UUID(memory_id)
@@ -3154,6 +3189,8 @@ class PostgreSQLDatabase(
                 if kind is not None:
                     row.kind = kind
                 row.updated_at = utc_now_naive()
+                await session.flush()
+                await self._write_memory_embedding(session, row.id, content_embedding)
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -3288,6 +3325,11 @@ class PostgreSQLDatabase(
 
                 now = utc_now_naive()
                 result_rows: list[Memory] = []
+                # (row, final-state embedding) to write once ids exist after flush.
+                # Adds only enqueue when they carry a vector (archival); updates
+                # always enqueue so the stored vector tracks the new state
+                # (set for archival, cleared for core / archival→core).
+                embedding_writes: list[tuple[Memory, list[float] | None]] = []
                 for operation in operations:
                     if operation.action == "add":
                         if operation.kind is None or operation.content is None:
@@ -3303,6 +3345,8 @@ class PostgreSQLDatabase(
                         )
                         session.add(row)
                         result_rows.append(row)
+                        if operation.content_embedding is not None:
+                            embedding_writes.append((row, operation.content_embedding))
                     elif operation.action == "update":
                         if operation.id is None:
                             raise ValueError("update memory operation requires id")
@@ -3313,6 +3357,7 @@ class PostgreSQLDatabase(
                             row.kind = operation.kind
                         row.updated_at = now
                         result_rows.append(row)
+                        embedding_writes.append((row, operation.content_embedding))
                     elif operation.action == "delete":
                         if operation.id is None:
                             raise ValueError("delete memory operation requires id")
@@ -3323,6 +3368,8 @@ class PostgreSQLDatabase(
                         raise ValueError(f"unknown memory operation action {operation.action!r}")
 
                 await session.flush()
+                for row, embedding in embedding_writes:
+                    await self._write_memory_embedding(session, row.id, embedding)
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise
@@ -3351,23 +3398,32 @@ class PostgreSQLDatabase(
         agent_id: str | None = None,
         limit: int,
         min_score: float = 0.0,
+        query_embedding: list[float] | None = None,
     ) -> list[ArchivalMemoryMatch] | None:
-        """Rank archival memories by ``ts_rank`` for ``user_id``.
+        """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
 
         ``limit`` is required and must be a positive integer; callers own their
         public caps at the API/tool boundary.
 
+        With a non-empty ``query`` and a ``query_embedding`` the semantic (cosine,
+        ``min_score``-floored) and keyword (FTS) branches are fused via RRF. An
+        empty/whitespace query (or absent embedding) returns the keyword "view
+        all" ordering alone.
+
         Returns ``None`` only when the user has zero archival memories stored;
-        an empty list means "memories exist but nothing cleared ``min_score``"
-        so the tool surface can tell those cases apart.
+        an empty list means "memories exist but nothing cleared the floor" so
+        the tool surface can tell those cases apart.
         """
         if limit <= 0:
             raise ValueError(f"recall_archival_memories: limit must be a positive integer, got {limit}")
+        # Each branch fetches a wider candidate pool than ``limit`` so fusion can
+        # rerank across them before truncating (mirrors KB hybrid search).
+        candidate_multiplier = 4
         try:
             async with self.async_session_factory() as session:
-                # Are there any memories at all? Cheaper than counting FTS
-                # matches — we only need to distinguish "nothing stored"
-                # (return None) from "stored but below threshold" (return []).
+                # Are there any memories at all? Cheaper than counting matches —
+                # we only need to distinguish "nothing stored" (return None) from
+                # "stored but nothing cleared the floor" (return []).
                 user_scope = Memory.scope == "user"
                 if agent_id is not None:
                     agent_scope = and_(Memory.scope == "agent", Memory.agent_id == agent_id)
@@ -3388,34 +3444,79 @@ class PostgreSQLDatabase(
                     return None
 
                 search_text = query.strip()
+                hybrid = bool(search_text) and query_embedding is not None
+                candidate_limit = limit * candidate_multiplier if hybrid else limit
 
-                result = await session.execute(
+                def _rows_to_matches(rows) -> list[ArchivalMemoryMatch]:
+                    return [
+                        ArchivalMemoryMatch(
+                            id=row["id"],
+                            scope=row["scope"],
+                            agent_id=row["agent_id"],
+                            kind=row["kind"],
+                            content=row["content"],
+                            # The branch SQL always projects a concrete score
+                            # (1.0 for empty query, ts_rank or cosine otherwise);
+                            # a NULL here means the query regressed — fail, don't
+                            # silently coerce to 0.0.
+                            score=float(row["score"]),
+                            updated_at=row["updated_at"],
+                        )
+                        for row in rows
+                    ]
+
+                # Keyword branch always runs: it owns the empty-query ordering
+                # and supplies the lexical side of fusion. No ``min_score`` floor
+                # here — the floor lives on the semantic branch.
+                keyword_result = await session.execute(
                     text(ARCHIVAL_RECALL_SQL),
                     {
                         "user_id": user_id,
                         "agent_id": agent_id,
                         "query": search_text,
-                        "min_score": min_score,
-                        "limit": limit,
+                        "limit": candidate_limit,
                     },
                 )
-                rows = result.mappings().all()
-                return [
-                    ArchivalMemoryMatch(
-                        memory_id=row["memory_id"],
-                        scope=row["scope"],
-                        agent_id=row["agent_id"],
-                        kind=row["kind"],
-                        content=row["content"],
-                        # ``score`` is computed via a CASE that always returns
-                        # a value (1.0 for empty query, ts_rank otherwise) —
-                        # if a NULL ever appears here the query has regressed
-                        # and we want the error, not a silent 0.0.
-                        score=float(row["score"]),
-                        updated_at=row["updated_at"],
+                keyword_matches = _rows_to_matches(keyword_result.mappings().all())
+
+                if not hybrid:
+                    return keyword_matches
+
+                # The semantic branch is additive. A vector/index failure (broken
+                # HNSW index, dimension drift, pgvector unavailable) must not sink
+                # a recall the keyword branch already satisfied — log loudly so the
+                # broken index is visible, then degrade to keyword-only results.
+                try:
+                    # Raise HNSW ef_search above pgvector's default (40) so the
+                    # ANN traversal visits enough candidates that the highly
+                    # selective scope post-filter (owner/scope/agent) doesn't drop
+                    # the true per-user nearest rows as the tenant table grows.
+                    # Floor to the candidate pool, cap at the shared max. SET LOCAL
+                    # only survives inside a transaction: the session's autobegin
+                    # transaction (opened by the presence/keyword reads above and
+                    # never committed in this read path) carries it to the vector
+                    # SELECT below.
+                    effective_ef = min(max(HNSW_EF_SEARCH, candidate_limit), HNSW_EF_SEARCH_MAX)
+                    await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+                    vector_result = await session.execute(
+                        text(ARCHIVAL_VECTOR_SQL),
+                        {
+                            "user_id": user_id,
+                            "agent_id": agent_id,
+                            "query_embedding": vector_literal(query_embedding),
+                            "min_score": min_score,
+                            "limit": candidate_limit,
+                        },
                     )
-                    for row in rows
-                ]
+                except SQLAlchemyError as e:
+                    logger.error(f"Archival semantic branch failed for {user_id}; returning keyword-only matches: {e}")
+                    # The keyword pool is widened to ``limit * candidate_multiplier``
+                    # for fusion; truncate to ``limit`` so the degrade path honors
+                    # the caller's cap instead of leaking the candidate overshoot.
+                    return keyword_matches[:limit]
+                semantic_matches = _rows_to_matches(vector_result.mappings().all())
+
+                return fuse_archival_matches(semantic_matches, keyword_matches, limit=limit)
         except SQLAlchemyError as e:
             logger.error(f"Failed to recall archival memories for {user_id}: {e}")
             raise

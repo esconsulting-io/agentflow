@@ -35,7 +35,8 @@ MemoryScope = Annotated[
 MemoryQuery = Annotated[
     str,
     Field(
-        max_length=MAX_MEMORY_QUERY_CHARS, description="Keyword query for archival memory; empty returns all entries."
+        max_length=MAX_MEMORY_QUERY_CHARS,
+        description="Query for archival memory (semantic + keyword); empty returns all entries.",
     ),
 ]
 
@@ -103,10 +104,11 @@ async def update_memory(
     label="Recall Memory",
     description=(
         "Search your archival memory for stored facts about the current user. "
-        "Matching is keyword-based via Postgres full-text search, so use the "
-        "concrete terms you expect to appear in the note (account names, "
-        "project codenames, deadlines, decisions) rather than full sentences. "
-        "Pass an empty query to retrieve all stored entries in scope-then-recency order."
+        "Matching is hybrid (semantic embeddings + keyword full-text search), so "
+        "either concrete terms (account names, project codenames, deadlines, "
+        "decisions) or a natural-language description of what you are looking for "
+        "works. Pass an empty query to retrieve all stored entries in "
+        "scope-then-recency order."
     ),
     tags=["memory", "internal"],
     group="Memory",
@@ -115,8 +117,8 @@ async def update_memory(
 async def recall_memory(query: MemoryQuery = "") -> str:
     """
     Args:
-        query: Keyword search text. Empty string returns all archival memory
-            entries in scope-then-recency order.
+        query: Search text (semantic + keyword). Empty string returns all
+            archival memory entries in scope-then-recency order.
     """
     if not isinstance(query, str):
         raise ToolError("query must be a string", tool_name="recall_memory")

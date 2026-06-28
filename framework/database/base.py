@@ -34,6 +34,17 @@ if TYPE_CHECKING:
 ASYNCPG_PGBOUNCER_CONNECT_ARGS: dict[str, int] = {"statement_cache_size": 0}
 _DB_PGBOUNCER_MODE: bool | None = None
 
+# pgvector HNSW query-time candidate-list size (ef_search) for the memory
+# recall/dedup vector probes. Higher = better recall, slower scan. Applied via
+# ``SET LOCAL hnsw.ef_search`` inside an explicit transaction (it does not
+# survive autocommit). The effective value is floored to at least the query's
+# candidate count so the graph traversal never silently caps results below what
+# the selective owner/scope/agent post-filter needs, and capped at
+# ``HNSW_EF_SEARCH_MAX``. Reads the same ``PGVECTOR_HNSW_EF_SEARCH*`` env vars as
+# the KB vector path so an operator tunes both index depths in one place.
+HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
+HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
+
 
 def _parse_env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
@@ -732,6 +743,10 @@ class MemoryMutationData(BaseModel):
     agent_id: str | None = None
     kind: Literal["core", "archival"] | None = None
     content: str | None = None
+    # Final-state archival embedding (None for core rows, which are never
+    # searched, and for deletes). Populated by the memory service before the
+    # write so the row and its vector land in one transaction.
+    content_embedding: list[float] | None = None
 
 
 class WikiPageData(BaseModel):
@@ -1406,8 +1421,10 @@ class DatabaseInterface(ABC):
         agent_id: str | None,
         kind: str,
         content: str,
+        *,
+        content_embedding: list[float] | None = None,
     ) -> MemoryData:
-        """Create a memory row."""
+        """Create a memory row, storing ``content_embedding`` for archival rows."""
         pass
 
     @abstractmethod
@@ -1418,8 +1435,14 @@ class DatabaseInterface(ABC):
         *,
         content: str | None = None,
         kind: str | None = None,
+        content_embedding: list[float] | None = None,
     ) -> MemoryData | None:
-        """Update an active memory by id."""
+        """Update an active memory by id, rewriting its ``content_embedding``.
+
+        An update always changes content and/or kind, so the row's vector is
+        always recomputed from the final state: ``content_embedding`` is the new
+        archival vector, or ``None`` to clear it (core rows / archival→core).
+        """
         pass
 
     @abstractmethod
@@ -1475,11 +1498,17 @@ class DatabaseInterface(ABC):
         agent_id: str | None = None,
         limit: int,
         min_score: float = 0.0,
+        query_embedding: list[float] | None = None,
     ) -> "list[ArchivalMemoryMatch] | None":
-        """Rank archival memories by FTS ``ts_rank`` for ``user_id``.
+        """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
 
         ``limit`` is required and must be a positive integer; callers own the
         cap (API/tool callers enforce their own public limits).
+
+        When ``query`` is non-empty and ``query_embedding`` is provided the
+        semantic (cosine, ``min_score``-floored) and keyword (FTS) branches are
+        fused via RRF. An empty/whitespace query (or absent embedding) uses the
+        keyword "return all" ordering alone.
 
         Returns ``None`` when the user has zero archival memories stored; an
         empty list means "memories exist but nothing cleared ``min_score``" so

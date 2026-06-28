@@ -1,20 +1,57 @@
-"""Postgres FTS-backed archival memory recall."""
+"""Hybrid (pgvector + Postgres FTS) archival memory recall.
+
+The recall blends two branches over the ``memories`` table:
+
+* a **semantic** branch — cosine similarity against ``content_embedding``,
+  floored by ``min_score`` (the same pre-fusion threshold KB hybrid search
+  applies to its semantic candidates), and
+* a **keyword** branch — ``ts_rank`` FTS scoring.
+
+Both branches are wrapped as lightweight ``Document``s and combined with the
+shared :class:`ReciprocalRankFusion` used by the knowledge base, so memory
+reuses one fusion implementation instead of forking it. The empty-query "return
+all" view skips the semantic branch and uses the keyword branch's deterministic
+scope-then-recency ordering alone.
+"""
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
+
+# NOTE: the knowledge-base ``Document`` / ``ReciprocalRankFusion`` imports are
+# deferred into ``fuse_archival_matches`` on purpose. This module is imported by
+# the database layer (``framework.database.postgresql``) during connection
+# bootstrap; keeping it free of top-level KB imports avoids coupling that
+# bootstrap to the heavier knowledge/embedder import graph.
 
 
 @dataclass(frozen=True, kw_only=True)
 class ArchivalMemoryMatch:
-    """One archival memory above ``min_score``, as returned by the DB layer."""
+    """One archival memory match, as returned by the DB recall layer.
 
-    memory_id: str
-    scope: str
+    This is the single recall match shape shared across the DB layer, the
+    ``memory_service`` recall functions, and the ``/memories/recall`` endpoint.
+    ``score`` is the per-row relevance score for the path that produced it (RRF
+    in the hybrid path, ts_rank/1.0 in the keyword path) and is not comparable
+    across paths.
+    """
+
+    id: str
+    scope: Literal["user", "agent"]
     agent_id: str | None
-    kind: str
+    kind: Literal["core", "archival"]
     content: str
     score: float
     updated_at: datetime
+
+
+def vector_literal(vector: list[float]) -> str:
+    """Render a vector as a pgvector text literal for ``CAST(... AS vector)`` binds.
+
+    The codebase has no SQLAlchemy vector type, so all vector I/O binds the text
+    literal and casts (mirrors ``framework.knowledge.vectordb.pgvector_db``).
+    """
+    return "[" + ",".join(str(float(component)) for component in vector) + "]"
 
 
 # SQL fragment that rewrites a bind-parameter query string into a tsquery
@@ -33,22 +70,39 @@ class ArchivalMemoryMatch:
 FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery"
 
 
-# Empty query returns memories in stable scope-priority + updated_at order with
-# score 1.0 (the score is meaningless for "view all" but the ranking still
-# needs to be deterministic). ``min_score`` is bypassed in that branch.
+# Shared WHERE predicate for both recall branches: the active-archival base
+# filter plus the user-or-matching-agent scope union. The agent-scope arm is
+# guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so callers without an agent
+# bind ``None`` and the OR collapses to the user-scope arm only. Both branches
+# f-string-embed this so their scope semantics stay character-identical.
+_ARCHIVAL_SCOPE_FILTER = """\
+owner_user_id = :user_id
+  AND kind = 'archival'
+  AND deleted_at IS NULL
+  AND (
+      scope = 'user'
+      OR (
+          CAST(:agent_id AS TEXT) IS NOT NULL
+          AND scope = 'agent'
+          AND agent_id = :agent_id
+      )
+  )"""
+
+
+# Keyword (FTS) branch. Empty query returns memories in stable scope-priority +
+# updated_at order with score 1.0 (the score is meaningless for "view all" but
+# the ranking still needs to be deterministic); the semantic branch is skipped
+# in that case so this ordering stands alone.
 #
 # User-scope rows rank above agent-scope rows on score ties via the secondary
-# sort key — preserves the priority the BM25-lite path enforced in Python.
+# sort key.
 #
-# ``min_score`` is a required float (callers default to ``0.0`` for "no
-# floor"); no NULL guard needed.
-#
-# Agent-scope branch is guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so
-# callers without an agent bind ``None`` and the OR collapses to the user-scope
-# branch only.
+# No ``min_score`` floor is applied here: the floor lives on the semantic
+# branch (``ARCHIVAL_VECTOR_SQL``) so a high threshold never discards a strong
+# keyword-only hit, mirroring KB hybrid search.
 ARCHIVAL_RECALL_SQL = f"""
 SELECT
-    id::text AS memory_id,
+    id::text AS id,
     scope,
     agent_id,
     kind,
@@ -59,28 +113,83 @@ SELECT
         ELSE ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL})
     END AS score
 FROM memories
-WHERE owner_user_id = :user_id
-  AND kind = 'archival'
-  AND deleted_at IS NULL
-  AND (
-      scope = 'user'
-      OR (
-          CAST(:agent_id AS TEXT) IS NOT NULL
-          AND scope = 'agent'
-          AND agent_id = :agent_id
-      )
-  )
+WHERE {_ARCHIVAL_SCOPE_FILTER}
   AND (
       :query = ''
       OR content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
   )
-  AND (
-      :query = ''
-      OR ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL}) >= CAST(:min_score AS double precision)
-  )
 ORDER BY
     score DESC,
     CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
-    updated_at DESC
+    updated_at DESC,
+    id
 LIMIT :limit
 """
+
+
+# Semantic branch. Cosine similarity (``1 - distance``) against the archival
+# row embeddings, ordered by raw distance so the HNSW ``vector_cosine_ops``
+# index is usable. ``min_score`` is the pre-fusion relevance floor on the
+# cosine scale (0..1). Rows without an embedding (e.g. not yet backfilled) are
+# excluded here but still reachable via the keyword branch.
+ARCHIVAL_VECTOR_SQL = f"""
+SELECT
+    id::text AS id,
+    scope,
+    agent_id,
+    kind,
+    content,
+    updated_at,
+    (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS score
+FROM memories
+WHERE {_ARCHIVAL_SCOPE_FILTER}
+  AND content_embedding IS NOT NULL
+  AND (1 - (content_embedding <=> CAST(:query_embedding AS vector))) >= CAST(:min_score AS double precision)
+ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
+LIMIT :limit
+"""
+
+
+def fuse_archival_matches(
+    semantic_matches: list[ArchivalMemoryMatch],
+    keyword_matches: list[ArchivalMemoryMatch],
+    *,
+    limit: int,
+) -> list[ArchivalMemoryMatch]:
+    """Fuse the semantic and keyword branches via Reciprocal Rank Fusion.
+
+    Each branch is wrapped as ``Document``s keyed by ``memory_id`` so the shared
+    KB fusion can rank them. Fusion only needs each doc's id (for ranking) and
+    content; the fused order is mapped back onto the original matches (each row's
+    canonical scope/kind/agent/updated_at), with the RRF score replacing the
+    per-branch relevance score. The result is truncated to ``limit``.
+    """
+    from framework.knowledge.base import Document
+    from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
+
+    canonical: dict[str, ArchivalMemoryMatch] = {}
+
+    def _wrap(matches: list[ArchivalMemoryMatch]) -> list[tuple[Document, float]]:
+        wrapped: list[tuple[Document, float]] = []
+        for match in matches:
+            canonical.setdefault(match.id, match)
+            wrapped.append((Document(id=match.id, content=match.content), match.score))
+        return wrapped
+
+    fused = ReciprocalRankFusion().fuse(_wrap(semantic_matches), _wrap(keyword_matches))
+
+    results: list[ArchivalMemoryMatch] = []
+    for document, rrf_score in fused[:limit]:
+        base = canonical[document.id]
+        results.append(
+            ArchivalMemoryMatch(
+                id=base.id,
+                scope=base.scope,
+                agent_id=base.agent_id,
+                kind=base.kind,
+                content=base.content,
+                score=float(rrf_score),
+                updated_at=base.updated_at,
+            )
+        )
+    return results
