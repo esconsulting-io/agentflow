@@ -1460,11 +1460,32 @@ def test_get_conversation_timeline_returns_correct_structure():
         part_type="agent_text",
         seq=1,
         content="Hello!",
+        call_id="p2",
         feedback="thumbs_up",
         feedback_updated_at=feedback_updated_at,
     )
 
-    metric = _make_metric(call_id="p2")
+    metric = _make_metric(
+        call_id="p2",
+        custom_metrics={
+            "primary_provider": "openai",
+            "primary_model": "openai/gpt-5.4",
+            "primary_input_tokens": 1200,
+            "primary_output_tokens": 25,
+            "primary_total_tokens": 1225,
+            "primary_context_window_size": 1_050_000,
+            "primary_context_usage_percentage": 0.12,
+            CONTEXT_USAGE_SUMMARY_METRIC_KEY: {
+                "version": 1,
+                "context_window_tokens": 1_050_000,
+                "detail_available": True,
+                "categories": [
+                    {"id": "prompt_blocks", "label": "Prompt blocks", "tokens": 900, "item_count": 3},
+                    {"id": "tools", "label": "Tools", "tokens": 300, "item_count": 12},
+                ],
+            },
+        },
+    )
 
     mock_db = AsyncMock()
     mock_db.get_conversation_metrics = AsyncMock(return_value=[metric])
@@ -1502,6 +1523,13 @@ def test_get_conversation_timeline_returns_correct_structure():
     assistant_message = next(msg for msg in body["messages"] if msg["role"] == "assistant")
     assert assistant_message["feedback"] == "thumbs_up"
     assert assistant_message["feedback_updated_at"] == feedback_updated_at.isoformat()
+    context_usage = assistant_message["metadata"]["context_usage"]
+    assert context_usage["input_tokens"] == 1200
+    assert context_usage["context_window_tokens"] == 1_050_000
+    assert context_usage["categories"] == [
+        {"id": "prompt_blocks", "label": "Prompt blocks", "tokens": 900, "item_count": 3},
+        {"id": "tools", "label": "Tools", "tokens": 300, "item_count": 12},
+    ]
 
 
 @pytest.mark.asyncio
