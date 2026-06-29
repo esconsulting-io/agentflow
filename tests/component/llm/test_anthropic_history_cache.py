@@ -82,14 +82,20 @@ def _chain(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "  off  "])
+@pytest.mark.parametrize("value", ["0", "false", "False", "FALSE", "no", "NO", "off", "OFF", "  off  "])
 def test_prior_turn_cache_disabled_by_off_values(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is False
 
 
-@pytest.mark.parametrize("value", ["", "1", "true", "yes", "on", "maybe"])
-def test_prior_turn_cache_enabled_for_non_off_values(monkeypatch, value):
+@pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "YES", "on", "ON", "  on  "])
+def test_prior_turn_cache_enabled_by_truthy_values(monkeypatch, value):
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    assert _prior_turn_cache_enabled() is True
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_prior_turn_cache_enabled_when_empty(monkeypatch, value):
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
     assert _prior_turn_cache_enabled() is True
 
@@ -97,6 +103,14 @@ def test_prior_turn_cache_enabled_for_non_off_values(monkeypatch, value):
 def test_prior_turn_cache_enabled_when_env_unset(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
     assert _prior_turn_cache_enabled() is True
+
+
+@pytest.mark.parametrize("value", ["ture", "maybe", "1.0", "enabled", "2"])
+def test_prior_turn_cache_invalid_raises(monkeypatch, value):
+    # A set-but-unrecognized value fails loud, like _effective_anthropic_cache_ttl.
+    monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE", value)
+    with pytest.raises(ValueError, match="ANTHROPIC_PRIOR_TURN_CACHE"):
+        _prior_turn_cache_enabled()
 
 
 # ---------------------------------------------------------------------------

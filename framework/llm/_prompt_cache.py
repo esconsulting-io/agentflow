@@ -321,6 +321,10 @@ def _count_user_turns(messages: list[dict[str, Any]]) -> int:
     return sum(1 for msg in messages if _is_message_user_role(msg))
 
 
+_PRIOR_TURN_CACHE_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_PRIOR_TURN_CACHE_FALSY: frozenset[str] = frozenset({"0", "false", "no", "off"})
+
+
 def _prior_turn_cache_enabled() -> bool:
     """Return True when the prior-turn cache breakpoint is turned on.
 
@@ -330,9 +334,23 @@ def _prior_turn_cache_enabled() -> bool:
     the tools/system prefix. Set ``ANTHROPIC_PRIOR_TURN_CACHE=0`` (or
     ``false``/``no``/``off``) to disable for workloads where single-turn
     requests dominate and the per-turn write cost outweighs cache hits.
+
+    A set-but-unrecognized value fails loud (``ValueError``) rather than
+    silently staying enabled, so an ops typo (``ture``) can't quietly leave
+    caching on — matching the sibling ``_effective_anthropic_cache_ttl`` and
+    ``_prior_turn_cache_min_turns``.
     """
     raw = os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE", "").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    if not raw:
+        return True
+    if raw in _PRIOR_TURN_CACHE_TRUTHY:
+        return True
+    if raw in _PRIOR_TURN_CACHE_FALSY:
+        return False
+    raise ValueError(
+        f"ANTHROPIC_PRIOR_TURN_CACHE={raw!r} is not supported "
+        f"(valid: {sorted(_PRIOR_TURN_CACHE_TRUTHY | _PRIOR_TURN_CACHE_FALSY)})"
+    )
 
 
 _DEFAULT_PRIOR_TURN_CACHE_MIN_TURNS = 4
