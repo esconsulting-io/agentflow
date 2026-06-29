@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from framework.llm.litellm_service import (
+from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _content_already_cache_marked,

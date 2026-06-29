@@ -21,7 +21,8 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_agent_name
 from framework.llm import service_tier as service_tier_module
-from framework.llm.litellm_service import LiteLLMService, _openai_prompt_cache_key
+from framework.llm._prompt_cache import _openai_prompt_cache_key
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import (
     _resolve_service_tier,

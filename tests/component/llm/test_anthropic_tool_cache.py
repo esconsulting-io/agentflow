@@ -11,11 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from framework.llm._prompt_cache import (
+    _apply_anthropic_tool_cache,
+    _supports_anthropic_prompt_cache,
+)
 from framework.llm.litellm_service import (
     LiteLLMService,
-    _apply_anthropic_tool_cache,
     _extract_cache_tokens,
-    _supports_anthropic_prompt_cache,
 )
 from framework.models.executable import ExecutionContext
 

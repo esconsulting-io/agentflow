@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from framework.llm.litellm_service import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
+from framework.llm._prompt_cache import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
 
 pytestmark = pytest.mark.unit
 

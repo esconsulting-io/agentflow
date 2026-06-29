@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.llm.litellm_service import (
+from framework.llm._prompt_cache import (
     _apply_anthropic_prompt_cache,
     _cache_control_marker,
     _cache_write_ttl_for_pricing,

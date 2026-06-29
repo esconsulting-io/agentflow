@@ -15,14 +15,14 @@ import pytest
 
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.litellm_service import (
-    LiteLLMService,
+from framework.llm._prompt_cache import (
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
     _mark_content_parts_for_cache,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
 )
+from framework.llm.litellm_service import LiteLLMService
 from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 pytestmark = pytest.mark.unit
@@ -91,7 +91,7 @@ def test_supports_anthropic_prompt_cache_surfaces_registry_errors(monkeypatch):
     def fail_lookup(_model: str):
         raise RuntimeError("registry lookup failed")
 
-    monkeypatch.setattr("framework.llm.litellm_service.get_model_spec", fail_lookup)
+    monkeypatch.setattr("framework.llm._prompt_cache.get_model_spec", fail_lookup)
 
     with pytest.raises(RuntimeError, match="registry lookup failed"):
         _supports_anthropic_prompt_cache("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")

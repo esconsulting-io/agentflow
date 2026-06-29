@@ -20,7 +20,7 @@ from app.endpoints.execution import prewarm_agent_cache
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.litellm_service import _openai_prompt_cache_key
+from framework.llm._prompt_cache import _openai_prompt_cache_key
 from framework.models.enums import ExecutionType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
