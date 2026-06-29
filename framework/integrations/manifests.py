@@ -9,15 +9,19 @@ remains in ``framework.services.tenant_external_api_key_service``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 import contextlib
 from dataclasses import dataclass
 import re
-from typing import Literal
+from typing import Any, Literal
 
-IntegrationAuthScheme = Literal["api_key", "bearer_token", "oauth_client_credentials"]
+IntegrationAuthScheme = Literal["api_key", "bearer_token", "oauth_client_credentials", "key_pair"]
+IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair"]
+IntegrationAgentBindingType = Literal["sub_agent"]
 
-_AUTH_SCHEMES: frozenset[str] = frozenset({"api_key", "bearer_token", "oauth_client_credentials"})
+_AUTH_SCHEMES: frozenset[str] = frozenset({"api_key", "bearer_token", "oauth_client_credentials", "key_pair"})
+_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair"})
+_AGENT_BINDING_TYPES: frozenset[str] = frozenset({"sub_agent"})
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
@@ -124,15 +128,52 @@ class IntegrationProbeBinding:
 
 @dataclass(frozen=True)
 class IntegrationToolBinding:
-    """Placeholder for future manifest-to-tool bindings."""
+    """Static catalog binding from an integration to a code-defined tool."""
 
     tool_name: str
     agent_name: str | None = None
+    capability: str | None = None
 
     def __post_init__(self) -> None:
         _validate_identifier("tool_name", self.tool_name)
         if self.agent_name is not None:
             _validate_non_empty_text("agent_name", self.agent_name)
+        if self.capability is not None:
+            _validate_identifier("capability", self.capability)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"tool_name": self.tool_name}
+        if self.agent_name is not None:
+            payload["agent_name"] = self.agent_name
+        if self.capability is not None:
+            payload["capability"] = self.capability
+        return payload
+
+
+@dataclass(frozen=True)
+class IntegrationAgentBinding:
+    """Static catalog binding from an integration to a code-defined agent surface."""
+
+    agent_name: str
+    binding_type: IntegrationAgentBindingType
+    parent_agent_name: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_non_empty_text("agent_name", self.agent_name)
+        if self.binding_type not in _AGENT_BINDING_TYPES:
+            allowed = ", ".join(sorted(_AGENT_BINDING_TYPES))
+            raise ValueError(f"integration agent binding_type must be one of: {allowed}")
+        if self.parent_agent_name is not None:
+            _validate_non_empty_text("parent_agent_name", self.parent_agent_name)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "agent_name": self.agent_name,
+            "binding_type": self.binding_type,
+        }
+        if self.parent_agent_name is not None:
+            payload["parent_agent_name"] = self.parent_agent_name
+        return payload
 
 
 @dataclass(frozen=True)
@@ -149,6 +190,8 @@ class IntegrationManifest:
     probe: IntegrationProbeBinding | None
     capabilities: tuple[str, ...]
     tool_bindings: tuple[IntegrationToolBinding, ...] = ()
+    credential_mode: IntegrationCredentialMode = "external_api_key"
+    agent_bindings: tuple[IntegrationAgentBinding, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_identifier("provider_id", self.provider_id)
@@ -157,8 +200,13 @@ class IntegrationManifest:
         _validate_non_empty_text("manifest description", self.description)
         if self.auth_scheme not in _AUTH_SCHEMES:
             raise ValueError(f"Unsupported auth scheme {self.auth_scheme!r}")
-        if not isinstance(self.fields, tuple) or not self.fields:
-            raise ValueError("manifest fields must be a non-empty tuple")
+        if self.credential_mode not in _CREDENTIAL_MODES:
+            allowed = ", ".join(sorted(_CREDENTIAL_MODES))
+            raise ValueError(f"Unsupported credential mode {self.credential_mode!r}. Supported modes: {allowed}")
+        if not isinstance(self.fields, tuple):
+            raise ValueError("manifest fields must be a tuple")
+        if self.credential_mode == "external_api_key" and not self.fields:
+            raise ValueError("external_api_key manifests must declare at least one field")
         if not all(isinstance(field, IntegrationField) for field in self.fields):
             raise ValueError("manifest fields must contain only IntegrationField values")
         field_ids = [field.field_id for field in self.fields]
@@ -178,6 +226,10 @@ class IntegrationManifest:
             raise ValueError("manifest tool_bindings must be a tuple")
         if not all(isinstance(binding, IntegrationToolBinding) for binding in self.tool_bindings):
             raise ValueError("manifest tool_bindings must contain only IntegrationToolBinding values")
+        if not isinstance(self.agent_bindings, tuple):
+            raise ValueError("manifest agent_bindings must be a tuple")
+        if not all(isinstance(binding, IntegrationAgentBinding) for binding in self.agent_bindings):
+            raise ValueError("manifest agent_bindings must contain only IntegrationAgentBinding values")
 
     @property
     def integration_id(self) -> str:
@@ -190,8 +242,69 @@ class IntegrationManifest:
                 return field
         return None
 
+    @property
+    def uses_external_api_keys(self) -> bool:
+        return self.credential_mode == "external_api_key"
+
+    def tool_bindings_to_dicts(self) -> list[dict[str, Any]]:
+        return [binding.to_dict() for binding in self.tool_bindings]
+
+    def agent_bindings_to_dicts(self) -> list[dict[str, Any]]:
+        return [binding.to_dict() for binding in self.agent_bindings]
+
 
 IntegrationSpec = IntegrationManifest
+
+
+def validate_integration_manifest_agent_bindings(
+    registered_agent_names: Collection[str],
+    *,
+    manifests: Mapping[str, IntegrationManifest] | None = None,
+) -> None:
+    """Validate manifest-declared agent references against registered code agents."""
+    registered = frozenset(registered_agent_names)
+    if not registered:
+        raise ValueError("Cannot validate integration manifest agent bindings without registered agents")
+
+    manifest_registry = INTEGRATION_MANIFESTS if manifests is None else manifests
+    for manifest in manifest_registry.values():
+        for binding in manifest.agent_bindings:
+            _validate_registered_manifest_agent(
+                provider_id=manifest.provider_id,
+                field_name="agent_name",
+                agent_name=binding.agent_name,
+                registered_agent_names=registered,
+            )
+            if binding.parent_agent_name is not None:
+                _validate_registered_manifest_agent(
+                    provider_id=manifest.provider_id,
+                    field_name="parent_agent_name",
+                    agent_name=binding.parent_agent_name,
+                    registered_agent_names=registered,
+                )
+        for binding in manifest.tool_bindings:
+            if binding.agent_name is not None:
+                _validate_registered_manifest_agent(
+                    provider_id=manifest.provider_id,
+                    field_name="tool_bindings.agent_name",
+                    agent_name=binding.agent_name,
+                    registered_agent_names=registered,
+                )
+
+
+def _validate_registered_manifest_agent(
+    *,
+    provider_id: str,
+    field_name: str,
+    agent_name: str,
+    registered_agent_names: Collection[str],
+) -> None:
+    if agent_name not in registered_agent_names:
+        supported = ", ".join(sorted(registered_agent_names))
+        raise ValueError(
+            f"Integration manifest {provider_id!r} references unknown {field_name} {agent_name!r}. "
+            f"Registered agents: {supported}"
+        )
 
 
 def _field(
@@ -330,6 +443,58 @@ INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
             ),
         ),
     ),
+    "snowflake": IntegrationManifest(
+        provider_id="snowflake",
+        display_name="Snowflake",
+        category="warehouse_analytics",
+        description=("Tenant Snowflake warehouse analytics through the managed read-only key-pair connector."),
+        auth_scheme="key_pair",
+        credential_mode="managed_key_pair",
+        docs_url="https://docs.snowflake.com/en/user-guide/key-pair-auth",
+        probe=None,
+        capabilities=(
+            "warehouse_analytics",
+            "schema_discovery",
+            "schema_inspection",
+            "sql_validation",
+            "read_only_sql_execution",
+        ),
+        fields=(),
+        agent_bindings=(
+            IntegrationAgentBinding(
+                agent_name="SnowflakeAgent",
+                binding_type="sub_agent",
+                parent_agent_name="MainAgent",
+            ),
+        ),
+        tool_bindings=(
+            IntegrationToolBinding(
+                tool_name="list_schemas",
+                agent_name="SnowflakeAgent",
+                capability="schema_discovery",
+            ),
+            IntegrationToolBinding(
+                tool_name="search_tables",
+                agent_name="SnowflakeAgent",
+                capability="schema_discovery",
+            ),
+            IntegrationToolBinding(
+                tool_name="describe_table",
+                agent_name="SnowflakeAgent",
+                capability="schema_inspection",
+            ),
+            IntegrationToolBinding(
+                tool_name="validate_sql",
+                agent_name="SnowflakeAgent",
+                capability="sql_validation",
+            ),
+            IntegrationToolBinding(
+                tool_name="execute_sql",
+                agent_name="SnowflakeAgent",
+                capability="read_only_sql_execution",
+            ),
+        ),
+    ),
     "technologychecker": IntegrationManifest(
         provider_id="technologychecker",
         display_name="TechnologyChecker",
@@ -417,12 +582,14 @@ EXTERNAL_API_KEY_PROVIDERS: Mapping[str, ExternalApiKeyProvider] = {
         description=field.description,
     )
     for manifest in INTEGRATION_MANIFESTS.values()
+    if manifest.uses_external_api_keys
     for field in manifest.fields
 }
 
 _KEY_ID_TO_LOCATION: Mapping[str, tuple[str, str]] = {
     field.key_id: (manifest.provider_id, field.field_id)
     for manifest in INTEGRATION_MANIFESTS.values()
+    if manifest.uses_external_api_keys
     for field in manifest.fields
 }
 
@@ -473,6 +640,15 @@ def get_integration_manifests() -> list[IntegrationManifest]:
 
 def get_integration_specs() -> list[IntegrationSpec]:
     return get_integration_manifests()
+
+
+def get_external_api_key_integration_manifests() -> list[IntegrationManifest]:
+    return [manifest for manifest in get_integration_manifests() if manifest.uses_external_api_keys]
+
+
+def is_external_api_key_integration(integration_id: str) -> bool:
+    manifest = INTEGRATION_MANIFESTS.get(integration_id)
+    return bool(manifest and manifest.uses_external_api_keys)
 
 
 def integration_location_for_key_id(key_id: str) -> tuple[str, str]:

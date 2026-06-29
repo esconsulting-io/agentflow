@@ -66,6 +66,17 @@ def test_integration_dependency_serializer_ignores_legacy_mock_attributes() -> N
     assert integration_dependencies_to_dicts(Mock()) == []
 
 
+def test_snowflake_dependency_is_catalog_visible_without_external_key_projection() -> None:
+    dependency = ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution")
+
+    assert dependency.to_dict() == {
+        "provider_id": "snowflake",
+        "required": True,
+        "visibility": "catalog",
+        "capability": "read_only_sql_execution",
+    }
+
+
 @pytest.mark.asyncio
 async def test_required_dependency_is_available_when_platform_key_resolves() -> None:
     tool = SimpleNamespace(
@@ -195,3 +206,23 @@ async def test_availability_can_exclude_runtime_only_dependencies() -> None:
 
     assert [dependency.provider_id for dependency in all_dependencies.dependencies] == ["perplexity", "reddit"]
     assert [dependency.provider_id for dependency in catalog_dependencies.dependencies] == ["perplexity"]
+
+
+@pytest.mark.asyncio
+async def test_managed_dependency_reports_no_external_key_fields() -> None:
+    tool = SimpleNamespace(
+        name="execute_sql",
+        integration_dependencies=(
+            ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution"),
+        ),
+    )
+    service = _StatusService([_status("snowflake")])
+
+    availability = await resolve_tool_integration_availability(tool, "tenant-a", service=service)
+
+    dependency = availability.dependencies[0]
+    assert dependency.provider_id == "snowflake"
+    assert dependency.configured is False
+    assert dependency.available is False
+    assert dependency.missing_fields == ()
+    assert dependency.fields == ()

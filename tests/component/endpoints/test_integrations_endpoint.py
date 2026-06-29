@@ -208,6 +208,29 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert youtube["source"] == "none"
     assert youtube["configured"] is False
 
+    snowflake = by_id["snowflake"]
+    assert snowflake["auth_scheme"] == "key_pair"
+    assert snowflake["credential_mode"] == "managed_key_pair"
+    assert snowflake["fields"] == []
+    assert snowflake["field_status"] == []
+    assert snowflake["source"] == "none"
+    assert snowflake["configured"] is False
+    assert "warehouse_analytics" in snowflake["capabilities"]
+    assert snowflake["agent_bindings"] == [
+        {
+            "agent_name": "SnowflakeAgent",
+            "binding_type": "sub_agent",
+            "parent_agent_name": "MainAgent",
+        }
+    ]
+    assert snowflake["tool_bindings"] == [
+        {"tool_name": "list_schemas", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
+        {"tool_name": "search_tables", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
+        {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
+        {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
+        {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
+    ]
+
     reddit = by_id["reddit"]
     assert {field["id"] for field in reddit["fields"]} == {"client_id", "client_secret", "user_agent"}
     # The reddit user_agent field is public (not a secret).
@@ -307,6 +330,31 @@ def test_get_integration_returns_single(monkeypatch):
     assert response.status_code == 200
     assert response.json()["id"] == "perplexity"
     assert [field["id"] for field in response.json()["fields"]] == ["api_key"]
+    assert response.json()["credential_mode"] == "external_api_key"
+
+
+def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.list_integration_status = AsyncMock(return_value=_all_statuses())
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.get("/api/v1/integrations/snowflake")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == "snowflake"
+    assert body["credential_mode"] == "managed_key_pair"
+    assert body["fields"] == []
+    assert body["tool_bindings"][0] == {
+        "tool_name": "list_schemas",
+        "agent_name": "SnowflakeAgent",
+        "capability": "schema_discovery",
+    }
 
 
 def test_get_integration_unknown_id_returns_404(monkeypatch):
@@ -645,6 +693,24 @@ def test_save_unknown_integration_returns_404(monkeypatch):
     service.save_integration_credentials.assert_not_called()
 
 
+def test_save_snowflake_rejects_external_key_storage(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.put("/api/v1/integrations/snowflake", json={"credentials": {}})
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "Integration 'snowflake' does not support credential updates through this endpoint."
+    }
+    service.save_integration_credentials.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # POST test (v1 stub)
 # ---------------------------------------------------------------------------
@@ -917,6 +983,27 @@ def test_test_integration_unknown_id_returns_404(monkeypatch):
     service.set_integration_probe_result.assert_not_called()
 
 
+def test_test_snowflake_rejects_external_key_probe(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+    resolver = _resolver_with(return_value=_resolved_api_key("should-not-resolve"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
+
+    response = client.post("/api/v1/integrations/snowflake/test")
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "Integration 'snowflake' does not support credential updates through this endpoint."
+    }
+    resolver.resolve_api_key.assert_not_called()
+    service.set_integration_probe_result.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # DELETE
 # ---------------------------------------------------------------------------
@@ -943,17 +1030,35 @@ def test_delete_integration_soft_deletes(monkeypatch):
     )
 
 
-def test_delete_unknown_integration_returns_400(monkeypatch):
+def test_delete_unknown_integration_returns_404(monkeypatch):
     _allow_user_admin(monkeypatch)
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
     client = TestClient(app)
 
     service = AsyncMock()
-    service.delete_integration = AsyncMock(side_effect=ValueError("Unknown integration id 'nope'."))
     monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
 
     response = client.delete("/api/v1/integrations/nope")
 
-    assert response.status_code == 400
+    assert response.status_code == 404
     assert response.json() == {"detail": "Unknown integration id 'nope'."}
+    service.delete_integration.assert_not_called()
+
+
+def test_delete_snowflake_rejects_external_key_storage(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.delete("/api/v1/integrations/snowflake")
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "Integration 'snowflake' does not support credential updates through this endpoint."
+    }
+    service.delete_integration.assert_not_called()

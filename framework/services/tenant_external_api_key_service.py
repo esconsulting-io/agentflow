@@ -42,10 +42,12 @@ from framework.integrations.manifests import (
     ExternalApiKeyProvider,
     IntegrationField,
     IntegrationSpec,
+    get_external_api_key_integration_manifests,
     get_external_api_key_provider_options,
     get_integration_specs,
     integration_key_ids_for_provider,
     integration_location_for_key_id,
+    is_external_api_key_integration,
     is_external_api_key_provider,
     key_id_for_field,
     normalize_external_api_key_provider,
@@ -79,10 +81,12 @@ __all__ = (
     "IntegrationStatus",
     "TenantExternalApiKeyService",
     "get_external_api_key_provider_options",
+    "get_external_api_key_integration_manifests",
     "get_integration_specs",
     "get_tenant_external_api_key_service",
     "integration_location_for_key_id",
     "is_external_api_key_provider",
+    "is_external_api_key_integration",
     "key_id_for_field",
     "normalize_external_api_key_provider",
     "resolve_external_api_key",
@@ -185,6 +189,16 @@ class TenantExternalApiKeyService:
             self.invalidate_tenant_cache(tenant_id, key_id)
 
     @staticmethod
+    def _require_external_api_key_integration(integration_id: str) -> IntegrationSpec:
+        spec = INTEGRATION_SPECS.get(integration_id)
+        if spec is None:
+            supported = ", ".join(sorted(INTEGRATION_SPECS))
+            raise ValueError(f"Unknown integration id {integration_id!r}. Supported integrations: {supported}")
+        if not spec.uses_external_api_keys:
+            raise ValueError(f"Integration {integration_id!r} does not use tenant external API key storage.")
+        return spec
+
+    @staticmethod
     def _log_decryption_failure(
         *,
         tenant_id: str,
@@ -285,10 +299,7 @@ class TenantExternalApiKeyService:
         when absent). Cache entries for every underlying key id of the
         integration are invalidated.
         """
-        spec = INTEGRATION_SPECS.get(integration_id)
-        if spec is None:
-            supported = ", ".join(sorted(INTEGRATION_SPECS))
-            raise ValueError(f"Unknown integration id {integration_id!r}. Supported integrations: {supported}")
+        spec = self._require_external_api_key_integration(integration_id)
         if not credentials:
             raise ValueError(f"No credentials provided for integration {integration_id!r}.")
 
@@ -351,9 +362,7 @@ class TenantExternalApiKeyService:
         user_id: str,
     ) -> bool:
         """Soft-delete the active integration row. Returns False when absent."""
-        if integration_id not in INTEGRATION_SPECS:
-            supported = ", ".join(sorted(INTEGRATION_SPECS))
-            raise ValueError(f"Unknown integration id {integration_id!r}. Supported integrations: {supported}")
+        self._require_external_api_key_integration(integration_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
@@ -390,9 +399,7 @@ class TenantExternalApiKeyService:
         Intended for the live-connection probe flow (PR-2). Returns False when
         no active integration row exists for the tenant.
         """
-        if integration_id not in INTEGRATION_SPECS:
-            supported = ", ".join(sorted(INTEGRATION_SPECS))
-            raise ValueError(f"Unknown integration id {integration_id!r}. Supported integrations: {supported}")
+        self._require_external_api_key_integration(integration_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(

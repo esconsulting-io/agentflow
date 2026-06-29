@@ -442,9 +442,11 @@ def test_key_id_for_field_rejects_unknown_integration_and_field():
 
 
 def test_integration_specs_cover_all_provider_key_ids():
-    # The 11 underlying key ids resolve to 9 integrations (reddit groups 3).
-    assert len(INTEGRATION_SPECS) == 9
+    # The 11 underlying external key ids resolve to 9 external-key integrations
+    # (reddit groups 3). Snowflake is manifest-backed but not external-key-backed.
+    assert len(INTEGRATION_SPECS) == 10
     assert "reddit" in INTEGRATION_SPECS
+    assert INTEGRATION_SPECS["snowflake"].fields == ()
     assert {field.field_id for field in INTEGRATION_SPECS["reddit"].fields} == {
         "client_id",
         "client_secret",
@@ -515,6 +517,18 @@ async def test_save_integration_credentials_rejects_unknown_integration():
         await service.save_integration_credentials(
             tenant_id="tenant-a",
             integration_id="not_an_integration",
+            credentials={"api_key": "v"},
+            user_id="user-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_save_integration_credentials_rejects_managed_integration():
+    service = TenantExternalApiKeyService()
+    with pytest.raises(ValueError, match="does not use tenant external API key storage"):
+        await service.save_integration_credentials(
+            tenant_id="tenant-a",
+            integration_id="snowflake",
             credentials={"api_key": "v"},
             user_id="user-1",
         )

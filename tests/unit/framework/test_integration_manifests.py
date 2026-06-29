@@ -8,13 +8,17 @@ from framework.integrations.manifests import (
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_MANIFESTS,
     INTEGRATION_SPECS,
+    IntegrationAgentBinding,
     IntegrationField,
     IntegrationManifest,
     IntegrationProbeBinding,
+    IntegrationToolBinding,
     get_integration_manifest,
     integration_key_ids_for_provider,
     integration_location_for_key_id,
+    is_external_api_key_integration,
     key_id_for_field,
+    validate_integration_manifest_agent_bindings,
 )
 from framework.services import tenant_external_api_key_service as external_key_service
 
@@ -42,6 +46,7 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
         "opencorporates",
         "openweather",
         "youtube",
+        "snowflake",
     }
     assert INTEGRATION_SPECS is INTEGRATION_MANIFESTS
     assert external_key_service.INTEGRATION_SPECS is INTEGRATION_MANIFESTS
@@ -62,9 +67,12 @@ def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> Non
         "youtube",
     }
     assert set(EXTERNAL_API_KEY_PROVIDERS) == expected_key_ids
+    assert "snowflake" not in EXTERNAL_API_KEY_PROVIDERS
     assert external_key_service.EXTERNAL_API_KEY_PROVIDERS is EXTERNAL_API_KEY_PROVIDERS
 
     for manifest in INTEGRATION_MANIFESTS.values():
+        if not manifest.uses_external_api_keys:
+            continue
         for field in manifest.fields:
             provider = EXTERNAL_API_KEY_PROVIDERS[field.key_id]
             assert provider.id == field.key_id
@@ -81,10 +89,12 @@ def test_manifest_fields_are_strict_and_complete() -> None:
         assert manifest.integration_id == provider_id
         assert manifest.docs_url is not None
         assert manifest.docs_url.startswith("https://")
-        assert manifest.probe is not None
-        assert manifest.probe.probe_id == provider_id
         assert manifest.capabilities
-        assert manifest.tool_bindings == ()
+        if manifest.uses_external_api_keys:
+            assert manifest.probe is not None
+            assert manifest.probe.probe_id == provider_id
+            assert manifest.tool_bindings == ()
+            assert is_external_api_key_integration(provider_id) is True
 
         field_ids = [field.field_id for field in manifest.fields]
         assert len(field_ids) == len(set(field_ids))
@@ -104,6 +114,33 @@ def test_manifest_fields_are_strict_and_complete() -> None:
     assert reddit_fields["user_agent"].default == "AccountResearch/1.0"
 
 
+def test_snowflake_manifest_is_managed_and_not_external_key_backed() -> None:
+    manifest = INTEGRATION_MANIFESTS["snowflake"]
+
+    assert manifest.auth_scheme == "key_pair"
+    assert manifest.credential_mode == "managed_key_pair"
+    assert manifest.uses_external_api_keys is False
+    assert is_external_api_key_integration("snowflake") is False
+    assert manifest.fields == ()
+    assert manifest.probe is None
+    assert integration_key_ids_for_provider("snowflake") == ()
+    assert "warehouse_analytics" in manifest.capabilities
+    assert manifest.agent_bindings_to_dicts() == [
+        {
+            "agent_name": "SnowflakeAgent",
+            "binding_type": "sub_agent",
+            "parent_agent_name": "MainAgent",
+        }
+    ]
+    assert manifest.tool_bindings_to_dicts() == [
+        {"tool_name": "list_schemas", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
+        {"tool_name": "search_tables", "agent_name": "SnowflakeAgent", "capability": "schema_discovery"},
+        {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
+        {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
+        {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
+    ]
+
+
 def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
     assert get_integration_manifest("perplexity").provider_id == "perplexity"
 
@@ -115,6 +152,7 @@ def test_manifest_lookup_rejects_aliases_and_coercion() -> None:
 def test_integration_key_ids_for_provider_returns_manifest_key_ids() -> None:
     assert integration_key_ids_for_provider("perplexity") == ("perplexity",)
     assert integration_key_ids_for_provider("youtube") == ("youtube",)
+    assert integration_key_ids_for_provider("snowflake") == ()
     assert integration_key_ids_for_provider("reddit") == (
         "reddit_client_id",
         "reddit_client_secret",
@@ -201,4 +239,98 @@ def test_manifest_dataclasses_reject_malformed_manifest_definitions() -> None:
             docs_url="http://example.com/docs",
             probe=IntegrationProbeBinding("example"),
             capabilities=("example",),
+        )
+
+    with pytest.raises(ValueError, match="external_api_key manifests"):
+        IntegrationManifest(
+            provider_id="example",
+            display_name="Example",
+            category="example",
+            description="Example integration.",
+            auth_scheme="api_key",
+            fields=(),
+            docs_url="https://example.com/docs",
+            probe=IntegrationProbeBinding("example"),
+            capabilities=("example",),
+        )
+
+    with pytest.raises(ValueError, match="tool_name"):
+        IntegrationToolBinding(tool_name="ListSchemas", agent_name="SnowflakeAgent")
+
+    with pytest.raises(ValueError, match="binding_type"):
+        IntegrationAgentBinding(
+            agent_name="SnowflakeAgent",
+            binding_type=cast(Any, "tool"),
+        )
+
+
+def test_manifest_agent_bindings_reference_registered_agents() -> None:
+    from agents import register_agent_implementations
+    from framework.agents.agent_factory import AgentFactory
+
+    original_implementations = AgentFactory.list_implementations()
+    try:
+        AgentFactory.clear_registrations()
+        register_agent_implementations()
+
+        validate_integration_manifest_agent_bindings(AgentFactory.list_implementations().keys())
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in original_implementations.items():
+            AgentFactory.register_implementation(name, implementation)
+
+
+def test_manifest_agent_binding_validation_rejects_unknown_agent_references() -> None:
+    manifest = IntegrationManifest(
+        provider_id="example",
+        display_name="Example",
+        category="example",
+        description="Example managed integration.",
+        auth_scheme="key_pair",
+        credential_mode="managed_key_pair",
+        fields=(),
+        docs_url="https://example.com/docs",
+        probe=None,
+        capabilities=("example",),
+        agent_bindings=(
+            IntegrationAgentBinding(
+                agent_name="MissingAgent",
+                binding_type="sub_agent",
+                parent_agent_name="MainAgent",
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="unknown agent_name 'MissingAgent'"):
+        validate_integration_manifest_agent_bindings(
+            {"MainAgent", "SnowflakeAgent"},
+            manifests={"example": manifest},
+        )
+
+
+def test_manifest_tool_binding_validation_rejects_unknown_agent_references() -> None:
+    manifest = IntegrationManifest(
+        provider_id="example",
+        display_name="Example",
+        category="example",
+        description="Example managed integration.",
+        auth_scheme="key_pair",
+        credential_mode="managed_key_pair",
+        fields=(),
+        docs_url="https://example.com/docs",
+        probe=None,
+        capabilities=("example",),
+        tool_bindings=(
+            IntegrationToolBinding(
+                tool_name="example_tool",
+                agent_name="MissingAgent",
+                capability="example",
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="unknown tool_bindings.agent_name 'MissingAgent'"):
+        validate_integration_manifest_agent_bindings(
+            {"MainAgent", "SnowflakeAgent"},
+            manifests={"example": manifest},
         )

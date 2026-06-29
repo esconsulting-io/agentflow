@@ -27,6 +27,9 @@ def register_agent_implementations() -> None:
     for agent_class in _discover_agent_implementations():
         agent_name = _decorated_agent_name(agent_class)
         AgentFactory.register_implementation(agent_name, agent_class)
+    from framework.integrations.manifests import validate_integration_manifest_agent_bindings
+
+    validate_integration_manifest_agent_bindings(AgentFactory.list_implementations().keys())
 
 
 def _discover_agent_implementations() -> tuple[type, ...]:

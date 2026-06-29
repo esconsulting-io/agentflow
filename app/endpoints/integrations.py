@@ -26,7 +26,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.integrations.credential_resolver import get_credential_resolver
-from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField
+from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
 from framework.integrations.probes import run_integration_probe
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -65,6 +65,22 @@ class IntegrationFieldStatusResponse(BaseModel):
     source: str  # "tenant" | "platform" | "none"
 
 
+class IntegrationToolBindingResponse(BaseModel):
+    """Catalog-visible binding from an integration to a code-defined tool."""
+
+    tool_name: str
+    agent_name: str | None = None
+    capability: str | None = None
+
+
+class IntegrationAgentBindingResponse(BaseModel):
+    """Catalog-visible binding from an integration to a code-defined agent surface."""
+
+    agent_name: str
+    binding_type: str
+    parent_agent_name: str | None = None
+
+
 class IntegrationResponse(BaseModel):
     """Full integration view: spec + per-tenant configuration status."""
 
@@ -72,8 +88,13 @@ class IntegrationResponse(BaseModel):
     display_name: str
     category: str
     description: str
+    auth_scheme: str
+    credential_mode: str
     docs_url: str | None = None
+    capabilities: list[str]
     fields: list[IntegrationFieldSpecResponse]
+    tool_bindings: list[IntegrationToolBindingResponse]
+    agent_bindings: list[IntegrationAgentBindingResponse]
     configured: bool
     source: str  # "tenant" | "platform" | "none"
     field_status: list[IntegrationFieldStatusResponse]
@@ -195,8 +216,17 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
         display_name=status.display_name,
         category=status.category,
         description=status.description,
+        auth_scheme=spec.auth_scheme,
+        credential_mode=spec.credential_mode,
         docs_url=spec.docs_url,
+        capabilities=list(spec.capabilities),
         fields=field_specs,
+        tool_bindings=[
+            IntegrationToolBindingResponse(**binding_payload) for binding_payload in spec.tool_bindings_to_dicts()
+        ],
+        agent_bindings=[
+            IntegrationAgentBindingResponse(**binding_payload) for binding_payload in spec.agent_bindings_to_dicts()
+        ],
         configured=_integration_configured(status),
         source=_integration_source(status),
         field_status=field_status,
@@ -206,9 +236,21 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
     )
 
 
-def _require_known_integration(integration_id: str) -> None:
-    if integration_id not in INTEGRATION_SPECS:
+def _require_known_integration(integration_id: str) -> IntegrationManifest:
+    spec = INTEGRATION_SPECS.get(integration_id)
+    if spec is None:
         raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    return spec
+
+
+def _require_external_api_key_integration(integration_id: str) -> IntegrationManifest:
+    spec = _require_known_integration(integration_id)
+    if not spec.uses_external_api_keys:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} does not support credential updates through this endpoint.",
+        )
+    return spec
 
 
 async def _integration_status_or_404(tenant_id: str, integration_id: str) -> IntegrationStatus:
@@ -251,8 +293,7 @@ async def save_integration(
 ) -> IntegrationResponse:
     """Replace an integration's credentials (full set of required fields)."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    _require_known_integration(integration_id)
-    spec = INTEGRATION_SPECS[integration_id]
+    spec = _require_external_api_key_integration(integration_id)
     try:
         payload = await request.json()
     except ValueError as exc:
@@ -321,8 +362,7 @@ async def test_integration(
     directly. The probe result is persisted on the active integration row.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    _require_known_integration(integration_id)
-    spec = INTEGRATION_SPECS[integration_id]
+    spec = _require_external_api_key_integration(integration_id)
     tenant_id = current_user.tenant_name
 
     ok = True
@@ -407,6 +447,7 @@ async def delete_integration(
 ) -> SuccessResponse:
     """Soft-delete a tenant integration's stored credentials."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    _require_external_api_key_integration(integration_id)
     try:
         await get_tenant_external_api_key_service().delete_integration(
             tenant_id=current_user.tenant_name,

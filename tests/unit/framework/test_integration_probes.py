@@ -172,18 +172,23 @@ def test_integration_probes_registry_covers_every_probe():
     assert set(INTEGRATION_PROBES) == expected
 
 
-def test_integration_probes_match_integration_specs():
-    """Drift guard: every manifest must have a probe and vice versa.
+def test_integration_probes_match_external_key_integration_specs():
+    """Drift guard: every external-key manifest must have a probe and vice versa.
 
-    INTEGRATION_MANIFESTS is the static provider catalog while INTEGRATION_PROBES
-    is hand-maintained; adding a provider without a probe binding must
-    fail CI here rather than surfacing as a runtime error from the /test endpoint.
+    Native manifest-backed providers, such as Snowflake, use provider-specific
+    readiness and connection checks instead of the generic HTTP credential probe
+    registry.
     """
     manifest_probe_ids = {
-        manifest.probe.probe_id for manifest in INTEGRATION_MANIFESTS.values() if manifest.probe is not None
+        manifest.probe.probe_id
+        for manifest in INTEGRATION_MANIFESTS.values()
+        if manifest.uses_external_api_keys and manifest.probe is not None
+    }
+    external_key_manifest_ids = {
+        provider_id for provider_id, manifest in INTEGRATION_MANIFESTS.items() if manifest.uses_external_api_keys
     }
 
-    assert manifest_probe_ids == set(INTEGRATION_MANIFESTS)
+    assert manifest_probe_ids == external_key_manifest_ids
     assert set(INTEGRATION_PROBES) == manifest_probe_ids
 
 
