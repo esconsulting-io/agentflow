@@ -126,12 +126,21 @@ def test_public_event_metadata_includes_primary_llm_metrics():
                 "primary_total_cost_usd": 0.037,
                 "primary_context_window_size": 128000,
                 "primary_context_usage_percentage": 1.207,
+                "primary_context_usage_summary": {
+                    "version": 1,
+                    "context_window_tokens": 128000,
+                    "detail_available": True,
+                    "categories": [{"id": "tools", "label": "Tools", "tokens": 75, "item_count": 3}],
+                },
+                "primary_context_usage_detail": {"categories": [{"items": [{"content": "raw schema"}]}]},
             },
         ),
         metadata=EventMetadata(content_type="markdown"),
     )
 
-    metadata = event_to_public_dict(event)["metadata"]
+    public_event = event_to_public_dict(event)
+    metadata = public_event["metadata"]
+    custom_metrics = public_event["content"]["custom_metrics"]
 
     assert metadata["primary_provider"] == "openai"
     assert metadata["primary_model"] == "openai/gpt-5.4-mini"
@@ -147,6 +156,14 @@ def test_public_event_metadata_includes_primary_llm_metrics():
     assert metadata["primary_total_cost_usd"] == 0.037
     assert metadata["primary_context_window_size"] == 128000
     assert metadata["primary_context_usage_percentage"] == 1.207
+    assert metadata["primary_context_usage"]["input_tokens"] == 1200
+    assert metadata["primary_context_usage"]["usage_ratio"] == 1200 / 128000
+    assert metadata["primary_context_usage"]["categories"] == [
+        {"id": "tools", "label": "Tools", "tokens": 1200, "item_count": 3}
+    ]
+    assert "primary_context_usage_summary" in custom_metrics
+    assert "primary_context_usage_detail" not in custom_metrics
+    assert "primary_context_usage_detail" not in metadata
 
 
 def test_public_event_metadata_omits_missing_primary_llm_metrics():

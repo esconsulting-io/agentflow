@@ -19,6 +19,7 @@ import pytest
 
 from app.endpoints import conversations
 from app.middleware.auth0_middleware import Auth0User
+from framework.context_usage import CONTEXT_USAGE_DETAIL_METRIC_KEY, CONTEXT_USAGE_SUMMARY_METRIC_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
@@ -3169,6 +3170,142 @@ def test_get_conversation_llm_format_accepts_debug_scoped_machine_without_base_s
 
     assert response.status_code == 200
     access_mock.assert_awaited_once_with("conv_llm", "auth0|user_test")
+
+
+def test_get_conversation_context_usage_detail_returns_metric_snapshot():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    metric = _make_metric(
+        call_id="call_context",
+        custom_metrics={
+            "primary_input_tokens": 79_000,
+            "primary_context_window_size": 200_000,
+            CONTEXT_USAGE_SUMMARY_METRIC_KEY: {
+                "version": 1,
+                "context_window_tokens": 200_000,
+                "detail_available": True,
+                "categories": [{"id": "instructions", "label": "System instructions", "tokens": 3400, "item_count": 1}],
+            },
+            CONTEXT_USAGE_DETAIL_METRIC_KEY: {
+                "version": 1,
+                "model": "openai/gpt-5.4",
+                "categories": [
+                    {
+                        "id": "instructions",
+                        "label": "System instructions",
+                        "tokens": 3400,
+                        "items": [
+                            {
+                                "id": "instructions-1",
+                                "label": "System instructions 1",
+                                "source_type": "system_message",
+                                "tokens": 3400,
+                                "content": "Follow the system prompt.",
+                                "metadata": {},
+                                "render_order": 0,
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    )
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock(return_value=[metric])
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(origin_type=conversations.AGENT_LAB_LANE_ORIGIN_TYPE)),
+        ) as get_conversation_mock,
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_context")
+
+    assert response.status_code == 200
+    access_mock.assert_awaited_once_with("conv_1", "auth0|user_test")
+    get_conversation_mock.assert_awaited_once_with("conv_1")
+    mock_db.get_execution_metrics.assert_awaited_once_with("call_context")
+    body = response.json()
+    assert body["source"] == "execution_metrics.custom_metrics"
+    assert body["summary"]["input_tokens"] == 79_000
+    assert body["summary"]["usage_ratio"] == 79_000 / 200_000
+    assert body["summary"]["categories"][0]["tokens"] == 79_000
+    assert body["detail"]["categories"][0]["tokens"] == 79_000
+    assert body["detail"]["categories"][0]["items"][0]["tokens"] == 79_000
+    assert body["detail"]["categories"][0]["items"][0]["content"] == "Follow the system prompt."
+    assert body["detail"]["ordered_items"][0]["id"] == "instructions-1"
+    assert body["detail"]["ordered_items"][0]["render_order"] == 0
+
+
+def test_get_conversation_context_usage_detail_requires_conversation_scope_before_loading_metrics():
+    app = _build_test_app(_test_machine_without_conversation_scope)
+    client = TestClient(app)
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock,
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock()) as get_conversation_mock,
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_context")
+
+    assert response.status_code == 403
+    assert "agentflow:conversations" in response.json()["detail"]
+    access_mock.assert_not_awaited()
+    get_conversation_mock.assert_not_awaited()
+    mock_db.get_execution_metrics.assert_not_awaited()
+
+
+def test_get_conversation_context_usage_detail_requires_conversation_access_before_loading_metrics():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock()
+    access_denied = HTTPException(status_code=403, detail="denied")
+
+    with (
+        patch.object(
+            conversations, "require_conversation_access", new=AsyncMock(side_effect=access_denied)
+        ) as access_mock,
+        patch.object(conversations.ConversationService, "get_conversation", new=AsyncMock()) as get_conversation_mock,
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_context")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "denied"
+    access_mock.assert_awaited_once_with("conv_1", "auth0|user_test")
+    get_conversation_mock.assert_not_awaited()
+    mock_db.get_execution_metrics.assert_not_awaited()
+
+
+def test_get_conversation_context_usage_detail_requires_agent_lab_lane_before_loading_metrics():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=_make_conversation(origin_type="user_chat")),
+        ) as get_conversation_mock,
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_1/context-usage/call_context")
+
+    assert response.status_code == 404
+    assert "not an Agent Lab lane" in response.json()["detail"]
+    access_mock.assert_awaited_once_with("conv_1", "auth0|user_test")
+    get_conversation_mock.assert_awaited_once_with("conv_1")
+    mock_db.get_execution_metrics.assert_not_awaited()
 
 
 def test_timeline_includes_tool_execution_events_in_correct_order():

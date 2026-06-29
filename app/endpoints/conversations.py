@@ -47,7 +47,9 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from app.schemas.goals import GoalActionRequest, GoalOverviewResponse, GoalStartRequest, goal_overview_response
 from framework.agents.agent import Agent
+from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
+    AGENT_LAB_LANE_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
     CONVERSATION_ORIGIN_TYPES,
@@ -665,6 +667,72 @@ class ConversationLlmFormatResponse(BaseModel):
     message_count: int
     final_state: ConversationLlmFinalStateResponse
     raw_parts: list[ConversationLlmRawPartResponse]
+
+
+class _ConversationContextUsageResponseModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ConversationContextUsageCategorySummaryResponse(_ConversationContextUsageResponseModel):
+    """Public context usage summary row for one category."""
+
+    id: str
+    label: str
+    tokens: int
+    item_count: int | None = None
+
+
+class ConversationContextUsageSummaryResponse(_ConversationContextUsageResponseModel):
+    """Public context usage summary for one assistant response."""
+
+    version: Literal[1]
+    categories: list[ConversationContextUsageCategorySummaryResponse]
+    detail_available: bool
+    input_tokens: int | None = None
+    context_window_tokens: int | None = None
+    usage_ratio: float | None = None
+
+
+class ConversationContextUsageItemResponse(_ConversationContextUsageResponseModel):
+    """Raw context detail item for one context usage category."""
+
+    id: str
+    label: str
+    source_type: str
+    tokens: int
+    content: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    render_order: int
+
+
+class ConversationContextUsageCategoryDetailResponse(_ConversationContextUsageResponseModel):
+    """Context usage category with raw inspectable items."""
+
+    id: str
+    label: str
+    tokens: int
+    items: list[ConversationContextUsageItemResponse]
+
+
+class ConversationContextUsageDetailPayloadResponse(_ConversationContextUsageResponseModel):
+    """Agent Lab raw context usage detail payload."""
+
+    version: Literal[1]
+    model: str | None = None
+    generated_at: str | None = None
+    context_window_tokens: int | None = None
+    categories: list[ConversationContextUsageCategoryDetailResponse]
+    ordered_items: list[ConversationContextUsageItemResponse]
+
+
+class ConversationContextUsageDetailResponse(_ConversationContextUsageResponseModel):
+    """Agent Lab response for the context used by one assistant response."""
+
+    conversation_id: str
+    call_id: str
+    source: Literal["execution_metrics.custom_metrics"]
+    summary: ConversationContextUsageSummaryResponse
+    detail: ConversationContextUsageDetailPayloadResponse
 
 
 class ConversationSummary(BaseModel):
@@ -2696,6 +2764,47 @@ async def get_conversation_llm_format(
             note="Reconstructed from conversation_parts",
         ),
         raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
+    )
+
+
+@router.get("/{conversation_id}/context-usage/{call_id}", response_model=ConversationContextUsageDetailResponse)
+async def get_conversation_context_usage_detail(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    call_id: str = Path(..., description="The assistant execution call ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> ConversationContextUsageDetailResponse:
+    """Return raw Agent Lab context detail for a single assistant response."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    conversation = await ConversationService.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found")
+    if conversation.origin_type != AGENT_LAB_LANE_ORIGIN_TYPE:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Conversation '{conversation_id}' is not an Agent Lab lane",
+        )
+
+    db = await get_database()
+    metrics = await db.get_execution_metrics(call_id)
+    metric = next((item for item in metrics if item.conversation_id == conversation_id), None)
+    if metric is None:
+        raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
+
+    custom_metrics = metric.custom_metrics or {}
+    summary = public_context_usage_from_metrics(custom_metrics)
+    detail = context_usage_detail_from_metrics(custom_metrics)
+    if summary is None or detail is None:
+        raise HTTPException(status_code=404, detail=f"Context usage for call {call_id} not found")
+
+    return ConversationContextUsageDetailResponse(
+        conversation_id=conversation_id,
+        call_id=call_id,
+        source="execution_metrics.custom_metrics",
+        summary=ConversationContextUsageSummaryResponse(**summary),
+        detail=ConversationContextUsageDetailPayloadResponse(**detail),
     )
 
 

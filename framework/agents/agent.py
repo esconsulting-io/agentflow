@@ -65,6 +65,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
+from framework.context_usage import record_context_usage_snapshot
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
@@ -1096,6 +1097,15 @@ class Agent(PromptMixin, Executable):
             ),
             None,
         )
+
+        def _record_context_usage_attempt() -> None:
+            record_context_usage_snapshot(
+                context,
+                messages=create_response_kwargs["messages"],
+                tools=create_response_kwargs.get("tools"),
+                model=target_model,
+            )
+
         # ``create_response`` returns a stream that owns an LLM concurrency
         # slot, released only when the stream is ``aclose()``d
         # (``_LLMSlotStream.aclose``). The ``asyncio.wait_for`` below bounds
@@ -1109,6 +1119,7 @@ class Agent(PromptMixin, Executable):
         yield open_stream_phase.start_event(), None
         open_stream_result = {"attempts": 1}
         try:
+            _record_context_usage_attempt()
             stream_generator = await asyncio.wait_for(
                 self.llm_service.create_response(**create_response_kwargs),
                 timeout=self._llm_timeout,
@@ -1121,6 +1132,7 @@ class Agent(PromptMixin, Executable):
             response_metadata.clear()
             if isinstance(trace_diagnostics, dict):
                 response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
+            _record_context_usage_attempt()
             stream_generator = await asyncio.wait_for(
                 self.llm_service.create_response(**create_response_kwargs),
                 timeout=self._llm_timeout,
@@ -1149,6 +1161,7 @@ class Agent(PromptMixin, Executable):
                 response_metadata.clear()
                 if isinstance(trace_diagnostics, dict):
                     response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
+                _record_context_usage_attempt()
                 stream_generator = await asyncio.wait_for(
                     self.llm_service.create_response(**create_response_kwargs),
                     timeout=self._llm_timeout,

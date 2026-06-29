@@ -21,6 +21,7 @@ import uuid
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
 from framework.cancellation import OperationCancelled, deregister_call, register_call
 from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
 from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
@@ -285,6 +286,9 @@ class ExecutionMetrics:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for event content."""
+        public_custom_metrics = dict(self.custom_metrics or {})
+        for key in PRIVATE_CONTEXT_USAGE_METRIC_KEYS:
+            public_custom_metrics.pop(key, None)
         return {
             "duration": self.duration,
             "success": self.success,
@@ -298,7 +302,7 @@ class ExecutionMetrics:
             "models_used": self.models_used,
             "context_window_size": self.context_window_size,
             "context_usage_percentage": self.context_usage_percentage,
-            "custom_metrics": self.custom_metrics,
+            "custom_metrics": public_custom_metrics,
             "timestamp": self.timestamp.isoformat(),
         }
 

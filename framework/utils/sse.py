@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.kwargs_utils import build_call_id
@@ -143,6 +144,9 @@ def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
                 _log_invalid_primary_custom_metric(key, value)
             continue
         metadata[key] = value
+    context_usage = public_context_usage_from_metrics(custom_metrics)
+    if context_usage is not None:
+        metadata["primary_context_usage"] = context_usage
     return metadata
 
 

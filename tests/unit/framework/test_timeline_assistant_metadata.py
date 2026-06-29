@@ -30,6 +30,23 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
             "primary_total_cost_usd": 0.037,
             "primary_context_window_size": 128000,
             "primary_context_usage_percentage": 1.207,
+            "primary_context_usage_summary": {
+                "version": 1,
+                "context_window_tokens": 128000,
+                "detail_available": True,
+                "categories": [{"id": "tools", "label": "Tools", "tokens": 75, "item_count": 3}],
+            },
+            "primary_context_usage_detail": {
+                "version": 1,
+                "categories": [
+                    {
+                        "id": "tools",
+                        "label": "Tools",
+                        "tokens": 75,
+                        "items": [{"content": "raw tool schema text"}],
+                    }
+                ],
+            },
         },
     )
 
@@ -50,6 +67,12 @@ def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usa
     assert "cost_breakdown" not in metadata
     assert metadata["context_window_size"] == 128000
     assert metadata["context_usage_percentage"] == 1.207
+    assert metadata["context_usage"]["input_tokens"] == 1200
+    assert metadata["context_usage"]["usage_ratio"] == 1200 / 128000
+    assert metadata["context_usage"]["categories"] == [
+        {"id": "tools", "label": "Tools", "tokens": 1200, "item_count": 3}
+    ]
+    assert "primary_context_usage_detail" not in metadata
 
 
 def test_build_assistant_metadata_keeps_aggregate_cost_for_saved_runs_and_derives_provider():

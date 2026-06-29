@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from framework.context_usage import public_context_usage_from_metrics
 from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -318,6 +319,9 @@ def build_assistant_metadata(
         "context_window_size": _metric_number(cm, "primary_context_window_size"),
         "context_usage_percentage": _metric_number(cm, "primary_context_usage_percentage"),
     }
+    context_usage = public_context_usage_from_metrics(cm)
+    if context_usage is not None:
+        result["context_usage"] = context_usage
     reasoning = cm.get("primary_reasoning_effort")
     if reasoning is not None:
         result["reasoning_effort"] = reasoning
