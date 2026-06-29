@@ -16,29 +16,39 @@ endpoints). Secret values are never echoed back; only non-secret descriptors
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import SuccessResponse
+from app.endpoints.shared import SuccessResponse, get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
+from framework.integrations.native_provisioning import (
+    NativeIntegrationState,
+    get_native_integration_provisioning_service,
+)
 from framework.integrations.probes import run_integration_probe
 from framework.logging.enhanced_logger import get_logger
+from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import (
+    INTEGRATION_STATUS_CONFIGURED,
     INTEGRATION_STATUS_CONNECTED,
     INTEGRATION_STATUS_ERROR,
+    INTEGRATION_STATUS_UNCONFIGURED,
     IntegrationStatus,
     get_tenant_external_api_key_service,
 )
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
+
+IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "none"]
 
 
 def _field_is_secret(field: IntegrationField) -> bool:
@@ -81,6 +91,30 @@ class IntegrationAgentBindingResponse(BaseModel):
     parent_agent_name: str | None = None
 
 
+class IntegrationAvailabilityResponse(BaseModel):
+    """Non-secret provider availability for the current tenant."""
+
+    configured: bool
+    state: Literal["available", "not_configured", "error"]
+    source: IntegrationSource
+    message: str | None = None
+
+
+class IntegrationProvisioningResponse(BaseModel):
+    """Non-secret install/enablement state for native manifest bindings."""
+
+    state: Literal["not_installed", "enabled", "disabled", "partial"]
+    installed: bool
+    enabled: bool
+    disabled: bool
+    enabled_tool_names: list[str]
+    disabled_tool_names: list[str]
+    missing_tool_names: list[str]
+    enabled_agent_names: list[str]
+    disabled_agent_names: list[str]
+    missing_agent_names: list[str]
+
+
 class IntegrationResponse(BaseModel):
     """Full integration view: spec + per-tenant configuration status."""
 
@@ -95,8 +129,10 @@ class IntegrationResponse(BaseModel):
     fields: list[IntegrationFieldSpecResponse]
     tool_bindings: list[IntegrationToolBindingResponse]
     agent_bindings: list[IntegrationAgentBindingResponse]
+    availability: IntegrationAvailabilityResponse
+    provisioning: IntegrationProvisioningResponse | None = None
     configured: bool
-    source: str  # "tenant" | "platform" | "none"
+    source: str  # "tenant" | "platform" | "managed_secret" | "none"
     field_status: list[IntegrationFieldStatusResponse]
     status: str
     last_tested_at: datetime | None = None
@@ -110,6 +146,13 @@ class IntegrationListResponse(BaseModel):
 class IntegrationTestResponse(BaseModel):
     ok: bool
     error: str | None = None
+
+
+class IntegrationInstallResponse(BaseModel):
+    integration: IntegrationResponse
+    message: str
+    provisioned_tool_names: list[str]
+    provisioned_agent_names: list[str]
 
 
 def _validate_save_integration_payload(payload: Any) -> dict[str, str]:
@@ -155,16 +198,24 @@ def _field_source(field_status) -> str:
     return "none"
 
 
-def _integration_source(status: IntegrationStatus) -> str:
+def _integration_source(
+    status: IntegrationStatus,
+    *,
+    native_state: NativeIntegrationState | None = None,
+) -> IntegrationSource:
     """Roll per-field sources into one integration-level source.
 
     ``tenant`` when any field is tenant-configured, else ``platform`` when every
-    field has a platform fallback or an explicit non-secret default, else
-    ``none``.
+    field has a platform fallback or an explicit non-secret default. Native
+    providers use their managed credential availability source.
     """
+    if native_state is not None:
+        return native_state.availability.source
     if any(field.tenant_configured for field in status.fields):
         return "tenant"
     spec = INTEGRATION_SPECS[status.integration_id]
+    if spec.credential_mode == "managed_key_pair":
+        return "none"
     fields_by_id = {field.field_id: field for field in spec.fields}
     if status.fields and all(
         field.platform_configured
@@ -189,7 +240,41 @@ def _integration_configured(status: IntegrationStatus) -> bool:
     )
 
 
-def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
+def _availability_response(
+    *,
+    configured: bool,
+    source: IntegrationSource,
+    message: str | None = None,
+) -> IntegrationAvailabilityResponse:
+    return IntegrationAvailabilityResponse(
+        configured=configured,
+        state="available" if configured else "not_configured",
+        source=source,
+        message=message,
+    )
+
+
+def _native_provisioning_response(native_state: NativeIntegrationState) -> IntegrationProvisioningResponse:
+    provisioning = native_state.provisioning
+    return IntegrationProvisioningResponse(
+        state=provisioning.state,
+        installed=provisioning.installed,
+        enabled=provisioning.enabled,
+        disabled=provisioning.disabled,
+        enabled_tool_names=list(provisioning.enabled_tool_names),
+        disabled_tool_names=list(provisioning.disabled_tool_names),
+        missing_tool_names=list(provisioning.missing_tool_names),
+        enabled_agent_names=list(provisioning.enabled_agent_names),
+        disabled_agent_names=list(provisioning.disabled_agent_names),
+        missing_agent_names=list(provisioning.missing_agent_names),
+    )
+
+
+def _integration_response(
+    status: IntegrationStatus,
+    *,
+    native_state: NativeIntegrationState | None = None,
+) -> IntegrationResponse:
     spec = INTEGRATION_SPECS[status.integration_id]
     field_specs = [
         IntegrationFieldSpecResponse(
@@ -211,6 +296,21 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
         )
         for field in status.fields
     ]
+    configured = _integration_configured(status)
+    source = _integration_source(status, native_state=native_state)
+    availability = _availability_response(configured=configured, source=source)
+    provisioning = None
+    integration_status = status.status
+    if native_state is not None:
+        configured = native_state.availability.configured
+        availability = IntegrationAvailabilityResponse(
+            configured=configured,
+            state=native_state.availability.state,
+            source=source,
+            message=native_state.availability.message,
+        )
+        provisioning = _native_provisioning_response(native_state)
+        integration_status = INTEGRATION_STATUS_CONFIGURED if configured else INTEGRATION_STATUS_UNCONFIGURED
     return IntegrationResponse(
         id=status.integration_id,
         display_name=status.display_name,
@@ -227,10 +327,12 @@ def _integration_response(status: IntegrationStatus) -> IntegrationResponse:
         agent_bindings=[
             IntegrationAgentBindingResponse(**binding_payload) for binding_payload in spec.agent_bindings_to_dicts()
         ],
-        configured=_integration_configured(status),
-        source=_integration_source(status),
+        availability=availability,
+        provisioning=provisioning,
+        configured=configured,
+        source=source,
         field_status=field_status,
-        status=status.status,
+        status=integration_status,
         last_tested_at=status.last_tested_at,
         last_test_error=status.last_test_error,
     )
@@ -264,6 +366,63 @@ async def _integration_status_or_404(tenant_id: str, integration_id: str) -> Int
     raise HTTPException(status_code=500, detail=f"Integration {integration_id!r} status could not be resolved.")
 
 
+async def _native_states_for_statuses(
+    statuses: list[IntegrationStatus],
+    tenant_id: str,
+) -> dict[str, NativeIntegrationState]:
+    native_ids = [
+        status.integration_id
+        for status in statuses
+        if not INTEGRATION_SPECS[status.integration_id].uses_external_api_keys
+    ]
+    if not native_ids:
+        return {}
+    resolved = await asyncio.gather(
+        *(_safe_native_state(integration_id, tenant_id) for integration_id in native_ids),
+    )
+    return {
+        integration_id: state for integration_id, state in zip(native_ids, resolved, strict=True) if state is not None
+    }
+
+
+async def _safe_native_state(provider_id: str, tenant_id: str) -> NativeIntegrationState | None:
+    try:
+        return await get_native_integration_provisioning_service().get_state(provider_id, tenant_id)
+    except Exception as exc:  # noqa: BLE001 - list/detail status is best-effort and non-secret
+        logger.warning(
+            f"Native integration state lookup failed for {provider_id}/{tenant_id}: "
+            f"{redact_text(str(exc), max_chars=500)}",
+            event="native_integration.state_lookup_failed",
+            data={"provider_id": provider_id, "error_type": type(exc).__name__},
+        )
+        return None
+
+
+async def _invalidate_native_integration_caches(operation: str) -> None:
+    try:
+        tool_registry.invalidate_tenant_state()
+        await get_agent_registry().invalidate_cache()
+    except Exception as exc:
+        logger.error(
+            f"Native integration mutation committed but cache invalidation failed after {operation}: "
+            f"{redact_text(str(exc), max_chars=500)}",
+            event="native_integration.cache_invalidation_failed",
+            data={"operation": operation},
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Integration mutation committed but cache invalidation failed",
+        ) from exc
+
+
+async def _invalidate_native_integration_caches_best_effort(operation: str) -> None:
+    try:
+        await _invalidate_native_integration_caches(operation)
+    except HTTPException:
+        return
+
+
 @router.get("", response_model=IntegrationListResponse)
 async def list_integrations(
     current_user: Auth0User = Depends(get_current_principal),
@@ -271,7 +430,12 @@ async def list_integrations(
     """List every integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     statuses = await get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name)
-    return IntegrationListResponse(integrations=[_integration_response(status) for status in statuses])
+    native_states = await _native_states_for_statuses(statuses, current_user.tenant_name)
+    return IntegrationListResponse(
+        integrations=[
+            _integration_response(status, native_state=native_states.get(status.integration_id)) for status in statuses
+        ]
+    )
 
 
 @router.get("/{integration_id}", response_model=IntegrationResponse)
@@ -282,7 +446,10 @@ async def get_integration(
     """Return a single integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
-    return _integration_response(status)
+    native_state = None
+    if not INTEGRATION_SPECS[integration_id].uses_external_api_keys:
+        native_state = await _safe_native_state(integration_id, current_user.tenant_name)
+    return _integration_response(status, native_state=native_state)
 
 
 @router.put("/{integration_id}", response_model=IntegrationResponse)
@@ -362,8 +529,14 @@ async def test_integration(
     directly. The probe result is persisted on the active integration row.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
-    spec = _require_external_api_key_integration(integration_id)
+    spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
+    if not spec.uses_external_api_keys:
+        try:
+            result = await get_native_integration_provisioning_service().test_connection(integration_id, tenant_id)
+            return IntegrationTestResponse(ok=result.ok, error=result.error)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ok = True
     error: str | None = None
@@ -438,6 +611,53 @@ async def test_integration(
         )
 
     return IntegrationTestResponse(ok=ok, error=error)
+
+
+@router.post("/{integration_id}/install", response_model=IntegrationInstallResponse)
+async def install_integration(
+    integration_id: str = Path(..., min_length=1, max_length=64),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> IntegrationInstallResponse:
+    """Install a native manifest-backed integration by converging existing code capabilities."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    spec = _require_known_integration(integration_id)
+    if spec.uses_external_api_keys:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} is configured by saving credentials, not catalog install.",
+        )
+    try:
+        result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - native install failures must not expose raw backend details
+        await _invalidate_native_integration_caches_best_effort("failed native integration install")
+        logger.error(
+            f"Native integration install failed for {current_user.tenant_name}/{integration_id}: "
+            f"{redact_text(str(exc), max_chars=500)}",
+            event="native_integration.install_failed",
+            data={"integration_id": integration_id, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(status_code=500, detail="Native integration install failed.") from exc
+    await _invalidate_native_integration_caches("native integration install")
+    status = await _integration_status_or_404(current_user.tenant_name, integration_id)
+    integration = _integration_response(status, native_state=result.state)
+    provisioned_binding_count = len(result.provisioned_tool_names) + len(result.provisioned_agent_names)
+    if provisioned_binding_count:
+        message = (
+            f"Integration '{spec.display_name}' installed {provisioned_binding_count} new catalog bindings "
+            f"with state '{result.state.provisioning.state}'."
+        )
+    else:
+        message = (
+            f"Integration '{spec.display_name}' is already installed with state '{result.state.provisioning.state}'."
+        )
+    return IntegrationInstallResponse(
+        integration=integration,
+        message=message,
+        provisioned_tool_names=list(result.provisioned_tool_names),
+        provisioned_agent_names=list(result.provisioned_agent_names),
+    )
 
 
 @router.delete("/{integration_id}", response_model=SuccessResponse)
