@@ -618,6 +618,17 @@ def _catalog_response(manifest: McpCatalogManifest) -> McpCatalogItemResponse:
     )
 
 
+def _catalog_manifest_visible(manifest: McpCatalogManifest) -> bool:
+    return manifest.installable
+
+
+def _get_visible_mcp_catalog_manifest(catalog_id: str) -> McpCatalogManifest | None:
+    manifest = get_mcp_catalog_manifest(catalog_id)
+    if manifest is None or not _catalog_manifest_visible(manifest):
+        return None
+    return manifest
+
+
 def _credential_summary_response(credential: McpCredentialRecord) -> McpCredentialSummaryResponse:
     return McpCredentialSummaryResponse(
         credential_scope=credential.credential_scope,
@@ -741,7 +752,13 @@ async def list_mcp_catalog(
     current_user: Annotated[Auth0User, Depends(get_current_user)],
 ) -> McpCatalogListResponse:
     await _require_mcp_admin(current_user)
-    return McpCatalogListResponse(items=[_catalog_response(manifest) for manifest in list_mcp_catalog_manifests()])
+    return McpCatalogListResponse(
+        items=[
+            _catalog_response(manifest)
+            for manifest in list_mcp_catalog_manifests()
+            if _catalog_manifest_visible(manifest)
+        ]
+    )
 
 
 @router.get("/catalog/{catalog_id}", response_model=McpCatalogItemResponse)
@@ -750,7 +767,7 @@ async def get_mcp_catalog_item(
     current_user: Annotated[Auth0User, Depends(get_current_user)],
 ) -> McpCatalogItemResponse:
     await _require_mcp_admin(current_user)
-    manifest = get_mcp_catalog_manifest(catalog_id)
+    manifest = _get_visible_mcp_catalog_manifest(catalog_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail=f"MCP catalog item '{catalog_id}' not found")
     return _catalog_response(manifest)
@@ -763,16 +780,10 @@ async def install_mcp_catalog_item(
     current_user: Annotated[Auth0User, Depends(get_current_user)],
 ) -> McpCatalogInstallResponse:
     await _require_mcp_admin(current_user)
-    manifest = get_mcp_catalog_manifest(catalog_id)
+    manifest = _get_visible_mcp_catalog_manifest(catalog_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail=f"MCP catalog item '{catalog_id}' not found")
     catalog = _catalog_response(manifest)
-    if not manifest.installable:
-        return McpCatalogInstallResponse(
-            catalog=catalog,
-            next_action=manifest.next_action,
-            message=manifest.status_reason,
-        )
     if manifest.endpoint_url is None or manifest.server_name is None or manifest.auth_type is None:
         raise HTTPException(status_code=500, detail=f"MCP catalog item '{catalog_id}' is missing install metadata")
     default_scope = request.default_credential_scope or manifest.default_credential_scope

@@ -152,7 +152,7 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
     assert "payload" not in body
 
 
-async def test_list_mcp_catalog_returns_validation_statuses() -> None:
+async def test_list_mcp_catalog_returns_only_installable_validation_statuses() -> None:
     async with _client(_principal()) as client:
         response = await client.get("/api/v1/mcp/catalog")
 
@@ -160,14 +160,12 @@ async def test_list_mcp_catalog_returns_validation_statuses() -> None:
     body = response.json()
     by_id = {item["catalog_id"]: item for item in body["items"]}
     assert "id" not in body["items"][0]
+    assert {"asana", "hubspot", "metabase", "snowflake", "unleash"}.isdisjoint(by_id)
+    assert all(item["status"] in {"supported", "beta"} for item in body["items"])
+    assert all(item["installable"] is True for item in body["items"])
     assert by_id["linear"]["status"] == "supported"
     assert by_id["linear"]["next_action"] == "oauth"
     assert by_id["linear"]["installable"] is True
-    assert by_id["asana"]["status"] == "blocked"
-    assert by_id["asana"]["next_action"] == "blocked"
-    assert by_id["asana"]["installable"] is False
-    assert by_id["snowflake"]["status"] == "unsupported"
-    assert by_id["snowflake"]["next_action"] == "unsupported"
 
 
 async def test_install_mcp_catalog_supported_item_creates_server_and_returns_oauth_next_action(
@@ -227,7 +225,7 @@ async def test_install_mcp_catalog_supported_item_creates_server_and_returns_oau
     assert invalidated == ["x"]
 
 
-async def test_install_mcp_catalog_blocked_item_does_not_mutate_servers(
+async def test_install_mcp_catalog_blocked_item_returns_not_found_without_mutating_servers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _create_server(**_kwargs: Any) -> None:
@@ -242,12 +240,27 @@ async def test_install_mcp_catalog_blocked_item_does_not_mutate_servers(
     async with _client(_principal()) as client:
         response = await client.post("/api/v1/mcp/catalog/asana/install", json={})
 
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["catalog"]["catalog_id"] == "asana"
-    assert body["catalog"]["status"] == "blocked"
-    assert body["next_action"] == "blocked"
-    assert body["server"] is None
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "MCP catalog item 'asana' not found"
+
+
+async def test_install_mcp_catalog_unsupported_item_returns_not_found_without_mutating_servers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _create_server(**_kwargs: Any) -> None:
+        raise AssertionError("unsupported catalog entries must not create MCP servers")
+
+    async def _update_server(_server_id: str, **_kwargs: Any) -> None:
+        raise AssertionError("unsupported catalog entries must not update MCP servers")
+
+    monkeypatch.setattr(McpService, "create_server", _create_server)
+    monkeypatch.setattr(McpService, "update_server", _update_server)
+
+    async with _client(_principal()) as client:
+        response = await client.post("/api/v1/mcp/catalog/snowflake/install", json={})
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "MCP catalog item 'snowflake' not found"
 
 
 async def test_install_mcp_catalog_existing_server_updates_metadata(
@@ -309,6 +322,22 @@ async def test_mcp_catalog_rejects_invalid_catalog_id_casing() -> None:
         response = await client.get("/api/v1/mcp/catalog/Linear")
 
     assert response.status_code == 422, response.text
+
+
+async def test_get_mcp_catalog_blocked_item_returns_not_found() -> None:
+    async with _client(_principal()) as client:
+        response = await client.get("/api/v1/mcp/catalog/asana")
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "MCP catalog item 'asana' not found"
+
+
+async def test_get_mcp_catalog_unsupported_item_returns_not_found() -> None:
+    async with _client(_principal()) as client:
+        response = await client.get("/api/v1/mcp/catalog/snowflake")
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "MCP catalog item 'snowflake' not found"
 
 
 async def test_create_mcp_server_rejects_http_icon_url_before_service(monkeypatch: pytest.MonkeyPatch) -> None:
