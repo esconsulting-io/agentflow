@@ -1,0 +1,9 @@
+eval_id	human_passed	human_note
+#	Fill one row per eval_id you want to label. Copy eval_ids from the judge's
+#	scored_results.tsv. human_passed is your ground-truth verdict: true if the
+#	agent's turn should pass, false if it should fail. human_note is optional
+#	free-text explaining your call (most useful on the cases you expect the judge
+#	to get wrong). Keep this header as the first line. Lines whose first column
+#	starts with '#' are ignored, so delete or keep these instructions as you like.
+#	Then: uv run python -m scripts.eval.calibrate --scored scored_results.tsv \
+#	  --labels <this-file> --output calibration_report.json

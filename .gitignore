@@ -140,7 +140,8 @@ credentials/
 
 # Local eval runtime artifacts (not tracked)
 tmp/evals/
-eval_datasets/
+eval_datasets/*
+!eval_datasets/calibration_labels.template.tsv
 results.tsv
 scored_results.tsv
 results*.log

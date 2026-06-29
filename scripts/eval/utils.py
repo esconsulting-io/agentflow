@@ -277,13 +277,17 @@ SCORED_REQUIRED_COLUMNS = (
 )
 
 
-def require_columns(rows: list[dict], required: tuple[str, ...]) -> None:
-    """Raise ValueError if any required column is absent from the parsed rows."""
+def require_columns(rows: list[dict], required: tuple[str, ...], source: str = "Scored results") -> None:
+    """Raise ValueError if any required column is absent from the parsed rows.
+
+    `source` names the file kind in the error so callers reading non-scored TSVs
+    (e.g. human calibration labels) point users at the right file.
+    """
     if not rows:
         return
     missing = [column for column in required if column not in rows[0]]
     if missing:
-        raise ValueError(f"Scored results missing required column(s): {', '.join(missing)}")
+        raise ValueError(f"{source} missing required column(s): {', '.join(missing)}")
 
 
 def parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
