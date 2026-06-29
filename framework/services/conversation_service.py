@@ -986,6 +986,14 @@ class ConversationService:
         return await db.resolve_conversation_marker(marker_id)
 
     @staticmethod
+    async def resolve_artifact_review_markers(artifact_type: str) -> int:
+        """Resolve active review markers for artifacts whose type no longer requires review."""
+        if not isinstance(artifact_type, str) or not artifact_type:
+            raise ValueError("artifact_type is required")
+        db = await get_database()
+        return await db.resolve_artifact_review_markers(artifact_type)
+
+    @staticmethod
     async def project_marker_and_run_status(
         *,
         marker_id: str,

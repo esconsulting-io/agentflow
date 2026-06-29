@@ -26,6 +26,8 @@ def _spec(
     id: str,
     name: str,
     actions: dict[str, str | None] | None = None,
+    requires_review: bool = False,
+    review_resolves_on: tuple[str, ...] = (),
     enabled: bool = True,
     created_by_user_id: str | None = None,
 ) -> Artifact:
@@ -39,6 +41,8 @@ def _spec(
         default_status="Draft",
         in_progress_status="",
         actions=dict(actions or {}),
+        requires_review=requires_review,
+        review_resolves_on=review_resolves_on,
         is_available_in_catalog=enabled,
         created_by_user_id=created_by_user_id,
     )
@@ -308,10 +312,141 @@ async def test_system_artifact_type_update_is_rejected(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def test_update_artifact_type_resolves_review_markers_when_review_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+    initial_spec = _spec(
+        id=artifact_id,
+        name="custom_artifact",
+        actions={"sent": "sent_at"},
+        requires_review=True,
+        review_resolves_on=("sent",),
+        created_by_user_id="auth0|user",
+    )
+    fresh_spec = _spec(
+        id=artifact_id,
+        name="custom_artifact",
+        actions={"sent": "sent_at"},
+        requires_review=False,
+        created_by_user_id="auth0|user",
+    )
+    updated_ids: list[str] = []
+    updated_payloads: list[dict] = []
+    cleanup_calls: list[str] = []
+
+    class _FakeDB:
+        async def update_db_artifact(self, row_id: str, **updates):
+            updated_ids.append(row_id)
+            updated_payloads.append(updates)
+            return {"id": row_id}
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: [] for row_id in ids}
+
+    get_calls = 0
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        nonlocal get_calls
+        assert include_disabled is True
+        get_calls += 1
+        return initial_spec if get_calls == 1 else fresh_spec
+
+    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
+        cleanup_calls.append(artifact_type)
+        return 2
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+    monkeypatch.setattr(
+        artifact_types_endpoint.ConversationService,
+        "resolve_artifact_review_markers",
+        _resolve_artifact_review_markers,
+    )
+
+    response = await artifact_types_endpoint.update_artifact_type(
+        artifact_types_endpoint.ArtifactTypeUpdateRequest(
+            requires_review=False,
+        ),
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert updated_ids == [artifact_id]
+    assert updated_payloads[0]["review_resolves_on"] == []
+    assert cleanup_calls == ["custom_artifact"]
+    assert response["requires_review"] is False
+
+
+@pytest.mark.asyncio
+async def test_update_artifact_type_keeps_review_markers_when_review_remains_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+    spec = _spec(
+        id=artifact_id,
+        name="custom_artifact",
+        actions={"sent": "sent_at"},
+        requires_review=True,
+        review_resolves_on=("sent",),
+        created_by_user_id="auth0|user",
+    )
+    cleanup_calls: list[str] = []
+
+    class _FakeDB:
+        async def update_db_artifact(self, row_id: str, **_updates):
+            return {"id": row_id}
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: [] for row_id in ids}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return spec
+
+    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
+        cleanup_calls.append(artifact_type)
+        return 0
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+    monkeypatch.setattr(
+        artifact_types_endpoint.ConversationService,
+        "resolve_artifact_review_markers",
+        _resolve_artifact_review_markers,
+    )
+
+    await artifact_types_endpoint.update_artifact_type(
+        artifact_types_endpoint.ArtifactTypeUpdateRequest(label="Renamed"),
+        id_or_name="custom_artifact",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert cleanup_calls == []
+
+
+@pytest.mark.asyncio
 async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
     deleted_ids: list[str] = []
     invalidated_tenants: list[str] = []
+    cleanup_calls: list[str] = []
 
     class _FakeDB:
         async def delete_db_artifact(self, row_id: str) -> bool:
@@ -328,10 +463,19 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
         assert include_disabled is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
+    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
+        cleanup_calls.append(artifact_type)
+        return 1
+
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", invalidated_tenants.append)
+    monkeypatch.setattr(
+        artifact_types_endpoint.ConversationService,
+        "resolve_artifact_review_markers",
+        _resolve_artifact_review_markers,
+    )
 
     response = await artifact_types_endpoint.delete_artifact_type(
         id_or_name="custom_artifact",
@@ -339,6 +483,7 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     )
 
     assert deleted_ids == [artifact_id]
+    assert cleanup_calls == ["custom_artifact"]
     assert invalidated_tenants == ["tenant-a"]
     assert response.message == "Artifact type 'custom_artifact' deleted."
 
@@ -361,9 +506,17 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
         assert include_disabled is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
+    async def _resolve_artifact_review_markers(_artifact_type: str) -> int:
+        pytest.fail("review marker cleanup should not run after missed delete")
+
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(
+        artifact_types_endpoint.ConversationService,
+        "resolve_artifact_review_markers",
+        _resolve_artifact_review_markers,
+    )
     monkeypatch.setattr(
         artifact_types_endpoint,
         "_invalidate_artifact_catalog_caches",

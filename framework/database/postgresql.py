@@ -1529,6 +1529,42 @@ class PostgreSQLDatabase(
             },
         )
 
+    async def resolve_artifact_review_markers(self, artifact_type: str) -> int:
+        """Resolve active needs_review markers attached to artifacts of a type."""
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        UPDATE conversation_markers AS markers
+                           SET state = 'resolved',
+                               resolved_at = :now,
+                               updated_at = :now
+                         WHERE markers.kind = 'needs_review'
+                           AND markers.state = 'active'
+                           AND markers.source_type = 'artifact'
+                           AND markers.source_id IS NOT NULL
+                           AND EXISTS (
+                               SELECT 1
+                                 FROM artifact_instances AS artifacts
+                                WHERE artifacts.id = markers.source_id
+                                  AND artifacts.artifact_type = :artifact_type
+                           )
+                        RETURNING markers.conversation_id
+                        """
+                    ),
+                    {"artifact_type": artifact_type, "now": now},
+                )
+                conversation_ids = [row[0] for row in result.fetchall()]
+                await session.commit()
+                for conversation_id in sorted(set(conversation_ids)):
+                    await notify_conversation_stream_changed(conversation_id)
+                return len(conversation_ids)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to resolve artifact review markers for type {artifact_type!r}: {e}")
+            raise
+
     @staticmethod
     def _marker_filter_clauses(
         *,

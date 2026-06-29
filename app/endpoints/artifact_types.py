@@ -29,6 +29,7 @@ from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 
 
@@ -216,6 +217,11 @@ def _validate_review_metadata(
             status_code=400,
             detail=f"Artifact type '{artifact_name}' requires at least one review_resolves_on action.",
         )
+    if not requires_review and resolver_names:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Artifact type '{artifact_name}' cannot declare review_resolves_on unless requires_review is true.",
+        )
 
     malformed_resolvers = sorted(name for name in set(resolver_names) if re.fullmatch(_NAME_PATTERN, name) is None)
     if malformed_resolvers:
@@ -369,13 +375,21 @@ async def update_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
+    next_requires_review = request.requires_review if request.requires_review is not None else spec.requires_review
+    if request.review_resolves_on is not None:
+        next_review_resolves_on = request.review_resolves_on
+        review_resolves_on_update = request.review_resolves_on
+    elif request.requires_review is False:
+        next_review_resolves_on = []
+        review_resolves_on_update = []
+    else:
+        next_review_resolves_on = spec.review_resolves_on
+        review_resolves_on_update = None
     _validate_review_metadata(
         artifact_name=spec.name,
         actions=request.actions if request.actions is not None else spec.actions,
-        requires_review=request.requires_review if request.requires_review is not None else spec.requires_review,
-        review_resolves_on=request.review_resolves_on
-        if request.review_resolves_on is not None
-        else spec.review_resolves_on,
+        requires_review=next_requires_review,
+        review_resolves_on=next_review_resolves_on,
     )
     row = await db.update_db_artifact(
         spec.id,
@@ -387,13 +401,15 @@ async def update_artifact_type(
         in_progress_status=request.in_progress_status,
         actions=request.actions,
         requires_review=request.requires_review,
-        review_resolves_on=request.review_resolves_on,
+        review_resolves_on=review_resolves_on_update,
         supports_streaming=request.supports_streaming,
         display_mode=request.display_mode,
         summarizer_name=request.summarizer_name,
     )
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    if spec.requires_review and not next_requires_review:
+        await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     fresh = await get_artifact(db, spec.id, include_disabled=True)
     return await _spec_with_agents(db, fresh or spec, include_body=True)
@@ -419,6 +435,7 @@ async def delete_artifact_type(
     deleted = await db.delete_db_artifact(spec.id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
+    await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
 

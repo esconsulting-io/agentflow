@@ -1127,6 +1127,11 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def resolve_artifact_review_markers(self, artifact_type: str) -> int:
+        """Resolve active artifact review markers for the given artifact type."""
+        pass
+
+    @abstractmethod
     async def list_conversation_markers(
         self,
         conversation_id: str,

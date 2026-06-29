@@ -41,6 +41,19 @@ def test_review_metadata_requires_resolver_when_review_required() -> None:
     assert "requires at least one" in exc.value.detail
 
 
+def test_review_metadata_rejects_resolvers_when_review_is_disabled() -> None:
+    with pytest.raises(HTTPException) as exc:
+        artifact_types._validate_review_metadata(
+            artifact_name="custom_draft",
+            actions={"sent": "sent_at"},
+            requires_review=False,
+            review_resolves_on=["sent"],
+        )
+
+    assert exc.value.status_code == 400
+    assert "cannot declare review_resolves_on" in exc.value.detail
+
+
 def test_review_metadata_rejects_unknown_resolver_action() -> None:
     with pytest.raises(HTTPException) as exc:
         artifact_types._validate_review_metadata(

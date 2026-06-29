@@ -85,9 +85,9 @@ async def _sync_review_marker_for_artifact(artifact: ArtifactData) -> None:
 
     preview = _artifact_preview(spec.summarizer_name, artifact.content)
     value: dict[str, Any] = {
-        "artifact_id": artifact.id,
         "artifact_type": artifact.artifact_type,
         "label": spec.label,
+        "reason": f"Review this {spec.label.lower()} before using it.",
         "review_resolves_on": list(spec.review_resolves_on),
     }
     if isinstance(preview, dict):

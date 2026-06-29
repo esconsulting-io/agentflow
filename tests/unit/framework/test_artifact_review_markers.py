@@ -86,9 +86,24 @@ async def test_sync_review_marker_creates_marker_for_completed_artifact(monkeypa
     assert kwargs["source_id"] == "art_email_1"
     assert kwargs["severity"] == "warning"
     assert kwargs["marker_id"] == artifact_review_markers.review_marker_id("conv_1", "art_email_1")
+    assert "artifact_id" not in kwargs["value"]
     assert kwargs["value"]["artifact_type"] == "draft_email"
+    assert kwargs["value"]["reason"] == "Review this email before using it."
     assert kwargs["value"]["review_resolves_on"] == ["sent"]
     assert kwargs["value"]["title"] == "Renewal follow-up"
+    deps.resolve_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sync_review_marker_skips_artifact_without_review_requirement(monkeypatch):
+    deps = _patch_dependencies(monkeypatch, spec=_spec(requires_review=False, review_resolves_on=()))
+
+    await artifact_review_markers.sync_review_marker_for_artifact(_artifact())
+
+    deps.get_artifact.assert_awaited_once()
+    deps.get_marker.assert_not_awaited()
+    deps.create_marker.assert_not_awaited()
+    deps.update_marker.assert_not_awaited()
     deps.resolve_marker.assert_not_awaited()
 
 
