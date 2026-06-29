@@ -79,6 +79,8 @@ class AgentLabMessageLane(BaseModel):
     target_id: str
     conversation_id: str
     message_id: str
+    recommended: bool = False
+    recommended_reason: str | None = Field(default=None, max_length=2000)
 
 
 class AgentLabMessage(BaseModel):
@@ -180,11 +182,24 @@ class AgentLabUpdateMessageLaneRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message_id: str
+    recommended: bool | None = None
+    recommended_reason: str | None = Field(default=None, max_length=2000)
 
     @field_validator("message_id")
     @classmethod
     def validate_message_id(cls, value: str) -> str:
         return _validate_exact_string(value, "message_id")
+
+    @field_validator("recommended_reason")
+    @classmethod
+    def validate_recommended_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_exact_string(value, "recommended_reason", max_chars=2000)
+
+
+def _agent_lab_message_lane_payload(lane: AgentLabMessageLane) -> dict[str, Any]:
+    return lane.model_dump()
 
 
 class AgentLabUpdateMessageLaneResponse(BaseModel):
@@ -651,7 +666,7 @@ async def create_agent_lab_message(
         extra_metadata={
             _AGENT_LAB_EVENT_KEY: _AGENT_LAB_MESSAGE_EVENT,
             "message_id": message_id,
-            "lanes": [lane.model_dump() for lane in lane_messages],
+            "lanes": [_agent_lab_message_lane_payload(lane) for lane in lane_messages],
         },
     )
     _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.auth0_user_id)
@@ -701,12 +716,23 @@ async def update_agent_lab_message_lane(
     updated_lane: AgentLabMessageLane | None = None
     for lane in lanes:
         if lane.target_id != target_id:
-            updated_lanes.append(lane)
+            if request.recommended is True and lane.recommended:
+                updated_lanes.append(lane.model_copy(update={"recommended": False, "recommended_reason": None}))
+            else:
+                updated_lanes.append(lane)
             continue
-        updated_lane = AgentLabMessageLane(
-            target_id=lane.target_id,
-            conversation_id=lane.conversation_id,
-            message_id=request.message_id,
+        if request.recommended is None:
+            next_recommended = lane.recommended
+            next_recommended_reason = lane.recommended_reason
+        else:
+            next_recommended = request.recommended
+            next_recommended_reason = request.recommended_reason if request.recommended else None
+        updated_lane = lane.model_copy(
+            update={
+                "message_id": request.message_id,
+                "recommended": next_recommended,
+                "recommended_reason": next_recommended_reason,
+            }
         )
         updated_lanes.append(updated_lane)
 
@@ -727,7 +753,7 @@ async def update_agent_lab_message_lane(
         extra_metadata={
             **metadata,
             "message_id": stored_message_id,
-            "lanes": [lane.model_dump() for lane in updated_lanes],
+            "lanes": [_agent_lab_message_lane_payload(lane) for lane in updated_lanes],
         },
     )
     logger.info(
@@ -738,6 +764,9 @@ async def update_agent_lab_message_lane(
             "message_id": message_id,
             "target_id": target_id,
             "lane_message_id": request.message_id,
+            "recommended": updated_lane.recommended,
+            "recommended_reason_present": updated_lane.recommended_reason is not None,
+            "recommended_reason_characters": len(updated_lane.recommended_reason or ""),
             "user_id": current_user.auth0_user_id,
         },
     )

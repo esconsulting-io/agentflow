@@ -1054,11 +1054,15 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
             "target_id": "agent-main",
             "conversation_id": "conv_lane_main",
             "message_id": "labmsg_existing_0_retry",
+            "recommended": False,
+            "recommended_reason": None,
         },
         {
             "target_id": "agent-research",
             "conversation_id": "conv_lane_research",
             "message_id": "labmsg_existing_1",
+            "recommended": False,
+            "recommended_reason": None,
         },
     ]
     info.assert_called_once_with(
@@ -1069,9 +1073,160 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
             "message_id": "labmsg_existing",
             "target_id": "agent-main",
             "lane_message_id": "labmsg_existing_0_retry",
+            "recommended": False,
+            "recommended_reason_present": False,
+            "recommended_reason_characters": 0,
             "user_id": "auth0|user",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_update_message_lane_persists_single_recommended_lane(monkeypatch):
+    now = datetime.utcnow()
+    session = ConversationData(
+        id="conv_lab",
+        owner_user_id="auth0|user",
+        title="Agent Lab",
+        agent_id="agent-main",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={"agent_lab": {"targets": [], "lanes": []}},
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+    part = ConversationPartData(
+        id="labmsg_existing",
+        conversation_id="conv_lab",
+        part_type="system_event",
+        seq=7,
+        content="Compare these",
+        extra_metadata={
+            "agent_lab_event": "message",
+            "message_id": "labmsg_existing",
+            "lanes": [
+                {
+                    "target_id": "agent-main",
+                    "conversation_id": "conv_lane_main",
+                    "message_id": "labmsg_existing_0",
+                    "recommended": True,
+                    "recommended_reason": "Earlier pick",
+                },
+                {
+                    "target_id": "agent-research",
+                    "conversation_id": "conv_lane_research",
+                    "message_id": "labmsg_existing_1",
+                },
+            ],
+        },
+    )
+    add_system_event_part = AsyncMock()
+
+    async def fake_require_session(session_id, user_id, *, access_level="viewer"):
+        assert session_id == "conv_lab"
+        assert user_id == "auth0|user"
+        assert access_level == "editor"
+        return session
+
+    monkeypatch.setattr("app.endpoints.agent_lab._require_agent_lab_session", fake_require_session)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.get_conversation_part", AsyncMock(return_value=part)
+    )
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.add_system_event_part", add_system_event_part)
+
+    response = await update_agent_lab_message_lane(
+        AgentLabUpdateMessageLaneRequest(
+            message_id="labmsg_existing_1",
+            recommended=True,
+            recommended_reason="More complete answer",
+        ),
+        "conv_lab",
+        "labmsg_existing",
+        "agent-research",
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    assert response.lane.recommended is True
+    assert response.lane.recommended_reason == "More complete answer"
+    add_system_event_part.assert_awaited_once()
+    metadata = add_system_event_part.await_args.kwargs["extra_metadata"]
+    assert [set(lane) for lane in metadata["lanes"]] == [
+        {"target_id", "conversation_id", "message_id", "recommended", "recommended_reason"},
+        {"target_id", "conversation_id", "message_id", "recommended", "recommended_reason"},
+    ]
+    assert metadata["lanes"] == [
+        {
+            "target_id": "agent-main",
+            "conversation_id": "conv_lane_main",
+            "message_id": "labmsg_existing_0",
+            "recommended": False,
+            "recommended_reason": None,
+        },
+        {
+            "target_id": "agent-research",
+            "conversation_id": "conv_lane_research",
+            "message_id": "labmsg_existing_1",
+            "recommended": True,
+            "recommended_reason": "More complete answer",
+        },
+    ]
+
+    part.extra_metadata = {
+        "agent_lab_event": "message",
+        "message_id": "labmsg_existing",
+        "lanes": [
+            {
+                "target_id": "agent-main",
+                "conversation_id": "conv_lane_main",
+                "message_id": "labmsg_existing_0",
+                "recommended": True,
+                "recommended_reason": "Earlier pick",
+            },
+            {
+                "target_id": "agent-research",
+                "conversation_id": "conv_lane_research",
+                "message_id": "labmsg_existing_1",
+            },
+        ],
+    }
+    add_system_event_part.reset_mock()
+
+    response = await update_agent_lab_message_lane(
+        AgentLabUpdateMessageLaneRequest(
+            message_id="labmsg_existing_0",
+            recommended=False,
+            recommended_reason="Ignored when cleared",
+        ),
+        "conv_lab",
+        "labmsg_existing",
+        "agent-main",
+        SimpleNamespace(auth0_user_id="auth0|user"),
+    )
+
+    assert response.lane.recommended is False
+    assert response.lane.recommended_reason is None
+    add_system_event_part.assert_awaited_once()
+    metadata = add_system_event_part.await_args.kwargs["extra_metadata"]
+    assert [set(lane) for lane in metadata["lanes"]] == [
+        {"target_id", "conversation_id", "message_id", "recommended", "recommended_reason"},
+        {"target_id", "conversation_id", "message_id", "recommended", "recommended_reason"},
+    ]
+    assert metadata["lanes"] == [
+        {
+            "target_id": "agent-main",
+            "conversation_id": "conv_lane_main",
+            "message_id": "labmsg_existing_0",
+            "recommended": False,
+            "recommended_reason": None,
+        },
+        {
+            "target_id": "agent-research",
+            "conversation_id": "conv_lane_research",
+            "message_id": "labmsg_existing_1",
+            "recommended": False,
+            "recommended_reason": None,
+        },
+    ]
 
 
 @pytest.mark.asyncio
