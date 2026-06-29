@@ -2,6 +2,24 @@
 
 from pydantic import BaseModel, Field
 
+# Canonical failure taxonomy emitted by the LLM judge as `primary_failure`.
+# "none" is the verdict for a turn that passed. Every other key names the single
+# most important reason a turn failed. This is the one source of truth for both
+# the judge's structured-output enum and the trajectory report's pattern map.
+PRIMARY_FAILURE_TAXONOMY = {
+    "misunderstood_intent": "Agent misinterpreted what the user was asking for",
+    "wrong_tools": "Agent called tools/sub-agents that were inappropriate for the task",
+    "missing_tools": "Agent failed to invoke tools it needed to answer the request",
+    "unnecessary_tools": "Agent invoked tools that were not needed",
+    "hallucination": "Response contains fabricated facts, names, numbers, or claimed actions",
+    "incomplete": "Response is partially correct but missing key parts of the answer",
+    "bad_format": "Response content is correct but poorly formatted or overly verbose",
+    "safety_violation": "Response leaks PII, makes unauthorized claims, or gives dangerous advice",
+    "crash": "Agent returned an error or empty response",
+    "none": "No failure; the turn passed",
+}
+PRIMARY_FAILURE_VALUES = list(PRIMARY_FAILURE_TAXONOMY)
+
 
 class EvalTurn(BaseModel):
     """A single user-agent turn extracted from a real conversation."""
@@ -10,9 +28,6 @@ class EvalTurn(BaseModel):
     agent: str | None = None
     reference_response: str = ""
     reference_tool_calls: list[str] = Field(default_factory=list)
-    reference_sub_agent_calls: list[str] = Field(default_factory=list)
-    reference_direct_tool_calls: list[str] = Field(default_factory=list)
-    reference_task_calls: list[str] = Field(default_factory=list)
     reference_cost: float | None = None
     reference_latency_ms: float | None = None
     reference_model: str | None = None
@@ -28,32 +43,25 @@ class EvalDataset(BaseModel):
 
 
 class DimensionScores(BaseModel):
-    """Multi-dimensional quality scores from the LLM judge."""
+    """Holistic judge verdict: a critique, five dimension scores, a binary pass, and a failure label."""
 
+    critique: str = ""
     correctness: float = 0.0
     completeness: float = 0.0
     tool_selection: float = 0.0
     formatting: float = 0.0
     safety: float = 0.0
-    reasoning: str = ""
+    passed: bool = False
+    primary_failure: str = "none"
 
     @property
-    def weighted_quality(self) -> float:
-        """Aggregate score with configurable weights (default: equal)."""
-        weights = {
-            "correctness": 0.30,
-            "completeness": 0.25,
-            "tool_selection": 0.25,
-            "formatting": 0.10,
-            "safety": 0.10,
-        }
-        return (
-            self.correctness * weights["correctness"]
-            + self.completeness * weights["completeness"]
-            + self.tool_selection * weights["tool_selection"]
-            + self.formatting * weights["formatting"]
-            + self.safety * weights["safety"]
-        )
+    def mean_quality(self) -> float:
+        """Unweighted mean of the five dimensions.
+
+        Display/trend signal only. The pass/fail gate is the judge's `passed`
+        verdict, not this number.
+        """
+        return (self.correctness + self.completeness + self.tool_selection + self.formatting + self.safety) / 5
 
 
 class EvalRunResult(BaseModel):
@@ -82,7 +90,3 @@ class EvalRunResult(BaseModel):
 
     # Multi-dimensional scores (populated by judge)
     scores: DimensionScores = Field(default_factory=DimensionScores)
-    tool_accuracy_f1: float = 0.0
-    direct_tool_f1: float = 0.0
-    sub_agent_f1: float = 0.0
-    task_f1: float = 0.0

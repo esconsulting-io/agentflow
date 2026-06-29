@@ -177,7 +177,7 @@ def run_baseline(
     agent_name: str,
     base_url: str | None,
     baseline_tag: str,
-    quality_gate: float,
+    min_pass_rate: float,
     skip_preflight: bool,
     output_dir: str | None = None,
 ) -> tuple[str, int]:
@@ -246,8 +246,8 @@ def run_baseline(
         "--compare",
         baseline_tag,
         baseline_tag,
-        "--quality-gate",
-        str(quality_gate),
+        "--min-pass-rate",
+        str(min_pass_rate),
         "--history",
         DEFAULT_HISTORY,
         "--commit",
@@ -264,7 +264,6 @@ def run_baseline(
 def diagnose_failures(
     scored_tsv: str,
     dataset: str,
-    quality_gate: float,
 ) -> dict:
     """Run trajectory diagnosis and return the failure report dict.
 
@@ -287,8 +286,6 @@ def diagnose_failures(
         run_log,
         "--dataset",
         dataset,
-        "--quality-gate",
-        str(quality_gate),
         "--output",
         report_path,
     ]
@@ -296,7 +293,7 @@ def diagnose_failures(
     if result.returncode != 0:
         print("WARNING: Trajectory diagnosis exited with non-zero. Continuing with empty report.", file=sys.stderr)
         return {
-            "summary": {"total_turns": 0, "below_gate": 0, "failure_rate": 0, "pattern_distribution": []},
+            "summary": {"total_turns": 0, "failed": 0, "failure_rate": 0, "pattern_distribution": []},
             "failures": [],
         }
 
@@ -369,7 +366,7 @@ def generate_proposal(
 
     summary = failures_report.get("summary", {})
     total = summary.get("total_turns", 0)
-    below_gate = summary.get("below_gate", 0)
+    failed = summary.get("failed", 0)
     failure_rate = summary.get("failure_rate", 0)
     patterns = summary.get("pattern_distribution", [])
     failures = failures_report.get("failures", [])
@@ -386,11 +383,11 @@ def generate_proposal(
         detail_lines.append(
             f"### {f['eval_id']} (quality={f['quality_score']:.2f})\n"
             f"- **User message**: {f.get('user_message', '(unknown)')[:200]}\n"
-            f"- **Primary pattern**: {f.get('primary_pattern', 'unknown')}\n"
+            f"- **Primary failure**: {f.get('primary_failure', 'none')}\n"
             f"- **Dimension scores**: {json.dumps(f.get('dimension_scores', {}))}\n"
             f"- **Expected tools**: {f.get('reference_tools', [])}\n"
             f"- **Actual tools**: {f.get('actual_tools', [])}\n"
-            f"- **Judge reasoning**: {f.get('reasoning', '(none)')[:300]}\n"
+            f"- **Judge critique**: {f.get('critique', '(none)')[:300]}\n"
         )
 
     # Determine recommended approach axis based on dominant pattern
@@ -415,12 +412,12 @@ def generate_proposal(
     ## Current State
 
     - **Total eval turns**: {total}
-    - **Below quality gate**: {below_gate} ({failure_rate:.0%})
+    - **Failed turns**: {failed} ({failure_rate:.0%})
     - **Consecutive discards**: {consecutive_discards}
 
     ## Failure Pattern Distribution
 
-    {chr(10).join(pattern_lines) if pattern_lines else "No failures detected — all turns pass the quality gate."}
+    {chr(10).join(pattern_lines) if pattern_lines else "No failures detected — the judge passed every turn."}
 
     ## Worst Performing Turns
 
@@ -475,7 +472,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
 
     if not patterns:
         return (
-            "All turns pass the quality gate. Consider:\n"
+            "The judge passed every turn. Consider:\n"
             "- Running a simplification pass to reduce prompt complexity\n"
             "- Lowering temperature for more consistent outputs\n"
             "- Removing unused prompt blocks to reduce token spend"
@@ -570,7 +567,7 @@ def run_experiment(
     experiment_tag: str,
     description: str,
     simpler: bool,
-    quality_gate: float,
+    min_pass_rate: float,
     agent_name: str,
     base_url: str | None,
     skip_preflight: bool,
@@ -595,8 +592,8 @@ def run_experiment(
         experiment_tag,
         "--description",
         description,
-        "--quality-gate",
-        str(quality_gate),
+        "--min-pass-rate",
+        str(min_pass_rate),
         "--agent-name",
         agent_name,
         "--history",
@@ -797,7 +794,7 @@ def main_loop(args: argparse.Namespace) -> int:
     print(f"  Dataset:       {args.dataset}")
     print(f"  Autonomous:    {args.autonomous}")
     print(f"  Max iters:     {args.max_iterations or 'unlimited'}")
-    print(f"  Quality gate:  {args.quality_gate}")
+    print(f"  Min pass rate: {args.min_pass_rate}")
     print(f"  Agent:         {args.agent_name}")
     print(f"  Baseline tag:  {args.baseline_tag}")
 
@@ -837,7 +834,7 @@ def main_loop(args: argparse.Namespace) -> int:
             agent_name=args.agent_name,
             base_url=args.base_url,
             baseline_tag=args.baseline_tag,
-            quality_gate=args.quality_gate,
+            min_pass_rate=args.min_pass_rate,
             skip_preflight=args.skip_preflight,
         )
         baseline_tag = args.baseline_tag
@@ -868,13 +865,12 @@ def main_loop(args: argparse.Namespace) -> int:
         failures_report = diagnose_failures(
             scored_tsv=baseline_scored_tsv,
             dataset=args.dataset,
-            quality_gate=args.quality_gate,
         )
 
         # If no failures, report success and continue (may still simplify)
-        below_gate = failures_report.get("summary", {}).get("below_gate", 0)
-        if below_gate == 0:
-            _banner("ALL TURNS PASS QUALITY GATE")
+        failed = failures_report.get("summary", {}).get("failed", 0)
+        if failed == 0:
+            _banner("JUDGE PASSED EVERY TURN")
             print("  No failures to fix. Consider simplification or expanding the dataset.")
             if not args.autonomous:
                 try:
@@ -914,7 +910,7 @@ def main_loop(args: argparse.Namespace) -> int:
             experiment_tag=experiment_tag,
             description=description,
             simpler=False,
-            quality_gate=args.quality_gate,
+            min_pass_rate=args.min_pass_rate,
             agent_name=args.agent_name,
             base_url=args.base_url,
             skip_preflight=True,  # Already verified at startup
@@ -1019,7 +1015,9 @@ def main() -> int:
         default=None,
         help="Max iterations before stopping (default: unlimited)",
     )
-    parser.add_argument("--quality-gate", type=float, default=0.6, help="Minimum quality score (default: 0.6)")
+    parser.add_argument(
+        "--min-pass-rate", type=float, default=0.7, help="Minimum fraction of turns the judge must pass (default: 0.7)"
+    )
     parser.add_argument("--base-url", default=None, help="AgentFlow server URL")
     parser.add_argument("--agent-name", default="MainAgent", help="Agent name (default: MainAgent)")
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks")

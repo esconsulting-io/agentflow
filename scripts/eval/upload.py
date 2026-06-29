@@ -24,12 +24,16 @@ from dotenv import load_dotenv
 import httpx
 
 from scripts.eval.utils import (
+    SCORED_REQUIRED_COLUMNS,
     base_eval_scenario_id,
     build_dashboard_headers,
     dashboard_api_base,
     normalize_dataset_id,
+    parse_logged_calls,
+    parse_passed,
     parse_run_log,
     parse_scored_tsv,
+    require_columns,
     split_eval_turn_suffix,
 )
 
@@ -42,11 +46,6 @@ def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
     return base_eval_scenario_id(eval_id), turn_index if turn_index is not None else 0
 
 
-def _logged_call_list(log_entry: dict[str, str], key: str) -> list[str]:
-    raw = log_entry.get(key, "none")
-    return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
-
-
 def build_run_payload(
     scored_tsv: str,
     run_log: str | None,
@@ -56,11 +55,12 @@ def build_run_payload(
 ) -> dict:
     """Build the JSON payload for POST /api/runs."""
     rows = parse_scored_tsv(scored_tsv)
+    require_columns(rows, SCORED_REQUIRED_COLUMNS)
     log_entries = parse_run_log(run_log) if run_log else {}
 
     scores = []
     for row in rows:
-        eval_id = row.get("eval_id", "")
+        eval_id = row["eval_id"]
         scenario_id, turn_index = _eval_id_scenario_and_turn(eval_id)
 
         log_entry = log_entries.get(eval_id, {})
@@ -69,21 +69,22 @@ def build_run_payload(
             {
                 "scenario_id": scenario_id,
                 "turn_index": turn_index,
-                "quality": float(row.get("quality", 0)),
-                "correctness": float(row.get("correctness", 0)),
-                "completeness": float(row.get("completeness", 0)),
-                "tool_selection": float(row.get("tool_selection", 0)),
-                "formatting": float(row.get("formatting", 0)),
-                "safety": float(row.get("safety", 0)),
-                "tool_f1": float(row.get("tool_f1", 0)),
+                "quality": float(row["quality"]),
+                "correctness": float(row["correctness"]),
+                "completeness": float(row["completeness"]),
+                "tool_selection": float(row["tool_selection"]),
+                "formatting": float(row["formatting"]),
+                "safety": float(row["safety"]),
+                "passed": parse_passed(row["passed"]),
+                "primary_failure": row["primary_failure"],
                 "latency_ms": float(row.get("latency_ms", 0)),
                 "cost_usd": float(row.get("cost_usd", 0)),
-                "actual_tool_calls": json.dumps(_logged_call_list(log_entry, "tools_called")),
-                "actual_direct_tool_calls": json.dumps(_logged_call_list(log_entry, "direct_tool_calls")),
-                "actual_sub_agent_calls": json.dumps(_logged_call_list(log_entry, "sub_agent_calls")),
-                "actual_task_calls": json.dumps(_logged_call_list(log_entry, "task_calls")),
+                "actual_tool_calls": json.dumps(parse_logged_calls(log_entry, "tools_called")),
+                "actual_direct_tool_calls": json.dumps(parse_logged_calls(log_entry, "direct_tool_calls")),
+                "actual_sub_agent_calls": json.dumps(parse_logged_calls(log_entry, "sub_agent_calls")),
+                "actual_task_calls": json.dumps(parse_logged_calls(log_entry, "task_calls")),
                 "actual_response": log_entry.get("response", "")[:5000],
-                "reasoning": row.get("reasoning", "")[:2000],
+                "critique": row.get("critique", "")[:2000],
             }
         )
 

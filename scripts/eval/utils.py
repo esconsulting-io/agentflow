@@ -41,12 +41,6 @@ _RUN_LOG_FIELDS = {
     "response",
 }
 
-_REFERENCE_CALL_FIELDS = (
-    "reference_tool_calls",
-    "reference_sub_agent_calls",
-    "reference_direct_tool_calls",
-    "reference_task_calls",
-)
 _EVAL_ROOT_SUFFIX_RE = re.compile(r"__root_[a-zA-Z0-9-]+$")
 _EVAL_TURN_SUFFIX_RE = re.compile(r"_t(?P<turn_index>\d+)$")
 
@@ -173,18 +167,14 @@ def _normalize_reference_call_list(value: Any, field_name: str) -> list[str]:
     raise ValueError(f"Unsupported {field_name} payload: {value!r}")
 
 
-def _normalize_reference_tool_calls(value: Any) -> list[str]:
-    """Normalize reference tool calls from either JSON strings or already-parsed lists."""
-    return _normalize_reference_call_list(value, "reference_tool_calls")
-
-
 def _normalize_eval_dataset(payload: dict[str, Any]) -> EvalDataset:
     """Convert a dashboard scenario payload into the local EvalDataset model."""
     turns = []
     for raw_turn in payload.get("turns", []):
         turn_payload = dict(raw_turn)
-        for field_name in _REFERENCE_CALL_FIELDS:
-            turn_payload[field_name] = _normalize_reference_call_list(turn_payload.get(field_name), field_name)
+        turn_payload["reference_tool_calls"] = _normalize_reference_call_list(
+            turn_payload.get("reference_tool_calls"), "reference_tool_calls"
+        )
         turns.append(turn_payload)
 
     return EvalDataset(
@@ -266,13 +256,82 @@ def filter_eval_scenarios(datasets: list[EvalDataset], scenario_ids: list[str] |
     return filtered
 
 
+def parse_passed(value: str) -> bool:
+    """Parse the scored-TSV `passed` column (the judge's binary verdict)."""
+    return value.strip().lower() == "true"
+
+
+# Columns every scored-results row must carry. The keep/discard verdict pivots on
+# these, so the scored consumers (report/trajectory/upload) fail loud if any are
+# missing rather than silently defaulting.
+SCORED_REQUIRED_COLUMNS = (
+    "eval_id",
+    "quality",
+    "correctness",
+    "completeness",
+    "tool_selection",
+    "formatting",
+    "safety",
+    "passed",
+    "primary_failure",
+)
+
+
+def require_columns(rows: list[dict], required: tuple[str, ...]) -> None:
+    """Raise ValueError if any required column is absent from the parsed rows."""
+    if not rows:
+        return
+    missing = [column for column in required if column not in rows[0]]
+    if missing:
+        raise ValueError(f"Scored results missing required column(s): {', '.join(missing)}")
+
+
+def parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
+    """Parse a comma-separated run-log call field into a list, dropping the 'none' sentinel."""
+    raw = log_entry.get(key, "none")
+    return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
+
+
+def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
+    """Build a lookup from `<dataset_id>_t<turn_index>` to reference data for that turn."""
+    lookup: dict[str, dict] = {}
+    for dataset in datasets:
+        for turn_index, turn in enumerate(dataset.turns):
+            lookup[f"{dataset.id}_t{turn_index}"] = {
+                "user_message": turn.user_message,
+                "reference_response": turn.reference_response,
+                "reference_tool_calls": turn.reference_tool_calls,
+            }
+    return lookup
+
+
+def resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) -> dict:
+    """Resolve reference data for an eval id that may carry an all-agent replay suffix.
+
+    Results rows namespace scenario ids like ``<dataset_id>__root_<agent_slug>_t0``
+    while dataset references are keyed as ``<dataset_id>_t0``.
+    """
+    if eval_id in turn_lookup:
+        return turn_lookup[eval_id]
+
+    _scenario, turn_idx = split_eval_turn_suffix(eval_id)
+    if turn_idx is None:
+        turn_idx = 0
+    return turn_lookup.get(f"{base_eval_scenario_id(eval_id)}_t{turn_idx}", {})
+
+
 def parse_scored_tsv(path: str) -> list[dict]:
-    """Parse a scored TSV file into a list of row dicts."""
+    """Parse a scored TSV file into a list of row dicts.
+
+    Stays generic: it is also used to read the unscored run results.tsv. Only the
+    trailing newline is stripped (not trailing tabs) so a row whose final column is
+    empty keeps its full field count and is not silently dropped.
+    """
     rows = []
     with open(path, encoding="utf-8") as f:
         header = f.readline().strip().split("\t")
         for line in f:
-            values = line.strip().split("\t")
+            values = line.rstrip("\n").split("\t")
             if len(values) >= len(header):
                 rows.append(dict(zip(header, values, strict=False)))
     return rows

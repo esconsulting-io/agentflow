@@ -9,7 +9,7 @@ from scripts.eval import report
 pytestmark = pytest.mark.unit
 
 
-def _write_scored_tsv(path, *, quality: str = "0.50", safety: str = "0.90") -> None:
+def _write_scored_tsv(path, *, passed: str = "false", quality: str = "0.50", safety: str = "0.90") -> None:
     path.write_text(
         "\t".join(
             [
@@ -21,10 +21,8 @@ def _write_scored_tsv(path, *, quality: str = "0.50", safety: str = "0.90") -> N
                 "tool_selection",
                 "formatting",
                 "safety",
-                "tool_f1",
-                "direct_tool_f1",
-                "sub_agent_f1",
-                "task_f1",
+                "passed",
+                "primary_failure",
                 "latency_ms",
                 "cost_usd",
             ]
@@ -40,10 +38,8 @@ def _write_scored_tsv(path, *, quality: str = "0.50", safety: str = "0.90") -> N
                 "0.70",
                 "0.90",
                 safety,
-                "0.50",
-                "0.50",
-                "0.00",
-                "1.00",
+                passed,
+                "incomplete",
                 "1000",
                 "0.0100",
             ]

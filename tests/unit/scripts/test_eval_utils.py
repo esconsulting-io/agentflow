@@ -8,9 +8,61 @@ import pytest
 
 from scripts.eval import utils as eval_utils
 from scripts.eval.models import EvalDataset
-from scripts.eval.utils import filter_eval_scenarios, load_eval_scenarios, normalize_dataset_id, parse_run_log
+from scripts.eval.utils import (
+    SCORED_REQUIRED_COLUMNS,
+    base_eval_scenario_id,
+    filter_eval_scenarios,
+    load_eval_scenarios,
+    normalize_dataset_id,
+    parse_logged_calls,
+    parse_run_log,
+    parse_scored_tsv,
+    require_columns,
+    resolve_reference_for_eval_id,
+)
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_parse_logged_calls_drops_none_sentinel_and_trims():
+    assert parse_logged_calls({"tools_called": "none"}, "tools_called") == []
+    assert parse_logged_calls({"tools_called": "RecordsAgent, search_records , agent.task"}, "tools_called") == [
+        "RecordsAgent",
+        "search_records",
+        "agent.task",
+    ]
+
+
+def test_base_eval_scenario_id_strips_root_suffix_and_turn_index():
+    assert base_eval_scenario_id("automated_latest_news_nvidia__root_mainagent_t0") == "automated_latest_news_nvidia"
+    assert base_eval_scenario_id("customer__retention_t2") == "customer__retention"
+    assert base_eval_scenario_id("customer_tier") == "customer_tier"
+
+
+def test_resolve_reference_for_eval_id_matches_root_suffixed_id_to_base_turn():
+    reference = {"user_message": "hello"}
+    lookup = {"customer_tier_t0": reference}
+    # exact key
+    assert resolve_reference_for_eval_id("customer_tier_t0", lookup) is reference
+    # all-agent replay suffix resolves to the same base+turn (the divergence bug fix)
+    assert resolve_reference_for_eval_id("customer_tier__root_mainagent_t0", lookup) is reference
+
+
+def test_parse_scored_tsv_keeps_rows_with_empty_trailing_column(tmp_path: Path):
+    path = tmp_path / "scored.tsv"
+    path.write_text("eval_id\tpassed\tcritique\nscenario_a_t0\ttrue\t\n", encoding="utf-8")
+    rows = parse_scored_tsv(str(path))
+    assert rows == [{"eval_id": "scenario_a_t0", "passed": "true", "critique": ""}]
+
+
+def test_require_columns_raises_for_missing_scored_column():
+    rows = [{"eval_id": "x", "quality": "0.5"}]
+    with pytest.raises(ValueError, match="missing required column"):
+        require_columns(rows, SCORED_REQUIRED_COLUMNS)
+
+
+def test_require_columns_noop_on_empty_rows():
+    require_columns([], SCORED_REQUIRED_COLUMNS)
 
 
 class _FakeResponse:
@@ -99,7 +151,7 @@ def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
     assert datasets[1].agent == "RecordsAgent"
 
 
-def test_normalize_eval_dataset_normalizes_all_reference_call_fields() -> None:
+def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
     dataset = eval_utils._normalize_eval_dataset(
         {
             "id": "scenario_calls",
@@ -111,33 +163,18 @@ def test_normalize_eval_dataset_normalizes_all_reference_call_fields() -> None:
                     "user_message": "route this",
                     "reference_response": "done",
                     "reference_tool_calls": '["RecordsAgent", "search_records"]',
-                    "reference_sub_agent_calls": "RecordsAgent, TasksAgent",
-                    "reference_direct_tool_calls": ["search_records", "", 123],
-                    "reference_task_calls": None,
                 },
                 {
                     "user_message": "no calls",
                     "reference_response": "done",
                     "reference_tool_calls": "",
-                    "reference_sub_agent_calls": "null",
-                    "reference_direct_tool_calls": "[]",
-                    "reference_task_calls": '["agent.task", " "]',
                 },
             ],
         }
     )
 
-    first_turn = dataset.turns[0]
-    assert first_turn.reference_tool_calls == ["RecordsAgent", "search_records"]
-    assert first_turn.reference_sub_agent_calls == ["RecordsAgent", "TasksAgent"]
-    assert first_turn.reference_direct_tool_calls == ["search_records", "123"]
-    assert first_turn.reference_task_calls == []
-
-    second_turn = dataset.turns[1]
-    assert second_turn.reference_tool_calls == []
-    assert second_turn.reference_sub_agent_calls == []
-    assert second_turn.reference_direct_tool_calls == []
-    assert second_turn.reference_task_calls == ["agent.task"]
+    assert dataset.turns[0].reference_tool_calls == ["RecordsAgent", "search_records"]
+    assert dataset.turns[1].reference_tool_calls == []
 
 
 def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypatch) -> None:

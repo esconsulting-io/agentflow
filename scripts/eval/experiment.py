@@ -90,7 +90,12 @@ def main() -> int:
     parser.add_argument("--experiment-tag", required=True, help="Tag for the experiment run")
     parser.add_argument("--description", default="", help="Human-readable description of the experiment")
     parser.add_argument("--simpler", action="store_true", help="Indicate the change reduces complexity (favors KEEP)")
-    parser.add_argument("--quality-gate", type=float, default=0.6, help="Minimum quality score to pass (default 0.6)")
+    parser.add_argument(
+        "--min-pass-rate",
+        type=float,
+        default=0.7,
+        help="Minimum fraction of turns the judge must pass (default 0.7)",
+    )
     parser.add_argument("--judge-model", default=None, help="Override judge model (default from EVAL_JUDGE_MODEL)")
     parser.add_argument("--model", default=None, help="Model override for the eval run")
     parser.add_argument("--base-url", default=None, help="AgentFlow server URL override")
@@ -141,7 +146,7 @@ def main() -> int:
     print(f"  Experiment tag: {args.experiment_tag}")
     print(f"  Description:    {args.description or '(none)'}")
     print(f"  Simpler:        {args.simpler}")
-    print(f"  Quality gate:   {args.quality_gate}")
+    print(f"  Min pass rate:  {args.min_pass_rate}")
     print(f"  Commit:         {commit}")
     print(f"  Results:        {results_tsv}")
     print(f"  Scored:         {scored_tsv}")
@@ -264,8 +269,8 @@ def main() -> int:
         "--compare",
         args.baseline_tag,
         args.experiment_tag,
-        "--quality-gate",
-        str(args.quality_gate),
+        "--min-pass-rate",
+        str(args.min_pass_rate),
         "--history",
         args.history,
         "--commit",

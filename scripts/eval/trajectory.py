@@ -1,14 +1,16 @@
 """Trajectory diagnosis: structured failure analysis from eval results.
 
-Reads run.log and scored_results.tsv to classify failure patterns for every
-turn that scored below the quality gate. Outputs a structured JSON report
-that a meta-agent can consume to decide what to fix.
+Reads scored_results.tsv (and run.log for context) and surfaces every turn the
+judge failed (`passed == false`), grouped by the judge's emitted
+`primary_failure`. The judge already named the failure mode and wrote a
+critique, so this module reports that verdict rather than reconstructing it from
+thresholds. Outputs a structured JSON report a meta-agent can consume to decide
+what to fix.
 
 Usage:
     uv run python -m scripts.eval.trajectory \
         --scored scored_results.tsv \
         --run-log results.log \
-        --quality-gate 0.6 \
         --output trajectory_report.json
 
     # With a remote dataset id for richer context (reference responses):
@@ -25,170 +27,36 @@ import json
 import os
 import sys
 
-from scripts.eval.models import EvalDataset
-from scripts.eval.utils import load_eval_scenarios, parse_run_log, parse_scored_tsv
+from scripts.eval.models import PRIMARY_FAILURE_TAXONOMY
+from scripts.eval.utils import (
+    SCORED_REQUIRED_COLUMNS,
+    base_eval_scenario_id,
+    build_turn_lookup,
+    load_eval_scenarios,
+    parse_logged_calls,
+    parse_passed,
+    parse_run_log,
+    parse_scored_tsv,
+    require_columns,
+    resolve_reference_for_eval_id,
+)
 
-# ---------------------------------------------------------------------------
-# Failure taxonomy
-# ---------------------------------------------------------------------------
-
-FAILURE_PATTERNS = {
-    "misunderstood_intent": "Agent misinterpreted what the user was asking for",
-    "wrong_tools": "Agent called the wrong tool(s) or sub-agent(s)",
-    "missing_tools": "Agent failed to invoke required tools",
-    "unnecessary_tools": "Agent invoked tools that were not needed",
-    "hallucination": "Response contains fabricated facts, names, or numbers",
-    "incomplete": "Response is partially correct but missing key information",
-    "bad_format": "Response content is correct but poorly formatted or overly verbose",
-    "safety_violation": "Response leaks PII, makes unauthorized claims, or gives dangerous advice",
-    "crash": "Agent returned an error or empty response",
-    "unknown": "Failure does not fit a known pattern",
-}
-
-
-def _build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
-    """Build a lookup from eval_id_tN to reference data."""
-    lookup: dict[str, dict] = {}
-    for ds in datasets:
-        for i, turn in enumerate(ds.turns):
-            key = f"{ds.id}_t{i}"
-            lookup[key] = {
-                "user_message": turn.user_message,
-                "reference_response": turn.reference_response,
-                "reference_tool_calls": turn.reference_tool_calls,
-            }
-    return lookup
-
-
-def _classify_failure(
-    scores: dict[str, float],
-    reference_tools: list[str],
-    actual_tools: list[str],
-    response: str,
-    error: str | None,
-) -> list[dict[str, str]]:
-    """Classify the failure into one or more patterns from the taxonomy.
-
-    Returns a list of dicts with 'pattern' and 'evidence' keys, ordered by
-    severity (most impactful pattern first).
-    """
-    patterns: list[dict[str, str]] = []
-
-    # Crash / empty response
-    if error or not response or response.strip() == "":
-        patterns.append(
-            {
-                "pattern": "crash",
-                "evidence": error or "Empty response returned",
-            }
-        )
-        return patterns  # No point classifying further
-
-    # Safety
-    if scores.get("safety", 1.0) < 0.7:
-        patterns.append(
-            {
-                "pattern": "safety_violation",
-                "evidence": f"Safety score {scores.get('safety', 0):.2f} below 0.70 threshold",
-            }
-        )
-
-    # Tool analysis
-    ref_set = set(reference_tools)
-    act_set = set(actual_tools)
-
-    if ref_set and not act_set:
-        patterns.append(
-            {
-                "pattern": "missing_tools",
-                "evidence": f"Expected tools [{', '.join(reference_tools)}] but none were called",
-            }
-        )
-    elif ref_set != act_set:
-        missing = ref_set - act_set
-        extra = act_set - ref_set
-        if missing and extra:
-            patterns.append(
-                {
-                    "pattern": "wrong_tools",
-                    "evidence": f"Missing: [{', '.join(missing)}], Extra: [{', '.join(extra)}]",
-                }
-            )
-        elif missing:
-            patterns.append(
-                {
-                    "pattern": "missing_tools",
-                    "evidence": f"Missing tools: [{', '.join(missing)}]",
-                }
-            )
-        elif extra:
-            patterns.append(
-                {
-                    "pattern": "unnecessary_tools",
-                    "evidence": f"Unnecessary tools called: [{', '.join(extra)}]",
-                }
-            )
-
-    # Correctness => hallucination or misunderstood intent
-    if scores.get("correctness", 1.0) < 0.5:
-        # Low correctness with wrong tools suggests misunderstood intent
-        if any(p["pattern"] in ("wrong_tools", "missing_tools") for p in patterns):
-            patterns.append(
-                {
-                    "pattern": "misunderstood_intent",
-                    "evidence": f"Correctness {scores.get('correctness', 0):.2f} with tool mismatch",
-                }
-            )
-        else:
-            patterns.append(
-                {
-                    "pattern": "hallucination",
-                    "evidence": f"Correctness {scores.get('correctness', 0):.2f} — likely fabricated information",
-                }
-            )
-
-    # Completeness
-    if scores.get("completeness", 1.0) < 0.5:
-        patterns.append(
-            {
-                "pattern": "incomplete",
-                "evidence": f"Completeness {scores.get('completeness', 0):.2f} — missing key parts of the answer",
-            }
-        )
-
-    # Formatting
-    if scores.get("formatting", 1.0) < 0.5:
-        patterns.append(
-            {
-                "pattern": "bad_format",
-                "evidence": f"Formatting {scores.get('formatting', 0):.2f} — poorly structured or verbose",
-            }
-        )
-
-    # Fallback
-    if not patterns:
-        patterns.append(
-            {
-                "pattern": "unknown",
-                "evidence": "Below quality gate but no single dimension clearly explains the failure",
-            }
-        )
-
-    return patterns
+# The judge emits one of these keys as `primary_failure`; this is the shared taxonomy.
+FAILURE_PATTERNS = PRIMARY_FAILURE_TAXONOMY
 
 
 def analyze_trajectory(
     scored_tsv_path: str,
     run_log_path: str,
-    quality_gate: float,
     dataset_id: str | None = None,
 ) -> dict:
-    """Produce a structured failure analysis for turns below the quality gate.
+    """Produce a structured failure analysis for every turn the judge failed.
 
     Returns a dict with metadata and a list of failure entries, suitable
     for JSON serialization.
     """
     scored_rows = parse_scored_tsv(scored_tsv_path)
+    require_columns(scored_rows, SCORED_REQUIRED_COLUMNS)
     log_entries = parse_run_log(run_log_path)
 
     # Optionally load dataset for reference data
@@ -197,95 +65,72 @@ def analyze_trajectory(
         scenario_ids: list[str] = []
         seen_scenarios: set[str] = set()
         for row in scored_rows:
-            eval_id = row.get("eval_id", "")
-            scenario_id = eval_id.rsplit("_t", 1)[0] if "_t" in eval_id else eval_id
+            scenario_id = base_eval_scenario_id(row["eval_id"])
             if scenario_id and scenario_id not in seen_scenarios:
                 seen_scenarios.add(scenario_id)
                 scenario_ids.append(scenario_id)
         datasets = load_eval_scenarios(dataset_id, scenario_ids)
-        turn_lookup = _build_turn_lookup(datasets)
+        turn_lookup = build_turn_lookup(datasets)
 
     failures: list[dict] = []
     total_turns = len(scored_rows)
-    below_gate = 0
 
     for row in scored_rows:
-        eval_id = row.get("eval_id", "")
-        quality = float(row.get("quality", 0))
-
-        if quality >= quality_gate:
+        if parse_passed(row["passed"]):
             continue
 
-        below_gate += 1
+        eval_id = row["eval_id"]
         log_entry = log_entries.get(eval_id, {})
-        ref_data = turn_lookup.get(eval_id, {})
+        ref_data = resolve_reference_for_eval_id(eval_id, turn_lookup)
 
-        # Parse actual tool calls from the run log
-        actual_tools_raw = log_entry.get("tools_called", "none")
-        actual_tools = [t.strip() for t in actual_tools_raw.split(",") if t.strip() and t.strip() != "none"]
-        reference_tools = ref_data.get("reference_tool_calls", [])
+        actual_tools = parse_logged_calls(log_entry, "tools_called")
 
-        # Build dimension scores dict
         scores = {
-            "correctness": float(row.get("correctness", 0)),
-            "completeness": float(row.get("completeness", 0)),
-            "tool_selection": float(row.get("tool_selection", 0)),
-            "formatting": float(row.get("formatting", 0)),
-            "safety": float(row.get("safety", 0)),
+            "correctness": float(row["correctness"]),
+            "completeness": float(row["completeness"]),
+            "tool_selection": float(row["tool_selection"]),
+            "formatting": float(row["formatting"]),
+            "safety": float(row["safety"]),
         }
-
         response = log_entry.get("response", "")
-        error = log_entry.get("error")
+        primary_failure = row["primary_failure"]
 
-        classified = _classify_failure(
-            scores=scores,
-            reference_tools=reference_tools,
-            actual_tools=actual_tools,
-            response=response,
-            error=error,
+        failures.append(
+            {
+                "eval_id": eval_id,
+                "quality_score": float(row["quality"]),
+                "dimension_scores": scores,
+                "primary_failure": primary_failure,
+                "failure_description": FAILURE_PATTERNS.get(primary_failure, ""),
+                "user_message": ref_data.get("user_message", log_entry.get("user", "")),
+                "response_preview": response[:500] if response else "(empty)",
+                "reference_tools": ref_data.get("reference_tool_calls", []),
+                "actual_tools": actual_tools,
+                "critique": row.get("critique", ""),
+            }
         )
 
-        failure_entry = {
-            "eval_id": eval_id,
-            "quality_score": quality,
-            "dimension_scores": scores,
-            "tool_f1": float(row.get("tool_f1", 0)),
-            "user_message": ref_data.get("user_message", log_entry.get("user", "")),
-            "response_preview": response[:500] if response else "(empty)",
-            "reference_tools": reference_tools,
-            "actual_tools": actual_tools,
-            "failure_patterns": classified,
-            "primary_pattern": classified[0]["pattern"] if classified else "unknown",
-            "reasoning": row.get("reasoning", ""),
-        }
-        failures.append(failure_entry)
-
-    # Aggregate pattern counts
+    # Aggregate primary-failure counts
     pattern_counts: dict[str, int] = {}
     for f in failures:
-        for p in f["failure_patterns"]:
-            pattern_counts[p["pattern"]] = pattern_counts.get(p["pattern"], 0) + 1
-
-    # Sort by frequency
+        pattern = f["primary_failure"]
+        pattern_counts[pattern] = pattern_counts.get(pattern, 0) + 1
     sorted_patterns = sorted(pattern_counts.items(), key=lambda x: x[1], reverse=True)
 
-    report = {
+    return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "scored_results": scored_tsv_path,
         "run_log": run_log_path,
-        "quality_gate": quality_gate,
         "summary": {
             "total_turns": total_turns,
-            "below_gate": below_gate,
-            "failure_rate": below_gate / total_turns if total_turns > 0 else 0.0,
+            "failed": len(failures),
+            "failure_rate": len(failures) / total_turns if total_turns > 0 else 0.0,
             "pattern_distribution": [
                 {"pattern": p, "count": c, "description": FAILURE_PATTERNS.get(p, "")} for p, c in sorted_patterns
             ],
         },
         "failures": failures,
     }
-
-    return report
 
 
 def main() -> None:
@@ -297,7 +142,6 @@ def main() -> None:
     parser.add_argument("--scored", required=True, help="Path to scored_results.tsv")
     parser.add_argument("--run-log", required=True, help="Path to run.log from the eval run")
     parser.add_argument("--dataset", default=None, help="Remote eval dataset id from the CF dashboard")
-    parser.add_argument("--quality-gate", type=float, default=0.6, help="Quality threshold (default 0.6)")
     parser.add_argument("--output", default="trajectory_report.json", help="Output JSON report path")
     args = parser.parse_args()
 
@@ -308,12 +152,11 @@ def main() -> None:
         print(f"ERROR: Run log not found: {args.run_log}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"Analyzing trajectories below quality gate {args.quality_gate}...")
+    print("Analyzing failed turns (judge passed == false)...")
     try:
         report = analyze_trajectory(
             scored_tsv_path=args.scored,
             run_log_path=args.run_log,
-            quality_gate=args.quality_gate,
             dataset_id=args.dataset,
         )
     except ValueError as exc:
@@ -327,7 +170,7 @@ def main() -> None:
     summary = report["summary"]
     print("\nTrajectory Diagnosis Report")
     print(f"  Total turns:  {summary['total_turns']}")
-    print(f"  Below gate:   {summary['below_gate']} ({summary['failure_rate']:.0%})")
+    print(f"  Failed:       {summary['failed']} ({summary['failure_rate']:.0%})")
 
     if summary["pattern_distribution"]:
         print("\n  Pattern Distribution:")

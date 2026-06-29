@@ -78,10 +78,11 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                         "tool_selection",
                         "formatting",
                         "safety",
-                        "tool_f1",
+                        "passed",
+                        "primary_failure",
                         "latency_ms",
                         "cost_usd",
-                        "reasoning",
+                        "critique",
                     ]
                 ),
                 "\t".join(
@@ -93,10 +94,11 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                         "0.93",
                         "0.94",
                         "0.95",
-                        "0.8",
+                        "true",
+                        "none",
                         "123",
                         "0.004",
-                        "ok",
+                        "Looks correct.",
                     ]
                 ),
             ]
@@ -135,3 +137,6 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
     assert json.loads(score["actual_sub_agent_calls"]) == ["RecordsAgent"]
     assert json.loads(score["actual_task_calls"]) == ["agent.task"]
     assert score["actual_response"] == "Done"
+    assert score["passed"] is True
+    assert score["primary_failure"] == "none"
+    assert score["critique"] == "Looks correct."

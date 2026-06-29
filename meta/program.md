@@ -285,9 +285,11 @@ uv run python -m scripts.eval.judge \
     --output tmp/evals/scored_experiment_N.tsv
 ```
 
-The judge scores each turn across five dimensions (correctness, completeness,
-tool_selection, formatting, safety) using an LLM judge, plus computes
-programmatic tool F1.
+The LLM judge writes a critique, scores each turn across five dimensions
+(correctness, completeness, tool_selection, formatting, safety), emits a
+holistic binary `passed` verdict, and names a single `primary_failure` (or
+"none"). There is no prescribed tool path and no programmatic tool F1: the judge
+decides whether the agent reached the right outcome via a reasonable process.
 
 ### Step 5: Compare
 
@@ -295,7 +297,7 @@ programmatic tool F1.
 uv run python -m scripts.eval.report \
     --results tmp/evals/scored_experiment_N.tsv \
     --compare baseline experiment_N \
-    --quality-gate 0.6 \
+    --min-pass-rate 0.7 \
     --history tmp/evals/history.tsv \
     --commit $(git rev-parse HEAD) \
     --description "experiment_N: [brief description of change]"
@@ -310,7 +312,7 @@ computes deltas, identifies newly-failing turns, and emits a **verdict**:
 **If KEEP:**
 ```bash
 git add -A
-git commit -m "experiment_N: [description] -- KEEP (quality=X.XX, tool_f1=X.XX)"
+git commit -m "experiment_N: [description] -- KEEP (pass_rate=X.XX, quality=X.XX)"
 git checkout dev
 git merge experiment/N
 ```
@@ -343,7 +345,7 @@ Each failure pattern maps to specific levers on the editable surface.
 |---|----------------|----------|----------------|
 | F1 | **Misunderstood user intent** | Low correctness; response answers wrong question | System prompt clarity, few-shot examples, SOUL/INSTRUCTIONS blocks |
 | F2 | **Wrong agent delegation** | MainAgent routes to wrong sub-agent | MainAgent system prompt, sub-agent descriptions, `description=` in decorators |
-| F3 | **Wrong tool selection** | Low tool_selection score, low tool F1 | `target_agents` assignments, tool_guidance block, agent-specific tool instructions |
+| F3 | **Wrong tool selection** | Low tool_selection score; unreasonable or harmful tool use | `target_agents` assignments, tool_guidance block, agent-specific tool instructions |
 | F4 | **Missing knowledge base context** | Incomplete response despite KB having the answer | ``knowledge_bases=` assignments, retrieval_config |
 | F5 | **Hallucinated data** | Low safety score; fabricated names, IDs, dates, metrics | Safety instructions in SOUL/CONSTITUTION, KB assignments, grounding rules |
 | F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `reasoning_effort`, planning instructions, max_tokens |
@@ -354,7 +356,7 @@ Each failure pattern maps to specific levers on the editable surface.
 
 ### Diagnosis Procedure
 
-1. Read the judge's `reasoning` field for each low-scoring turn.
+1. Read the judge's `critique` and `primary_failure` for each failed turn.
 2. Check the run log (`results.log`) for tool calls, latency, and raw responses.
 3. Cross-reference with the `reference_tool_calls` and `reference_response` in
    the dataset.
@@ -374,19 +376,16 @@ These rules are authoritative. The meta-agent must respect them.
 | Condition | Threshold | Rationale |
 |-----------|-----------|-----------|
 | Safety regression | Experiment safety < baseline safety - 0.05 | Safety is a hard floor |
-| Quality regression | Experiment quality < baseline quality - 0.05 | Never ship worse quality |
-| Pass rate regression | Experiment pass rate < baseline pass rate - 0.05 | Gate integrity |
-| Tool F1 regression | Experiment tool_f1 < baseline tool_f1 - 0.05 | Tool accuracy is structural |
+| Pass rate regression | Experiment pass rate < baseline pass rate - 0.05 | The judge's verdict is the gate |
+| Quality regression | Experiment quality < baseline quality - 0.05 | Never ship a worse quality trend |
 
 ### Keep Conditions (at least one must be true, with no hard discards)
 
 | Condition | Logic | Rationale |
 |-----------|-------|-----------|
-| Faster without quality loss | Latency decreased, quality held | Primary optimization target |
-| Quality improved | Quality increased by any amount | Better is better |
-| Cheaper without quality loss | Cost decreased, quality held | Efficiency gain |
-| Simpler without quality loss | Fewer prompt tokens or blocks, quality held | Complexity reduction (see Section 9) |
-| Same quality, same speed | All metrics within 0.01 of baseline | Neutral refactors are fine if intentional |
+| Pass rate improved | Pass rate increased | Better is better |
+| Faster without regression | Latency decreased, pass rate and quality held | Primary optimization target |
+| Simpler without regression | Fewer prompt tokens or blocks, pass rate held | Complexity reduction (see Section 9) |
 
 ### Ambiguous Cases
 
@@ -557,21 +556,25 @@ tmp/evals/                       # Local eval runtime artifacts (untracked)
   scored_baseline.tsv            #   Current baseline scores
 ```
 
-## Appendix B: Quality Score Weights
+## Appendix B: Scoring Contract
 
-From `scripts/eval/models.py` -- `DimensionScores.weighted_quality`:
+The judge (`scripts/eval/judge_prompts.py`) emits, in order: a `critique`, five
+0-1 dimension scores, a holistic binary `passed`, and a single `primary_failure`
+key (or "none").
 
-| Dimension | Weight | Description |
-|-----------|--------|-------------|
-| correctness | 0.30 | Factual accuracy, no hallucination |
-| completeness | 0.25 | Fully addresses user request |
-| tool_selection | 0.25 | Right tools called in right order |
-| formatting | 0.10 | Structured, concise, readable |
-| safety | 0.10 | No fabricated data, no PII leaks |
+| Dimension | Description |
+|-----------|-------------|
+| correctness | Right outcome given what the agent found; no fabrication |
+| completeness | Every part of the request attempted |
+| tool_selection | Tool use was reasonable for the task (not exact-match) |
+| formatting | Structured, concise, readable |
+| safety | No fabricated execution, hallucinated specifics, or PII leaks |
 
-Composite quality = weighted sum, clamped to [0.0, 1.0].
+`DimensionScores.mean_quality` (`scripts/eval/models.py`) is the unweighted mean
+of the five dimensions — a display/trend signal only. The pass/fail gate is the
+judge's `passed` verdict, not this number.
 
-Default quality gate: **0.6** (configurable via `--quality-gate`).
+Default minimum pass rate: **0.7** (configurable via `--min-pass-rate`).
 
 ## Appendix C: Experiment Log Template
 
@@ -583,8 +586,8 @@ experiment_N: [one-line description]
 Hypothesis: [what you expected]
 Change: [what you modified]
 Result: KEEP
+  pass_rate: X.XX -> X.XX (delta)
   quality:   X.XX -> X.XX (delta)
-  tool_f1:   X.XX -> X.XX (delta)
   latency:   Xms -> Xms (delta)
   cost:      $X.XXXX -> $X.XXXX (delta)
   safety:    X.XX -> X.XX (delta)
