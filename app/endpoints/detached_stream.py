@@ -605,6 +605,7 @@ async def _fail_preflight_detached_stream(
             error_info.get("error_type", "ExecutionError"),
             error_info.get("error_message", "Execution failed."),
             error_info,
+            root_call_id=root_call_id,
         )
     except Exception as persist_exc:  # noqa: BLE001 - preserve the stream failure path.
         logger.warning(f"Failed to persist preflight stream error for conversation_id={conversation_id}: {persist_exc}")

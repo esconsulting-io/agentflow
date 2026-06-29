@@ -105,6 +105,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
     ARTIFACT_MARKER_TAG_PATTERN,
@@ -130,6 +131,7 @@ PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
+_EMPTY_RESPONSE_RETRY_LIMIT = 1
 # Cap on extra turns granted to consume a parent message that landed during the
 # final turn (see ``_run_turn_loop`` completion seam). Bounds an adversarial
 # parent that messages on every completion boundary.
@@ -960,6 +962,7 @@ class Agent(PromptMixin, Executable):
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
         allowed_artifact_types: frozenset[str] | None = None,
+        resolved_tenant_model: ResolvedTenantModel | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
 
@@ -1027,10 +1030,12 @@ class Agent(PromptMixin, Executable):
             target_model = llm_config.get("model")
             if not isinstance(target_model, str) or not target_model:
                 raise ValueError("Agent LLM config must include a non-empty model")
+            requested_model = target_model
+            effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
 
             chain = response_chain or ResponseChainManager(
                 context=context,
-                provider=_resolve_provider(target_model),
+                provider=_resolve_provider(effective_model),
                 scope_key=self._scoped_agent_state_key(context),
             )
             response_metadata: dict[str, Any] = chain.prepare_metadata()
@@ -1043,7 +1048,7 @@ class Agent(PromptMixin, Executable):
                 # ``_seq`` is internal bookkeeping for memory compaction; strip it
                 # so it never reaches the provider request.
                 "messages": strip_seq_keys(working_messages),
-                "model": target_model,
+                "model": requested_model,
                 "temperature": llm_config["temperature"],
                 "stream": True,
                 "tools": tools,
@@ -1074,6 +1079,7 @@ class Agent(PromptMixin, Executable):
                 "service_tier": get_chat_service_tier(),
                 "model_use_case": "sub_agent" if self.role == ExecutionType.SUB_AGENT or context.depth > 0 else "agent",
                 "allow_model_policy_fallback": params.model is None,
+                "_resolved_model": resolved_tenant_model,
             }
         except Exception as exc:
             yield (
@@ -1115,7 +1121,7 @@ class Agent(PromptMixin, Executable):
         # ``aclosing`` guarantees the stream is closed exactly once on every
         # exit (``aclose`` is idempotent), making slot ownership symmetric
         # with the service-side guard.
-        open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Open model stream")
+        open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Prepare/open model stream")
         yield open_stream_phase.start_event(), None
         open_stream_result = {"attempts": 1}
         try:
@@ -1425,6 +1431,34 @@ class Agent(PromptMixin, Executable):
                         # which a substituted bare ``CancelledError`` would corrupt.
                         logger.warning("Artifact rescue on stream cancel/timeout failed", exc_info=True)
                 raise
+            except Exception as stream_exc:
+                stream_diagnostic_fields = _trace_diagnostic_fields(
+                    response_metadata, _STREAM_MODEL_RESPONSE_DIAGNOSTIC
+                )
+                for diagnostic_event in _trace_diagnostic_phase_events(
+                    context,
+                    parent_phase=model_stream_phase,
+                    response_metadata=response_metadata,
+                    section_name=_STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+                ):
+                    yield diagnostic_event, None
+                yield (
+                    model_stream_phase.end_event(
+                        context,
+                        result={
+                            **stream_diagnostic_fields,
+                            "content_characters": len(processed_buffer),
+                            "reasoning_characters": len(reasoning_content_buffer),
+                            "tool_call_count": len(tool_calls_buffer),
+                            "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
+                        },
+                        success=False,
+                        error_type=type(stream_exc).__name__,
+                        error_message=str(stream_exc),
+                    ),
+                    None,
+                )
+                raise
             # ``flush()`` handles incomplete tags via _rescue_partial_artifact;
             # any exception escaping here points at a persistence/rescue bug —
             # let it propagate instead of silently discarding the artifact.
@@ -1490,8 +1524,10 @@ class Agent(PromptMixin, Executable):
 
             record_phase = TracePhase.start(context, "record_response_chain", "Record response chain")
             yield record_phase.start_event(), None
+            chainable_response = bool(processed_buffer or tool_calls_list)
+            response_metadata_to_record = response_metadata if chainable_response else {}
             try:
-                await chain.record(response_metadata)
+                await chain.record(response_metadata_to_record)
             except Exception as exc:
                 yield (
                     record_phase.end_event(
@@ -1506,7 +1542,11 @@ class Agent(PromptMixin, Executable):
             yield (
                 record_phase.end_event(
                     context,
-                    result={"has_response_id": bool(response_metadata.get("response_id"))},
+                    result={
+                        "has_response_id": bool(response_metadata_to_record.get("response_id")),
+                        "skipped_unusable_response": not chainable_response
+                        and bool(response_metadata.get("response_id")),
+                    },
                 ),
                 None,
             )
@@ -1654,6 +1694,7 @@ class Agent(PromptMixin, Executable):
         tools: list[dict[str, Any]] | None = None,
         injection_invariants: RuntimeContextInvariants | None = None,
         allowed_artifact_types: frozenset[str] | None = None,
+        resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
@@ -1833,6 +1874,7 @@ class Agent(PromptMixin, Executable):
                 tools=tools,
                 injection_invariants=injection_invariants,
                 allowed_artifact_types=allowed_artifact_types,
+                resolved_tenant_model=resolved_tenant_model,
             ):
                 if payload is not None:
                     saw_terminal_payload = True
@@ -2268,14 +2310,43 @@ class Agent(PromptMixin, Executable):
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
         )
         current_model = normalized_model or self.config.llm_config.get("model")
+        if not isinstance(current_model, str) or not current_model:
+            raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config")
+        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
+        # unchanged — ``or self.config.max_turns`` would silently swap it for
+        # the config default.
+        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
+        if isinstance(resolved_max_turns, bool) or not isinstance(resolved_max_turns, int):
+            raise ValueError("max_turns must be an integer")
+        if resolved_max_turns < 0:
+            raise ValueError("max_turns must be greater than or equal to 0")
+
+        resolved_tenant_model = None
+        if resolved_max_turns > 0:
+            model_policy_result: dict[str, Any] = {}
+            with trace_recorder.capture(
+                "resolve_model_policy",
+                "Resolve model policy",
+                result=model_policy_result,
+            ):
+                resolved_tenant_model = await resolve_tenant_model(
+                    get_tenant_id(),
+                    current_model,
+                    allow_fallback=normalized_model is None,
+                )
+                model_policy_result["requested_model"] = current_model
+                model_policy_result["effective_model"] = resolved_tenant_model.model
+                model_policy_result["model_remapped"] = resolved_tenant_model.model != current_model
+                current_model = resolved_tenant_model.model
         # Pin the resolved model on context so downstream consumers (notably
         # the tool-executor's compaction call) can size the per-call token
         # ceiling without re-resolving overrides.
         context.active_model = current_model
         scoped_state_key = self._scoped_agent_state_key(context)
+        chain_provider = _resolve_provider(current_model)
         response_chain = ResponseChainManager(
             context=context,
-            provider=_resolve_provider(current_model),
+            provider=chain_provider,
             scope_key=scoped_state_key,
         )
 
@@ -2296,15 +2367,6 @@ class Agent(PromptMixin, Executable):
         # content-part list on vision turns) so reflection can judge the
         # answer against the actual images.
         original_user_content = input
-        # An explicit ``max_turns=0`` from the caller must reach ``_RunState``
-        # unchanged — ``or self.config.max_turns`` would silently swap it for
-        # the config default.
-        resolved_max_turns = max_turns if max_turns is not None else self.config.max_turns
-        if isinstance(resolved_max_turns, bool) or not isinstance(resolved_max_turns, int):
-            raise ValueError("max_turns must be an integer")
-        if resolved_max_turns < 0:
-            raise ValueError("max_turns must be greater than or equal to 0")
-
         # Append before memory management (which may prune). Never gate on
         # last-message role: a trailing user-role replay (e.g. artifact
         # system_event) would silently suppress the real user input. The fresh
@@ -2314,7 +2376,7 @@ class Agent(PromptMixin, Executable):
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
 
-        async def _manage_memory():
+        async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
                 # Compaction can call the summarizer LLM; a zero-turn run is
                 # an explicit no-model budget, so leave history untouched.
@@ -2331,6 +2393,8 @@ class Agent(PromptMixin, Executable):
                 # start too — not just on the tool-executor's mid-turn pass —
                 # so the first LLM call of a run can't blow the window.
                 active_model=context.active_model,
+                trace_recorder=trace_recorder,
+                trace_parent_call_id=trace_parent_call_id,
             )
 
         # ``_manage_memory`` can raise ``HistoryBudgetExceeded`` at turn start
@@ -2338,13 +2402,38 @@ class Agent(PromptMixin, Executable):
         # ``asyncio.gather`` would leave the sibling ``response_chain.load()`` —
         # an in-flight DB read — orphaned when memory raises, so run them as
         # explicit tasks and cancel/drain the sibling before propagating.
-        load_task = asyncio.ensure_future(
-            response_chain.load(
-                history_has_interrupted_turn=history_has_interrupted,
-                prechecked=last_response_prechecked,
-            )
-        )
-        memory_task = asyncio.ensure_future(_manage_memory())
+        async def _load_response_chain():
+            chain_result: dict[str, Any] = {
+                "prechecked": last_response_prechecked,
+                "history_has_interrupted_turn": history_has_interrupted,
+                "supports_response_chain": chain_provider is not None,
+            }
+            with trace_recorder.capture(
+                "load_response_chain",
+                "Load response chain",
+                result=chain_result,
+            ):
+                await response_chain.load(
+                    history_has_interrupted_turn=history_has_interrupted,
+                    prechecked=last_response_prechecked,
+                )
+                chain_result["loaded"] = True
+
+        async def _manage_memory_with_trace():
+            managed_memory_result: dict[str, Any] = {
+                "checkpoint_scope": "sub_agent" if checkpoint_scope_key else "root_or_none",
+            }
+            with trace_recorder.capture(
+                "manage_conversation_history",
+                "Manage conversation history",
+                result=managed_memory_result,
+            ) as memory_phase:
+                managed_history = await _manage_memory(trace_parent_call_id=memory_phase.call_id)
+                managed_memory_result["message_count"] = len(managed_history)
+                return managed_history
+
+        load_task = asyncio.ensure_future(_load_response_chain())
+        memory_task = asyncio.ensure_future(_manage_memory_with_trace())
         try:
             memory_result: dict[str, Any] = {}
             with trace_recorder.capture(
@@ -2376,8 +2465,17 @@ class Agent(PromptMixin, Executable):
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
             # System messages and tools are stable across turns; cache once.
-            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            selected_tools_result: dict[str, Any] = {
+                "selected_tool_filter_count": len(selected_tools or []),
+            }
+            with trace_recorder.capture(
+                "resolve_selected_tools",
+                "Resolve selected tools",
+                result=selected_tools_result,
+            ):
+                cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+                selected_tools_result["tool_count"] = len(cached_tools)
 
             # ``enable_planning`` is instruction-only: the planning tool is a normal
             # decorator-targeted tool. When enabled — and only when the LLM actually
@@ -2389,17 +2487,42 @@ class Agent(PromptMixin, Executable):
             if effective_capabilities["planning"] and PLAN_LIFECYCLE_TOOL_NAMES.issubset(allowed_tool_names):
                 request_context.add_user_prompt_blocks(reminders=[PLANNING_DIRECTIVE])
 
-            cached_system_messages = self._build_system_messages(request_context=request_context)
+            system_messages_result: dict[str, Any] = {}
+            with trace_recorder.capture(
+                "build_system_messages",
+                "Build system messages",
+                result=system_messages_result,
+            ):
+                cached_system_messages = self._build_system_messages(request_context=request_context)
+                system_messages_result["system_message_count"] = len(cached_system_messages)
 
             # The runtime-context prefixes/reminders/non-datetime blocks derive
             # purely from request_context, which is fixed for the whole run;
             # resolved once here so each turn only re-derives the cheap per-turn
             # pieces (datetime block + latest-user target).
             # See _inject_runtime_context_into_messages.
-            injection_invariants = self._resolve_runtime_context_invariants(request_context)
-            allowed_artifact_types = (
-                await self._resolve_allowed_artifact_types(request_context) if context.conversation_id else None
-            )
+            invariant_result: dict[str, Any] = {}
+            with trace_recorder.capture(
+                "resolve_runtime_context_invariants",
+                "Resolve runtime context invariants",
+                result=invariant_result,
+            ):
+                injection_invariants = self._resolve_runtime_context_invariants(request_context)
+                invariant_result["context_block_count"] = len(injection_invariants.context_blocks_without_datetime)
+                invariant_result["reminder_count"] = len(injection_invariants.reminders)
+                invariant_result["prefix_count"] = len(injection_invariants.prefixes)
+                invariant_result["includes_datetime"] = injection_invariants.should_include_datetime
+
+            allowed_artifact_types = None
+            if context.conversation_id:
+                artifact_types_result: dict[str, Any] = {}
+                with trace_recorder.capture(
+                    "resolve_allowed_artifact_types",
+                    "Resolve allowed artifact types",
+                    result=artifact_types_result,
+                ):
+                    allowed_artifact_types = await self._resolve_allowed_artifact_types(request_context)
+                    artifact_types_result["artifact_type_count"] = len(allowed_artifact_types or [])
             prompt_result["system_message_count"] = len(cached_system_messages)
             prompt_result["tool_count"] = len(cached_tools)
 
@@ -2457,6 +2580,7 @@ class Agent(PromptMixin, Executable):
                 max_turns=resolved_max_turns,
                 max_reflection_attempts=max_reflection_attempts,
                 effective_capabilities=effective_capabilities,
+                resolved_tenant_model=resolved_tenant_model,
                 mcp_use_user_credential=mcp_use_user_credential,
                 original_user_content=original_user_content,
                 reflection_history=[],
@@ -2464,7 +2588,10 @@ class Agent(PromptMixin, Executable):
                 llmobs_handle=llmobs_handle,
                 execution_start=execution_start,
                 allowed_artifact_types=allowed_artifact_types,
-                trace_events=trace_recorder.events,
+                trace_events=sorted(
+                    trace_recorder.events,
+                    key=lambda event: event.seq if type(event.seq) is int else sys.maxsize,
+                ),
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
                 is_blocking_sub_agent=bool(is_blocking_sub_agent),
             )
@@ -2685,6 +2812,7 @@ class Agent(PromptMixin, Executable):
                 tools=run_state.tools,
                 injection_invariants=run_state.injection_invariants,
                 allowed_artifact_types=run_state.allowed_artifact_types,
+                resolved_tenant_model=run_state.resolved_tenant_model,
             ):
                 if event is not None:
                     if will_reflect:
@@ -2887,7 +3015,7 @@ class Agent(PromptMixin, Executable):
             return
 
         # No content, no tool calls — empty response.
-        if ts.empty_response_retries < 2:
+        if ts.empty_response_retries < _EMPTY_RESPONSE_RETRY_LIMIT:
             ts.empty_response_retries += 1
             logger.warning(
                 f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
@@ -3388,11 +3516,13 @@ class Agent(PromptMixin, Executable):
             history.pop(forced_index)
 
         # Mirror the in-loop empty-response retry budget: one initial wrap-up
-        # attempt + up to two retries on empty.
+        # attempt plus the shared retry limit on empty.
         forced_result: ChatTurnResult | None = None
         forced_attempt = 0
         try:
-            while forced_result is None or (not forced_result.content and forced_attempt < 3):
+            while forced_result is None or (
+                not forced_result.content and forced_attempt < _EMPTY_RESPONSE_RETRY_LIMIT + 1
+            ):
                 if forced_attempt > 0:
                     logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
                     status_content: dict[str, Any] = {
@@ -3426,6 +3556,7 @@ class Agent(PromptMixin, Executable):
                     tools=run_state.tools,
                     injection_invariants=run_state.injection_invariants,
                     allowed_artifact_types=run_state.allowed_artifact_types,
+                    resolved_tenant_model=run_state.resolved_tenant_model,
                 ):
                     if event is not None:
                         yield event

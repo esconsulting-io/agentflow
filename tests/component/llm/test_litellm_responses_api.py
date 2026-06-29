@@ -109,7 +109,7 @@ class TestMessagesToResponsesInput:
             {"role": "assistant", "content": "hello"},
         ]
 
-    def test_openai_gpt5_normalizes_legacy_text_parts(self):
+    def test_openai_gpt5_normalizes_chat_text_parts(self):
         result = LiteLLMService._messages_to_responses_input(
             [
                 {
@@ -123,7 +123,7 @@ class TestMessagesToResponsesInput:
         )
         assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
 
-    def test_non_openai_models_normalize_legacy_text_parts_for_responses(self):
+    def test_non_openai_models_normalize_chat_text_parts_for_responses(self):
         result = LiteLLMService._messages_to_responses_input(
             [
                 {
@@ -386,6 +386,52 @@ class TestStreamAdapter:
         assert meta["response_id"] == "resp_incomplete"
         assert meta["_usage"]["input_tokens"] == 9
         assert meta["_usage"]["output_tokens"] == 4
+
+    @pytest.mark.asyncio
+    async def test_reasoning_only_completed_response_records_empty_visible_output_diagnostics(self):
+        """A provider can complete with reasoning but no public text/tool call; trace it explicitly."""
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.reasoning_summary_text.delta",
+                delta="The task requires a lookup.",
+                summary_index=0,
+                item_id="reasoning_1",
+            )
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(
+                    id="resp_reasoning_only",
+                    output=[
+                        SimpleNamespace(
+                            type="reasoning",
+                            summary=[SimpleNamespace(text="The task requires a lookup.")],
+                            content=[],
+                        ),
+                    ],
+                    usage=SimpleNamespace(
+                        input_tokens=25,
+                        output_tokens=96,
+                        output_tokens_details=SimpleNamespace(reasoning_tokens=96),
+                    ),
+                ),
+            )
+
+        service = LiteLLMService()
+        meta: dict = {}
+        chunks = []
+        async for chunk in service._adapt_responses_stream(fake_stream(), meta):
+            chunks.append(chunk)
+
+        assert [chunk.choices[0].delta.reasoning_content for chunk in chunks] == ["The task requires a lookup."]
+        fields = meta["_trace_diagnostics"]["stream_model_response"]["fields"]
+        assert fields["responses_terminal_event"] == "response.completed"
+        assert fields["responses_visible_output_empty"] is True
+        assert fields["responses_reasoning_only_output"] is True
+        assert fields["responses_public_text_chunk_count"] == 0
+        assert fields["responses_reasoning_chunk_count"] == 1
+        assert fields["responses_terminal_reasoning_item_count"] == 1
+        assert meta["_usage"]["reasoning_tokens"] == 96
 
     @pytest.mark.parametrize("event_type", ["response.failed", "error"])
     @pytest.mark.asyncio
@@ -2172,8 +2218,8 @@ class TestCreateResponse:
             mock_litellm.aresponses.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_previous_response_id_normalizes_legacy_user_content_parts_for_openai(self):
-        """Continuation input for OpenAI gpt-5 normalizes legacy text parts."""
+    async def test_previous_response_id_normalizes_chat_user_content_parts_for_openai(self):
+        """Continuation input for OpenAI gpt-5 normalizes chat content parts."""
         service = LiteLLMService()
 
         async def fake_stream():
@@ -2194,7 +2240,7 @@ class TestCreateResponse:
                     {"role": "assistant", "content": "first answer"},
                     {
                         "role": "user",
-                        "content": [{"type": "text", "text": "follow-up with legacy part"}],
+                        "content": [{"type": "text", "text": "follow-up with chat content part"}],
                     },
                 ],
                 model="openai/gpt-5.4",
@@ -2210,7 +2256,7 @@ class TestCreateResponse:
             assert call_kwargs["input"] == [
                 {
                     "role": "user",
-                    "content": [{"type": "input_text", "text": "follow-up with legacy part"}],
+                    "content": [{"type": "input_text", "text": "follow-up with chat content part"}],
                 }
             ]
 
@@ -2321,8 +2367,8 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
-            patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
-            patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+            patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+            patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2394,8 +2440,14 @@ class TestCreateResponse:
             ),
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
             patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
-            patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock) as tenant_spend,
-            patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock) as user_spend,
+            patch(
+                "framework.llm.litellm_service.settle_tenant_budget_reservation",
+                new_callable=AsyncMock,
+            ) as tenant_settlement,
+            patch(
+                "framework.llm.litellm_service.settle_user_budget_reservation",
+                new_callable=AsyncMock,
+            ) as user_settlement,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2422,8 +2474,8 @@ class TestCreateResponse:
                 tenant_id="tenant-123",
             )
 
-        tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
-        user_spend.assert_awaited_once_with("tenant-123", None, 0.037)
+        tenant_settlement.assert_awaited_once_with("tenant-123")
+        user_settlement.assert_awaited_once_with("tenant-123", None)
         usage_event.assert_awaited_once()
         usage_payload = usage_event.await_args.kwargs
         assert usage_payload["success"] is True
@@ -2864,6 +2916,79 @@ class TestCreateResponse:
             call_kwargs = mock_litellm.aresponses.call_args[1]
             assert call_kwargs["reasoning"] == {"effort": "low", "summary": "auto"}
             assert call_kwargs["reasoning_effort"] == "low"
+
+    @pytest.mark.parametrize("reasoning_effort", [None, "low"])
+    @pytest.mark.asyncio
+    async def test_low_reasoning_is_disabled_for_tiny_responses_output_budget(self, reasoning_effort):
+        """Small max_output_tokens should protect visible output over low reasoning."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_tiny_budget", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            response_metadata: dict = {}
+            kwargs = {"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Keep this brief"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                max_tokens=96,
+                response_metadata=response_metadata,
+                **kwargs,
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["max_output_tokens"] == 96
+            assert call_kwargs["reasoning"] == {"effort": "none", "summary": "auto"}
+            assert call_kwargs["reasoning_effort"] == "none"
+            fields = response_metadata["_trace_diagnostics"]["open_model_stream"]["fields"]
+            assert fields["reasoning_disabled_reason"] == "low_reasoning_tight_output_budget"
+
+    @pytest.mark.asyncio
+    async def test_explicit_high_reasoning_survives_tiny_responses_output_budget(self):
+        """The low-budget guard does not override stronger caller intent."""
+        service = LiteLLMService()
+
+        async def fake_stream():
+            yield SimpleNamespace(
+                type="response.completed",
+                response=SimpleNamespace(id="resp_tiny_explicit_reasoning", output=[]),
+            )
+
+        with patch("framework.llm.litellm_service._litellm_any") as mock_litellm:
+            mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
+            mock_litellm.num_retries = 3
+            mock_litellm.request_timeout = 60
+            mock_litellm.max_budget = 100
+            mock_litellm.budget_duration = "30d"
+
+            stream = await service.create_response(
+                messages=[{"role": "user", "content": "Think carefully but keep it brief"}],
+                model="openai/gpt-5.4",
+                temperature=0.7,
+                stream=True,
+                max_tokens=96,
+                reasoning_effort="high",
+            )
+            async for _ in stream:
+                pass
+
+            call_kwargs = mock_litellm.aresponses.call_args[1]
+            assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
+            assert call_kwargs["reasoning_effort"] == "high"
 
     @pytest.mark.asyncio
     async def test_sub_agent_no_reasoning_effort_omits_reasoning_params(self):
@@ -3406,6 +3531,19 @@ def _tool_definition(name: str = "get_weather") -> dict:
             "parameters": {"type": "object", "properties": {}},
         },
     }
+
+
+class TestResponsesTerminalMetadata:
+    @pytest.mark.parametrize("output", ["", "not-a-list"])
+    def test_terminal_metadata_rejects_invalid_output_shape(self, output):
+        service = LiteLLMService.__new__(LiteLLMService)
+
+        with pytest.raises(LLMProtocolError, match="output must be a list"):
+            service._capture_responses_terminal_metadata(
+                SimpleNamespace(id="resp_bad_output", output=output, usage=None),
+                {},
+                model="openai/gpt-5.4",
+            )
 
 
 class TestEncryptedReasoningCapture:

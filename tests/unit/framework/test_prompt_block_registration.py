@@ -143,6 +143,10 @@ class TestWrapPromptBlock:
         """Already-wrapped body's interior content is unchanged by strip."""
         assert wrap_prompt_block("name", "<name>\n  body\n</name>") == "<name>\n  body\n</name>"
 
+    def test_wraps_body_with_sibling_sections(self):
+        body = "<name>x</name>\n<other>y</other>"
+        assert wrap_prompt_block("name", body) == "<name>\n<name>x</name>\n<other>y</other>\n</name>"
+
     def test_strips_trailing_whitespace_from_unwrapped_body(self):
         """Non-pipeline builders that emit trailing whitespace get it cleaned before wrap."""
         assert wrap_prompt_block("name", "data\t\t\n") == "<name>\ndata\n</name>"

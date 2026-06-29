@@ -689,7 +689,7 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
         usage_calls.append(kwargs)
         return True
 
-    async def _record_spend_after_usage(**kwargs: Any) -> None:
+    async def _settle_budget_reservations_after_usage(**kwargs: Any) -> None:
         spend_calls.append(kwargs)
 
     from framework.llm import litellm_service
@@ -701,7 +701,11 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
     monkeypatch.setattr(processor, "get_status", _get_status)
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    monkeypatch.setattr(litellm_service, "record_spend_after_usage", _record_spend_after_usage)
+    monkeypatch.setattr(
+        litellm_service,
+        "settle_budget_reservations_after_usage",
+        _settle_budget_reservations_after_usage,
+    )
 
     await processor.poll_submitted_provider_batch_job(
         job_id="job-1",

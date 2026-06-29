@@ -12,7 +12,7 @@ from framework.prompts.block_registry import (
     SkipPromptBlockCache,
     prompt_block_name_context,
 )
-from framework.prompts.data.sources import graphql as graphql_module
+from framework.services.graphql_client import GraphQLClientError
 
 tasks = sys.modules["_prompts.tasks_overview"]
 
@@ -39,13 +39,7 @@ def _stub_execute_graphql(
     overdue_total: int | BaseException,
     captured: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
-    """Patch ``execute_graphql`` with a sequenced stub matching the two pipeline calls.
-
-    The pipeline issues two GraphQL calls per render — an outstanding count
-    (no ``dueAt``) and an overdue count (with ``dueAtOperator: "before"``).
-    The stub picks the right return based on the variables, which keeps the
-    test resilient to ``asyncio.gather`` ordering.
-    """
+    """Patch the single aliased GraphQL task-count request."""
 
     async def fake_execute(
         operation_name: str,
@@ -53,6 +47,8 @@ def _stub_execute_graphql(
         variables: dict[str, Any] | None = None,
         *,
         tool_name: str = "",
+        timeout: float = 30.0,
+        max_attempts: int | None = None,
     ) -> dict[str, Any]:
         if captured is not None:
             captured.setdefault("calls", []).append(
@@ -61,15 +57,20 @@ def _stub_execute_graphql(
                     "query": query,
                     "variables": variables,
                     "tool_name": tool_name,
+                    "timeout": timeout,
+                    "max_attempts": max_attempts,
                 }
             )
-        is_overdue = (variables or {}).get("query", {}).get("dueAtOperator") == "before"
-        result = overdue_total if is_overdue else outstanding_total
-        if isinstance(result, BaseException):
-            raise result
-        return {"tasks": {"pagination": {"total": result}}}
+        if isinstance(outstanding_total, BaseException):
+            raise outstanding_total
+        if isinstance(overdue_total, BaseException):
+            raise overdue_total
+        return {
+            "outstanding": {"pagination": {"total": outstanding_total}},
+            "overdue": {"pagination": {"total": overdue_total}},
+        }
 
-    monkeypatch.setattr(graphql_module, "execute_graphql", fake_execute)
+    monkeypatch.setattr(tasks, "execute_graphql", fake_execute)
 
 
 async def test_render_returns_wrapped_counts_when_both_succeed(
@@ -81,14 +82,15 @@ async def test_render_returns_wrapped_counts_when_both_succeed(
     body = await tasks.render()
 
     assert body == "<tasks_overview>\n  outstanding: 7\n  overdue: 2\n</tasks_overview>"
+    assert len(captured["calls"]) == 1
     assert {call["tool_name"] for call in captured["calls"]} == {"tasks_overview"}
-    assert {call["operation_name"] for call in captured["calls"]} == {"TasksQuery"}
-    assert all(
-        (call["variables"] or {}).get("query", {}).get("assignees") == ["user-1"]
-        and "createdBy" not in (call["variables"] or {}).get("query", {})
-        and (call["variables"] or {}).get("query", {}).get("limit") == 1
-        for call in captured["calls"]
-    )
+    assert {call["operation_name"] for call in captured["calls"]} == {"TasksOverview"}
+    assert captured["calls"][0]["timeout"] == tasks._TASKS_OVERVIEW_GRAPHQL_TIMEOUT_SEC
+    assert captured["calls"][0]["max_attempts"] == tasks._TASKS_OVERVIEW_GRAPHQL_MAX_ATTEMPTS
+    variables = captured["calls"][0]["variables"] or {}
+    assert variables["outstandingQuery"]["assignees"] == ["user-1"]
+    assert variables["outstandingQuery"]["limit"] == 1
+    assert "createdBy" not in variables["outstandingQuery"]
 
 
 async def test_render_omits_overdue_line_when_overdue_is_zero(
@@ -125,21 +127,22 @@ async def test_overdue_query_uses_before_operator(monkeypatch: pytest.MonkeyPatc
 
     await tasks.render()
 
-    overdue_calls = [
-        call
-        for call in captured["calls"]
-        if (call["variables"] or {}).get("query", {}).get("dueAtOperator") == "before"
-    ]
-    assert len(overdue_calls) == 1
-    assert overdue_calls[0]["variables"] == {
-        "query": {
+    assert len(captured["calls"]) == 1
+    assert captured["calls"][0]["variables"] == {
+        "outstandingQuery": {
+            "completed": False,
+            "offset": 0,
+            "limit": 1,
+            "assignees": ["user-1"],
+        },
+        "overdueQuery": {
             "completed": False,
             "offset": 0,
             "limit": 1,
             "assignees": ["user-1"],
             "dueAt": "2026-03-31T22:29:50.000Z",
             "dueAtOperator": "before",
-        }
+        },
     }
 
 
@@ -153,41 +156,35 @@ async def test_render_raises_prompt_block_empty_without_user_context(
         await tasks.render()
 
 
-async def test_render_raises_skip_cache_with_degraded_body_on_overdue_failure(
+async def test_render_raises_skip_cache_with_empty_body_when_combined_query_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_execute_graphql(
         monkeypatch,
         outstanding_total=4,
-        overdue_total=RuntimeError("graphql temporarily unavailable"),
+        overdue_total=GraphQLClientError("graphql temporarily unavailable", attempts=3),
     )
 
     with pytest.raises(SkipPromptBlockCache) as exc_info:
         await tasks.render()
 
-    # Overdue source failed: degraded body shows only outstanding; not cached.
-    assert exc_info.value.content == "<tasks_overview>\n  outstanding: 4\n</tasks_overview>"
-
-
-async def test_render_raises_skip_cache_with_empty_body_on_outstanding_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _stub_execute_graphql(
-        monkeypatch,
-        outstanding_total=RuntimeError("graphql temporarily unavailable"),
-        overdue_total=1,
-    )
-
-    with pytest.raises(SkipPromptBlockCache) as exc_info:
-        await tasks.render()
-
-    # Outstanding source failed: skip_when triggers (None is falsy), empty body.
     assert exc_info.value.content == ""
 
 
-async def test_tasks_overview_uses_pipeline_scaffold() -> None:
-    """The block is implemented via the pipeline scaffold."""
-    from framework.prompts.data import gql, pipeline
+async def test_render_raises_skip_cache_with_empty_body_on_malformed_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_execute(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"outstanding": {"pagination": {"total": "4"}}, "overdue": {"pagination": {"total": 1}}}
 
-    assert tasks.pipeline is pipeline
-    assert tasks.gql is gql
+    monkeypatch.setattr(tasks, "execute_graphql", fake_execute)
+
+    with pytest.raises(SkipPromptBlockCache) as exc_info:
+        await tasks.render()
+
+    assert exc_info.value.content == ""
+
+
+async def test_tasks_overview_uses_single_aliased_query() -> None:
+    assert "outstanding: tasks" in tasks._TASKS_OVERVIEW_QUERY
+    assert "overdue: tasks" in tasks._TASKS_OVERVIEW_QUERY

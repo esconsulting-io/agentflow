@@ -605,6 +605,73 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
     acompletion.assert_not_awaited()
 
 
+async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
+    """Pre-resolved model policy skips the DB lookup, not the pricing guard."""
+    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "custom/byo-unpriced"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = True
+    resolved_model = ResolvedTenantModel(
+        model="custom/byo-unpriced",
+        policy=TenantModelPolicy("byo", frozenset({"custom"}), frozenset({"custom/byo-unpriced"})),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock) as resolve_model,
+        patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
+        pytest.raises(ModelPricingMissingError),
+    ):
+        await svc.create_chat_completion(
+            messages=[{"role": "user", "content": "hello"}],
+            model="custom/byo-unpriced",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+            _resolved_model=resolved_model,
+        )
+
+    resolve_model.assert_not_awaited()
+    acompletion.assert_not_awaited()
+
+
+async def test_create_response_checks_pricing_for_pre_resolved_model():
+    """Agent-level model pre-resolution must not bypass Responses pricing."""
+    from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
+    from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+
+    svc = LiteLLMService.__new__(LiteLLMService)
+    svc.default_model = "custom/byo-unpriced"
+    svc.request_timeout = 60
+    svc.enable_cost_tracking = True
+    resolved_model = ResolvedTenantModel(
+        model="custom/byo-unpriced",
+        policy=TenantModelPolicy("byo", frozenset({"custom"}), frozenset({"custom/byo-unpriced"})),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock) as resolve_model,
+        patch("framework.llm.litellm_service._litellm_any.aresponses", new_callable=AsyncMock) as aresponses,
+        patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
+        pytest.raises(ModelPricingMissingError),
+    ):
+        await svc.create_response(
+            messages=[{"role": "user", "content": "hello"}],
+            model="custom/byo-unpriced",
+            temperature=0.7,
+            stream=False,
+            tenant_id="tenant-a",
+            _resolved_model=resolved_model,
+        )
+
+    resolve_model.assert_not_awaited()
+    aresponses.assert_not_awaited()
+    acompletion.assert_not_awaited()
+
+
 async def test_create_chat_completion_blocks_tenant_allowed_unpriced_bedrock_model():
     from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
     from framework.services.tenant_llm_service import TenantModelPolicy
@@ -724,7 +791,7 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
 
     with (
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_spend_after_usage", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_budget_reservations_after_usage", new=AsyncMock()),
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
         await svc._record_stream_usage_accounting(
@@ -785,26 +852,29 @@ async def test_create_batch_completion_redacts_provider_error_details():
     assert "api_key=[REDACTED]" in error
 
 
-async def test_record_spend_after_usage_threads_user_id_and_reports_reservation_release_failure():
+async def test_settle_budget_reservations_after_usage_threads_user_id_and_reports_reservation_release_failure():
     from framework.llm import litellm_service
 
-    tenant_spend_calls: list[tuple[str | None, float]] = []
-    user_spend_calls: list[tuple[str | None, str | None, float]] = []
+    tenant_settlement_calls: list[str | None] = []
+    user_settlement_calls: list[tuple[str | None, str | None]] = []
 
-    async def _record_tenant_spend(tenant_id, cost):
-        tenant_spend_calls.append((tenant_id, cost))
+    async def _settle_tenant_budget_reservation(tenant_id):
+        tenant_settlement_calls.append(tenant_id)
 
-    async def _record_user_spend(tenant_id, user_id, cost):
-        user_spend_calls.append((tenant_id, user_id, cost))
+    async def _settle_user_budget_reservation(tenant_id, user_id):
+        user_settlement_calls.append((tenant_id, user_id))
         raise RuntimeError("redis write failed")
 
     with (
-        patch("framework.llm.litellm_service.record_tenant_spend", new=_record_tenant_spend),
-        patch("framework.llm.litellm_service.record_user_spend", new=_record_user_spend),
+        patch(
+            "framework.llm.litellm_service.settle_tenant_budget_reservation",
+            new=_settle_tenant_budget_reservation,
+        ),
+        patch("framework.llm.litellm_service.settle_user_budget_reservation", new=_settle_user_budget_reservation),
         patch("framework.llm.litellm_service.logger.error") as log_error,
         patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_histograms,
     ):
-        await litellm_service.record_spend_after_usage(
+        await litellm_service.settle_budget_reservations_after_usage(
             tenant_id="tenant-a",
             user_id="user-1",
             cost=0.42,
@@ -812,8 +882,8 @@ async def test_record_spend_after_usage_threads_user_id_and_reports_reservation_
             operation="chat",
         )
 
-    assert tenant_spend_calls == [("tenant-a", 0.42)]
-    assert user_spend_calls == [("tenant-a", "user-1", 0.42)]
+    assert tenant_settlement_calls == ["tenant-a"]
+    assert user_settlement_calls == [("tenant-a", "user-1")]
     log_error.assert_called_once()
     assert log_error.call_args.kwargs["data"]["usage_event_enqueue_started"] is True
     emit_histograms.assert_called_once_with(
@@ -835,7 +905,7 @@ async def test_raw_chat_usage_does_not_record_live_spend_when_usage_enqueue_fail
 
     with (
         patch("framework.llm.litellm_service.record_llm_usage_event", new=record_usage),
-        patch("framework.llm.litellm_service.record_spend_after_usage", new=record_spend),
+        patch("framework.llm.litellm_service.settle_budget_reservations_after_usage", new=record_spend),
     ):
         await litellm_service.record_raw_chat_completion_usage(
             tenant_id="tenant-a",
@@ -879,7 +949,7 @@ async def test_spend_readers_delegate_to_recorded_monthly_usage():
     ]
 
 
-async def test_record_spend_after_usage_settles_budget_reservations_in_caller_context():
+async def test_settle_budget_reservations_after_usage_settles_budget_reservations_in_caller_context():
     from framework.llm import litellm_service
 
     tenant_key = litellm_service._budget_key("tenant-a")
@@ -897,7 +967,7 @@ async def test_record_spend_after_usage_settles_budget_reservations_in_caller_co
 
     try:
         with patch("framework.llm.litellm_service._adjust_budget_counter", new=_adjust_budget_counter):
-            await litellm_service.record_spend_after_usage(
+            await litellm_service.settle_budget_reservations_after_usage(
                 tenant_id="tenant-a",
                 user_id="user-1",
                 cost=0.42,

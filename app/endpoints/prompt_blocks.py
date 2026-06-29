@@ -25,7 +25,7 @@ from framework.prompts.block_registry import (
     validate_prompt_block_name,
     wrap_prompt_block,
 )
-from framework.prompts.db_blocks import prompt_block_data_to_dict
+from framework.prompts.db_blocks import invalidate_db_prompt_block_rows_cache, prompt_block_data_to_dict
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
@@ -309,6 +309,11 @@ async def _require_prompt_block_admin(current_principal: Auth0User = Depends(get
     return current_principal
 
 
+async def _invalidate_prompt_block_row_state(block_name: str, current_user: Auth0User) -> None:
+    await invalidate_db_prompt_block_rows_cache(current_user.tenant_name)
+    invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
+
+
 @router.get("/prompt-blocks")
 async def list_prompt_blocks(
     _current_user: Auth0User = Depends(_require_prompt_block_admin),
@@ -365,6 +370,7 @@ async def create_prompt_block(
     except SQLAlchemyError as exc:
         logger.error(f"Failed to create prompt block {request.name!r}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to create prompt block") from exc
+    await _invalidate_prompt_block_row_state(request.name, current_user)
     return prompt_block_data_to_dict(row, include_body=True)
 
 
@@ -412,6 +418,7 @@ async def update_prompt_block(
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
             registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
+            await _invalidate_prompt_block_row_state(block_name, current_user)
             return _merge_registry_block_override(
                 registry_block,
                 prompt_block_data_to_dict(row, include_body=True),
@@ -445,6 +452,7 @@ async def update_prompt_block(
             if row is None:
                 raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
         registry_block = _registry_block_to_dict(block_name, include_body=True) or {}
+        await _invalidate_prompt_block_row_state(block_name, current_user)
         return _merge_registry_block_override(
             registry_block,
             prompt_block_data_to_dict(row, include_body=True) if row is not None else None,
@@ -462,13 +470,14 @@ async def update_prompt_block(
     row = await db.update_prompt_block(block_name, updates)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    await _invalidate_prompt_block_row_state(block_name, current_user)
     return prompt_block_data_to_dict(row, include_body=True)
 
 
 @router.post("/prompt-blocks/{name}/override/revert")
 async def revert_prompt_block_override(
     name: str,
-    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: Auth0User = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Restore the one previous prompt-block override snapshot."""
     block_name = validate_prompt_block_name(name)
@@ -487,6 +496,7 @@ async def revert_prompt_block_override(
     row = await db.update_prompt_block(block_name, updates)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+    await _invalidate_prompt_block_row_state(block_name, current_user)
     registry_block = _registry_block_to_dict(block_name, include_body=True)
     if registry_block is not None:
         return _merge_registry_block_override(registry_block, prompt_block_data_to_dict(row, include_body=True))
@@ -508,6 +518,7 @@ async def delete_prompt_block(
     deleted = await db.delete_prompt_block(block_name)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    await _invalidate_prompt_block_row_state(block_name, _current_user)
     return {"deleted": True, "name": block_name}
 
 

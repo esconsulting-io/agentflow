@@ -309,12 +309,10 @@ async def test_shared_cache_redis_write_error_keeps_local_fallback(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_shared_cache_unserializable_value_skips_redis_keeps_local(monkeypatch):
-    """Values that genuinely cannot be serialized (even with default=str
-    fallback) skip the Redis write but still populate the local fallback.
+    """Values that cannot be serialized skip Redis but still populate local.
 
     A self-referential dict triggers ``ValueError: Circular reference
-    detected`` from json.dumps, which is one of the few things
-    ``default=str`` can't paper over.
+    detected`` from json.dumps.
     """
     from config import settings as config_settings
 
@@ -339,13 +337,8 @@ async def test_shared_cache_unserializable_value_skips_redis_keeps_local(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_shared_cache_str_fallback_degrades_non_json_values_gracefully(monkeypatch):
-    """Values that are NOT natively JSON-serializable but CAN be stringified
-    (e.g. raw asyncio.Lock) get degraded to their str() representation in
-    Redis via ``default=str``. The local fallback keeps the original
-    object. This is intentional: we prefer a degraded-but-present Redis
-    entry over a hard failure.
-    """
+async def test_shared_cache_non_json_value_skips_redis_without_stringifying(monkeypatch):
+    """Redis entries must not change type just because ``str(value)`` works."""
     from config import settings as config_settings
 
     monkeypatch.setattr(config_settings, "REDIS_URL", "redis://localhost:6379", raising=False)
@@ -358,12 +351,7 @@ async def test_shared_cache_str_fallback_degrades_non_json_values_gracefully(mon
     lock = asyncio.Lock()
     await cache.set("k1", lock)
 
-    # Redis was called with a JSON-stringified representation.
-    assert mock_redis.set.await_count == 1
-    redis_payload = mock_redis.set.call_args.args[1]
-    assert redis_payload.startswith('"')  # JSON string wrapper around the repr
-
-    # Local fallback still holds the original object by reference.
+    mock_redis.set.assert_not_called()
     assert cache._local.get("k1") is lock
 
 

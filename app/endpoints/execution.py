@@ -1238,6 +1238,19 @@ async def _execute_non_stream_run(
                 tenant_name,
                 agent_id=agent_id,
             )
+        if final_status == "failed" and persist_error_on_failure:
+            failure_info = error_info or {
+                "error_type": "ExecutionError",
+                "error_message": "Agent run failed.",
+                "root_call_id": root_call_id,
+            }
+            await _persist_error_assistant_message(
+                conversation_id,
+                error_type=failure_info.get("error_type") or "ExecutionError",
+                error_message=failure_info.get("error_message") or "Agent run failed.",
+                error_info=failure_info,
+                root_call_id=root_call_id,
+            )
         return await build_response(events, final_status, error_info)
     except (asyncio.CancelledError, Exception) as exc:
         if run_finalized:
@@ -1270,6 +1283,7 @@ async def _execute_non_stream_run(
                 error_type=cleanup_error_info["error_type"],
                 error_message=cleanup_error_info["error_message"],
                 error_info=cleanup_error_info,
+                root_call_id=root_call_id,
             )
         raise
     finally:
@@ -2091,6 +2105,7 @@ async def _chat_with_agent_impl(
                 error_type=type(http_exc).__name__,
                 error_message=_http_exception_message(http_exc),
                 error_info=http_error_info,
+                root_call_id=lifecycle.runtime_call_id,
             )
         raise
     except HistoryBudgetExceeded as exc:
@@ -2107,6 +2122,7 @@ async def _chat_with_agent_impl(
                 error_type="HistoryBudgetExceeded",
                 error_message=detail,
                 error_info=history_error_info,
+                root_call_id=lifecycle.runtime_call_id,
             )
         raise HTTPException(status_code=413, detail=detail) from exc
     except Exception as e:
@@ -2121,5 +2137,6 @@ async def _chat_with_agent_impl(
                 error_type=type(e).__name__,
                 error_message=str(e),
                 error_info=internal_error_info,
+                root_call_id=lifecycle.runtime_call_id,
             )
         raise HTTPException(status_code=500, detail="Internal error") from e

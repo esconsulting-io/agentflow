@@ -1,3 +1,7 @@
+import asyncio
+import threading
+import time
+
 import pytest
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -103,6 +107,123 @@ def test_secrets_manager_returns_none_when_aws_unavailable(boto_error):
     # env-key fallback runs in credential-less / network-disconnected
     # environments (local dev, CI, some deploys).
     assert service._fetch_secret("openai") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret_value", ["sk-shared", None])
+async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch, secret_value):
+    from framework.services import secrets_manager as module
+
+    fetch_calls = []
+    service = module.SecretsManagerService()
+
+    def _fake_fetch_secret(provider: str):
+        fetch_calls.append(provider)
+        time.sleep(0.05)
+        return secret_value
+
+    monkeypatch.setattr(service, "_fetch_secret", _fake_fetch_secret)
+
+    results = await asyncio.gather(*(service.get_api_key("openai") for _ in range(5)))
+
+    assert results == [secret_value] * 5
+    assert fetch_calls == ["openai"]
+
+
+@pytest.mark.asyncio
+async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation():
+    from framework.services import secrets_manager as module
+
+    service = module.SecretsManagerService()
+    task = asyncio.create_task(asyncio.sleep(0, result="sk-stale"))
+    await task
+    service._inflight_fetches["openai"] = task
+
+    service.invalidate_cache()
+    await service._finish_inflight_fetch("openai", task)
+
+    assert service._cache == {}
+    assert service._negative_cache == {}
+
+
+@pytest.mark.asyncio
+async def test_secrets_manager_inflight_cleanup_waits_for_lock():
+    from framework.services import secrets_manager as module
+
+    service = module.SecretsManagerService()
+    task = asyncio.create_task(asyncio.sleep(0, result="sk-fresh"))
+    await task
+    service._inflight_fetches["openai"] = task
+
+    await service._inflight_fetch_lock.acquire()
+    cleanup_task = asyncio.create_task(service._finish_inflight_fetch("openai", task))
+    try:
+        await asyncio.sleep(0)
+        assert not cleanup_task.done()
+        assert service._inflight_fetches["openai"] is task
+    finally:
+        service._inflight_fetch_lock.release()
+
+    await cleanup_task
+    assert "openai" not in service._inflight_fetches
+    assert service._cache["openai"][0] == "sk-fresh"
+
+
+def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
+    from framework.services import secrets_manager as module
+
+    class _ClosedLoop:
+        def is_closed(self) -> bool:
+            return True
+
+        def create_task(self, _cleanup):
+            raise AssertionError("closed loops must not schedule cleanup")
+
+    service = module.SecretsManagerService()
+    task = type("_Task", (), {"get_loop": lambda _self: _ClosedLoop()})()
+
+    service._schedule_inflight_fetch_cleanup("openai", task)  # type: ignore[arg-type]
+
+
+def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine():
+    from framework.services import secrets_manager as module
+
+    class _RejectingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def create_task(self, _cleanup):
+            raise RuntimeError("loop is closing")
+
+    service = module.SecretsManagerService()
+    task = type("_Task", (), {"get_loop": lambda _self: _RejectingLoop()})()
+
+    service._schedule_inflight_fetch_cleanup("openai", task)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_request(monkeypatch):
+    from framework.services import secrets_manager as module
+
+    service = module.SecretsManagerService()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _fake_fetch_secret(_provider: str):
+        started.set()
+        assert release.wait(timeout=1)
+        return "sk-late"
+
+    monkeypatch.setattr(service, "_fetch_secret", _fake_fetch_secret)
+
+    task = asyncio.create_task(service.get_api_key("openai"))
+    assert await asyncio.to_thread(started.wait, 1)
+    service.invalidate_cache()
+    release.set()
+
+    assert await task == "sk-late"
+    assert service._cache == {}
+    assert service._negative_cache == {}
 
 
 def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):

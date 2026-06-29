@@ -302,8 +302,16 @@ class TestCrmContextBlockIntegration:
         mock_gql = AsyncMock()
 
         async def mock_execute(operation_name, _query, variables=None, **_kwargs):
-            if operation_name == "Me":
-                return {"me": {"userId": "u1", "email": "test@syncly.com", "title": "CSM", "department": "CS"}}
+            if operation_name == "MeProfile":
+                return {
+                    "me": {
+                        "userId": "u1",
+                        "email": "test@syncly.com",
+                        "title": "CSM",
+                        "department": "CS",
+                        "managedReps": [],
+                    }
+                }
             if operation_name == "Integrations":
                 return {
                     "integrations": [

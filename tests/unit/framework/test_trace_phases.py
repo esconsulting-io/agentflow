@@ -1,9 +1,15 @@
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.trace_phases import TracePhase, completed_phase_events, persist_trace_phase_completion
+from framework.agents.trace_phases import (
+    TracePhase,
+    TracePhaseRecorder,
+    completed_phase_events,
+    persist_trace_phase_completion,
+)
 from framework.models.executable import ExecutionContext
 
 pytestmark = pytest.mark.unit
@@ -45,6 +51,34 @@ def test_trace_phase_end_rejects_non_object_result():
             context,
             result=[],  # type: ignore[arg-type]
         )
+
+
+def test_trace_phase_recorder_can_nest_pre_stream_phases():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    recorder = TracePhaseRecorder(context)
+
+    with (
+        recorder.capture("parent_phase", "Parent phase") as parent_phase,
+        recorder.capture("child_phase", "Child phase", parent_call_id=parent_phase.call_id),
+    ):
+        pass
+
+    child_events = [event for event in recorder.events if event.metadata.additional_data["phase_name"] == "child_phase"]
+    assert child_events
+    assert {event.parent_call_id for event in child_events} == {parent_phase.call_id}
+
+
+def test_trace_phase_recorder_marks_cancelled_capture_failed():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    recorder = TracePhaseRecorder(context)
+
+    with pytest.raises(asyncio.CancelledError), recorder.capture("prepare", "Prepare"):
+        raise asyncio.CancelledError()
+
+    end_event = recorder.events[-1]
+    assert end_event.type.value == "end"
+    assert end_event.content["success"] is False
+    assert end_event.content["error_type"] == "CancelledError"
 
 
 @pytest.mark.asyncio

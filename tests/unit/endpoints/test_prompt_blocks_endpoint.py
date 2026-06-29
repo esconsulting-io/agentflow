@@ -196,6 +196,32 @@ async def test_create_static_prompt_block_uses_body(fake_db):
 
 
 @pytest.mark.asyncio
+async def test_prompt_block_mutation_invalidates_row_and_output_caches(fake_db, monkeypatch):
+    calls: list[tuple[Any, ...]] = []
+
+    async def invalidate_rows(tenant_id: str) -> None:
+        calls.append(("rows", tenant_id))
+
+    def invalidate_output(block_name: str, *, tenant_id: str | None = None) -> int:
+        calls.append(("output", block_name, tenant_id))
+        return 0
+
+    monkeypatch.setattr(prompt_blocks_endpoint, "invalidate_db_prompt_block_rows_cache", invalidate_rows)
+    monkeypatch.setattr(prompt_blocks_endpoint, "invalidate_prompt_block_cache", invalidate_output)
+
+    result = await create_prompt_block(
+        PromptBlockCreateRequest(name="account_guidance", body="Prioritize renewal risk."),
+        current_user=_user(),
+    )
+
+    assert result["name"] == "account_guidance"
+    assert calls == [
+        ("rows", "tenant-a"),
+        ("output", "account_guidance", "tenant-a"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_create_static_prompt_block_duplicate_uses_stable_error_code(fake_db):
     fake_db.rows["account_guidance"] = _make_prompt_block(name="account_guidance")
 

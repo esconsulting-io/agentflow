@@ -4,20 +4,16 @@ from html import escape
 from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
-from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import extract_personalization
+from framework.services.core_user_profile import fetch_core_user_profile
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.settings_service import get_settings_service
-from framework.utils.core_account_status import is_core_account_unprovisioned, remember_core_account_unprovisioned
-from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
-_USER_PROFILE_CACHE_TTL_SEC = 120
-_USER_PROFILE_CACHE_MAX_ENTRIES = 500
 _BROWSER_LOCATION_NAMESPACES = ("browser_location", "location", "geolocation")
 _BROWSER_LOCATION_COORD_ALIASES: dict[str, tuple[str, ...]] = {
     "latitude": ("latitude", "lat"),
@@ -38,21 +34,6 @@ _BROWSER_LOCATION_PASSTHROUGH_FIELDS = frozenset(
 _BROWSER_LOCATION_SCALAR_TYPES = (str, int, float, bool)
 
 
-# Shared cache for per-(tenant, user) GraphQL profile lookups. Backed by
-# Redis when ``REDIS_URL`` is configured so every replica pays one cold
-# GraphQL fetch per TTL window instead of one per worker per TTL window.
-# Falls back to in-process TTL+LRU when Redis is unavailable.
-#
-# TTL kept short (2 min) so profile changes (title, department, manager
-# status) propagate into the rendered system prompt without requiring an
-# explicit invalidation hook from the core API.
-_user_profile_cache = SharedCache(
-    cache_name="user_profile",
-    ttl_sec=_USER_PROFILE_CACHE_TTL_SEC,
-    max_local_entries=_USER_PROFILE_CACHE_MAX_ENTRIES,
-)
-
-
 async def _load_user_settings(user_id: str) -> dict[str, Any]:
     """Load merged user settings as a dictionary."""
     settings_service = await get_settings_service()
@@ -68,62 +49,15 @@ def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | 
 async def _fetch_user_profile() -> dict[str, Any]:
     """Fetch title, department, and manager status from core API.
 
-    Cached for 2 minutes per ``(tenant, user)`` key via the shared cache —
-    Redis-backed when ``REDIS_URL`` is set so the cold GraphQL fetch runs
-    once per TTL window per cluster instead of once per worker.
+    The shared Core profile helper is also used by CRM prompt context, so a
+    request only pays one current-user GraphQL read per short TTL window.
     """
-    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
-
-    user_id = get_user_id()
-    tenant_id = get_tenant_id()
-    cache_key = f"{tenant_id}:{user_id}" if tenant_id and user_id else user_id
-
-    if cache_key:
-        cached = await _user_profile_cache.get(cache_key)
-        if isinstance(cached, dict):
-            return dict(cached)
-
-    if await is_core_account_unprovisioned():
-        return {}
-
     try:
-        from framework.services.graphql_client import get_graphql_client
-
-        client = await get_graphql_client()
-        if client is None:
-            return {}
-        data = await client.execute(
-            "MeProfile",
-            "query MeProfile { me { title department managedReps { userId } } }",
-            bearer_token_override=get_bearer_token(),
-            idempotent=True,
-        )
-        me = (data or {}).get("me") if isinstance(data, dict) else None
-        if not isinstance(me, dict):
-            if isinstance(data, dict) and data.get("me") is None:
-                await remember_core_account_unprovisioned()
-                if cache_key:
-                    await _user_profile_cache.set(cache_key, {})
-                logger.info("Skipping user profile context because Core returned no current user")
-            return {}
-        profile: dict[str, Any] = {}
-        for key in ("title", "department"):
-            val = me.get(key)
-            if isinstance(val, str) and val.strip():
-                profile[key] = val.strip()
-        managed_reps = me.get("managedReps")
-        if isinstance(managed_reps, list) and len(managed_reps) > 0:
-            profile["is_manager"] = True
-
-        if cache_key:
-            await _user_profile_cache.set(cache_key, profile)
-        return profile
-    except ToolError:
-        logger.debug("Failed to load user profile", exc_info=True)
-        return {}
+        profile = await fetch_core_user_profile()
     except Exception:  # noqa: BLE001
         logger.debug("Failed to load user profile", exc_info=True)
         return {}
+    return profile.request_context_payload() if profile is not None else {}
 
 
 async def _load_prompt_configs(user_id: str) -> dict[str, Any]:

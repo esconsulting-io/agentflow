@@ -54,7 +54,8 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage", new_callable=AsyncMock
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
+            new_callable=AsyncMock,
         ) as spend_after_usage,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
@@ -104,7 +105,8 @@ async def test_embed_documents_records_user_spend_with_tool_context_user_fallbac
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage", new_callable=AsyncMock
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
+            new_callable=AsyncMock,
         ) as spend_after_usage,
         patch("framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock),
     ):
@@ -164,7 +166,10 @@ async def test_embed_documents_reserves_budget_once_per_request_not_per_batch():
             return_value=None,
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_fake_aembedding) as aembedding,
-        patch("framework.knowledge.embedders.litellm_embedder.record_spend_after_usage", new_callable=AsyncMock),
+        patch(
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
+            new_callable=AsyncMock,
+        ),
         patch("framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock),
     ):
         result = await embedder.embed_documents(["one", "two", "three", "four", "five"], batch_size=2)
@@ -204,7 +209,8 @@ async def test_embedding_usage_recorder_rejects_positive_usage_without_pricing()
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage", new_callable=AsyncMock
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
+            new_callable=AsyncMock,
         ) as spend_after_usage,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
@@ -246,7 +252,8 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage", new_callable=AsyncMock
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
+            new_callable=AsyncMock,
         ) as spend_after_usage,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
@@ -318,7 +325,7 @@ async def test_embed_documents_returns_result_when_usage_recording_fails():
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage",
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
             new_callable=AsyncMock,
             side_effect=RuntimeError("redis blip"),
         ),
@@ -355,7 +362,7 @@ async def test_embed_query_returns_result_when_usage_recording_fails():
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_spend_after_usage",
+            "framework.knowledge.embedders.litellm_embedder.settle_budget_reservations_after_usage",
             new_callable=AsyncMock,
             side_effect=RuntimeError("redis blip"),
         ),

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from framework.execution.runtime_context import RuntimeContext
     from framework.models.executable import Event
     from framework.observability.llmobs import LLMObsSpanHandle
+    from framework.services.tenant_llm_service import ResolvedTenantModel
 
 
 @dataclasses.dataclass
@@ -190,6 +191,7 @@ class _RunState:
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
+    resolved_tenant_model: "ResolvedTenantModel | None" = None
     mcp_use_user_credential: bool = False
     allowed_artifact_types: frozenset[str] | None = None
     skip_initial_pending_injection_check: bool = False

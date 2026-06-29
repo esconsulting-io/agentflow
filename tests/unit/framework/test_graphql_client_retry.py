@@ -187,6 +187,39 @@ async def test_retry_exhaustion_raises_typed_error(_patch_sleep: list[float]):
 
 
 @pytest.mark.asyncio
+async def test_max_attempts_one_disables_retry_for_retryable_status(_patch_sleep: list[float]):
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(503, request=request, json={"detail": "still down"})
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(GraphQLClientError) as excinfo:
+            await client.execute("Op", "query { ok }", idempotent=True, max_attempts=1)
+    finally:
+        await client._http_client.aclose()
+
+    assert calls == 1
+    assert excinfo.value.attempts == 1
+    assert excinfo.value.last_status == 503
+    assert _patch_sleep == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_attempts", [True, 0, -1, 1.5, "1"])
+async def test_execute_rejects_invalid_max_attempts(max_attempts):
+    client = _new_client(lambda request: httpx.Response(200, request=request, json={"data": {"ok": True}}))
+    try:
+        with pytest.raises(ValueError, match="max_attempts"):
+            await client.execute("Op", "query { ok }", idempotent=True, max_attempts=max_attempts)
+    finally:
+        await client._http_client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_retry_exhaustion_redacts_response_body(_patch_sleep: list[float]):
     secret = "Bearer secret-token-value"
 

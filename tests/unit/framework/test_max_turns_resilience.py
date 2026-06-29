@@ -69,6 +69,71 @@ def _run_state(*, max_turns: int) -> _RunState:
     )
 
 
+class _EmptyThenTextLLM:
+    def __init__(self) -> None:
+        self.response_metadata_inputs: list[dict] = []
+
+    async def create_response(self, **kwargs):  # noqa: ANN003
+        response_metadata = kwargs["response_metadata"]
+        self.response_metadata_inputs.append(dict(response_metadata))
+        if len(self.response_metadata_inputs) == 1:
+            response_metadata["response_id"] = "resp_empty"
+
+            async def _empty_stream():
+                yield SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(content=None, tool_calls=None, reasoning_content=None),
+                            finish_reason="stop",
+                        )
+                    ]
+                )
+
+            return _empty_stream()
+
+        response_metadata["response_id"] = "resp_ok"
+
+        async def _text_stream():
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="Recovered answer.", tool_calls=None, reasoning_content=None),
+                        finish_reason=None,
+                    )
+                ]
+            )
+            yield SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=None, tool_calls=None, reasoning_content=None),
+                        finish_reason="stop",
+                    )
+                ]
+            )
+
+        return _text_stream()
+
+
+class _FailingStreamLLM:
+    async def create_response(self, **kwargs):  # noqa: ANN003
+        response_metadata = kwargs["response_metadata"]
+        response_metadata["_trace_diagnostics"] = {
+            "stream_model_response": {
+                "fields": {
+                    "responses_terminal_event": "error",
+                    "responses_visible_output_empty": True,
+                },
+                "spans": [],
+            }
+        }
+
+        async def _stream():
+            raise RuntimeError("provider stream exploded")
+            yield  # pragma: no cover
+
+        return _stream()
+
+
 @pytest.mark.asyncio
 async def test_do_persists_pre_turn_trace_events(monkeypatch):
     agent = Agent(
@@ -208,6 +273,69 @@ async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatc
             pass
 
     assert context.conversation_history == original_history
+
+
+@pytest.mark.asyncio
+async def test_empty_response_retry_does_not_chain_unusable_response(captured_persist):
+    llm = _EmptyThenTextLLM()
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_planning=False,
+        enable_reflection=False,
+        max_turns=2,
+    )
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
+    run_state = _run_state(max_turns=2)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert any(event.type == EventType.DELTA and event.content == "Recovered answer." for event in events)
+    assert captured_persist == [("final", "Recovered answer.")]
+    assert len(llm.response_metadata_inputs) == 2
+    assert "previous_response_id" not in llm.response_metadata_inputs[0]
+    assert "previous_response_id" not in llm.response_metadata_inputs[1]
+
+
+@pytest.mark.asyncio
+async def test_provider_stream_failure_ends_stream_trace_phase():
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=_FailingStreamLLM(),
+        enable_planning=False,
+        enable_reflection=False,
+        max_turns=1,
+    )
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
+    run_state = _run_state(max_turns=1)
+
+    events = []
+    with pytest.raises(RuntimeError, match="provider stream exploded"):
+        async for event, _result in agent._process_chat_turn(
+            context,
+            durable_stream=True,
+            params=run_state.params,
+            request_context=run_state.request_context,
+            response_chain=run_state.response_chain,
+            system_messages=run_state.system_messages,
+            tools=run_state.tools,
+            injection_invariants=run_state.injection_invariants,
+            allowed_artifact_types=run_state.allowed_artifact_types,
+            resolved_tenant_model=run_state.resolved_tenant_model,
+        ):
+            if event is not None:
+                events.append(event)
+
+    stream_end = [
+        event for event in events if event.type == EventType.END and event.call_id.endswith(":stream_model_response")
+    ]
+    assert stream_end, "stream_model_response must end even when the provider stream raises"
+    assert stream_end[-1].content["success"] is False
+    assert stream_end[-1].content["error_type"] == "RuntimeError"
+    assert stream_end[-1].content["result"]["responses_terminal_event"] == "error"
+    assert stream_end[-1].content["result"]["responses_visible_output_empty"] is True
 
 
 @pytest.mark.asyncio
@@ -625,14 +753,12 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
             content="Done.", tool_calls=[], reasoning="", content_start_seq=1, reasoning_start_seq=None
         )
 
-    # Two empties, a productive tool turn (resets), two more empties, another
-    # productive turn (resets), then the final answer. Five lifetime empties —
-    # well past the run-wide cap of 2 — but never more than 2 in a row.
+    # One empty, a productive tool turn (resets), one more empty, another
+    # productive turn (resets), then the final answer. Multiple lifetime
+    # empties are fine; the cap bounds consecutive blank provider turns.
     scripted: list[ChatTurnResult] = [
         _empty_turn(),
-        _empty_turn(),
         _tool_turn(),
-        _empty_turn(),
         _empty_turn(),
         _tool_turn(),
         _final_turn(),

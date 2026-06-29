@@ -743,6 +743,7 @@ async def run_sub_agent_directly(
                 error_type=type(http_exc).__name__,
                 error_message=_http_exception_message(http_exc),
                 error_info=http_error_info,
+                root_call_id=lifecycle.runtime_call_id,
             )
         raise
     except Exception as e:
@@ -755,6 +756,7 @@ async def run_sub_agent_directly(
                 error_type=type(e).__name__,
                 error_message=str(e),
                 error_info=internal_error_info,
+                root_call_id=lifecycle.runtime_call_id,
             )
         raise HTTPException(status_code=500, detail="Internal error") from e
     finally:

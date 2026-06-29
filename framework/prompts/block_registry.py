@@ -155,12 +155,7 @@ def prompt_block_is_wrapped(name: str, body: str) -> bool:
     stripped = body.strip()
     open_tag = f"<{name}>"
     close_tag = f"</{name}>"
-    if stripped.startswith(open_tag) and stripped.endswith(close_tag):
-        return True
-    # Legacy compatibility: a few existing dynamic blocks returned one
-    # complete named XML section plus sibling sections. Trust bodies that
-    # already start with the canonical wrapper so we do not nest them.
-    return stripped.startswith(open_tag) and close_tag in stripped
+    return stripped.startswith(open_tag) and stripped.endswith(close_tag)
 
 
 def wrap_prompt_block(name: str, body: str | None) -> str:

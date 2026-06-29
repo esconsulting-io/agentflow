@@ -76,10 +76,12 @@ async def test_execute_graphql_passes_derived_idempotency_to_client(monkeypatch:
     monkeypatch.setattr(graphql_helper, "get_bearer_token", lambda: "token")
 
     await execute_graphql("CreateTask", "mutation CreateTask { createTask { uuid } }", tool_name="task_tool")
-    await execute_graphql("Ping", "query Ping { ping }", tool_name="ping_tool")
+    await execute_graphql("Ping", "query Ping { ping }", tool_name="ping_tool", timeout=1.5, max_attempts=1)
 
     assert client.execute.await_args_list[0].kwargs["idempotent"] is False
     assert client.execute.await_args_list[1].kwargs["idempotent"] is True
+    assert client.execute.await_args_list[1].kwargs["timeout"] == 1.5
+    assert client.execute.await_args_list[1].kwargs["max_attempts"] == 1
 
 
 @pytest.mark.asyncio

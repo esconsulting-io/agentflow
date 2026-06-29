@@ -9,6 +9,7 @@ full conversation_parts for UI rendering and debugging.
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
+import contextlib
 from datetime import datetime, timezone
 import json
 import threading
@@ -324,6 +325,19 @@ class ConversationMemoryManager:
         # ``_persist_checkpoint`` remains the cross-surface write guard.
         self._inflight_summaries: dict[tuple[str, str | None], int] = {}
 
+    @staticmethod
+    def _trace_capture(
+        trace_recorder: Any | None,
+        name: str,
+        label: str,
+        *,
+        result: dict[str, Any] | None = None,
+        parent_call_id: str | None = None,
+    ) -> Any:
+        if trace_recorder is None:
+            return contextlib.nullcontext()
+        return trace_recorder.capture(name, label, result=result, parent_call_id=parent_call_id)
+
     def _get_conversation_lock(self, conversation_id: str) -> asyncio.Lock:
         """Get or create a per-conversation lock (LRU-bounded).
 
@@ -363,6 +377,8 @@ class ConversationMemoryManager:
         active_model: str | None = None,
         trigger_reason: str | None = None,
         on_background_summarization_scheduled: Callable[[], None] | None = None,
+        trace_recorder: Any | None = None,
+        trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Prepare LLM-ready history from full conversation history.
@@ -436,6 +452,8 @@ class ConversationMemoryManager:
                     active_model=active_model,
                     trigger_reason=trigger_reason,
                     on_background_summarization_scheduled=on_background_summarization_scheduled,
+                    trace_recorder=trace_recorder,
+                    trace_parent_call_id=trace_parent_call_id,
                 )
 
         return await self._manage_history_core(
@@ -452,6 +470,8 @@ class ConversationMemoryManager:
             active_model=active_model,
             trigger_reason=trigger_reason,
             on_background_summarization_scheduled=on_background_summarization_scheduled,
+            trace_recorder=trace_recorder,
+            trace_parent_call_id=trace_parent_call_id,
         )
 
     async def reactive_recovery(
@@ -511,6 +531,8 @@ class ConversationMemoryManager:
         trigger_reason: str | None = None,
         on_background_summarization_scheduled: Callable[[], None] | None = None,
         recovery_mode: bool = False,
+        trace_recorder: Any | None = None,
+        trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
         # Recovery mode (post-``ContextWindowExceededError``) always shrinks
         # aggressively to the last ``keep_messages`` and never touches the
@@ -596,20 +618,45 @@ class ConversationMemoryManager:
             # caps the tail by the room the window has left after prefix+summary,
             # so the reserve cannot starve the percentage-based tail slice on
             # small-window models.
-            prefix_tokens = await count_message_tokens(front, active_model) if front else 0
+            prefix_tokens = 0
+            if front:
+                prefix_result: dict[str, Any] = {"message_count": len(front), "model": active_model}
+                with self._trace_capture(
+                    trace_recorder,
+                    "count_history_prefix_tokens",
+                    "Count history prefix tokens",
+                    result=prefix_result,
+                    parent_call_id=trace_parent_call_id,
+                ):
+                    prefix_tokens = await count_message_tokens(front, active_model)
+                    prefix_result["token_count"] = prefix_tokens
             summary_reserve = self.config.summary_max_tokens if will_prepend_summary else 0
             max_history_tokens = self.config.max_history_tokens_for(
                 active_model, prefix_tokens=prefix_tokens, summary_reserve_tokens=summary_reserve
             )
             if max_history_tokens is not None and recent_msgs:
-                fitted = await fit_recent_tail_to_budget(
-                    recent_msgs,
-                    max_tokens=max_history_tokens,
-                    model=active_model,
-                    token_memo=self._token_count_memo,
-                    token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
-                    token_memo_lock=self._token_memo_lock,
-                )
+                fit_result: dict[str, Any] = {
+                    "message_count": len(recent_msgs),
+                    "max_tokens": max_history_tokens,
+                    "model": active_model,
+                }
+                with self._trace_capture(
+                    trace_recorder,
+                    "fit_recent_history_to_token_budget",
+                    "Fit recent history to token budget",
+                    result=fit_result,
+                    parent_call_id=trace_parent_call_id,
+                ):
+                    fitted = await fit_recent_tail_to_budget(
+                        recent_msgs,
+                        max_tokens=max_history_tokens,
+                        model=active_model,
+                        token_memo=self._token_count_memo,
+                        token_memo_max_entries=self.MAX_TOKEN_MEMO_ENTRIES,
+                        token_memo_lock=self._token_memo_lock,
+                    )
+                    fit_result["retained_message_count"] = len(fitted)
+                    fit_result["dropped_message_count"] = len(recent_msgs) - len(fitted)
                 if fitted is not recent_msgs:
                     dropped = len(recent_msgs) - len(fitted)
                     target_covered_count += dropped
@@ -625,7 +672,16 @@ class ConversationMemoryManager:
                     )
                 # Single-message tail that still exceeds budget — terminal.
                 if len(recent_msgs) == 1:
-                    tokens = await count_message_tokens(recent_msgs, active_model)
+                    tail_result: dict[str, Any] = {"max_tokens": max_history_tokens, "model": active_model}
+                    with self._trace_capture(
+                        trace_recorder,
+                        "validate_recent_tail_token_budget",
+                        "Validate recent tail token budget",
+                        result=tail_result,
+                        parent_call_id=trace_parent_call_id,
+                    ):
+                        tokens = await count_message_tokens(recent_msgs, active_model)
+                        tail_result["token_count"] = tokens
                     if tokens > max_history_tokens:
                         raise HistoryBudgetExceeded(
                             message_tokens=tokens,
@@ -665,11 +721,24 @@ class ConversationMemoryManager:
         can_load = bool(conversation_id and any(body_seq_is_real) and persist_checkpoint and not recovery_mode)
         can_persist = bool(can_load and target_covered_seq_is_real)
 
-        existing_checkpoint = (
-            await self._load_checkpoint(conversation_id, checkpoint_scope_key=checkpoint_scope_key)
-            if can_load
-            else None
-        )
+        existing_checkpoint = None
+        if can_load:
+            load_checkpoint_result: dict[str, Any] = {"checkpoint_scope": checkpoint_scope_key or "root"}
+            with self._trace_capture(
+                trace_recorder,
+                "load_memory_checkpoint",
+                "Load memory checkpoint",
+                result=load_checkpoint_result,
+                parent_call_id=trace_parent_call_id,
+            ):
+                existing_checkpoint = await self._load_checkpoint(
+                    conversation_id,
+                    checkpoint_scope_key=checkpoint_scope_key,
+                )
+                load_checkpoint_result["hit"] = existing_checkpoint is not None
+                if existing_checkpoint is not None:
+                    load_checkpoint_result["covered_until_seq"] = existing_checkpoint.covered_until_seq
+                    load_checkpoint_result["summary_chars"] = len(existing_checkpoint.summary_text)
 
         # Background summarization path: if a stale checkpoint exists, return
         # immediately with the stale summary + recent messages and schedule
@@ -768,15 +837,28 @@ class ConversationMemoryManager:
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
         try:
-            summary_text = await self._resolve_summary_text(
-                old_msgs=old_msgs,
-                conversation_seqs=body_seqs,
-                conversation_seq_is_real=body_seq_is_real,
-                target_covered_count=target_covered_count,
-                target_covered_seq=target_covered_seq,
-                existing_checkpoint=existing_checkpoint,
-                force_refresh_summary=force_refresh_summary,
-            )
+            summary_result: dict[str, Any] = {
+                "old_message_count": len(old_msgs),
+                "has_checkpoint": existing_checkpoint is not None,
+                "force_refresh": force_refresh_summary,
+            }
+            with self._trace_capture(
+                trace_recorder,
+                "summarize_conversation_history",
+                "Summarize conversation history",
+                result=summary_result,
+                parent_call_id=trace_parent_call_id,
+            ):
+                summary_text = await self._resolve_summary_text(
+                    old_msgs=old_msgs,
+                    conversation_seqs=body_seqs,
+                    conversation_seq_is_real=body_seq_is_real,
+                    target_covered_count=target_covered_count,
+                    target_covered_seq=target_covered_seq,
+                    existing_checkpoint=existing_checkpoint,
+                    force_refresh_summary=force_refresh_summary,
+                )
+                summary_result["summary_chars"] = len(summary_text)
         except (RuntimeError, ValueError, OSError, _LitellmContextWindowExceeded) as e:
             logger.warning(
                 "Conversation summarization failed; using recent messages only",
@@ -822,12 +904,24 @@ class ConversationMemoryManager:
                 summary_text=summary_text,
                 covered_until_seq=target_covered_seq,
             )
-            checkpoint_written = await self._persist_checkpoint(
-                conversation_id=conversation_id,
-                checkpoint=checkpoint,
-                previous=existing_checkpoint,
-                checkpoint_scope_key=checkpoint_scope_key,
-            )
+            persist_result: dict[str, Any] = {
+                "checkpoint_scope": checkpoint_scope_key or "root",
+                "covered_until_seq": target_covered_seq,
+            }
+            with self._trace_capture(
+                trace_recorder,
+                "persist_memory_checkpoint",
+                "Persist memory checkpoint",
+                result=persist_result,
+                parent_call_id=trace_parent_call_id,
+            ):
+                checkpoint_written = await self._persist_checkpoint(
+                    conversation_id=conversation_id,
+                    checkpoint=checkpoint,
+                    previous=existing_checkpoint,
+                    checkpoint_scope_key=checkpoint_scope_key,
+                )
+                persist_result["written"] = checkpoint_written
 
         # Surface the compaction event on the timeline. Root compactions also
         # update the conversation-level lookup context; scoped sub-agent
@@ -847,15 +941,27 @@ class ConversationMemoryManager:
         if conversation_id and compacted_count > 0 and emit_event:
             event_covered_seq = time.monotonic_ns() if recovery_mode else target_covered_seq
             if recovery_mode or target_covered_seq_is_real:
-                await self._record_compaction_event(
-                    conversation_id=conversation_id,
-                    compacted_count=compacted_count,
-                    covered_until_seq=event_covered_seq,
-                    summary_text=summary_text,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    trigger_reason=trigger_reason,
-                )
+                event_result: dict[str, Any] = {
+                    "compacted_count": compacted_count,
+                    "covered_until_seq": event_covered_seq,
+                }
+                with self._trace_capture(
+                    trace_recorder,
+                    "record_memory_compaction_event",
+                    "Record memory compaction event",
+                    result=event_result,
+                    parent_call_id=trace_parent_call_id,
+                ):
+                    await self._record_compaction_event(
+                        conversation_id=conversation_id,
+                        compacted_count=compacted_count,
+                        covered_until_seq=event_covered_seq,
+                        summary_text=summary_text,
+                        parent_call_id=parent_call_id,
+                        root_call_id=root_call_id,
+                        trigger_reason=trigger_reason,
+                    )
+                    event_result["recorded"] = True
 
         return pruned_history
 

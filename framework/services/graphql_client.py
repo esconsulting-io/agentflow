@@ -206,7 +206,15 @@ class GraphQLClient:
         prefer_internal_auth: bool = False,
         extra_headers: dict[str, str] | None = None,
         timeout: float = 30.0,
+        max_attempts: int | None = None,
     ) -> dict[str, Any]:
+        if max_attempts is None:
+            attempt_limit = _RETRY_MAX_ATTEMPTS
+        elif isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
+        else:
+            attempt_limit = max_attempts
+
         prof = self._get_profile(profile)
 
         payload: dict[str, Any] = {
@@ -405,7 +413,7 @@ class GraphQLClient:
                     | retry_if_result(lambda r: r.status_code in retryable_statuses)
                 ),
                 wait=_wait,
-                stop=stop_after_attempt(_RETRY_MAX_ATTEMPTS),
+                stop=stop_after_attempt(attempt_limit),
                 reraise=False,
             ):
                 with attempt:
@@ -461,7 +469,7 @@ class GraphQLClient:
                 duration_ms = _emit_graphql_telemetry(None, success=False)
                 logger.error(f"HTTP error during GraphQL request after retries: {inner}")
                 raise GraphQLClientError(
-                    message=f"GraphQL request failed after {_RETRY_MAX_ATTEMPTS} attempt(s): {inner}",
+                    message=f"GraphQL request failed after {attempt_limit} attempt(s): {inner}",
                     details={
                         "operation": operation_name,
                         "profile": profile or "default",
@@ -469,7 +477,7 @@ class GraphQLClient:
                         "duration_ms": duration_ms,
                         "auth_path": auth_path,
                     },
-                    attempts=_RETRY_MAX_ATTEMPTS,
+                    attempts=attempt_limit,
                 ) from inner
             response = last.result()
             duration_ms = _emit_graphql_telemetry(response.status_code, success=False)
@@ -483,8 +491,7 @@ class GraphQLClient:
             redacted_error_body = _redact_graphql_body(error_body)
             raise GraphQLClientError(
                 message=(
-                    f"GraphQL request returned retryable status {response.status_code} "
-                    f"after {_RETRY_MAX_ATTEMPTS} attempt(s)"
+                    f"GraphQL request returned retryable status {response.status_code} after {attempt_limit} attempt(s)"
                 ),
                 details={
                     "operation": operation_name,
@@ -494,7 +501,7 @@ class GraphQLClient:
                     "duration_ms": duration_ms,
                     "auth_path": auth_path,
                 },
-                attempts=_RETRY_MAX_ATTEMPTS,
+                attempts=attempt_limit,
                 last_status=response.status_code,
             ) from exc
 

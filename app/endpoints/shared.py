@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 import json
 import re
 from typing import Annotated, Any, Literal, cast
-import uuid
 
 from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
@@ -1945,6 +1944,8 @@ async def _persist_error_assistant_message(
     error_type: str,
     error_message: str,
     error_info: dict[str, Any] | None = None,
+    *,
+    root_call_id: str,
 ) -> None:
     """Persist an error assistant message so it survives page refresh."""
     safe_error_type = redact_text(error_type, max_chars=256)
@@ -1959,9 +1960,9 @@ async def _persist_error_assistant_message(
         error_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
         await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
-            call_id=f"err_{uuid.uuid4().hex[:12]}",
+            call_id=root_call_id,
             parent_call_id=None,
-            root_call_id=None,
+            root_call_id=root_call_id,
             content="**Error**: Agent run failed.",
             seq=error_seq,
             extra_metadata={

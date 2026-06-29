@@ -1032,10 +1032,10 @@ async def poll_submitted_provider_batch_job(
             completed = await mark_provider_batch_completed(job_id)
             if completed:
                 if usage_spend is not None:
-                    from framework.llm.litellm_service import record_spend_after_usage
+                    from framework.llm.litellm_service import settle_budget_reservations_after_usage
 
                     model, total_cost, owner_user_id = usage_spend
-                    await record_spend_after_usage(
+                    await settle_budget_reservations_after_usage(
                         tenant_id=tenant_id,
                         user_id=owner_user_id,
                         cost=total_cost,

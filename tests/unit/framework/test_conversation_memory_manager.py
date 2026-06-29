@@ -9,6 +9,8 @@ from framework.agents.conversation_memory import (
     MemoryConfig,
 )
 from framework.agents.message_seq import SEQ_KEY
+from framework.agents.trace_phases import TracePhaseRecorder
+from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
@@ -191,6 +193,63 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     import asyncio
 
     await asyncio.sleep(0.1)
+
+
+@pytest.mark.asyncio
+async def test_manage_conversation_history_traces_compaction_subphases(monkeypatch):
+    checkpoint_store: dict[str, dict] = {}
+
+    async def _get_checkpoint(conversation_id: str):
+        return checkpoint_store.get(conversation_id)
+
+    async def _compare_and_set(conversation_id: str, checkpoint: dict, expected_updated_at: str | None):
+        current = checkpoint_store.get(conversation_id)
+        current_updated_at = current.get("updated_at") if isinstance(current, dict) else None
+        if expected_updated_at is not None and current_updated_at != expected_updated_at:
+            return False
+        checkpoint_store[conversation_id] = checkpoint
+        return True
+
+    async def _add_system_event_part(**_kwargs):
+        return None
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_get_checkpoint))
+    monkeypatch.setattr(ConversationService, "compare_and_set_memory_checkpoint", staticmethod(_compare_and_set))
+    monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(_add_system_event_part))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=4, keep_messages=2),
+        llm_service=_FakeLLMService(),
+    )
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_trace")
+    recorder = TracePhaseRecorder(context)
+    parent_call_id = "call_1:phase:1:manage_conversation_history"
+
+    await manager.manage_conversation_history(
+        _history(
+            ("user", "u1"),
+            ("assistant", "a1"),
+            ("user", "u2"),
+            ("assistant", "a2"),
+            ("user", "u3"),
+        ),
+        conversation_id="conv_trace",
+        trace_recorder=recorder,
+        trace_parent_call_id=parent_call_id,
+    )
+
+    phase_names = {
+        event.metadata.additional_data["phase_name"]
+        for event in recorder.events
+        if event.metadata.additional_data.get("trace_phase") is True
+    }
+    assert {
+        "load_memory_checkpoint",
+        "summarize_conversation_history",
+        "persist_memory_checkpoint",
+        "record_memory_compaction_event",
+    } <= phase_names
+    assert {event.parent_call_id for event in recorder.events} == {parent_call_id}
 
 
 @pytest.mark.asyncio

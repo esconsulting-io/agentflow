@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -51,12 +52,15 @@ def test_build_request_context_keeps_supported_sub_agent_model():
 
 
 class _ProfileGraphQLClient:
-    def __init__(self, response: dict[str, Any]) -> None:
+    def __init__(self, response: dict[str, Any], *, delay_sec: float = 0.0) -> None:
         self.response = response
+        self.delay_sec = delay_sec
         self.calls: list[dict[str, Any]] = []
 
     async def execute(self, operation_name: str, query: str, **kwargs: Any) -> dict[str, Any]:
         self.calls.append({"operation_name": operation_name, "query": query, **kwargs})
+        if self.delay_sec > 0:
+            await asyncio.sleep(self.delay_sec)
         return self.response
 
 
@@ -64,7 +68,7 @@ class _ProfileGraphQLClient:
 async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import framework.execution.request_preparation as request_preparation
+    import framework.services.core_user_profile as core_user_profile
     import framework.services.graphql_client as graphql_client
     import framework.utils.core_account_status as core_account_status
 
@@ -72,10 +76,11 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(
-        request_preparation,
-        "_user_profile_cache",
-        SharedCache(cache_name="user_profile_test", ttl_sec=60),
+        core_user_profile,
+        "_core_user_profile_cache",
+        SharedCache(cache_name="core_user_profile_test", ttl_sec=60),
     )
+    core_user_profile._core_user_profile_inflight.clear()
     monkeypatch.setattr(
         core_account_status,
         "_core_no_account_cache",
@@ -91,15 +96,212 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
     try:
         assert await _fetch_user_profile() == {}
         monkeypatch.setattr(
-            request_preparation,
-            "_user_profile_cache",
-            SharedCache(cache_name="user_profile_test_cleared", ttl_sec=60),
+            core_user_profile,
+            "_core_user_profile_cache",
+            SharedCache(cache_name="core_user_profile_test_cleared", ttl_sec=60),
         )
         assert await _fetch_user_profile() == {}
     finally:
+        core_user_profile._core_user_profile_inflight.clear()
         clear_context()
 
     assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.services.core_user_profile as core_user_profile
+    import framework.services.graphql_client as graphql_client
+    import framework.utils.core_account_status as core_account_status
+
+    clear_context()
+    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
+    monkeypatch.setattr(
+        core_user_profile,
+        "_core_user_profile_cache",
+        SharedCache(cache_name="core_user_profile_concurrent_test", ttl_sec=60),
+    )
+    core_user_profile._core_user_profile_inflight.clear()
+    monkeypatch.setattr(
+        core_account_status,
+        "_core_no_account_cache",
+        SharedCache(cache_name="core_no_account_concurrent_test", ttl_sec=60),
+    )
+    fake_client = _ProfileGraphQLClient(
+        {
+            "me": {
+                "userId": "user-a",
+                "title": "Director",
+                "department": "Product",
+                "managedReps": [{"userId": "user-b"}],
+            }
+        },
+        delay_sec=0.05,
+    )
+
+    async def get_fake_graphql_client() -> _ProfileGraphQLClient:
+        return fake_client
+
+    monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
+
+    try:
+        results = await asyncio.gather(*(_fetch_user_profile() for _ in range(5)))
+    finally:
+        core_user_profile._core_user_profile_inflight.clear()
+        clear_context()
+
+    assert results == [{"title": "Director", "department": "Product", "is_manager": True}] * 5
+    assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
+    assert [call["bearer_token_override"] for call in fake_client.calls] == ["token-a"]
+    assert [call["timeout"] for call in fake_client.calls] == [core_user_profile.CORE_USER_PROFILE_GRAPHQL_TIMEOUT_SEC]
+    assert [call["max_attempts"] for call in fake_client.calls] == [
+        core_user_profile.CORE_USER_PROFILE_GRAPHQL_MAX_ATTEMPTS
+    ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_uses_cache_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import framework.services.core_user_profile as core_user_profile
+    import framework.services.graphql_client as graphql_client
+    import framework.utils.core_account_status as core_account_status
+
+    clear_context()
+    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
+    monkeypatch.setattr(
+        core_user_profile,
+        "_core_user_profile_cache",
+        SharedCache(cache_name="core_user_profile_sequential_cache_test", ttl_sec=60),
+    )
+    core_user_profile._core_user_profile_inflight.clear()
+    monkeypatch.setattr(
+        core_account_status,
+        "_core_no_account_cache",
+        SharedCache(cache_name="core_no_account_sequential_cache_test", ttl_sec=60),
+    )
+    fake_client = _ProfileGraphQLClient(
+        {"me": {"userId": "user-a", "title": "Director", "department": "Product", "managedReps": []}}
+    )
+
+    async def get_fake_graphql_client() -> _ProfileGraphQLClient:
+        return fake_client
+
+    monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
+
+    try:
+        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
+        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
+    finally:
+        core_user_profile._core_user_profile_inflight.clear()
+        clear_context()
+
+    assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "malformed_payload",
+    [
+        {"title": "old-shape"},
+        {"present": True, "title": "old-shape"},
+        {"present": False, "legacy_extra": "stale"},
+        {"present": True, "is_manager": False, "title": ["Director"]},
+        {"present": True, "is_manager": False, "legacy_extra": "stale"},
+    ],
+)
+async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
+    monkeypatch: pytest.MonkeyPatch,
+    malformed_payload: dict[str, Any],
+) -> None:
+    import framework.services.core_user_profile as core_user_profile
+    import framework.services.graphql_client as graphql_client
+    import framework.utils.core_account_status as core_account_status
+
+    clear_context()
+    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
+    cache = SharedCache(cache_name="core_user_profile_malformed_cache_test", ttl_sec=60)
+    monkeypatch.setattr(core_user_profile, "_core_user_profile_cache", cache)
+    core_user_profile._core_user_profile_inflight.clear()
+    monkeypatch.setattr(
+        core_account_status,
+        "_core_no_account_cache",
+        SharedCache(cache_name="core_no_account_malformed_cache_test", ttl_sec=60),
+    )
+    fake_client = _ProfileGraphQLClient(
+        {"me": {"userId": "user-a", "title": "Director", "department": "Product", "managedReps": []}}
+    )
+
+    async def get_fake_graphql_client() -> _ProfileGraphQLClient:
+        return fake_client
+
+    monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
+
+    try:
+        await cache.set("tenant-a:user-a", malformed_payload)
+        assert await _fetch_user_profile() == {"title": "Director", "department": "Product"}
+    finally:
+        core_user_profile._core_user_profile_inflight.clear()
+        clear_context()
+
+    assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_user_profile_inflight_cleanup_waits_for_lock() -> None:
+    import framework.services.core_user_profile as core_user_profile
+
+    core_user_profile._core_user_profile_inflight.clear()
+    task = asyncio.create_task(asyncio.sleep(0, result=None))
+    await task
+    core_user_profile._core_user_profile_inflight["tenant-a:user-a"] = task
+
+    await core_user_profile._core_user_profile_inflight_lock.acquire()
+    cleanup_task = asyncio.create_task(core_user_profile._finish_core_user_profile_fetch("tenant-a:user-a", task))
+    try:
+        await asyncio.sleep(0)
+        assert not cleanup_task.done()
+        assert core_user_profile._core_user_profile_inflight["tenant-a:user-a"] is task
+    finally:
+        core_user_profile._core_user_profile_inflight_lock.release()
+
+    await cleanup_task
+    assert "tenant-a:user-a" not in core_user_profile._core_user_profile_inflight
+
+
+def test_fetch_user_profile_cleanup_scheduler_handles_closed_loop() -> None:
+    import framework.services.core_user_profile as core_user_profile
+
+    class _ClosedLoop:
+        def is_closed(self) -> bool:
+            return True
+
+        def create_task(self, _cleanup):
+            raise AssertionError("closed loops must not schedule cleanup")
+
+    task = SimpleNamespace(get_loop=lambda: _ClosedLoop())
+
+    core_user_profile._schedule_core_user_profile_fetch_cleanup("tenant-a:user-a", task)  # type: ignore[arg-type]
+
+
+def test_fetch_user_profile_cleanup_scheduler_closes_unscheduled_coroutine() -> None:
+    import framework.services.core_user_profile as core_user_profile
+
+    class _RejectingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def create_task(self, _cleanup):
+            raise RuntimeError("loop is closing")
+
+    task = SimpleNamespace(get_loop=lambda: _RejectingLoop())
+
+    core_user_profile._schedule_core_user_profile_fetch_cleanup("tenant-a:user-a", task)  # type: ignore[arg-type]
 
 
 def test_build_request_context_rejects_whitespace_repaired_sub_agent_model():

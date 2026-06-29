@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -265,14 +266,15 @@ class TracePhaseRecorder:
         *,
         input_data: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
-    ) -> Iterator[None]:
-        phase = TracePhase.start(self.context, name, label, input_data=input_data)
+        parent_call_id: str | None = None,
+    ) -> Iterator[TracePhase]:
+        phase = TracePhase.start(self.context, name, label, input_data=input_data, parent_call_id=parent_call_id)
         success = True
         error_type: str | None = None
         error_message: str | None = None
         try:
-            yield
-        except Exception as exc:
+            yield phase
+        except (Exception, asyncio.CancelledError) as exc:
             success = False
             error_type = type(exc).__name__
             error_message = redact_text(str(exc))

@@ -36,6 +36,8 @@ class SecretsManagerService:
         self.environment = os.getenv("ENVIRONMENT", "dev")
         self.client = None
         self._client_lock = threading.Lock()
+        self._inflight_fetch_lock = asyncio.Lock()
+        self._inflight_fetches: dict[str, asyncio.Task[str | None]] = {}
         self._cache: dict[str, tuple[str, float]] = {}
         self._negative_cache: dict[str, float] = {}
 
@@ -46,6 +48,38 @@ class SecretsManagerService:
                 if self.client is None:
                     self.client = boto3.client("secretsmanager", region_name=self.region)
         return self.client
+
+    def _cache_fetch_result(self, provider: str, result: str | None) -> None:
+        cache_time = time.monotonic()
+        if result is not None:
+            self._cache[provider] = (result, cache_time + _POSITIVE_CACHE_TTL)
+            self._negative_cache.pop(provider, None)
+        else:
+            self._cache.pop(provider, None)
+            self._negative_cache[provider] = cache_time + _NEGATIVE_CACHE_TTL
+
+    async def _finish_inflight_fetch(self, provider: str, task: asyncio.Task[str | None]) -> None:
+        async with self._inflight_fetch_lock:
+            if self._inflight_fetches.get(provider) is not task:
+                return
+            self._inflight_fetches.pop(provider, None)
+            if task.cancelled():
+                return
+            try:
+                result = task.result()
+            except (BotoCoreError, ClientError, ValueError, TypeError, RuntimeError):
+                return
+            self._cache_fetch_result(provider, result)
+
+    def _schedule_inflight_fetch_cleanup(self, provider: str, task: asyncio.Task[str | None]) -> None:
+        loop = task.get_loop()
+        if loop.is_closed():
+            return
+        cleanup = self._finish_inflight_fetch(provider, task)
+        try:
+            loop.create_task(cleanup)
+        except RuntimeError:
+            cleanup.close()
 
     async def get_api_key(self, provider: str) -> str | None:
         """
@@ -77,14 +111,35 @@ class SecretsManagerService:
         if neg_expiry is not None and now < neg_expiry:
             return None
 
-        result = await asyncio.to_thread(self._fetch_secret, provider)
+        async with self._inflight_fetch_lock:
+            now = time.monotonic()
+            cached = self._cache.get(provider)
+            if cached is not None:
+                value, expiry = cached
+                if now < expiry:
+                    return value
+                self._cache.pop(provider, None)
 
-        if result is not None:
-            self._cache[provider] = (result, now + _POSITIVE_CACHE_TTL)
-        else:
-            self._negative_cache[provider] = now + _NEGATIVE_CACHE_TTL
+            neg_expiry = self._negative_cache.get(provider)
+            if neg_expiry is not None and now < neg_expiry:
+                return None
 
-        return result
+            task = self._inflight_fetches.get(provider)
+            if task is None:
+                task = asyncio.create_task(asyncio.to_thread(self._fetch_secret, provider))
+                self._inflight_fetches[provider] = task
+                task.add_done_callback(
+                    lambda completed_task, provider=provider: self._schedule_inflight_fetch_cleanup(
+                        provider,
+                        completed_task,
+                    )
+                )
+
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if task.done():
+                await self._finish_inflight_fetch(provider, task)
 
     def _fetch_secret(self, provider: str) -> str | None:
         """Synchronous boto3 fetch — always called via asyncio.to_thread."""
@@ -119,7 +174,14 @@ class SecretsManagerService:
             return None
 
     def invalidate_cache(self):
-        """Clear cached secrets to force refresh"""
+        """Clear cached secrets to force refresh.
+
+        In-flight fetch tasks are not cancelled so active requests can finish.
+        Their completion path writes to cache only when the task is still the
+        active entry in ``_inflight_fetches``; clearing the dict prevents stale
+        results from repopulating the cache after invalidation.
+        """
+        self._inflight_fetches.clear()
         self._cache.clear()
         self._negative_cache.clear()
         logger.info("Secrets cache invalidated")

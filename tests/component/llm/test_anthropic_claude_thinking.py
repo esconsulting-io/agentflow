@@ -60,6 +60,10 @@ ANTHROPIC_ADAPTIVE_XHIGH_MODELS = [
     "anthropic/claude-opus-4-7",
     "anthropic/claude-opus-4-8",
 ]
+ANTHROPIC_NO_SAMPLING_MODELS = [
+    *ANTHROPIC_ADAPTIVE_XHIGH_MODELS,
+    "openrouter/anthropic/claude-opus-4.8",
+]
 ANTHROPIC_ADAPTIVE_4_6_MODELS = [
     "anthropic/claude-opus-4-6",
     "anthropic/claude-sonnet-4-6",
@@ -437,8 +441,8 @@ def test_thinking_mechanism_matches_declared_efforts():
 
 
 def test_sampling_params_removed_only_on_opus_4_7_plus():
-    """Locks supports_sampling_params=False to exactly the specs whose API
-    rejects temperature/top_p outright (LiteLLM model map:
+    """Locks supports_sampling_params=False to exactly the routed models whose
+    API rejects temperature/top_p outright (LiteLLM model map:
     supports_sampling_params=false)."""
     no_sampling = [
         model_id
@@ -446,7 +450,7 @@ def test_sampling_params_removed_only_on_opus_4_7_plus():
         for spec in [get_model_spec(model_id)]
         if spec is not None and not spec.supports_sampling_params
     ]
-    assert sorted(no_sampling) == sorted(ANTHROPIC_ADAPTIVE_XHIGH_MODELS)
+    assert sorted(no_sampling) == sorted(ANTHROPIC_NO_SAMPLING_MODELS)
 
 
 @pytest.mark.parametrize("model", _anthropic_family_specs_with_mechanism("budget"))

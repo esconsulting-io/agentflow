@@ -498,6 +498,83 @@ def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
 
 
 @pytest.mark.core
+def test_timeline_attaches_hidden_trace_phases_to_failed_error_message():
+    phase_started = datetime(2026, 6, 22, 12, 0, 0, tzinfo=timezone.utc)
+    phase_completed = datetime(2026, 6, 22, 12, 0, 1, 500000, tzinfo=timezone.utc)
+    parts = [
+        _part("user", 0, content="Summarize my tasks"),
+        _part(
+            "phase_request",
+            1,
+            call_id="a_failed:phase:1:open_model_stream",
+            parent_call_id="a_failed",
+            root_call_id="a_failed",
+            tool_name="open_model_stream",
+            status="completed",
+            input_data={"model": "openai/gpt-5.4"},
+            started_at=phase_started,
+            display_metadata={
+                "display_name": "Open model stream",
+                "content_type": "json",
+                "show_in_timeline": False,
+                "show_in_panel": False,
+            },
+            extra_metadata={
+                "trace_phase": True,
+                "phase_name": "open_model_stream",
+                "role": "phase",
+                "call_type": "phase",
+                "executable_type": "phase",
+                "executable_name": "open_model_stream",
+            },
+        ),
+        _part(
+            "phase_response",
+            2,
+            part_id="a_failed:phase:1:open_model_stream__response",
+            call_id="a_failed:phase:1:open_model_stream",
+            parent_call_id="a_failed",
+            root_call_id="a_failed",
+            tool_name="open_model_stream",
+            status="completed",
+            output_data={"duration": 1.5, "success": True},
+            completed_at=phase_completed,
+            duration_ms=1500,
+            extra_metadata={
+                "trace_phase": True,
+                "phase_name": "open_model_stream",
+                "role": "phase",
+                "call_type": "phase",
+                "executable_type": "phase",
+                "executable_name": "open_model_stream",
+            },
+        ),
+        _part(
+            "agent_text",
+            3,
+            content="**Error**: Agent run failed.",
+            call_id="a_failed",
+            root_call_id="a_failed",
+            extra_metadata={
+                "is_error": True,
+                "error_type": "LLMEmptyResponseError",
+                "error_message": "LLM returned neither content nor tool calls.",
+            },
+        ),
+    ]
+
+    messages = _build_timeline_from_parts(parts=parts, metrics=[], attachments=None)
+    assistant = next(m for m in messages if m.get("role") == "assistant")
+    events = assistant.get("unifiedEvents") or []
+
+    phase_events = [event for event in events if event.get("call_id") == "a_failed:phase:1:open_model_stream"]
+    assert {event["type"] for event in phase_events} == {"start", "end"}
+    assert all(event["metadata"]["trace_phase"] is True for event in phase_events)
+    assert all(event["metadata"]["show_in_timeline"] is False for event in phase_events if event["type"] == "start")
+    assert assistant["metadata"]["is_error"] is True
+
+
+@pytest.mark.core
 def test_timeline_projects_ui_hidden_user_part_as_event():
     parts = [
         _part(

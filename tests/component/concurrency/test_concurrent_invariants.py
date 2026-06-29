@@ -266,7 +266,7 @@ class TestBudgetEnforcementRace:
             # Simulates LLM flow: gate-check, do work, release reservation.
             await litsvc.check_and_reserve_tenant_capacity(tenant_id)
             await asyncio.sleep(0)  # yield — forces other tasks to check too
-            await litsvc.record_tenant_spend(tenant_id, 5.0)
+            await litsvc.settle_tenant_budget_reservation(tenant_id)
 
         results = await asyncio.gather(
             *(one_request() for _ in range(concurrent_requests)),

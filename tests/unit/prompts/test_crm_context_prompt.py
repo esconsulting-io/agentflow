@@ -7,7 +7,11 @@ import pytest
 from framework.context.tool_context import clear_context, set_full_context
 from framework.exceptions import ToolError
 from framework.utils.shared_cache import SharedCache
-from prompts.dynamic.crm_context.PROMPT import _fetch_crm_user_context_data
+from prompts.dynamic.crm_context.PROMPT import (
+    _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS,
+    _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
+    _fetch_crm_user_context_data,
+)
 
 
 class _FakeGraphQLClient:
@@ -24,6 +28,8 @@ class _FakeGraphQLClient:
         *,
         idempotent: bool,
         bearer_token_override: str | None = None,
+        timeout: float = 30.0,
+        max_attempts: int | None = None,
     ) -> dict[str, Any]:
         self.calls.append(
             {
@@ -31,14 +37,24 @@ class _FakeGraphQLClient:
                 "idempotent": idempotent,
                 "bearer_token_override": bearer_token_override,
                 "variables": variables,
+                "timeout": timeout,
+                "max_attempts": max_attempts,
             }
         )
-        if operation_name == "Me":
+        if operation_name == "MeProfile":
             if self._me_error is not None:
                 raise self._me_error
             if self._me_response is not None:
                 return self._me_response
-            return {"me": {"userId": "user-1", "email": "user@example.com", "title": "AE", "department": "Sales"}}
+            return {
+                "me": {
+                    "userId": "user-1",
+                    "email": "user@example.com",
+                    "title": "AE",
+                    "department": "Sales",
+                    "managedReps": [{"userId": "user-2"}],
+                }
+            }
         if operation_name == "Integrations":
             return {"integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]}
         if operation_name == "GetRepHierarchy":
@@ -55,7 +71,7 @@ def _graphql_auth_error() -> ToolError:
         "Please sign in again.",
         tool_name="graphql_client",
         details={
-            "operation": "Me",
+            "operation": "MeProfile",
             "errors": [
                 {
                     "message": "Please sign in again.",
@@ -79,6 +95,29 @@ def _install_fake_client(monkeypatch: pytest.MonkeyPatch, fake_client: _FakeGrap
     monkeypatch.setattr(graphql_client, "get_graphql_client", get_fake_graphql_client)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_core_profile_cache(monkeypatch: pytest.MonkeyPatch):
+    import framework.services.core_user_profile as core_user_profile
+    import framework.utils.core_account_status as core_account_status
+
+    clear_context()
+    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
+    monkeypatch.setattr(
+        core_user_profile,
+        "_core_user_profile_cache",
+        SharedCache(cache_name="crm_core_user_profile_test", ttl_sec=60),
+    )
+    core_user_profile._core_user_profile_inflight.clear()
+    monkeypatch.setattr(
+        core_account_status,
+        "_core_no_account_cache",
+        SharedCache(cache_name="crm_core_no_account_test", ttl_sec=60),
+    )
+    yield
+    core_user_profile._core_user_profile_inflight.clear()
+    clear_context()
+
+
 @pytest.mark.asyncio
 async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_client = _FakeGraphQLClient()
@@ -90,7 +129,7 @@ async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: 
     assert data["crm_user_id"] == "crm-user-1"
     assert data["owned_accounts_count"] == 2
     assert [call["operation_name"] for call in fake_client.calls] == [
-        "Me",
+        "MeProfile",
         "Integrations",
         "GetRepHierarchy",
         "GetAllFiscalQuarters",
@@ -98,30 +137,20 @@ async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: 
     ]
     assert all(call["idempotent"] is True for call in fake_client.calls)
     assert all(call["bearer_token_override"] == "bearer-token" for call in fake_client.calls)
+    assert all(call["timeout"] == _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC for call in fake_client.calls)
+    assert all(call["max_attempts"] == _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS for call in fake_client.calls)
 
 
 @pytest.mark.asyncio
 async def test_crm_context_treats_unprovisioned_core_user_as_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.utils.core_account_status as core_account_status
-
-    clear_context()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
-    monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
-    monkeypatch.setattr(
-        core_account_status,
-        "_core_no_account_cache",
-        SharedCache(cache_name="crm_core_no_account_test", ttl_sec=60),
-    )
     fake_client = _FakeGraphQLClient(me_response={"me": None})
     _install_fake_client(monkeypatch, fake_client)
 
-    try:
-        assert await _fetch_crm_user_context_data() is None
-        assert await _fetch_crm_user_context_data() is None
-    finally:
-        clear_context()
+    assert await _fetch_crm_user_context_data() is None
+    assert await _fetch_crm_user_context_data() is None
 
-    assert [call["operation_name"] for call in fake_client.calls] == ["Me"]
+    assert [call["operation_name"] for call in fake_client.calls] == ["MeProfile"]
 
 
 @pytest.mark.asyncio
@@ -134,3 +163,25 @@ async def test_crm_context_reraises_other_graphql_errors(monkeypatch: pytest.Mon
         await _fetch_crm_user_context_data()
 
     assert exc_info.value is error
+
+
+@pytest.mark.asyncio
+async def test_crm_context_reuses_request_preparation_profile_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.execution.request_preparation import _fetch_user_profile
+
+    set_full_context(bearer_token="bearer-token", tenant_id="tenant-a", user_id="agentflow-user-1")
+    fake_client = _FakeGraphQLClient()
+    _install_fake_client(monkeypatch, fake_client)
+
+    assert await _fetch_user_profile() == {"title": "AE", "department": "Sales", "is_manager": True}
+    data = await _fetch_crm_user_context_data()
+
+    assert data is not None
+    assert data["owned_accounts_count"] == 2
+    assert [call["operation_name"] for call in fake_client.calls] == [
+        "MeProfile",
+        "Integrations",
+        "GetRepHierarchy",
+        "GetAllFiscalQuarters",
+        "GetOwnedAccounts",
+    ]

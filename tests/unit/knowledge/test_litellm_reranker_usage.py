@@ -53,9 +53,9 @@ async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypa
             "mode": "rerank",
         },
     )
-    record_spend_after_usage = AsyncMock()
+    settle_reservations = AsyncMock()
     record_usage = AsyncMock()
-    monkeypatch.setattr(reranker_module, "record_spend_after_usage", record_spend_after_usage)
+    monkeypatch.setattr(reranker_module, "settle_budget_reservations_after_usage", settle_reservations)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
     monkeypatch.setattr(reranker_module, "resolve_usage_user_id", lambda: "user-a")
 
@@ -71,7 +71,7 @@ async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypa
         success=True,
     )
 
-    record_spend_after_usage.assert_awaited_once_with(
+    settle_reservations.assert_awaited_once_with(
         tenant_id="tenant-a",
         user_id="user-a",
         cost=0.004,
@@ -97,9 +97,9 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
             "mode": "rerank",
         },
     )
-    record_spend_after_usage = AsyncMock()
+    settle_reservations = AsyncMock()
     record_usage = AsyncMock()
-    monkeypatch.setattr(reranker_module, "record_spend_after_usage", record_spend_after_usage)
+    monkeypatch.setattr(reranker_module, "settle_budget_reservations_after_usage", settle_reservations)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
     monkeypatch.setattr(reranker_module, "resolve_usage_user_id", lambda: "user-a")
 
@@ -115,7 +115,7 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
         success=True,
     )
 
-    record_spend_after_usage.assert_awaited_once_with(
+    settle_reservations.assert_awaited_once_with(
         tenant_id="tenant-a",
         user_id="user-a",
         cost=0.0005,
@@ -131,9 +131,9 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
 async def test_rerank_usage_recorder_rejects_success_without_pricing(monkeypatch):
     from framework.llm.litellm_service import ModelPricingMissingError
 
-    record_spend_after_usage = AsyncMock()
+    settle_reservations = AsyncMock()
     record_usage = AsyncMock()
-    monkeypatch.setattr(reranker_module, "record_spend_after_usage", record_spend_after_usage)
+    monkeypatch.setattr(reranker_module, "settle_budget_reservations_after_usage", settle_reservations)
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
 
     response = SimpleNamespace(usage={"prompt_tokens": 500})
@@ -150,7 +150,7 @@ async def test_rerank_usage_recorder_rejects_success_without_pricing(monkeypatch
         )
 
     record_usage.assert_not_awaited()
-    record_spend_after_usage.assert_not_awaited()
+    settle_reservations.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -174,7 +174,7 @@ async def test_rerank_releases_budget_reservation_when_usage_recording_fails(mon
     monkeypatch.setattr(reranker_module, "resolve_tenant_api_key", AsyncMock(return_value=None))
     monkeypatch.setattr(
         reranker_module,
-        "record_spend_after_usage",
+        "settle_budget_reservations_after_usage",
         AsyncMock(side_effect=RuntimeError("usage write failed")),
     )
     record_usage = AsyncMock()

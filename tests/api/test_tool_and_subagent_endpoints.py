@@ -1314,6 +1314,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
             "retryable": True,
             "request_id": ANY,
         },
+        root_call_id=ANY,
     )
 
 

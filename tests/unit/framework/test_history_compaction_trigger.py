@@ -76,6 +76,8 @@ class _CapturingMemoryManager:
         active_model: str | None = None,
         trigger_reason: str | None = None,
         on_background_summarization_scheduled: Callable[[], None] | None = None,
+        trace_recorder: Any | None = None,
+        trace_parent_call_id: str | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append(
             {
@@ -91,6 +93,8 @@ class _CapturingMemoryManager:
                 "active_model": active_model,
                 "trigger_reason": trigger_reason,
                 "has_background_schedule_callback": on_background_summarization_scheduled is not None,
+                "has_trace_recorder": trace_recorder is not None,
+                "trace_parent_call_id": trace_parent_call_id,
             }
         )
         if self._raise_budget is not None:

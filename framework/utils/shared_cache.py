@@ -4,8 +4,8 @@ TTL+LRU fallback otherwise.
 Purpose
 -------
 
-Several hot-path caches in agentflow are per-worker (``_user_profile_cache``,
-``_settings_cache``, etc.). Under multi-worker deployments, every worker
+Several hot-path caches in agentflow are per-worker (settings, history
+snapshots, prompt context, etc.). Under multi-worker deployments, every worker
 pays the cold-fetch cost independently: N replicas → N × the latency and
 N × the backend load for the first request per (cache_key) per TTL window.
 
@@ -211,17 +211,16 @@ class SharedCache:
         """Store a JSON-serializable ``value`` in Redis (when available)
         and in the in-process fallback.
 
-        Silently drops non-JSON-serializable values from Redis while
-        keeping them in the local fallback — this prioritises
-        availability over cache reach. A warning is logged on the first
-        serialization failure per key.
+        Non-JSON-serializable values are kept in the local cache but skipped
+        for Redis with a warning. Do not stringify unsupported objects into
+        Redis; that changes the cache contract and corrupts readback shape.
         """
         self._local.set(key, value)
         redis_client = await self._get_redis()
         if redis_client is None:
             return
         try:
-            payload = await asyncio.to_thread(json.dumps, value, default=str)
+            payload = await asyncio.to_thread(json.dumps, value)
         except (TypeError, ValueError) as e:
             logger.warning(
                 f"SharedCache[{self._cache_name}]: value for {key} is not JSON-serializable, Redis write skipped: {e}"

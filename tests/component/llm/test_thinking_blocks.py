@@ -132,8 +132,7 @@ def test_none_and_empty_deltas_are_noops():
 
 
 def test_ignores_unknown_block_types():
-    # Forward-compat: unknown types are skipped without corrupting
-    # pending state or the buffer.
+    # Unknown types are skipped without corrupting pending state or the buffer.
     buffer, pending = _fold(
         [
             [{"type": "thinking", "thinking": "kept"}],

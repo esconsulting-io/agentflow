@@ -19,6 +19,7 @@ from framework.agents._models import (
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.models.executable import ExecutionContext
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from framework.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
 
@@ -180,6 +181,32 @@ async def test_tool_choice_uses_provider_facing_tool_name_for_aliased_tools():
     call_tool_choice = service.create_response_calls[0]["tool_choice"]
     assert provider_tool_name != "weather lookup"
     assert call_tool_choice == {"type": "function", "function": {"name": provider_tool_name}}
+
+
+@pytest.mark.asyncio
+async def test_pre_resolved_tenant_model_reaches_llm_request():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="ResolvedModelAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+    resolved_model = ResolvedTenantModel(
+        model="openai/gpt-5.4-mini",
+        policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+    )
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1")
+
+    async for _event, _payload in agent.chat(
+        messages=[{"role": "user", "content": "hi"}],
+        context=context,
+        resolved_tenant_model=resolved_model,
+    ):
+        pass
+
+    call = service.create_response_calls[0]
+    assert call["model"] == "openai/gpt-5.4"
+    assert call["_resolved_model"] is resolved_model
 
 
 @pytest.mark.asyncio

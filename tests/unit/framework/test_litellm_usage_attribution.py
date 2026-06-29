@@ -309,7 +309,7 @@ def _captured_usage_rows(monkeypatch):
         return None
 
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _capture)
-    monkeypatch.setattr(litellm_service, "record_spend_after_usage", _noop_spend)
+    monkeypatch.setattr(litellm_service, "settle_budget_reservations_after_usage", _noop_spend)
     return rows
 
 

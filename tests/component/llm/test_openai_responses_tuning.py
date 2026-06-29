@@ -179,7 +179,7 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
         yield
@@ -212,7 +212,7 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
         yield

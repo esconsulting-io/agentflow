@@ -172,7 +172,7 @@ class PromptMixin:
     def _build_system_messages(self, *, request_context: RuntimeContext | None) -> list[dict[str, Any]]:
         """Build a single system message combining agent prompt and session context.
 
-        Uses one system message for cross-provider compatibility (Anthropic only
+        Uses one system message to satisfy provider requirements (Anthropic only
         supports a single system parameter). ``content`` is a plain joined string
         for every consumer. When the system prompt has both an agent-static
         prefix and a per-user session-static remainder, the message also carries
@@ -656,18 +656,6 @@ class PromptMixin:
         if isinstance(content, list):
             return any(isinstance(p, dict) and prefix in str(p.get("text", "")) for p in content)
         return False
-
-    @staticmethod
-    def _content_has_datetime(content: str | list[Any] | None) -> bool:
-        """Backward-compatible alias for the old private helper name.
-
-        Repo usage is limited to message ``content`` shapes (string, multipart
-        list, or None). Keep this alias narrow so older private callers get the
-        rebuilder guard behavior without coercing arbitrary objects into text.
-        """
-        if content is not None and not isinstance(content, (str, list)):
-            return False
-        return PromptMixin._rebuilder_datetime_prefix_present(content)
 
     def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
         """Per-request datetime block so "now" is always current."""

@@ -11,9 +11,12 @@ from typing import Any
 from config.settings import MAIN_AGENT_NAME
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
-from framework.utils.core_account_status import is_core_account_unprovisioned, remember_core_account_unprovisioned
+from framework.services.core_user_profile import fetch_core_user_profile
 
 logger = get_logger()
+
+_CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC = 1.5
+_CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS = 1
 
 
 def _safe_str(value: Any) -> str:
@@ -22,11 +25,6 @@ def _safe_str(value: Any) -> str:
     except (ValueError, TypeError, RuntimeError):
         return ""
 
-
-_ME_QUERY = """\
-query Me {
-  me { userId email title department }
-}"""
 
 _REP_HIERARCHY_QUERY = """\
 query GetRepHierarchy {
@@ -52,43 +50,64 @@ query GetOwnedAccounts($query: GetOwnedAccountsQuery) {
 async def _fetch_crm_user_context_data() -> dict[str, Any] | None:
     """Fetch user/org context entirely via GraphQL.
 
-    Only Me must be sequential (provides user_id for OwnedAccounts).
-    All other queries run in a single parallel gather.
+    The shared Core profile lookup provides user_id for OwnedAccounts.
+    All CRM enrichment queries run in a single parallel gather.
     """
     from framework.context.tool_context import get_bearer_token
     from framework.services.graphql_client import get_graphql_client
+
+    fast_graphql_policy = {
+        "timeout": _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
+        "max_attempts": _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS,
+    }
+    profile = await fetch_core_user_profile()
+    if profile is None or not profile.user_id:
+        return None
 
     bearer = get_bearer_token()
     gql = await get_graphql_client()
     if gql is None:
         return None
-    if await is_core_account_unprovisioned():
-        return None
-
-    me_data = await gql.execute("Me", _ME_QUERY, bearer_token_override=bearer, idempotent=True)
-    me = (me_data or {}).get("me")
-    if not isinstance(me, dict):
-        if isinstance(me_data, dict) and me_data.get("me") is None:
-            await remember_core_account_unprovisioned()
-            logger.info("Skipping CRM context because Core returned no current user")
-        return None
-    if not _safe_str(me.get("userId")).strip():
-        return None
-    user_id = _safe_str(me.get("userId")).strip()
+    user_id = profile.user_id
+    me = {
+        "userId": profile.user_id,
+        "email": profile.email,
+        "title": profile.title,
+        "department": profile.department,
+    }
 
     # return_exceptions=True so one failing query (e.g. hierarchy) doesn't
     # strip the remaining three from the context block. Each result is
     # independently guarded with isinstance checks below.
     integrations_data, hierarchy_data, fiscal, owned_accounts_data = await asyncio.gather(
-        gql.execute("Integrations", _INTEGRATIONS_QUERY, bearer_token_override=bearer, idempotent=True),
-        gql.execute("GetRepHierarchy", _REP_HIERARCHY_QUERY, bearer_token_override=bearer, idempotent=True),
-        gql.execute("GetAllFiscalQuarters", _FISCAL_QUARTERS_QUERY, bearer_token_override=bearer, idempotent=True),
+        gql.execute(
+            "Integrations",
+            _INTEGRATIONS_QUERY,
+            bearer_token_override=bearer,
+            idempotent=True,
+            **fast_graphql_policy,
+        ),
+        gql.execute(
+            "GetRepHierarchy",
+            _REP_HIERARCHY_QUERY,
+            bearer_token_override=bearer,
+            idempotent=True,
+            **fast_graphql_policy,
+        ),
+        gql.execute(
+            "GetAllFiscalQuarters",
+            _FISCAL_QUARTERS_QUERY,
+            bearer_token_override=bearer,
+            idempotent=True,
+            **fast_graphql_policy,
+        ),
         gql.execute(
             "GetOwnedAccounts",
             _OWNED_ACCOUNTS_QUERY,
             variables={"query": {"userId": user_id}},
             bearer_token_override=bearer,
             idempotent=True,
+            **fast_graphql_policy,
         ),
         return_exceptions=True,
     )

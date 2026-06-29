@@ -623,7 +623,7 @@ class TestAutoResolveTenantId:
             yield
 
     @staticmethod
-    def _budget_spy(tenant_id, context=None):  # noqa: ARG004
+    def _budget_spy(tenant_id, context=None, response_metadata=None):  # noqa: ARG004
         raise _BudgetSentinel(tenant_id)
 
     @staticmethod

@@ -113,7 +113,7 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream", "reasoning_effort"]
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -355,7 +355,7 @@ async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
         {
             "id": "call_1",
             "type": "function",
-            "function": {"name": "get_weather", "arguments": '{"city":"Paris"}'},
+            "function": {"name": "weather", "arguments": '{"city":"Paris"}'},
         }
     ]
 
@@ -396,8 +396,14 @@ async def test_streaming_cost_drift_bills_requested_model_floor(service):
 
     with (
         patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost) as compute_cost,
-        patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock) as tenant_spend,
-        patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock) as user_spend,
+        patch(
+            "framework.llm.litellm_service.settle_tenant_budget_reservation",
+            new_callable=AsyncMock,
+        ) as tenant_settlement,
+        patch(
+            "framework.llm.litellm_service.settle_user_budget_reservation",
+            new_callable=AsyncMock,
+        ) as user_settlement,
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_metrics,
     ):
@@ -408,8 +414,8 @@ async def test_streaming_cost_drift_bills_requested_model_floor(service):
         "openai/gpt-5.4-provider-drift",
         "openai/gpt-5.4",
     ]
-    tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
-    user_spend.assert_awaited_once_with("tenant-123", None, 0.037)
+    tenant_settlement.assert_awaited_once_with("tenant-123")
+    user_settlement.assert_awaited_once_with("tenant-123", None)
     usage_payload = usage_event.await_args.kwargs
     assert usage_payload["total_cost_usd"] == pytest.approx(0.037)
     assert usage_payload["pricing_basis"]["cost_accounting_fallback"] == "requested_model_floor"
@@ -454,8 +460,8 @@ async def test_streaming_fallback_counts_output_tokens_when_no_provider_usage(se
     with (
         patch("framework.llm.litellm_service._litellm_token_counter", side_effect=_token_counter),
         patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown),
-        patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock),
-        patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.settle_user_budget_reservation", new_callable=AsyncMock),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service._emit_llm_histograms_async"),
     ):
@@ -658,7 +664,7 @@ async def test_normalization_converts_enum_roles():
 
 @pytest.mark.asyncio
 async def test_normalization_strips_name_from_non_user_roles():
-    """'name' field is stripped from system/assistant messages for provider compat."""
+    """'name' field is stripped from system/assistant messages before provider calls."""
     from framework.llm.litellm_service import LiteLLMService
 
     messages = [
@@ -922,7 +928,7 @@ async def test_unsupported_litellm_params_are_stripped_and_metered(service):
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
         patch(
             "framework.observability.metrics.safe_increment",
             side_effect=lambda metric, tags=None: safe_increment_calls.append((metric, tags)),
@@ -976,7 +982,7 @@ async def test_anthropic_reasoning_effort_sets_reasoning_and_drops_temperature(s
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm.get_supported_openai_params.return_value = [
             "temperature",
@@ -1024,7 +1030,7 @@ async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service):
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm.get_supported_openai_params.return_value = [
             "temperature",
@@ -1094,7 +1100,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(service):
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
     ):
         mock_litellm.get_supported_openai_params.return_value = [
             "stream",
@@ -1227,8 +1233,11 @@ async def test_non_stream_completion_enqueues_usage_event(service):
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
             ),
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
-            patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
-            patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()) as user_spend,
+            patch(
+                "framework.llm.litellm_service.settle_tenant_budget_reservation",
+                new=AsyncMock(),
+            ) as tenant_settlement,
+            patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()) as user_settlement,
             patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -1255,8 +1264,8 @@ async def test_non_stream_completion_enqueues_usage_event(service):
         request_user_id.reset(user_token)
 
     assert result is fake_response
-    tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
-    user_spend.assert_awaited_once_with("tenant-123", "auth0|alice", 0.037)
+    tenant_settlement.assert_awaited_once_with("tenant-123")
+    user_settlement.assert_awaited_once_with("tenant-123", "auth0|alice")
     enqueue.assert_awaited_once()
     handler_name, payload = enqueue.await_args.args
     assert handler_name == "record_llm_usage"
@@ -1316,8 +1325,14 @@ async def test_non_stream_completion_pricing_drift_bills_requested_model_floor(s
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
-        patch("framework.llm.litellm_service.record_tenant_spend", new_callable=AsyncMock) as tenant_spend,
-        patch("framework.llm.litellm_service.record_user_spend", new_callable=AsyncMock) as user_spend,
+        patch(
+            "framework.llm.litellm_service.settle_tenant_budget_reservation",
+            new_callable=AsyncMock,
+        ) as tenant_settlement,
+        patch(
+            "framework.llm.litellm_service.settle_user_budget_reservation",
+            new_callable=AsyncMock,
+        ) as user_settlement,
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -1338,8 +1353,8 @@ async def test_non_stream_completion_pricing_drift_bills_requested_model_floor(s
             tenant_id="tenant-123",
         )
 
-    tenant_spend.assert_awaited_once_with("tenant-123", 0.037)
-    user_spend.assert_awaited_once_with("tenant-123", None, 0.037)
+    tenant_settlement.assert_awaited_once_with("tenant-123")
+    user_settlement.assert_awaited_once_with("tenant-123", None)
     usage_event.assert_awaited_once()
     usage_payload = usage_event.await_args.kwargs
     assert usage_payload["success"] is True
@@ -1377,8 +1392,8 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()) as tenant_spend,
-        patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()) as tenant_settlement,
+        patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()) as enqueue,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -1401,7 +1416,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         await drain_background_tasks(timeout=1.0)
 
     assert result is fake_response
-    tenant_spend.assert_awaited_once_with("tenant-123", pytest.approx(0.00525, abs=1e-10))
+    tenant_settlement.assert_awaited_once_with("tenant-123")
     enqueue.assert_awaited_once()
     assert scoped_tenants == ["tenant-123"]
     payload = enqueue.await_args.args[1]
@@ -1448,8 +1463,8 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
         ),
         patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
-        patch("framework.llm.litellm_service.record_tenant_spend", new=AsyncMock()),
-        patch("framework.llm.litellm_service.record_user_spend", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()),
         patch("framework.llm.litellm_service.enqueue_outbox", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
@@ -1544,12 +1559,12 @@ async def test_budget_enforcement_blocks_requests_when_recorded_spend_hits_limit
     async def _fake_cap(_tenant_id: str) -> float:
         return 100.0
 
-    async def _fake_recorded_spend(_tenant_id: str, _user_id: str | None = None) -> float:
-        return 100.0
+    async def _fake_recorded_spends(_tenant_id: str, _user_id: str | None) -> tuple[float, float]:
+        return 100.0, 0.0
 
     with (
         patch("framework.llm.litellm_service._effective_budget_cap", _fake_cap),
-        patch("framework.llm.litellm_service._recorded_monthly_usage_spend", _fake_recorded_spend),
+        patch("framework.llm.litellm_service._recorded_monthly_usage_spends", _fake_recorded_spends),
         patch("framework.llm.litellm_service._budget_reservation_balances", {}),
         pytest.raises(TenantBudgetExceeded) as excinfo,
     ):

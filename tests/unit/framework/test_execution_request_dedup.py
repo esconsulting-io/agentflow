@@ -2986,6 +2986,67 @@ async def test_non_stream_run_response_build_failure_after_finalize_does_not_cor
 
 
 @pytest.mark.asyncio
+async def test_non_stream_run_event_finalized_failure_persists_error_message(monkeypatch):
+    """A failed run can finalize from an error event without the collector raising.
+
+    That path still needs the durable error assistant row so conversation
+    timeline/trace hydration has an assistant anchor for the hidden runtime
+    phases.
+    """
+    from app.endpoints import execution as exec_mod
+
+    @contextlib.asynccontextmanager
+    async def _noop_freshness(_run_id):
+        yield
+
+    async def _event_generator():
+        yield {"type": "error", "seq": 1, "content": {"error_type": "LLMEmptyResponseError"}}
+
+    error_info = {
+        "error_type": "LLMEmptyResponseError",
+        "error_message": "LLM returned neither content nor tool calls.",
+        "root_call_id": "agent-root",
+    }
+    finalize_mock = AsyncMock(return_value=("failed", error_info))
+    finish_run_best_effort_mock = AsyncMock(return_value=None)
+    persist_error_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
+    monkeypatch.setattr(exec_mod, "_finish_conversation_run_from_events", finalize_mock)
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_best_effort_mock)
+    monkeypatch.setattr(exec_mod, "_persist_error_assistant_message", persist_error_mock)
+
+    async def _build_response(_events, final_status, response_error_info):
+        return {"run_status": final_status, "error": response_error_info}
+
+    response = await exec_mod._execute_non_stream_run(
+        event_generator=_event_generator(),
+        conversation_id="conv-failed",
+        message_id="msg-failed",
+        user_id="test-user",
+        tenant_name="syncly",
+        agent_id="agent-1",
+        root_call_id="agent-root",
+        run_id="run-failed",
+        schedule_memory=True,
+        lock_lease=None,
+        persist_error_on_failure=True,
+        cancelled_message="cancelled",
+        build_response=_build_response,
+    )
+
+    assert response == {"run_status": "failed", "error": error_info}
+    finalize_mock.assert_awaited_once()
+    finish_run_best_effort_mock.assert_not_awaited()
+    persist_error_mock.assert_awaited_once_with(
+        "conv-failed",
+        error_type="LLMEmptyResponseError",
+        error_message="LLM returned neither content nor tool calls.",
+        error_info=error_info,
+        root_call_id="agent-root",
+    )
+
+
+@pytest.mark.asyncio
 async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch):
     from app.endpoints import execution as exec_mod
 

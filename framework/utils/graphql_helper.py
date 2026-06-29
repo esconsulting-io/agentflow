@@ -41,6 +41,8 @@ async def execute_graphql(
     tool_name: str = "",
     profile: str | None = None,
     prefer_internal_auth: bool = False,
+    timeout: float = 30.0,
+    max_attempts: int | None = None,
 ) -> dict[str, Any]:
     """
     Execute a GraphQL query/mutation with standard client setup.
@@ -70,6 +72,8 @@ async def execute_graphql(
         profile=profile or DEFAULT_GRAPHQL_PROFILE,
         bearer_token_override=bearer_token,
         prefer_internal_auth=prefer_internal_auth,
+        timeout=timeout,
+        max_attempts=max_attempts,
         idempotent=_is_idempotent_graphql_document(query),
     )
 

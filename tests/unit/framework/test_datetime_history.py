@@ -160,14 +160,14 @@ def test_rebuilder_datetime_prefix_present_ignores_bare_tag_in_user_content():
     assert host._rebuilder_datetime_prefix_present(multipart) is False
 
 
-def test_content_has_datetime_alias_matches_rebuilder_datetime_prefix_guard():
+def test_rebuilder_datetime_prefix_present_rejects_non_content_objects():
     host = _MixinHost()
     wrapped = "<system_context>\n<datetime>\n</datetime>\n</system_context>\nhi"
 
-    assert host._content_has_datetime(wrapped) is True
-    assert host._content_has_datetime("pasted <datetime> from docs") is False
-    assert host._content_has_datetime([{"type": "text", "text": wrapped}]) is True
-    assert host._content_has_datetime({"text": wrapped}) is False  # type: ignore[arg-type]
+    assert host._rebuilder_datetime_prefix_present(wrapped) is True
+    assert host._rebuilder_datetime_prefix_present("pasted <datetime> from docs") is False
+    assert host._rebuilder_datetime_prefix_present([{"type": "text", "text": wrapped}]) is True
+    assert host._rebuilder_datetime_prefix_present({"text": wrapped}) is False
 
 
 def test_inject_skips_datetime_when_latest_user_already_has_one():

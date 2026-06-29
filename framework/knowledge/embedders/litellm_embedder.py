@@ -32,9 +32,9 @@ from framework.llm.litellm_service import (
     ModelPricingMissingError,
     check_and_reserve_tenant_capacity,
     record_llm_usage_event,
-    record_spend_after_usage,
     release_budget_reservation,
     resolve_usage_user_id,
+    settle_budget_reservations_after_usage,
     suppress_budget_reservation_settlement,
 )
 from framework.llm.usage_helpers import (
@@ -204,7 +204,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             },
         )
         if usage_recorded:
-            await record_spend_after_usage(
+            await settle_budget_reservations_after_usage(
                 tenant_id=tenant_id,
                 user_id=resolve_usage_user_id(),
                 cost=cost,

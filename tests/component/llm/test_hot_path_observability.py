@@ -173,7 +173,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
     with (
         patch.object(litellm_service, "_litellm_token_counter", side_effect=fake_counter),
         # Avoid real tenant-spend recording and DD emission.
-        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -196,7 +196,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
 
 
 async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
-    """Stand-in for record_tenant_spend in tests."""
+    """Stand-in for settle_tenant_budget_reservation in tests."""
     return None
 
 
@@ -245,7 +245,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
 
     with (
         patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
-        patch.object(litellm_service, "record_spend_after_usage", new=_async_noop),
+        patch.object(litellm_service, "settle_budget_reservations_after_usage", new=_async_noop),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
@@ -366,7 +366,7 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     with (
         patch.object(litellm_service, "_serialize_tool_call", side_effect=counting_serialize),
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -456,7 +456,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
 
     with (
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
@@ -516,7 +516,7 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
 
     with (
         patch.object(litellm_service, "annotate_llmobs_span", side_effect=recording_annotate),
-        patch.object(litellm_service, "record_tenant_spend", new=_async_noop),
+        patch.object(litellm_service, "settle_tenant_budget_reservation", new=_async_noop),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):

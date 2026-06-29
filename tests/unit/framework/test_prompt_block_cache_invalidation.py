@@ -430,7 +430,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_legacy_multi_section_wrapped_block_is_not_nested():
+async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
     reg = _fresh_registry()
     set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
 
@@ -442,7 +442,16 @@ async def test_legacy_multi_section_wrapped_block_is_not_nested():
     result = await reg.build_blocks("Agent")
 
     assert result == {
-        "user_memory": "<user_memory>\nUser facts\n</user_memory>\n<agent_memory>\nAgent facts\n</agent_memory>",
+        "user_memory": (
+            "<user_memory>\n"
+            "<user_memory>\n"
+            "User facts\n"
+            "</user_memory>\n"
+            "<agent_memory>\n"
+            "Agent facts\n"
+            "</agent_memory>\n"
+            "</user_memory>"
+        ),
     }
 
 
