@@ -329,9 +329,8 @@ DEFAULT_RESEARCH_SOURCES_PER_ITERATION = 3
 
 # ============ RECOMMENDER DEFAULTS ============
 DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
-    "You are an impartial evaluator. Given the user's input and several candidate answers, "
-    "select the single best answer based on correctness, completeness, clarity, and helpfulness. "
-    "Prefer concise, accurate answers that directly address the question. "
+    "You are an impartial evaluator. Select the candidate that best satisfies the user's request. "
+    "Use your judgment from the provided comparison context and prioritize substantive answer quality. "
     'Output strictly in JSON with the following schema: {"index": number, "reason": string}. '
     "The index must be the zero-based index of the best candidate."
 )

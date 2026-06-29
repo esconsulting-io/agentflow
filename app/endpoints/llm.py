@@ -513,20 +513,31 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
 
-    try:
-        llm_service = ServiceRegistry.get("llm_service")
-    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
-        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
-
     # Defaults
     model = request.model or DEFAULT_RECOMMENDER_LLM_MODEL
     temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
 
+    try:
+        llm_service = ServiceRegistry.get("llm_service")
+    except Exception as e:  # noqa: BLE001 — ServiceRegistry.get is a dict lookup; nothing user-visible can raise HTTPException here
+        raise HTTPException(status_code=500, detail="LLM service unavailable") from e
+
     # Build messages. Provide user input and enumerate candidates with indices.
-    numbered = "\n".join([f"{i}. {cand}" for i, cand in enumerate(request.candidates)])
+    numbered = "\n\n".join(f"Candidate {index}:\n{candidate}" for index, candidate in enumerate(request.candidates))
     user_content = (
+        "Context:\n"
+        "You are comparing outputs from independent Agent Lab lanes for the same user request. "
+        "Use the full candidate text to judge the final user-facing answer quality.\n\n"
+        "Evaluation priority:\n"
+        "1. Substantively answers the user's actual request.\n"
+        "2. Correctness and grounding in the candidate's own evidence.\n"
+        "3. Completeness for the requested task.\n"
+        "4. Clarity and usefulness.\n"
+        "5. Speed, brevity, trace size, lane order, and verbosity only as tie-breakers among candidates with "
+        "comparable answer quality.\n\n"
+        "If one candidate answers the request and another does not, choose the answer regardless of speed.\n\n"
         "User input:\n"
         + request.user_input.strip()
         + "\n\n"

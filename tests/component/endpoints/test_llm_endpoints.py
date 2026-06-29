@@ -66,6 +66,110 @@ def test_recommend_threads_tenant_id_to_llm_service():
     assert kwargs["tenant_id"] == "tenant-a"
 
 
+def test_recommend_sends_agent_lab_answer_quality_context_to_judge():
+    app = _build_app()
+    client = TestClient(app)
+
+    llm_service = SimpleNamespace(
+        create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 1, "reason": "actually answers"}'))
+    )
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+    ):
+        response = client.post(
+            "/llm/recommend",
+            json={
+                "user_input": "What World Cup games are on today?",
+                "candidates": [
+                    "I can't verify today's World Cup schedule from here right now. "
+                    "If you want, I can help you find the right source or format a quick check list.",
+                    "Today's World Cup matches in Eastern time are:\n"
+                    "- Brazil vs. Japan -- 1:00 PM ET in Houston (Yahoo Sports)\n"
+                    "- Germany vs. Paraguay -- 4:30 PM ET in Foxborough (Yahoo Sports)\n"
+                    "- Netherlands vs. Morocco -- 8:00 PM ET (ESPN)",
+                ],
+                "model": "openai/gpt-5.4-mini",
+                "system_prompt": "Custom neutral judge.",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["index"] == 1
+    assert response.json()["reason"] == "actually answers"
+    llm_service.create_chat_completion.assert_awaited_once()
+    kwargs = llm_service.create_chat_completion.await_args.kwargs
+    assert kwargs["messages"][0]["content"] == "Custom neutral judge."
+    user_message = kwargs["messages"][1]["content"]
+    assert "independent Agent Lab lanes" in user_message
+    assert "Use the full candidate text" in user_message
+    assert "Speed, brevity, trace size, lane order, and verbosity only as tie-breakers" in user_message
+    assert "Candidate 0:" in user_message
+    assert "I can't verify today's World Cup schedule" in user_message
+    assert "Candidate 1:" in user_message
+    assert "Brazil vs. Japan" in user_message
+    assert "Disqualified candidate" not in user_message
+
+
+def test_recommend_schema_allows_llm_to_choose_any_candidate_index():
+    app = _build_app()
+    client = TestClient(app)
+
+    llm_service = SimpleNamespace(
+        create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 2, "reason": "best"}'))
+    )
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+    ):
+        response = client.post(
+            "/llm/recommend",
+            json={
+                "user_input": "Pick the best answer.",
+                "candidates": ["Candidate A", "Candidate B", "Candidate C"],
+                "model": "openai/gpt-5.4-mini",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["index"] == 2
+    llm_service.create_chat_completion.assert_awaited_once()
+    index_schema = llm_service.create_chat_completion.await_args.kwargs["response_format"]["json_schema"]["schema"][
+        "properties"
+    ]["index"]
+    assert index_schema["minimum"] == 0
+    assert index_schema["maximum"] == 2
+    assert "enum" not in index_schema
+
+
+def test_recommend_rejects_out_of_range_llm_index():
+    app = _build_app()
+    client = TestClient(app)
+
+    llm_service = SimpleNamespace(
+        create_chat_completion=AsyncMock(return_value=_mock_chat_result('{"index": 2, "reason": "not valid"}'))
+    )
+
+    with (
+        patch.object(llm.ServiceRegistry, "get", return_value=llm_service),
+        patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
+    ):
+        response = client.post(
+            "/llm/recommend",
+            json={
+                "user_input": "Pick the best answer.",
+                "candidates": ["Candidate A", "Candidate B"],
+                "model": "openai/gpt-5.4-mini",
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "LLM returned an out-of-range index"
+    llm_service.create_chat_completion.assert_awaited_once()
+
+
 def test_autocomplete_threads_tenant_id_to_llm_service():
     app = _build_app()
     client = TestClient(app)
