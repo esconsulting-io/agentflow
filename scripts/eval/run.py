@@ -36,7 +36,7 @@ from dotenv import load_dotenv
 import httpx
 
 from scripts.eval.models import EvalDataset, EvalRunResult
-from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios
+from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios, run_log_key
 
 load_dotenv(override=True)
 
@@ -638,7 +638,7 @@ async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequ
 def _write_tsv_header(path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         f.write(
-            "eval_id\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
+            "eval_id\trun_index\tagent_id\tagent_name\tquality_score\tlatency_ms\tcost_usd\tstatus\tdescription\t"
             "root_agent_name\tturn_target_agent_name\tsub_agents_invoked\ttasks_invoked\n"
         )
 
@@ -647,6 +647,7 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
     with open(path, "a", encoding="utf-8") as f:
         f.write(
             f"{result.eval_id}_t{result.turn_index}\t"
+            f"{result.run_index}\t"
             f"{result.agent_id}\t"
             f"{(result.agent_name or '').replace(chr(9), ' ')}\t"
             f"0.000\t"
@@ -662,8 +663,9 @@ def _append_tsv_row(path: str, result: EvalRunResult, description: str) -> None:
 
 
 def _append_run_log(path: str, result: EvalRunResult) -> None:
+    block_id = run_log_key(f"{result.eval_id}_t{result.turn_index}", result.run_index)
     with open(path, "a", encoding="utf-8") as f:
-        f.write(f"--- {result.eval_id}_t{result.turn_index} ---\n")
+        f.write(f"--- {block_id} ---\n")
         f.write(f"agent_id: {result.agent_id}\n")
         f.write(f"agent_name: {result.agent_name or ''}\n")
         f.write(f"model: {result.model}\n")
@@ -795,6 +797,7 @@ async def _replay_turn(
     user_message: str,
     eval_id: str,
     turn_index: int,
+    run_index: int,
     tag: str,
     model: str | None,
     temperature: float | None,
@@ -919,6 +922,7 @@ async def _replay_turn(
     return EvalRunResult(
         eval_id=eval_id,
         turn_index=turn_index,
+        run_index=run_index,
         agent_id=agent_id,
         agent_name=agent_name,
         root_agent_name=root_agent_name,
@@ -1147,7 +1151,20 @@ async def main():
         help="Auth0 token request field name for tenant (default: tenant)",
     )
     parser.add_argument("--skip-preflight", action="store_true", help="Skip dependency checks before running")
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help=(
+            "Replay each scenario this many times (k) to measure consistency (Pass^k). "
+            "Each repeat runs in its own conversation; rows are tagged with run_index 0..k-1."
+        ),
+    )
     args = parser.parse_args()
+
+    if args.repeat < 1:
+        print(f"ERROR: --repeat must be >= 1, got {args.repeat}", file=sys.stderr)
+        sys.exit(1)
 
     if args.list_scenarios:
         try:
@@ -1251,63 +1268,76 @@ async def main():
 
                 root_slug = _slugify(root_target.name)
                 eval_run_id = f"{dataset.id}__root_{root_slug}"
-                conversation_id = f"eval_{_slugify(dataset.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
-                print(f"Replaying {dataset.id} as root '{root_target.name}' ({len(dataset.turns)} turns)...")
+                repeat_suffix = f" x{args.repeat}" if args.repeat > 1 else ""
+                print(
+                    f"Replaying {dataset.id} as root '{root_target.name}' "
+                    f"({len(dataset.turns)} turns{repeat_suffix})..."
+                )
 
                 scenario_aborted = False
-                for turn_index, turn in enumerate(dataset.turns):
-                    dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
-                    turn_target = _resolve_dataset_turn_target(
-                        turn_agent_ref=turn.agent,
-                        dataset_agent_ref=dataset_default_ref,
-                        root_target=root_target,
-                        by_id=by_id,
-                        by_name=by_name,
-                    )
+                for run_index in range(args.repeat):
+                    # Each repeat is an independent pass through the scenario, so it
+                    # needs a fresh conversation; otherwise repeats would accumulate
+                    # in one conversation and contaminate each other's history.
+                    conversation_id = f"eval_{_slugify(dataset.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
+                    run_prefix = f"r{run_index} " if args.repeat > 1 else ""
+                    for turn_index, turn in enumerate(dataset.turns):
+                        dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
+                        turn_target = _resolve_dataset_turn_target(
+                            turn_agent_ref=turn.agent,
+                            dataset_agent_ref=dataset_default_ref,
+                            root_target=root_target,
+                            by_id=by_id,
+                            by_name=by_name,
+                        )
 
-                    result = await _replay_turn(
-                        client=client,
-                        base_url=args.base_url,
-                        auth_context=auth_context,
-                        agent_id=turn_target.id,
-                        agent_name=turn_target.name,
-                        root_agent_name=root_target.name,
-                        conversation_id=conversation_id,
-                        user_message=turn.user_message,
-                        eval_id=eval_run_id,
-                        turn_index=turn_index,
-                        tag=args.tag,
-                        model=args.model,
-                        temperature=args.temperature,
-                    )
+                        result = await _replay_turn(
+                            client=client,
+                            base_url=args.base_url,
+                            auth_context=auth_context,
+                            agent_id=turn_target.id,
+                            agent_name=turn_target.name,
+                            root_agent_name=root_target.name,
+                            conversation_id=conversation_id,
+                            user_message=turn.user_message,
+                            eval_id=eval_run_id,
+                            turn_index=turn_index,
+                            run_index=run_index,
+                            tag=args.tag,
+                            model=args.model,
+                            temperature=args.temperature,
+                        )
 
-                    description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
-                    _append_tsv_row(args.output, result, description)
-                    _append_run_log(run_log_path, result)
+                        description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
+                        _append_tsv_row(args.output, result, description)
+                        _append_run_log(run_log_path, result)
 
-                    status_icon = "x" if result.error else "ok"
-                    tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
-                    sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
-                    tasks_str = ",".join(result.task_calls[:2]) or "-"
-                    print(
-                        f"  t{turn_index}: [{status_icon}] agent={turn_target.name} "
-                        f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
-                        f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
-                    )
+                        status_icon = "x" if result.error else "ok"
+                        tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
+                        sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
+                        tasks_str = ",".join(result.task_calls[:2]) or "-"
+                        print(
+                            f"  {run_prefix}t{turn_index}: [{status_icon}] agent={turn_target.name} "
+                            f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
+                            f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
+                        )
 
-                    total_turns += 1
-                    if result.error:
-                        total_errors += 1
-                        if result.latency_ms < 100:
-                            consecutive_instant_failures += 1
+                        total_turns += 1
+                        if result.error:
+                            total_errors += 1
+                            if result.latency_ms < 100:
+                                consecutive_instant_failures += 1
+                            else:
+                                consecutive_instant_failures = 0
                         else:
                             consecutive_instant_failures = 0
-                    else:
-                        consecutive_instant_failures = 0
 
-                    if consecutive_instant_failures >= 3:
-                        print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
-                        scenario_aborted = True
+                        if consecutive_instant_failures >= 3:
+                            print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
+                            scenario_aborted = True
+                            break
+
+                    if scenario_aborted:
                         break
 
                 if scenario_aborted:

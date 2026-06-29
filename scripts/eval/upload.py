@@ -34,6 +34,7 @@ from scripts.eval.utils import (
     parse_run_log,
     parse_scored_tsv,
     require_columns,
+    run_log_key,
     split_eval_turn_suffix,
 )
 
@@ -63,7 +64,7 @@ def build_run_payload(
         eval_id = row["eval_id"]
         scenario_id, turn_index = _eval_id_scenario_and_turn(eval_id)
 
-        log_entry = log_entries.get(eval_id, {})
+        log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
 
         scores.append(
             {

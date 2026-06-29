@@ -31,7 +31,9 @@ from scripts.eval.utils import (
     parse_logged_calls,
     parse_run_log,
     parse_scored_tsv,
+    require_columns,
     resolve_reference_for_eval_id,
+    run_log_key,
 )
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
@@ -114,7 +116,7 @@ async def _judge_single(
 
 # TSV column order for scored output
 SCORED_TSV_HEADER = (
-    "eval_id\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
+    "eval_id\trun_index\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
     "\tpassed\tprimary_failure\tlatency_ms\tcost_usd\tstatus\tdescription\tcritique"
 )
 
@@ -136,6 +138,7 @@ async def main():
     llm_service = EvalJudgeLLMClient()
 
     result_rows = parse_scored_tsv(args.results)
+    require_columns(result_rows, ("eval_id", "run_index"), source="Run results")
     requested_scenarios = _requested_scenario_ids(result_rows, args.scenario_id)
 
     try:
@@ -154,8 +157,9 @@ async def main():
 
     for row in result_rows:
         eval_id = row.get("eval_id", "")
+        run_index = int(row["run_index"])
         ref = resolve_reference_for_eval_id(eval_id, turn_lookup)
-        log_entry = run_log_entries.get(eval_id, {})
+        log_entry = run_log_entries.get(run_log_key(eval_id, run_index), {})
 
         if not ref:
             print(f"  Skipping {eval_id}: no reference data", file=sys.stderr)
@@ -190,7 +194,7 @@ async def main():
         critique_clean = scores.critique.replace("\t", " ").replace("\n", " ")
         with open(args.output, "a", encoding="utf-8") as f:
             f.write(
-                f"{eval_id}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
+                f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
                 f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
                 f"\t{scores.tool_selection:.3f}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
                 f"\t{str(scores.passed).lower()}\t{scores.primary_failure}"

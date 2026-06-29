@@ -64,6 +64,19 @@ def base_eval_scenario_id(eval_id: str) -> str:
     return strip_eval_root_suffix(scenario)
 
 
+def run_log_key(eval_id: str, run_index: int) -> str:
+    """Compose the run-log block id for a replay of `eval_id` at `run_index`.
+
+    `--repeat N` replays each turn N times. The results/scored TSV keeps a stable
+    `eval_id` (so `base_eval_scenario_id` / `resolve_reference_for_eval_id` resolve
+    references unchanged) and carries `run_index` in a separate column. The run log,
+    however, stores one full response per replay, so its block id must disambiguate
+    the runs. The `#run` separator never appears in eval ids (they are slugified to
+    `[a-z0-9-]` plus the `_t<turn>` suffix), so it cannot collide with a real id.
+    """
+    return f"{eval_id}#run{run_index}"
+
+
 def default_eval_artifact_dir() -> str:
     """Return the default directory for local eval artifacts."""
     return DEFAULT_EVAL_ARTIFACT_DIR
@@ -264,8 +277,19 @@ def parse_passed(value: str) -> bool:
 # Columns every scored-results row must carry. The keep/discard verdict pivots on
 # these, so the scored consumers (report/trajectory/upload) fail loud if any are
 # missing rather than silently defaulting.
+#
+# `run_index` is required: run.py always emits it (a single `--repeat 1` run is
+# run_index=0) and judge.py threads it into the scored TSV, so the current pipeline
+# guarantees it on every path. It is load-bearing for the run-log lookup — judge,
+# trajectory, and upload resolve each replay's response via run_log_key(eval_id,
+# run_index) — so a missing column must fail loud with a clear message rather than
+# raise a bare KeyError. report.py's Pass^k calc derives k from row multiplicity per
+# (status, eval_id) rather than the run_index value, but still relies on the column
+# being present. The codebase is pre-prod, so genuinely-old TSVs lacking it are not
+# supported.
 SCORED_REQUIRED_COLUMNS = (
     "eval_id",
+    "run_index",
     "quality",
     "correctness",
     "completeness",

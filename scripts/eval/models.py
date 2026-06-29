@@ -69,6 +69,7 @@ class EvalRunResult(BaseModel):
 
     eval_id: str
     turn_index: int
+    run_index: int = 0
     agent_id: str = ""
     agent_name: str | None = None
     user_message: str

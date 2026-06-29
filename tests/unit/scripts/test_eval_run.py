@@ -134,3 +134,29 @@ def test_build_request_headers_includes_machine_context() -> None:
     assert headers["Authorization"] == "Bearer machine-token"
     assert headers["snc-tenant"] == "tenant-good"
     assert headers["snc-userid"] == "service-user"
+
+
+def test_results_tsv_always_emits_run_index_on_default_repeat(tmp_path) -> None:
+    """The default --repeat 1 path must write run_index=0 so the judge never KeyErrors."""
+    from scripts.eval.models import EvalRunResult
+    from scripts.eval.utils import parse_scored_tsv, run_log_key
+
+    results_path = tmp_path / "results.tsv"
+    eval_run._write_tsv_header(str(results_path))
+    result = EvalRunResult(
+        eval_id="scenario_a__root_mainagent",
+        turn_index=0,
+        run_index=0,
+        agent_id="agent-1",
+        agent_name="MainAgent",
+        user_message="hi",
+    )
+    eval_run._append_tsv_row(str(results_path), result, "desc")
+
+    rows = parse_scored_tsv(str(results_path))
+    assert rows[0]["run_index"] == "0"
+    assert rows[0]["eval_id"] == "scenario_a__root_mainagent_t0"
+
+    log_path = tmp_path / "results.log"
+    eval_run._append_run_log(str(log_path), result)
+    assert run_log_key("scenario_a__root_mainagent_t0", 0) in log_path.read_text(encoding="utf-8")

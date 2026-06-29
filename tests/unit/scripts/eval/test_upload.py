@@ -72,6 +72,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                 "\t".join(
                     [
                         "eval_id",
+                        "run_index",
                         "quality",
                         "correctness",
                         "completeness",
@@ -88,6 +89,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                 "\t".join(
                     [
                         eval_id,
+                        "0",
                         "0.91",
                         "0.9",
                         "0.92",
@@ -108,7 +110,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
     run_log_path.write_text(
         "\n".join(
             [
-                f"--- {eval_id} ---",
+                f"--- {eval_id}#run0 ---",
                 "tools_called: RecordsAgent, search_records, agent.task",
                 "direct_tool_calls: search_records",
                 "sub_agent_calls: RecordsAgent",

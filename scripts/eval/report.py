@@ -65,6 +65,32 @@ class RunStats:
             return 0.0
         return sum(1 for p in self.passed_flags if p) / len(self.passed_flags)
 
+    def _case_runs(self) -> dict[str, list[bool]]:
+        """Group this status group's pass flags by eval_id (the case key).
+
+        Under `--repeat k`, a single turn is replayed k times, producing k rows
+        that share an eval_id. Row multiplicity per eval_id is therefore the run
+        count for that case, which is why the consistency calc does not need the
+        run_index value itself.
+        """
+        runs: dict[str, list[bool]] = {}
+        for eval_id, passed in zip(self.eval_ids, self.passed_flags, strict=True):
+            runs.setdefault(eval_id, []).append(passed)
+        return runs
+
+    @property
+    def run_count(self) -> int:
+        """k: the maximum number of runs observed for any single case."""
+        return max((len(runs) for runs in self._case_runs().values()), default=1)
+
+    @property
+    def consistency(self) -> float:
+        """Pass^k: fraction of distinct cases the judge passed on every run."""
+        cases = self._case_runs()
+        if not cases:
+            return 0.0
+        return sum(1 for runs in cases.values() if all(runs)) / len(cases)
+
     @property
     def avg_quality(self) -> float:
         return self._avg(self.quality_scores)
@@ -145,10 +171,14 @@ def _result_from_stats(*, keep: bool, stats: RunStats) -> ReportResult:
 
 def _print_single(stats: RunStats, min_pass_rate: float) -> ReportResult:
     pr = stats.pass_rate
-    print(f"\n## {stats.tag}  ({stats.count} turns, min pass rate >= {min_pass_rate:.0%})\n")
+    k = stats.run_count
+    runs_note = f", {k} runs/case" if k > 1 else ""
+    print(f"\n## {stats.tag}  ({stats.count} turns{runs_note}, min pass rate >= {min_pass_rate:.0%})\n")
     print("| Metric          | Value      |")
     print("|-----------------|------------|")
     print(f"| Pass rate       | {pr:.0%}       |")
+    if k > 1:
+        print(f"| Consistency P^{k} | {stats.consistency:.0%}       |")
     print(f"| Quality (trend) | {stats.avg_quality:.3f}      |")
     print(f"| Correctness     | {stats.avg_correctness:.3f}      |")
     print(f"| Completeness    | {stats.avg_completeness:.3f}      |")
@@ -181,6 +211,16 @@ def _print_comparison(
     print("| Metric          | Baseline   | Experiment | Delta       |")
     print("|-----------------|------------|------------|-------------|")
     print(_row("Pass rate", f"{b.pass_rate:.0%}", f"{e.pass_rate:.0%}", _pct(b.pass_rate, e.pass_rate)))
+    if b.run_count > 1 or e.run_count > 1:
+        label = f"Consistency P^{max(b.run_count, e.run_count)}"
+        print(
+            _row(
+                label,
+                f"{b.consistency:.0%}",
+                f"{e.consistency:.0%}",
+                _pct(b.consistency, e.consistency),
+            )
+        )
     dims = [
         ("Quality (trend)", b.avg_quality, e.avg_quality),
         ("Correctness", b.avg_correctness, e.avg_correctness),

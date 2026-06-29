@@ -39,6 +39,7 @@ from scripts.eval.utils import (
     parse_scored_tsv,
     require_columns,
     resolve_reference_for_eval_id,
+    run_log_key,
 )
 
 # The judge emits one of these keys as `primary_failure`; this is the shared taxonomy.
@@ -80,7 +81,7 @@ def analyze_trajectory(
             continue
 
         eval_id = row["eval_id"]
-        log_entry = log_entries.get(eval_id, {})
+        log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
         ref_data = resolve_reference_for_eval_id(eval_id, turn_lookup)
 
         actual_tools = parse_logged_calls(log_entry, "tools_called")
