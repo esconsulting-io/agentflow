@@ -134,6 +134,15 @@ class TestSubAgentCapabilityParameters:
         ]
         assert sub.input_schema_openai["properties"]["verbosity"]["anyOf"][0]["enum"] == ["low", "medium", "high"]
 
+    @pytest.mark.asyncio
+    async def test_sub_agent_default_schema_rejects_payload_kwargs(self):
+        """Standard sub-agent handoffs are message-only plus shared controls."""
+        sub = CapabilitySubAgentForTest()
+
+        with pytest.raises(ValueError, match="unexpected payload field\\(s\\): tool_scope"):
+            async for _ in sub.execute_as_tool(message="Review this task.", tool_scope="no_tools"):
+                pass
+
     def test_sub_agent_rejects_parent_agents_alias(self):
         """Sub-agent parent topology has exactly one spelling: parents."""
         with pytest.raises(TypeError, match="parent_agents"):

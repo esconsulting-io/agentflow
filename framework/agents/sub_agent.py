@@ -373,6 +373,13 @@ class SubAgent(Agent):
         style = control_locals["style"]
         verbosity = control_locals["verbosity"]
 
+        if payload_kwargs and getattr(type(self), "_sub_agent_input_model", None) is None:
+            unexpected_fields = ", ".join(sorted(payload_kwargs))
+            raise ValueError(
+                f"{self.name} accepts only `message` and sub-agent control fields; "
+                f"unexpected payload field(s): {unexpected_fields}"
+            )
+
         # Single extraction point for the delegated message. Merge any payload
         # kwargs into a JSON envelope, then run the SAME extraction the receiving
         # side used to apply in ``_do`` — exactly once, here. ``_do`` now trusts
