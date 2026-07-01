@@ -46,7 +46,7 @@ def test_planning_is_a_normal_tool_not_a_capability():
     assert "planning" not in tool_registry.get_capability_tools()
     assert tool_registry.is_capability_tool("reflection") is True
     # Attached to the same agents like any normal tool, not gated by a flag.
-    assert "MainAgent" in tool_registry._tool_target_agents.get("planning", set())
+    assert "MainAgent" in tool_registry._decorator_declared_targets.get("planning", set())
 
 
 def _llm_stream_chunk(content: str) -> SimpleNamespace:

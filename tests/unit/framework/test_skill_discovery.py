@@ -600,7 +600,7 @@ class TestShippedSkillsHaveTags:
         skills = load_skill_defaults(root=_default_skills_root())
         skill = next(s for s in skills if s.name == "research-agent-guidance")
         referenced_tools = set(re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body))
-        research_tools = {tool.name for tool in tool_registry.get_tools_for_agent("ResearchAgent")}
+        research_tools = {tool.name for tool in tool_registry.get_code_tools_for_agent("ResearchAgent")}
 
         assert referenced_tools <= research_tools
 

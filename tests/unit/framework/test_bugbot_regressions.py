@@ -128,18 +128,36 @@ def test_tenant_tool_state_requires_active_assignment_for_user_tools():
     user_tool = Tool(name="user_tool", description="user", func=lambda: "ok")
     state._user_tools[user_tool.name] = user_tool
 
-    assert state.get_tools_for_agent("MainAgent", code_tools={}) == []
+    assert (
+        state._resolve_effective_tools_for_agent(
+            "MainAgent",
+            code_tools={},
+            decorator_targets_by_tool={},
+        )
+        == []
+    )
 
-    state._tool_target_agents[user_tool.name].add("MainAgent")
-    assert state.get_tools_for_agent("MainAgent", code_tools={}) == [user_tool]
+    state._tenant_active_assignments[user_tool.name].add("MainAgent")
+    assert state._resolve_effective_tools_for_agent(
+        "MainAgent",
+        code_tools={},
+        decorator_targets_by_tool={},
+    ) == [user_tool]
 
 
 def test_tenant_tool_state_explicit_inactive_assignment_hides_code_tool():
     state = TenantToolState()
     code_tool = Tool(name="code_tool", description="code", func=lambda: "ok")
-    state._disabled_tool_target_agents[code_tool.name].add("MainAgent")
+    state._tenant_disabled_assignments[code_tool.name].add("MainAgent")
 
-    assert state.get_tools_for_agent("MainAgent", code_tools={code_tool.name: code_tool}) == []
+    assert (
+        state._resolve_effective_tools_for_agent(
+            "MainAgent",
+            code_tools={code_tool.name: code_tool},
+            decorator_targets_by_tool={},
+        )
+        == []
+    )
 
 
 def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():

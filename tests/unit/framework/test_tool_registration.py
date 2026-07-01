@@ -783,7 +783,9 @@ class TestGlobalToolRegistry:
         """Test registry clear functionality."""
         original_tools_by_name = dict(tool_registry._tools_by_name)
         original_tools_by_id = dict(tool_registry._tools_by_id)
-        original_tool_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+        original_tool_targets = {
+            name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+        }
         original_sub_agent_evictability = dict(tool_registry._sub_agent_evictability)
         original_tenant_states = dict(tool_registry._tenant_states)
 
@@ -806,8 +808,8 @@ class TestGlobalToolRegistry:
             tool_registry._tools_by_name.update(original_tools_by_name)
             tool_registry._tools_by_id.clear()
             tool_registry._tools_by_id.update(original_tools_by_id)
-            tool_registry._tool_target_agents.clear()
-            tool_registry._tool_target_agents.update(original_tool_targets)
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_targets.update(original_tool_targets)
             tool_registry._sub_agent_evictability.clear()
             tool_registry._sub_agent_evictability.update(original_sub_agent_evictability)
             tool_registry._tenant_states.clear()

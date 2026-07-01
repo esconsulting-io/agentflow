@@ -314,7 +314,7 @@ class TestToolRegistrationPropagatesErrors:
         def _boom(_name: str) -> list:
             raise RuntimeError("registry down")
 
-        monkeypatch.setattr(tool_registry, "get_tools_for_agent", _boom)
+        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
 
         agent = Agent(name="SpecificRaiseAgent")
         with pytest.raises(RuntimeError, match="registry down"):
@@ -331,7 +331,7 @@ class TestToolRegistrationPropagatesErrors:
         def _boom(_name: str) -> list:
             raise RuntimeError("registry down")
 
-        monkeypatch.setattr(tool_registry, "get_tools_for_agent", _boom)
+        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
 
         agent = Agent(name="ReloadRaiseAgent")
         with pytest.raises(RuntimeError, match="registry down"):

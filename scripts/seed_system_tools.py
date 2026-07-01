@@ -69,12 +69,8 @@ def get_registered_tools() -> list[dict[str, Any]]:
     tools = tool_registry.list_all_tools()
     tool_data = []
 
-    # Get the tool-to-agent mapping from the registry
-    tool_target_agents = tool_registry._tool_target_agents
-
     for tool in tools:
-        # Get target agent from registry's _tool_target_agents mapping
-        target_agents = tool_target_agents.get(tool.name, set())
+        target_agents = tool_registry.get_decorator_tool_target_agents(tool.name)
         target_agent_names = sorted(target_agents) if target_agents else []
 
         # Build configuration dict

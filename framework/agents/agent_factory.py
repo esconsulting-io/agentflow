@@ -259,18 +259,18 @@ class AgentFactory:
         # 1. Remove code-registered user-callable tools the tenant has deactivated (is_active=false).
         # 2. Preserve built-in capability tools requested by the agent config; capability flags are their gate.
         # 3. Add tenant-specific tools (DB assignments, user-created tools).
-        scoped_tools = [
+        effective_tools = [
             tool
-            for tool in await tool_registry.get_tools_for_agent_scoped(agent.name)
+            for tool in await tool_registry.get_effective_tools_for_agent(agent.name)
             if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
         ]
-        scope = {t.name for t in scoped_tools} | set(agent._capability_tool_names)
+        allowed_tool_names = {t.name for t in effective_tools} | set(agent._capability_tool_names)
 
         for name in list(agent.tool_manager.tools.keys()):
-            if name not in scope:
+            if name not in allowed_tool_names:
                 agent.tool_manager.remove_tool(name)
 
-        agent._register_tools(scoped_tools)
+        agent._register_tools(effective_tools)
 
         await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
         await cls._load_tool_config_overrides(db, agent, agent_id)

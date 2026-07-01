@@ -64,6 +64,51 @@ def _registered_tool(name: str = "search_accounts") -> dict[str, object]:
     }
 
 
+def test_get_registered_tools_uses_registry_decorator_target_accessor(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeRegistry:
+        def list_all_tools(self) -> list[object]:
+            return [
+                SimpleNamespace(
+                    name="search_accounts",
+                    description="Search accounts",
+                    tags=["records"],
+                    group="Records",
+                    icon="database",
+                    icon_type="heroicon",
+                    icon_color=None,
+                    icon_variant=None,
+                    approval_config=None,
+                )
+            ]
+
+        def get_decorator_tool_target_agents(self, tool_name: str) -> set[str]:
+            assert tool_name == "search_accounts"
+            return {"RecordsAgent", "MainAgent"}
+
+    import framework.registry as registry_module
+
+    monkeypatch.setattr(registry_module, "tool_registry", _FakeRegistry())
+
+    assert seed_system_tools.get_registered_tools() == [
+        {
+            "name": "search_accounts",
+            "description": "Search accounts",
+            "target_agent_names": ["MainAgent", "RecordsAgent"],
+            "configuration": {
+                "tags": ["records"],
+                "group": "Records",
+                "icon": "database",
+                "icon_type": "heroicon",
+                "icon_color": None,
+                "icon_variant": None,
+                "target_agents": ["MainAgent", "RecordsAgent"],
+            },
+            "is_system_tool": True,
+            "tool_type": "utility",
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_upsert_system_tool_writes_system_row_with_conflict_update() -> None:
     db = _FakeDB()

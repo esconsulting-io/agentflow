@@ -20,8 +20,9 @@ def _snapshot_tool_registry(tool_registry):
         global_state = {
             "tools_by_name": dict(tool_registry._tools_by_name),
             "tools_by_id": dict(tool_registry._tools_by_id),
-            "tool_target_agents": {
-                tool_name: set(agent_names) for tool_name, agent_names in tool_registry._tool_target_agents.items()
+            "decorator_declared_targets": {
+                tool_name: set(agent_names)
+                for tool_name, agent_names in tool_registry._decorator_declared_targets.items()
             },
             "sub_agent_evictability": dict(tool_registry._sub_agent_evictability),
         }
@@ -39,8 +40,8 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tools_by_name.update(global_state["tools_by_name"])
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update(global_state["tools_by_id"])
-        tool_registry._tool_target_agents.clear()
-        tool_registry._tool_target_agents.update(global_state["tool_target_agents"])
+        tool_registry._decorator_declared_targets.clear()
+        tool_registry._decorator_declared_targets.update(global_state["decorator_declared_targets"])
         tool_registry._sub_agent_evictability.clear()
         tool_registry._sub_agent_evictability.update(global_state["sub_agent_evictability"])
 
@@ -55,7 +56,7 @@ def _assert_tool_registry_matches_snapshot(tool_registry, snapshot) -> None:
     with tool_registry._lock:
         assert tool_registry._tools_by_name == global_state["tools_by_name"]
         assert tool_registry._tools_by_id == global_state["tools_by_id"]
-        assert tool_registry._tool_target_agents == global_state["tool_target_agents"]
+        assert tool_registry._decorator_declared_targets == global_state["decorator_declared_targets"]
         assert tool_registry._sub_agent_evictability == global_state["sub_agent_evictability"]
 
     with tool_registry._tenant_lock:

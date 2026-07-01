@@ -14,10 +14,10 @@ def test_sleep_is_main_agent_only_and_approval_gated():
     tool = sleep.get()
 
     main_agent_tool_names = {
-        registered_tool.name for registered_tool in tool_registry.get_tools_for_agent(MAIN_AGENT_NAME)
+        registered_tool.name for registered_tool in tool_registry.get_code_tools_for_agent(MAIN_AGENT_NAME)
     }
     records_agent_tool_names = {
-        registered_tool.name for registered_tool in tool_registry.get_tools_for_agent("RecordsAgent")
+        registered_tool.name for registered_tool in tool_registry.get_code_tools_for_agent("RecordsAgent")
     }
     assert tool.name in main_agent_tool_names
     assert tool.name not in records_agent_tool_names
@@ -29,6 +29,7 @@ def test_sleep_is_main_agent_only_and_approval_gated():
 async def test_sleep_schedules_wakeup_and_preserves_note():
     with (
         patch("tools.scheduling.sleep.build_call_id", return_value="sleep_task_123"),
+        patch("tools.scheduling.sleep.GoalService.get_active_goal", new=AsyncMock(return_value=None)),
         patch(
             "tools.scheduling.sleep.create_scheduled_wakeup",
             new=AsyncMock(),

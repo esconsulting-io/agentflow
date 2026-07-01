@@ -273,9 +273,11 @@ class Application:
                     from framework.registry import tool_registry
 
                     tenant_state = await tool_registry.get_tenant_state()
-                    assignment_count = sum(len(agents) for agents in tenant_state._tool_target_agents.values())
+                    assignment_count = tenant_state.active_tool_assignment_count()
                     user_tool_count = len(tenant_state.list_user_tools())
-                    logger.info(f"Loaded {assignment_count} tool-agent assignments and {user_tool_count} user tools")
+                    logger.info(
+                        f"Loaded {assignment_count} active tool-agent assignments and {user_tool_count} user tools"
+                    )
                 except (ImportError, RuntimeError, ValueError) as e:
                     raise RuntimeError(f"Error pre-warming tenant tool state: {e}") from e
 

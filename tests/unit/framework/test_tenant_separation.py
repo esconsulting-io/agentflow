@@ -236,10 +236,14 @@ class TestTenantToolState:
         tool_state._user_tools["tool_a"] = tool_a
         tool_state._user_tools["tool_b"] = tool_b
         tool_state._user_tools["tool_unassigned"] = tool_unassigned
-        tool_state._tool_target_agents["tool_a"] = {"AgentA"}
-        tool_state._tool_target_agents["tool_b"] = {"AgentB"}
+        tool_state._tenant_active_assignments["tool_a"] = {"AgentA"}
+        tool_state._tenant_active_assignments["tool_b"] = {"AgentB"}
 
-        tools_for_a = tool_state.get_tools_for_agent("AgentA", {})
+        tools_for_a = tool_state._resolve_effective_tools_for_agent(
+            "AgentA",
+            code_tools={},
+            decorator_targets_by_tool={},
+        )
         tool_names = {t.name for t in tools_for_a}
         assert "tool_a" in tool_names
         assert "tool_b" not in tool_names
@@ -250,57 +254,77 @@ class TestTenantToolState:
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
 
-        global_targets = {"salesforce_query": {"RecordsAgent"}}
-        tool_state._tool_target_agents["salesforce_query"] = {"MainAgent"}
+        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
+        tool_state._tenant_active_assignments["salesforce_query"] = {"MainAgent"}
 
-        tools = tool_state.get_tools_for_agent("RecordsAgent", code_tools, global_targets)
+        tools = tool_state._resolve_effective_tools_for_agent(
+            "RecordsAgent",
+            code_tools=code_tools,
+            decorator_targets_by_tool=decorator_declared_targets,
+        )
         assert any(t.name == "salesforce_query" for t in tools)
 
         for agent_name in ("MainAgent", "OtherAgent"):
-            tools = tool_state.get_tools_for_agent(agent_name, code_tools, global_targets)
+            tools = tool_state._resolve_effective_tools_for_agent(
+                agent_name,
+                code_tools=code_tools,
+                decorator_targets_by_tool=decorator_declared_targets,
+            )
             assert not any(t.name == "salesforce_query" for t in tools)
 
     def test_db_assignment_does_not_restrict_unscoped_system_tools(self, tool_state):
         """A global system tool remains global unless an explicit inactive row disables it for an agent."""
         tool = _make_mock_tool("global_search")
         code_tools = {"global_search": tool}
-        tool_state._tool_target_agents["global_search"] = {"MainAgent"}
+        tool_state._tenant_active_assignments["global_search"] = {"MainAgent"}
 
-        tools = tool_state.get_tools_for_agent("RecordsAgent", code_tools, global_targets={})
+        tools = tool_state._resolve_effective_tools_for_agent(
+            "RecordsAgent",
+            code_tools=code_tools,
+            decorator_targets_by_tool={},
+        )
 
         assert any(t.name == "global_search" for t in tools)
 
-        tool_state._disabled_tool_target_agents["global_search"] = {"RecordsAgent"}
-        tools = tool_state.get_tools_for_agent("RecordsAgent", code_tools, global_targets={})
+        tool_state._tenant_disabled_assignments["global_search"] = {"RecordsAgent"}
+        tools = tool_state._resolve_effective_tools_for_agent(
+            "RecordsAgent",
+            code_tools=code_tools,
+            decorator_targets_by_tool={},
+        )
         assert not any(t.name == "global_search" for t in tools)
 
     def test_disabled_db_assignment_overrides_decorator_target(self, tool_state):
         """Explicitly disabled rows are a hard ceiling over decorator targets."""
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
-        global_targets = {"salesforce_query": {"RecordsAgent"}}
-        tool_state._disabled_tool_target_agents["salesforce_query"] = {"RecordsAgent"}
+        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
+        tool_state._tenant_disabled_assignments["salesforce_query"] = {"RecordsAgent"}
 
-        tools = tool_state.get_tools_for_agent("RecordsAgent", code_tools, global_targets)
+        tools = tool_state._resolve_effective_tools_for_agent(
+            "RecordsAgent",
+            code_tools=code_tools,
+            decorator_targets_by_tool=decorator_declared_targets,
+        )
 
         assert not any(t.name == "salesforce_query" for t in tools)
 
     def test_invalidate_resets_loaded_flag(self, tool_state):
         """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
         tool_state._loaded = True
-        tool_state._tool_target_agents["tool_x"] = {"AgentA"}
+        tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
         tool_state._user_tools["user_tool"] = _make_mock_tool("user_tool")
 
         tool_state.invalidate()
 
         assert tool_state._loaded is False
-        assert len(tool_state._tool_target_agents) == 0
-        assert len(tool_state._disabled_tool_target_agents) == 0
+        assert len(tool_state._tenant_active_assignments) == 0
+        assert len(tool_state._tenant_disabled_assignments) == 0
         assert tool_state._active_system_tool_names is None
         assert len(tool_state._user_tools) == 0
 
     @pytest.mark.asyncio
-    async def test_load_active_tool_assignments_replaces_stale_targets(self, tool_state):
+    async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state):
         """Reloading assignments rebuilds the map instead of retaining pruned rows."""
 
         class _Result:
@@ -330,12 +354,12 @@ class TestTenantToolState:
             def async_session_factory(self):
                 return _Session()
 
-        tool_state._tool_target_agents["tool_x"] = {"AgentA"}
+        tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
 
-        count = await tool_state._load_active_tool_assignments(_Db())
+        count = await tool_state._load_tool_assignments_from_db(_Db())
 
         assert count == 1
-        assert tool_state._tool_target_agents == {"tool_x": {"AgentB"}}
+        assert tool_state._tenant_active_assignments == {"tool_x": {"AgentB"}}
         assert tool_state._active_system_tool_names == {"tool_x"}
 
     @pytest.mark.asyncio
@@ -354,7 +378,7 @@ class TestTenantToolState:
             assert raise_on_error is True
             sync_calls += 1
             tool_state._active_system_tool_names = {"synced_tool"}
-            tool_state._tool_target_agents["synced_tool"].add("MainAgent")
+            tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
             return 1
 
         async def fail_assignment_load(_db):
@@ -365,7 +389,7 @@ class TestTenantToolState:
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
-        monkeypatch.setattr(tool_state, "_load_active_tool_assignments", fail_assignment_load)
+        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", fail_assignment_load)
 
         from framework.services.tool_service import ToolService
 
@@ -376,18 +400,18 @@ class TestTenantToolState:
         assert sync_calls == 1
         assert tool_state._loaded is True
         assert tool_state._active_system_tool_names == {"synced_tool"}
-        assert tool_state._tool_target_agents == {"synced_tool": {"MainAgent"}}
+        assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
-    def test_get_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
+    def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""
         active_tool = _make_mock_tool("active_tool")
         disabled_tool = _make_mock_tool("disabled_tool")
         tool_state._active_system_tool_names = {"active_tool"}
 
-        tools = tool_state.get_tools_for_agent(
+        tools = tool_state._resolve_effective_tools_for_agent(
             "MainAgent",
-            {"active_tool": active_tool, "disabled_tool": disabled_tool},
-            {"active_tool": {"MainAgent"}, "disabled_tool": {"MainAgent"}},
+            code_tools={"active_tool": active_tool, "disabled_tool": disabled_tool},
+            decorator_targets_by_tool={"active_tool": {"MainAgent"}, "disabled_tool": {"MainAgent"}},
         )
 
         assert [tool.name for tool in tools] == ["active_tool"]
@@ -413,10 +437,12 @@ class TestTenantToolState:
 
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["sync_failure_tool"] = _make_mock_tool("sync_failure_tool")
-            tool_registry._tool_target_agents.clear()
+            tool_registry._decorator_declared_targets.clear()
 
         try:
             with pytest.raises(RuntimeError, match="database unavailable"):
@@ -427,8 +453,8 @@ class TestTenantToolState:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._tool_target_agents.clear()
-                tool_registry._tool_target_agents.update(original_targets)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
 
     @pytest.mark.asyncio
     async def test_decorator_sync_preserves_explicit_inactive_assignment(self, tool_state):
@@ -484,11 +510,13 @@ class TestTenantToolState:
 
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["sync_tool"] = tool
-            tool_registry._tool_target_agents.clear()
-            tool_registry._tool_target_agents["sync_tool"] = {"MainAgent"}
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_targets["sync_tool"] = {"MainAgent"}
 
         try:
             await tool_state.sync_decorator_targets_to_db(db)
@@ -496,8 +524,8 @@ class TestTenantToolState:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._tool_target_agents.clear()
-                tool_registry._tool_target_agents.update(original_targets)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
 
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
@@ -565,10 +593,12 @@ class TestTenantToolState:
 
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {name: set(targets) for name, targets in tool_registry._tool_target_agents.items()}
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["global_tool"] = tool
-            tool_registry._tool_target_agents.clear()
+            tool_registry._decorator_declared_targets.clear()
 
         try:
             await tool_state.sync_decorator_targets_to_db(db)
@@ -576,8 +606,8 @@ class TestTenantToolState:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._tool_target_agents.clear()
-                tool_registry._tool_target_agents.update(original_targets)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
 
         prune_statements = [sql for sql in db.session.executions if "UPDATE agent_tools" in sql]
         assert prune_statements == []
@@ -646,7 +676,7 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.register_tool(scoped_tool, ["RecordsAgent"])
         tool_registry.register_tool(global_tool, None)
 
-        assert tool_registry._tool_target_agents["scoped_tool"] == {"RecordsAgent"}
+        assert tool_registry._decorator_declared_targets["scoped_tool"] == {"RecordsAgent"}
 
 
 # ===========================================================================

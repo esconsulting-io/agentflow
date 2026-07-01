@@ -305,8 +305,10 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger(__name__)
 
 # Tool inspection
-from framework.tools.tool_manager import ToolManager
-tools = ToolManager.get_tools_for_agent("AgentName")
+from framework.registry import tool_registry
+
+code_tools = tool_registry.get_code_tools_for_agent("AgentName")
+effective_tools = await tool_registry.get_effective_tools_for_agent("AgentName")
 
 # Agent factory
 from framework.agents.agent_factory import AgentFactory
