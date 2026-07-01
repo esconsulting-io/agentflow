@@ -267,6 +267,7 @@ def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
         "openrouter/google/gemini-3.5-flash",
         "openrouter/x-ai/grok-4.3",
         "openrouter/meta-llama/llama-3.3-70b-instruct",
+        "openrouter/openai/gpt-oss-safeguard-20b",
     ]
     spec = get_model_spec("openrouter/openai/gpt-5.4-nano")
     assert spec is not None

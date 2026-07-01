@@ -841,6 +841,19 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         supports_json_schema_response_format=True,
         released_at="2024-12-06",
     ),
+    "openrouter/openai/gpt-oss-safeguard-20b": ModelSpec(
+        "OpenAI gpt-oss-safeguard 20B",
+        131072,
+        OPENROUTER_PROVIDER_ID,
+        "OpenAI gpt-oss-safeguard 20B routed through OpenRouter for policy-native safety classification",
+        cost_per_1k_tokens={"input": 0.000075, "output": 0.0003, "cached": 0.000075, "cache_write": 0.000075},
+        max_tokens=4096,
+        default_temperature=0.1,
+        min_temperature=0.0,
+        max_temperature=1.0,
+        supports_json_schema_response_format=False,
+        released_at="2025-10-29",
+    ),
 }
 
 _SUPPORTED_MODEL_ID_VALUES: tuple[str, ...] = tuple(_CANONICAL_REGISTRY.keys())
@@ -1057,10 +1070,12 @@ def _validate_supported_model_id_for_schema(model: object) -> str:
     return normalized
 
 
+_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA: dict[str, Any] = {"enum": get_supported_model_ids()}
+
 SupportedModelId: TypeAlias = Annotated[
     str,
     BeforeValidator(_validate_supported_model_id_for_schema),
-    Field(json_schema_extra={"enum": get_supported_model_ids()}),
+    Field(json_schema_extra=_SUPPORTED_MODEL_ID_JSON_SCHEMA_EXTRA),
 ]
 
 

@@ -1,0 +1,515 @@
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.guardrails import prompt_guardrails
+from framework.guardrails.constants import (
+    ADHERENCE_GUARDRAIL_ID,
+    GUARDRAIL_BLOCK_STATE,
+    GUARDRAIL_CAUTION_STATE,
+    GUARDRAIL_CLEAR_STATE,
+    PII_GUARDRAIL_ID,
+    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+)
+from framework.guardrails.types import GuardrailRuntimeSettings
+
+pytestmark = pytest.mark.unit
+
+REPLACEMENT_MESSAGE = "Custom blocked message."
+
+
+def _user_part(part_id: str, seq: int, *, hidden: bool = False) -> ConversationPartData:
+    return ConversationPartData(
+        id=part_id,
+        conversation_id="conv_1",
+        part_type="user",
+        seq=seq,
+        content=f"user {seq}",
+        extra_metadata={"ui_hidden": True} if hidden else {},
+    )
+
+
+def _assistant_part(part_id: str, seq: int) -> ConversationPartData:
+    return ConversationPartData(
+        id=part_id,
+        conversation_id="conv_1",
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=seq,
+        content=f"assistant {seq}",
+        root_call_id="call_1",
+        extra_metadata={"stream_state": "completed"},
+    )
+
+
+def _user_row(part_id: str, seq: int) -> prompt_guardrails.ConversationPart:
+    return prompt_guardrails.ConversationPart(
+        id=part_id,
+        conversation_id="conv_1",
+        part_type="user",
+        seq=seq,
+        content=f"user {seq}",
+        parent_call_id=None,
+        extra_metadata={},
+    )
+
+
+def _assistant_row(part_id: str, seq: int, *, hidden: bool = False) -> prompt_guardrails.ConversationPart:
+    return prompt_guardrails.ConversationPart(
+        id=part_id,
+        conversation_id="conv_1",
+        part_type=AGENT_TEXT_PART_TYPE,
+        seq=seq,
+        content=f"assistant {seq}",
+        call_id="call_1",
+        parent_call_id=None,
+        root_call_id="call_1",
+        status="streaming",
+        extra_metadata={"ui_hidden": True} if hidden else {"stream_state": "streaming"},
+    )
+
+
+def _job(
+    message_id: str = "user_1",
+    target_user_seq: int = 0,
+    target_assistant_seq: int = 1,
+) -> prompt_guardrails.PromptGuardrailJob:
+    return prompt_guardrails.PromptGuardrailJob(
+        tenant="syncly",
+        user_id="auth0|user",
+        conversation_id="conv_1",
+        message_id=message_id,
+        root_call_id="call_1",
+        run_id="run_1",
+        user_text="hello",
+        target_user_seq=target_user_seq,
+        target_assistant_seq=target_assistant_seq,
+    )
+
+
+def _verdict(
+    *,
+    state: int = GUARDRAIL_BLOCK_STATE,
+    label: str = "PII",
+    evidence: str | None = "category",
+    triggered: tuple[str, ...] = (PII_GUARDRAIL_ID,),
+) -> prompt_guardrails.PromptGuardrailVerdict:
+    return prompt_guardrails.PromptGuardrailVerdict(
+        state=state,
+        label=label,
+        evidence=evidence,
+        triggered_guardrail_ids=triggered,
+    )
+
+
+class _FakeLockResult:
+    def first(self):
+        return ("conv_1",)
+
+
+class _FakeScalarResult:
+    def __init__(self, row):
+        self.row = row
+
+    def scalar_one_or_none(self):
+        return self.row
+
+
+class _FakeScalarsResult:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class _FakeScalarValueResult:
+    def __init__(self, value: int):
+        self.value = value
+
+    def scalar_one(self) -> int:
+        return self.value
+
+
+class _FakeSession:
+    def __init__(self, *, latest_user, assistant_rows, next_seq: int = 1):
+        self.latest_user = latest_user
+        self.assistant_rows = assistant_rows
+        self.next_seq = next_seq
+        self.added = []
+        self.bumped = False
+        self.execute_calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+    def begin(self):
+        return self
+
+    async def execute(self, statement, _params=None):
+        statement_text = str(statement)
+        self.execute_calls.append(statement_text)
+        if "SELECT id FROM conversations" in statement_text:
+            return _FakeLockResult()
+        if "UPDATE conversations" in statement_text:
+            self.bumped = True
+            return None
+        if "ORDER BY conversation_parts.seq, conversation_parts.id" in statement_text:
+            return _FakeScalarsResult(self.assistant_rows)
+        if "max(conversation_parts.seq)" in statement_text:
+            return _FakeScalarValueResult(self.next_seq)
+        return _FakeScalarResult(self.latest_user)
+
+    def add(self, row):
+        self.added.append(row)
+
+
+class _FakeDb:
+    def __init__(self, session):
+        self.session = session
+
+    def async_session_factory(self):
+        return self.session
+
+
+def test_parse_verdict_accepts_exact_clear_payload() -> None:
+    verdict = prompt_guardrails._parse_verdict(
+        '{"state":0,"label":"","triggered_guardrail_ids":[]}',
+        (PII_GUARDRAIL_ID,),
+    )
+
+    assert verdict.state == GUARDRAIL_CLEAR_STATE
+    assert verdict.label == ""
+    assert verdict.evidence is None
+    assert verdict.triggered_guardrail_ids == ()
+
+
+def test_parse_verdict_accepts_caution_without_evidence() -> None:
+    verdict = prompt_guardrails._parse_verdict(
+        '{"state":-1,"label":"NR","triggered_guardrail_ids":["pii_detection"]}',
+        (PII_GUARDRAIL_ID,),
+    )
+
+    assert verdict.state == GUARDRAIL_CAUTION_STATE
+    assert verdict.label == "NR"
+    assert verdict.evidence is None
+
+
+def test_parse_verdict_accepts_exact_block_payload_and_redacts_evidence() -> None:
+    verdict = prompt_guardrails._parse_verdict(
+        '{"state":1,"label":"Secret","evidence":"api_key=abc123","triggered_guardrail_ids":["pii_detection"]}',
+        (PII_GUARDRAIL_ID,),
+    )
+
+    assert verdict.state == GUARDRAIL_BLOCK_STATE
+    assert verdict.evidence == "api_key=[REDACTED]"
+    assert verdict.triggered_guardrail_ids == (PII_GUARDRAIL_ID,)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"state":true,"label":"","triggered_guardrail_ids":[]}',
+        '{"state":2,"label":"x","triggered_guardrail_ids":["pii_detection"]}',
+        '{"state":1,"label":"","triggered_guardrail_ids":["pii_detection"]}',
+        '{"state":1,"label":"x","triggered_guardrail_ids":["pii_detection","pii_detection"]}',
+        '{"state":0,"label":"x","triggered_guardrail_ids":[]}',
+        '{"state":0,"label":"","triggered_guardrail_ids":["pii_detection"]}',
+        '{"state":1,"label":"x","triggered_guardrail_ids":["adherence_detection"]}',
+    ],
+)
+def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) -> None:
+    with pytest.raises(ValueError):
+        prompt_guardrails._parse_verdict(payload, (PII_GUARDRAIL_ID,))
+
+
+def test_extract_json_object_handles_fenced_json() -> None:
+    from framework.guardrails.parsing import extract_json_object
+
+    payload = extract_json_object('prefix ```json\n{"state":0,"label":""}\n``` suffix')
+
+    assert payload == {"state": 0, "label": ""}
+
+
+def test_merge_verdicts_prefers_block_over_caution() -> None:
+    merged = prompt_guardrails._merge_verdicts(
+        [
+            _verdict(state=GUARDRAIL_CAUTION_STATE, label="NR", triggered=(PII_GUARDRAIL_ID,)),
+            _verdict(state=GUARDRAIL_BLOCK_STATE, label="V", triggered=(ROOST_OPEN_SAFETY_GUARDRAIL_ID,)),
+        ]
+    )
+
+    assert merged.state == GUARDRAIL_BLOCK_STATE
+    assert merged.triggered_guardrail_ids == (ROOST_OPEN_SAFETY_GUARDRAIL_ID,)
+
+
+@pytest.mark.asyncio
+async def test_guardrail_ids_include_roost_and_adherence_only_for_first_visible_user_turn(monkeypatch) -> None:
+    async def get_parts(*_args, **_kwargs):
+        return [_user_part("user_1", 0), _user_part("user_2", 2)]
+
+    monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
+
+    first = await prompt_guardrails._guardrail_ids_for_turn(_job("user_1", 0))
+    second = await prompt_guardrails._guardrail_ids_for_turn(_job("user_2", 2))
+
+    assert first == (PII_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
+    assert second == (PII_GUARDRAIL_ID,)
+
+
+@pytest.mark.asyncio
+async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatch) -> None:
+    merge_metadata = AsyncMock()
+    apply_block = AsyncMock()
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_guardrail_ids_for_turn",
+        AsyncMock(return_value=(PII_GUARDRAIL_ID,)),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "get_guardrail_runtime_settings",
+        AsyncMock(
+            return_value={
+                PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                    policy="policy",
+                    replacement_message="blocked",
+                    model="openai/gpt-5.4-mini",
+                )
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "evaluate_prompt_guardrails",
+        AsyncMock(return_value=_verdict(state=GUARDRAIL_CAUTION_STATE, label="NR")),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_merge_prompt_guardrail_metadata", merge_metadata)
+    monkeypatch.setattr(prompt_guardrails, "apply_prompt_guardrail_block", apply_block)
+    monkeypatch.setattr(prompt_guardrails, "tenant_context", lambda _tenant: _AsyncContext())
+
+    await prompt_guardrails._run_prompt_guardrails(_job())
+
+    apply_block.assert_not_awaited()
+    assert merge_metadata.await_args_list[0].args[1]["status"] == "caution"
+
+
+class _AsyncContext:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+@pytest.mark.asyncio
+async def test_policy_native_parse_failure_fails_open_to_clear(monkeypatch) -> None:
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", AsyncMock(return_value="not json"))
+    settings = {
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="policy",
+            replacement_message="blocked",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+        )
+    }
+
+    verdict = await prompt_guardrails._evaluate_policy_native_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        model="openrouter/openai/gpt-oss-safeguard-20b",
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    assert verdict.state == GUARDRAIL_CLEAR_STATE
+
+
+@pytest.mark.asyncio
+async def test_apply_block_skips_when_newer_visible_user_turn_exists(monkeypatch) -> None:
+    async def get_parts(*_args, **_kwargs):
+        return [_user_part("user_1", 0), _user_part("user_2", 2)]
+
+    cancel = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
+    monkeypatch.setattr(prompt_guardrails, "cancel_call", cancel)
+
+    applied = await prompt_guardrails.apply_prompt_guardrail_block(
+        _job("user_1", 0),
+        _verdict(state=GUARDRAIL_BLOCK_STATE, label="Off task", triggered=(ADHERENCE_GUARDRAIL_ID,)),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is False
+    cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_block_reuses_first_visible_assistant_row(monkeypatch) -> None:
+    session = _FakeSession(
+        latest_user=_user_row("user_1", 0),
+        assistant_rows=[_assistant_row("seg_1", 1), _assistant_row("seg_2", 2)],
+    )
+    notify = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", notify)
+
+    applied = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(),
+        _verdict(),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is True
+    assert session.assistant_rows[0].content == REPLACEMENT_MESSAGE
+    assert session.assistant_rows[0].extra_metadata["guardrail_block"] is True
+    assert session.assistant_rows[0].extra_metadata["guardrail_label"] == "PII"
+    assert session.assistant_rows[1].extra_metadata["ui_hidden"] is True
+    assert session.bumped is True
+    notify.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
+async def test_apply_block_succeeds_when_stream_notification_fails(monkeypatch) -> None:
+    session = _FakeSession(latest_user=_user_row("user_1", 0), assistant_rows=[_assistant_row("seg_1", 1)])
+    notify = AsyncMock(side_effect=RuntimeError("sse unavailable"))
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", notify)
+
+    applied = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(),
+        _verdict(label="Secret"),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is True
+    assert session.assistant_rows[0].content == REPLACEMENT_MESSAGE
+    assert session.assistant_rows[0].extra_metadata["guardrail_block"] is True
+    notify.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
+async def test_apply_block_inserts_at_original_assistant_seq_when_no_assistant_row_exists(monkeypatch) -> None:
+    session = _FakeSession(latest_user=_user_row("user_1", 40), assistant_rows=[], next_seq=41)
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", AsyncMock())
+
+    applied = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(target_user_seq=40, target_assistant_seq=41),
+        _verdict(label="Secret"),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is True
+    assert len(session.added) == 1
+    assert session.added[0].seq == 41
+    assert session.added[0].content == REPLACEMENT_MESSAGE
+    assert session.added[0].extra_metadata["guardrail_block"] is True
+    assert "SELECT id FROM conversations" in session.execute_calls[0]
+    assert "FOR UPDATE" in session.execute_calls[0]
+    seq_lookup_index = next(
+        index for index, sql in enumerate(session.execute_calls) if "max(conversation_parts.seq)" in sql
+    )
+    assert seq_lookup_index > 0
+
+
+@pytest.mark.asyncio
+async def test_apply_block_inserts_at_next_available_seq_when_initial_slot_is_occupied(monkeypatch) -> None:
+    session = _FakeSession(latest_user=_user_row("user_1", 40), assistant_rows=[], next_seq=45)
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", AsyncMock())
+
+    applied = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job(target_user_seq=40, target_assistant_seq=41),
+        _verdict(label="Secret"),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is True
+    assert session.added[0].seq == 45
+
+
+@pytest.mark.asyncio
+async def test_locked_apply_skips_when_newer_visible_user_turn_exists(monkeypatch) -> None:
+    session = _FakeSession(latest_user=_user_row("user_2", 2), assistant_rows=[_assistant_row("seg_1", 1)])
+    notify = AsyncMock()
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=_FakeDb(session)))
+    monkeypatch.setattr(prompt_guardrails, "notify_conversation_stream_changed", notify)
+
+    applied = await prompt_guardrails._replace_or_insert_blocked_assistant_part(
+        _job("user_1", 0),
+        _verdict(label="Secret"),
+        REPLACEMENT_MESSAGE,
+    )
+
+    assert applied is False
+    assert session.assistant_rows[0].content == "assistant 1"
+    assert session.bumped is False
+    notify.assert_not_awaited()
+
+
+def test_hide_assistant_row_marks_row_hidden_and_terminal() -> None:
+    row = _assistant_row("seg_2", 2)
+
+    prompt_guardrails._hide_assistant_row(
+        row,
+        block_part_id="guardrail_block_1",
+        verdict=_verdict(label="Secret"),
+        now=prompt_guardrails.utc_now_naive(),
+    )
+
+    assert row.status == "completed"
+    assert row.extra_metadata["ui_hidden"] is True
+    assert row.extra_metadata["guardrail_block"] is True
+    assert row.extra_metadata["stream_state"] == "completed"
+    assert row.extra_metadata["partial"] is False
+    assert row.extra_metadata["guardrail_replaced_by"] == "guardrail_block_1"
+
+
+def test_hide_assistant_row_handles_null_metadata() -> None:
+    row = _assistant_row("seg_2", 2)
+    row.extra_metadata = None
+
+    prompt_guardrails._hide_assistant_row(
+        row,
+        block_part_id="guardrail_block_1",
+        verdict=_verdict(label="Secret"),
+        now=prompt_guardrails.utc_now_naive(),
+    )
+
+    assert row.status == "completed"
+    assert row.extra_metadata["ui_hidden"] is True
+    assert row.extra_metadata["guardrail_block"] is True
+    assert row.extra_metadata["stream_state"] == "completed"
+    assert row.extra_metadata["partial"] is False
+    assert row.extra_metadata["guardrail_replaced_by"] == "guardrail_block_1"
+
+
+def test_replacement_message_uses_first_triggered_guardrail_in_active_order() -> None:
+    message = prompt_guardrails._replacement_message_for_verdict(
+        _verdict(
+            triggered=(ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID),
+        ),
+        {
+            PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="PII policy",
+                replacement_message="PII block",
+                model="openai/gpt-5.4-mini",
+            ),
+            ADHERENCE_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="Adherence policy",
+                replacement_message="Adherence block",
+                model="openai/gpt-5.4-mini",
+            ),
+        },
+    )
+
+    assert message == "PII block"

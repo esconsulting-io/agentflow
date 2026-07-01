@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
 from app.endpoints import tenant_settings
@@ -109,3 +110,177 @@ async def test_put_tenant_agent_display_name_setting_clears_blank_override(monke
         "default_display_name": "AI Agent",
         "override_display_name": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None:
+    allowed_models = ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"]
+    monkeypatch.setattr(
+        tenant_settings,
+        "get_guardrail_settings",
+        AsyncMock(
+            return_value=[
+                {
+                    "id": "pii_detection",
+                    "label": "PII detection",
+                    "description": "PII",
+                    "policy": "Flag sensitive information.",
+                    "default_policy": "Flag sensitive information.",
+                    "replacement_message": "Blocked PII.",
+                    "default_replacement_message": "Blocked PII.",
+                    "model": "openai/gpt-5.4-mini",
+                    "default_model": "openai/gpt-5.4-mini",
+                    "enabled": True,
+                    "default_enabled": True,
+                    "allowed_models": allowed_models,
+                    "is_custom": False,
+                },
+                {
+                    "id": "adherence_detection",
+                    "label": "Adherence detection",
+                    "description": "Adherence",
+                    "policy": "Flag unrelated prompts.",
+                    "default_policy": "Flag unrelated prompts.",
+                    "replacement_message": "Blocked adherence.",
+                    "default_replacement_message": "Default blocked adherence.",
+                    "model": "openai/gpt-5.4-mini",
+                    "default_model": "openai/gpt-5.4-mini",
+                    "enabled": False,
+                    "default_enabled": True,
+                    "allowed_models": allowed_models,
+                    "is_custom": True,
+                },
+                {
+                    "id": "roost_open_safety",
+                    "label": "ROOST Open Safety",
+                    "description": "Safety",
+                    "policy": "# CS policy",
+                    "default_policy": "# CS policy",
+                    "replacement_message": "Blocked safety.",
+                    "default_replacement_message": "Blocked safety.",
+                    "model": "openrouter/openai/gpt-oss-safeguard-20b",
+                    "default_model": "openrouter/openai/gpt-oss-safeguard-20b",
+                    "enabled": True,
+                    "default_enabled": True,
+                    "allowed_models": allowed_models,
+                    "is_custom": False,
+                },
+            ]
+        ),
+    )
+
+    response = await tenant_settings.get_tenant_guardrails()
+
+    assert len(response.guardrails) == 3
+    assert response.guardrails[0].policy == "Flag sensitive information."
+    assert response.guardrails[1].enabled is False
+    assert response.guardrails[2].id == "roost_open_safety"
+
+
+@pytest.mark.asyncio
+async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
+    set_setting = AsyncMock(
+        return_value={
+            "id": "pii_detection",
+            "label": "PII detection",
+            "description": "PII",
+            "policy": "  Custom policy  ",
+            "default_policy": "Default policy",
+            "replacement_message": "  Custom blocked message  ",
+            "default_replacement_message": "Default blocked message",
+            "model": "openai/gpt-5.4-mini",
+            "default_model": "openai/gpt-5.4-mini",
+            "enabled": False,
+            "default_enabled": True,
+            "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
+            "is_custom": True,
+        }
+    )
+    monkeypatch.setattr(tenant_settings, "set_guardrail_setting", set_setting)
+    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+
+    response = await tenant_settings.put_tenant_guardrail(
+        tenant_settings.TenantGuardrailUpdateRequest(
+            policy="  Custom policy  ",
+            replacement_message="  Custom blocked message  ",
+            model="openai/gpt-5.4-mini",
+            enabled=False,
+        ),
+        guardrail_id="pii_detection",
+        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+    )
+
+    set_setting.assert_awaited_once_with(
+        "pii_detection",
+        policy="  Custom policy  ",
+        replacement_message="  Custom blocked message  ",
+        model="openai/gpt-5.4-mini",
+        enabled=False,
+        updated_by="auth0|admin",
+    )
+    assert response.model_dump()["policy"] == "  Custom policy  "
+    assert response.model_dump()["model"] == "openai/gpt-5.4-mini"
+    assert response.model_dump()["enabled"] is False
+    assert response.model_dump()["is_custom"] is True
+
+
+@pytest.mark.asyncio
+async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatch) -> None:
+    set_setting = AsyncMock(
+        return_value={
+            "id": "adherence_detection",
+            "label": "Adherence detection",
+            "description": "Adherence",
+            "policy": "Default policy",
+            "default_policy": "Default policy",
+            "replacement_message": "Default blocked message",
+            "default_replacement_message": "Default blocked message",
+            "model": "openai/gpt-5.4-mini",
+            "default_model": "openai/gpt-5.4-mini",
+            "enabled": True,
+            "default_enabled": True,
+            "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
+            "is_custom": False,
+        }
+    )
+    monkeypatch.setattr(tenant_settings, "set_guardrail_setting", set_setting)
+    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+
+    response = await tenant_settings.put_tenant_guardrail(
+        tenant_settings.TenantGuardrailUpdateRequest(
+            policy="Default policy",
+            replacement_message="Default blocked message",
+            model="openai/gpt-5.4-mini",
+            enabled=True,
+        ),
+        guardrail_id="adherence_detection",
+        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+    )
+
+    set_setting.assert_awaited_once_with(
+        "adherence_detection",
+        policy="Default policy",
+        replacement_message="Default blocked message",
+        model="openai/gpt-5.4-mini",
+        enabled=True,
+        updated_by="auth0|admin",
+    )
+    assert response.model_dump()["is_custom"] is False
+
+
+@pytest.mark.asyncio
+async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+    with pytest.raises(HTTPException) as exc_info:
+        await tenant_settings.put_tenant_guardrail(
+            tenant_settings.TenantGuardrailUpdateRequest(
+                policy="Custom policy",
+                replacement_message="Custom blocked message",
+                model="openai/gpt-5.4-mini",
+                enabled=True,
+            ),
+            guardrail_id="unknown",
+            current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+        )
+
+    assert exc_info.value.status_code == 404

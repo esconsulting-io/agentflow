@@ -22,10 +22,15 @@ from framework.agents.display_name import resolve_agent_display_name
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
 from framework.services.tenant_config_service import (
+    GUARDRAIL_IDS,
+    GUARDRAIL_POLICY_MAX_LENGTH,
+    GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
     get_agent_display_name_overrides,
     get_brand_assets,
+    get_guardrail_settings,
     get_tenant_service_tier,
     set_agent_display_name_override,
+    set_guardrail_setting,
     set_tenant_service_tier,
     update_brand_assets,
 )
@@ -76,6 +81,53 @@ class TenantServiceTierUpdate(BaseModel):
 
 class TenantServiceTierResponse(BaseModel):
     service_tier: Literal["auto", "default", "flex", "priority"] | None = None
+
+
+class TenantGuardrailSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Literal["pii_detection", "adherence_detection", "roost_open_safety"]
+    label: str
+    description: str
+    policy: str
+    default_policy: str
+    replacement_message: str
+    default_replacement_message: str
+    model: str
+    default_model: str
+    enabled: bool
+    default_enabled: bool
+    allowed_models: list[str]
+    is_custom: bool
+
+
+class TenantGuardrailsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    guardrails: list[TenantGuardrailSetting]
+
+
+class TenantGuardrailUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy: str = Field(..., max_length=GUARDRAIL_POLICY_MAX_LENGTH)
+    replacement_message: str = Field(..., max_length=GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH)
+    model: str = Field(..., min_length=1, max_length=128)
+    enabled: bool
+
+    @field_validator("policy", "replacement_message")
+    @classmethod
+    def _validate_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("policy and replacement_message cannot be empty")
+        return value
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("model cannot be empty")
+        return value.strip()
 
 
 @router.get(
@@ -136,6 +188,45 @@ async def put_tenant_service_tier_setting(
     stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.auth0_user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
+
+
+@router.get(
+    "/tenant/guardrails",
+    summary="Get tenant prompt guardrail settings",
+    response_model=TenantGuardrailsResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_tenant_guardrails() -> TenantGuardrailsResponse:
+    return TenantGuardrailsResponse(
+        guardrails=[TenantGuardrailSetting.model_validate(setting) for setting in await get_guardrail_settings()]
+    )
+
+
+@router.put(
+    "/tenant/guardrails/{guardrail_id}",
+    summary="Update one tenant prompt guardrail setting",
+    response_model=TenantGuardrailSetting,
+)
+async def put_tenant_guardrail(
+    request: TenantGuardrailUpdateRequest,
+    guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID"),
+    current_user: Auth0User = Depends(get_current_user),
+) -> TenantGuardrailSetting:
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for guardrail changes.")
+    if guardrail_id not in GUARDRAIL_IDS:
+        raise HTTPException(status_code=404, detail="Guardrail not found")
+    try:
+        result = await set_guardrail_setting(
+            guardrail_id,
+            policy=request.policy,
+            replacement_message=request.replacement_message,
+            model=request.model,
+            enabled=request.enabled,
+            updated_by=current_user.auth0_user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return TenantGuardrailSetting.model_validate(result)
 
 
 # --- Per-agent display-name overrides ---------------------------------------

@@ -61,7 +61,7 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # Slack control-plane routes. When you intentionally add or remove a non-doc
 # route, bump this count to match. Runtime-scoped configuration adds the scoped
 # admin control-plane routes and runtime auth exchange endpoint.
-EXPECTED_NON_DOC_ROUTE_COUNT = 377
+EXPECTED_NON_DOC_ROUTE_COUNT = 379
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

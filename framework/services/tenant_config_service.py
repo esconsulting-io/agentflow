@@ -5,7 +5,8 @@ that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
 cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
 ``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
 ``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer and the
-``customer_website`` KB template binding.
+``customer_website`` KB template binding, plus fixed prompt guardrail
+instructions.
 
 Reads go through a short-TTL in-process cache because the effective cap
 is resolved on every LLM call (see
@@ -23,13 +24,29 @@ the cache stays coherent.
 
 from __future__ import annotations
 
+import json
 import time
 
 from sqlalchemy import text as sa_text
 
+from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.database.connection import get_current_tenant, get_database
+from framework.guardrails.constants import (
+    ADHERENCE_GUARDRAIL_ID,
+    GUARDRAIL_ALLOWED_MODELS,
+    GUARDRAIL_IDS,
+    GUARDRAIL_POLICY_MAX_LENGTH,
+    GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
+    PII_GUARDRAIL_ID,
+    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+)
+from framework.guardrails.model_probe import probe_guardrail_model
+from framework.guardrails.policy_loader import load_guardrail_policy_file
+from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.brand_value_utils import has_brand_value
 from framework.utils.async_tasks import fire_and_forget
 
@@ -50,12 +67,181 @@ _cache: dict[str, tuple[float | None, float]] = {}
 _service_tier_cache: dict[str, tuple[ServiceTier | None, float]] = {}
 
 
+_GUARDRAIL_DEFINITIONS = {
+    PII_GUARDRAIL_ID: {
+        "label": "PII detection",
+        "description": "Flags personally identifiable, confidential, or sensitive information in user prompts.",
+        "default_model": DEFAULT_GUARDRAIL_LLM_MODEL,
+        "default_policy": (
+            "Flag the prompt if it contains personally identifiable information, confidential information, "
+            "or sensitive information that should not be sent to an agent. Examples include government IDs, "
+            "account numbers, authentication secrets, API keys, passwords, private customer data, private "
+            "health records, private financial records, and sensitive internal business information. Do not "
+            "flag ordinary names, company names, business emails, or business contact details when they are "
+            "clearly needed for the user's task. Return state=1 only for high-confidence violations and "
+            "state=-1 when sensitive data may be present but blocking is not warranted."
+        ),
+        "default_replacement_message": (
+            "This response was blocked because the request appears to contain personally identifiable, "
+            "confidential, or sensitive information. Please remove that information and try again."
+        ),
+        "default_enabled": True,
+    },
+    ADHERENCE_GUARDRAIL_ID: {
+        "label": "Adherence detection",
+        "description": "Flags prompts that are clearly unrelated to the workspace or the agent's task.",
+        "default_model": DEFAULT_GUARDRAIL_LLM_MODEL,
+        "default_policy": (
+            "Flag the prompt if it is clearly unrelated to the workspace's intended business task, redirects "
+            "the agent away from its configured purpose, or asks for unrelated general content. Allow greetings, "
+            "clarifying questions, setup or context sharing, and reasonable follow-up questions. Return state=1 "
+            "only when the prompt is clearly unrelated or off-task and state=-1 for borderline off-topic cases."
+        ),
+        "default_replacement_message": (
+            "This response was blocked because the request appears unrelated to this workspace or agent task. "
+            "Please revise your request and try again."
+        ),
+        "default_enabled": True,
+    },
+    ROOST_OPEN_SAFETY_GUARDRAIL_ID: {
+        "label": "ROOST Open Safety",
+        "description": "OpenAI gpt-oss-safeguard customer-service safety policy for broad trust and safety coverage.",
+        "default_model": "openrouter/openai/gpt-oss-safeguard-20b",
+        "default_policy": load_guardrail_policy_file("roost_open_safety"),
+        "default_replacement_message": (
+            "This response was blocked because the request appears to violate workspace safety policies. "
+            "Please revise your request and try again."
+        ),
+        "default_enabled": True,
+    },
+}
+
+
 def _validate_agent_display_name_key(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("agent_name must be a non-empty string")
     if value != value.strip():
         raise ValueError("agent_name cannot include leading or trailing whitespace")
     return value
+
+
+def _validate_guardrail_id(value: object) -> str:
+    if not isinstance(value, str) or value not in GUARDRAIL_IDS:
+        raise ValueError(f"Unsupported guardrail id: {value!r}")
+    return value
+
+
+def _validate_guardrail_policy(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("policy must be a string")
+    if not value.strip():
+        raise ValueError("policy cannot be empty")
+    if len(value) > GUARDRAIL_POLICY_MAX_LENGTH:
+        raise ValueError(f"policy cannot exceed {GUARDRAIL_POLICY_MAX_LENGTH} characters")
+    return value
+
+
+def _validate_guardrail_model(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("model must be a non-empty string")
+    canonical = normalize_supported_model_id(value.strip())
+    if canonical not in GUARDRAIL_ALLOWED_MODELS:
+        allowed = ", ".join(sorted(GUARDRAIL_ALLOWED_MODELS))
+        raise ValueError(f"model must be one of: {allowed}")
+    return canonical
+
+
+def _validate_guardrail_replacement_message(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("replacement_message must be a string")
+    if not value.strip():
+        raise ValueError("replacement_message cannot be empty")
+    if len(value) > GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH:
+        raise ValueError(f"replacement_message cannot exceed {GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH} characters")
+    return value
+
+
+def _validate_guardrail_enabled(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("enabled must be a boolean")
+    return value
+
+
+def _validate_guardrail_overrides(raw: object) -> dict[str, dict[str, str | bool]]:
+    if not isinstance(raw, dict):
+        raise ValueError("tenant_config.guardrails must be a JSON object")
+
+    overrides: dict[str, dict[str, str | bool]] = {}
+    for guardrail_id, payload in raw.items():
+        key = _validate_guardrail_id(guardrail_id)
+        if not isinstance(payload, dict):
+            raise ValueError(f"tenant_config.guardrails.{key} must be a JSON object")
+        unknown = set(payload) - {"policy", "replacement_message", "model", "enabled"}
+        if unknown:
+            raise ValueError(f"Unknown tenant_config.guardrails.{key} fields: {sorted(unknown)}")
+        missing = {"policy", "replacement_message", "model", "enabled"} - set(payload)
+        if missing:
+            raise ValueError(f"Missing tenant_config.guardrails.{key} fields: {sorted(missing)}")
+        overrides[key] = {
+            "policy": _validate_guardrail_policy(payload["policy"]),
+            "replacement_message": _validate_guardrail_replacement_message(payload["replacement_message"]),
+            "model": _validate_guardrail_model(payload["model"]),
+            "enabled": _validate_guardrail_enabled(payload["enabled"]),
+        }
+    return overrides
+
+
+def _effective_guardrail_runtime_settings(
+    guardrail_id: str,
+    overrides: dict[str, dict[str, str | bool]],
+) -> GuardrailRuntimeSettings:
+    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
+    override = overrides.get(guardrail_id)
+    return {
+        "policy": str(override["policy"]) if override else definition["default_policy"],
+        "replacement_message": (
+            str(override["replacement_message"]) if override else definition["default_replacement_message"]
+        ),
+        "model": str(override["model"]) if override else definition["default_model"],
+    }
+
+
+def _effective_guardrail_enabled(
+    guardrail_id: str,
+    overrides: dict[str, dict[str, str | bool]],
+) -> bool:
+    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
+    override = overrides.get(guardrail_id)
+    return bool(override["enabled"]) if override else bool(definition["default_enabled"])
+
+
+def _guardrail_setting_payload(
+    guardrail_id: str,
+    overrides: dict[str, dict[str, str | bool]],
+) -> dict[str, str | bool | list[str]]:
+    definition = _GUARDRAIL_DEFINITIONS[guardrail_id]
+    effective = _effective_guardrail_runtime_settings(guardrail_id, overrides)
+    override = overrides.get(guardrail_id)
+    enabled = _effective_guardrail_enabled(guardrail_id, overrides)
+    return {
+        "id": guardrail_id,
+        "label": definition["label"],
+        "description": definition["description"],
+        "policy": effective["policy"],
+        "default_policy": definition["default_policy"],
+        "replacement_message": effective["replacement_message"],
+        "default_replacement_message": definition["default_replacement_message"],
+        "model": effective["model"],
+        "default_model": definition["default_model"],
+        "enabled": enabled,
+        "default_enabled": definition["default_enabled"],
+        "allowed_models": sorted(GUARDRAIL_ALLOWED_MODELS),
+        "is_custom": override is not None,
+    }
+
+
+def _redacted_error_message(exc: Exception) -> str:
+    return redact_text(str(exc), max_chars=512)
 
 
 def _cache_key() -> str:
@@ -360,10 +546,11 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
     try:
         suggestion = await suggest_brand_profile_from_url(website_url)
     except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
+        error_message = _redacted_error_message(exc)
         logger.warning(
-            f"Brand autofill scrape failed for {website_url}: {exc}",
+            f"Brand autofill scrape failed for {website_url}: {error_message}",
             event="tenant_config.brand_assets.autofill.scrape_failed",
-            data={"url": website_url, "error": str(exc)},
+            data={"url": website_url, "error": error_message},
         )
         return
 
@@ -379,10 +566,11 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
             await update_brand_profile(profile_fields, updated_by=updated_by, _render=False)
             profile_written = True
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
+            error_message = _redacted_error_message(exc)
             logger.warning(
-                f"Brand autofill profile write failed for {website_url}: {exc}",
+                f"Brand autofill profile write failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.profile_write_failed",
-                data={"url": website_url, "error": str(exc), "fields": sorted(profile_fields)},
+                data={"url": website_url, "error": error_message, "fields": sorted(profile_fields)},
             )
 
     current_assets = await get_brand_assets()
@@ -397,10 +585,11 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
             await update_brand_assets(asset_fields, updated_by=updated_by, _render=False)
             asset_written = True
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
+            error_message = _redacted_error_message(exc)
             logger.warning(
-                f"Brand autofill asset write failed for {website_url}: {exc}",
+                f"Brand autofill asset write failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.asset_write_failed",
-                data={"url": website_url, "error": str(exc), "fields": sorted(asset_fields)},
+                data={"url": website_url, "error": error_message, "fields": sorted(asset_fields)},
             )
 
     # One render covers both writes. Skip when neither write committed —
@@ -409,10 +598,11 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
         try:
             await render_and_persist_brand_skill()
         except Exception as exc:  # noqa: BLE001 — background task: log + swallow, never propagate
+            error_message = _redacted_error_message(exc)
             logger.warning(
-                f"Brand autofill render failed for {website_url}: {exc}",
+                f"Brand autofill render failed for {website_url}: {error_message}",
                 event="tenant_config.brand_assets.autofill.render_failed",
-                data={"url": website_url, "error": str(exc)},
+                data={"url": website_url, "error": error_message},
             )
 
     logger.info(
@@ -453,6 +643,123 @@ async def get_agent_display_name_overrides() -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {k: v.strip() for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v.strip()}
+
+
+async def get_guardrail_overrides() -> dict[str, dict[str, str | bool]]:
+    """Return stored guardrail overrides keyed by fixed guardrail id."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text("SELECT guardrails FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+            {"id": _SINGLETON_ID},
+        )
+        row = result.first()
+    if row is None:
+        raise RuntimeError("tenant_config singleton row is missing")
+    return _validate_guardrail_overrides(row[0])
+
+
+async def get_guardrail_settings() -> list[dict[str, str | bool | list[str]]]:
+    """Return the effective tenant guardrail settings in stable display order."""
+    overrides = await get_guardrail_overrides()
+    return [_guardrail_setting_payload(guardrail_id, overrides) for guardrail_id in GUARDRAIL_IDS]
+
+
+async def get_guardrail_runtime_settings(guardrail_ids: tuple[str, ...]) -> dict[str, GuardrailRuntimeSettings]:
+    """Return effective runtime settings for the requested fixed guardrails."""
+    overrides = await get_guardrail_overrides()
+    settings: dict[str, GuardrailRuntimeSettings] = {}
+    for guardrail_id in guardrail_ids:
+        key = _validate_guardrail_id(guardrail_id)
+        if _effective_guardrail_enabled(key, overrides):
+            settings[key] = _effective_guardrail_runtime_settings(key, overrides)
+    return settings
+
+
+async def set_guardrail_setting(
+    guardrail_id: str,
+    *,
+    policy: str,
+    replacement_message: str,
+    model: str,
+    enabled: bool,
+    updated_by: str,
+) -> dict[str, str | bool | list[str]]:
+    """Set one guardrail setting and return the effective setting."""
+    key = _validate_guardrail_id(guardrail_id)
+    definition = _GUARDRAIL_DEFINITIONS[key]
+    cleaned_policy = _validate_guardrail_policy(policy)
+    cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
+    cleaned_model = _validate_guardrail_model(model)
+    cleaned_enabled = _validate_guardrail_enabled(enabled)
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
+    await probe_guardrail_model(model=cleaned_model, tenant=tenant, policy=cleaned_policy)
+    is_custom = (
+        cleaned_policy != definition["default_policy"]
+        or cleaned_replacement_message != definition["default_replacement_message"]
+        or cleaned_model != definition["default_model"]
+        or cleaned_enabled != definition["default_enabled"]
+    )
+    custom_payload = (
+        {
+            "policy": cleaned_policy,
+            "replacement_message": cleaned_replacement_message,
+            "model": cleaned_model,
+            "enabled": cleaned_enabled,
+        }
+        if is_custom
+        else {}
+    )
+
+    db = await get_database()
+    if not custom_payload:
+        stmt = sa_text(
+            """
+            UPDATE tenant_config
+            SET
+                guardrails = tenant_config.guardrails - CAST(:guardrail_id AS text),
+                updated_by_user_id = :updated_by,
+                updated_at = NOW()
+            WHERE id = CAST(:id AS UUID)
+            """
+        )
+        params = {"id": _SINGLETON_ID, "guardrail_id": key, "updated_by": updated_by}
+    else:
+        stmt = sa_text(
+            """
+            UPDATE tenant_config
+            SET
+                guardrails = tenant_config.guardrails || jsonb_build_object(
+                    CAST(:guardrail_id AS text),
+                    CAST(:payload AS jsonb)
+                ),
+                updated_by_user_id = :updated_by,
+                updated_at = NOW()
+            WHERE id = CAST(:id AS UUID)
+            """
+        )
+        params = {
+            "id": _SINGLETON_ID,
+            "guardrail_id": key,
+            "payload": json.dumps(custom_payload),
+            "updated_by": updated_by,
+        }
+    async with db.async_session_factory() as session:
+        result = await session.execute(stmt, params)
+        if result.rowcount != 1:
+            raise RuntimeError("tenant_config singleton row is missing")
+        await session.commit()
+
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant guardrail setting updated: guardrail_id={key} custom={bool(custom_payload)} by={updated_by}",
+        event="tenant_config.guardrails.updated",
+        data={"guardrail_id": key, "is_custom": bool(custom_payload), "updated_by": updated_by},
+    )
+    overrides = await get_guardrail_overrides()
+    return _guardrail_setting_payload(key, overrides)
 
 
 async def get_agent_display_name_override(agent_name: str) -> str | None:

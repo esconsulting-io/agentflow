@@ -19,10 +19,15 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
+    ConversationRunData,
     is_execution_request_part_type,
     is_execution_response_part_type,
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
+)
+from framework.guardrails.review import (
+    guardrail_review_from_assistant_extra,
+    guardrail_review_from_run_metadata,
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
@@ -343,11 +348,13 @@ class TimelineBuilder:
         metrics: list[Any],
         attachments: list[Any] | None = None,
         conversation_metadata: dict[str, Any] | None = None,
+        runs_by_message_id: dict[str, ConversationRunData] | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
+        self._runs_by_message_id = runs_by_message_id or {}
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -813,6 +820,11 @@ class TimelineBuilder:
             "seq": user_part.seq,
             "metadata": {},
         }
+        run = self._runs_by_message_id.get(user_part.id)
+        if run is not None:
+            guardrail_review = guardrail_review_from_run_metadata(run.metadata)
+            if guardrail_review is not None:
+                msg["metadata"]["guardrails"] = guardrail_review
         if user_part.id in self._attachments_by_id:
             msg["attachments"] = self._attachments_by_id[user_part.id]
         return msg
@@ -903,6 +915,12 @@ class TimelineBuilder:
             )
             if stream_part.status:
                 asst_metadata["status"] = stream_part.status
+
+        for ap in all_agent_parts:
+            guardrail_review = guardrail_review_from_assistant_extra(ap.extra_metadata)
+            if guardrail_review is not None:
+                asst_metadata["guardrails"] = guardrail_review
+                break
 
         asst_msg: dict[str, Any] = {
             "type": "message",

@@ -80,6 +80,11 @@ from framework.goals.metadata import (
     validate_goal_metadata_update,
 )
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalRunStatus, GoalSnapshot
+from framework.guardrails.review import (
+    guardrail_review_from_assistant_extra,
+    guardrail_review_from_run_metadata,
+    index_runs_by_message_id,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import tag_span
 from framework.scheduling.store import (
@@ -121,6 +126,7 @@ _T = TypeVar("_T")
 
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
+CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
 CONVERSATION_STREAM_MARKER_LIMIT = 200
 CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
 STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
@@ -614,6 +620,7 @@ class ConversationMessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     timestamp: str | None = None
+    guardrails: dict[str, Any] | None = None
 
 
 class ConversationMessageListResponse(BaseModel):
@@ -891,12 +898,20 @@ def _build_timeline_from_parts(
     metrics: list[Any],
     attachments: list[Any] | None = None,
     conversation_metadata: dict[str, Any] | None = None,
+    runs: list[ConversationRunData] | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
     Delegates to TimelineBuilder (see framework/services/timeline_service.py).
     """
-    return TimelineBuilder(parts, metrics, attachments, conversation_metadata).build()
+    runs_by_message_id = index_runs_by_message_id(runs) if runs else None
+    return TimelineBuilder(
+        parts,
+        metrics,
+        attachments,
+        conversation_metadata,
+        runs_by_message_id,
+    ).build()
 
 
 def _active_goal_projection(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -966,7 +981,11 @@ def _conversation_grant_response(grant: ConversationGrantData) -> ConversationGr
     )
 
 
-def _conversation_part_message_response(part: ConversationPartData) -> ConversationMessageResponse | None:
+def _conversation_part_message_response(
+    part: ConversationPartData,
+    *,
+    runs_by_message_id: dict[str, ConversationRunData] | None = None,
+) -> ConversationMessageResponse | None:
     """Project a persisted user/assistant text part into the SDK message shape."""
     if not _is_visible_flat_message_part(part):
         return None
@@ -977,12 +996,20 @@ def _conversation_part_message_response(part: ConversationPartData) -> Conversat
     else:
         return None
     timestamp = part.started_at or part.completed_at
+    guardrails: dict[str, Any] | None = None
+    if role == "user" and runs_by_message_id is not None:
+        run = runs_by_message_id.get(part.id)
+        if run is not None:
+            guardrails = guardrail_review_from_run_metadata(run.metadata)
+    elif role == "assistant":
+        guardrails = guardrail_review_from_assistant_extra(part.extra_metadata)
     return ConversationMessageResponse(
         id=part.id,
         conversation_id=part.conversation_id,
         role=role,
         content=part.content or "",
         timestamp=_to_iso(timestamp),
+        guardrails=guardrails,
     )
 
 
@@ -1271,6 +1298,7 @@ async def _build_conversation_stream_snapshot(
         metrics=metrics,
         attachments=attachments,
         conversation_metadata=conversation.metadata,
+        runs=runs,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
     pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
@@ -2308,12 +2336,20 @@ async def list_conversation_messages(
         conversation_id,
         current_user.auth0_user_id,
     )
-    parts, total = await ConversationService.list_conversation_message_parts(
-        conversation_id,
-        limit=limit,
-        offset=offset,
+    (message_parts, total), runs = await asyncio.gather(
+        ConversationService.list_conversation_message_parts(
+            conversation_id,
+            limit=limit,
+            offset=offset,
+        ),
+        ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
     )
-    messages = [message for part in parts if (message := _conversation_part_message_response(part)) is not None]
+    runs_by_message_id = index_runs_by_message_id(runs)
+    messages = [
+        message
+        for part in message_parts
+        if (message := _conversation_part_message_response(part, runs_by_message_id=runs_by_message_id)) is not None
+    ]
     return ConversationMessageListResponse(
         messages=messages,
         total=total,
@@ -2378,17 +2414,19 @@ async def get_conversation_timeline(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, conv_parts, attention_status = await asyncio.gather(
+    metrics, attachments, conv_parts, attention_status, runs = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
+        ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
     )
     ui_messages = _build_timeline_from_parts(
         parts=conv_parts,
         metrics=metrics,
         attachments=attachments,
         conversation_metadata=conversation.metadata,
+        runs=runs,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)

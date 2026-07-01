@@ -103,6 +103,7 @@ from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
 )
+from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
@@ -1881,6 +1882,17 @@ async def _chat_with_agent_impl(
                             conversation_run_id=conversation_run_id,
                         )
                     )
+                    schedule_prompt_guardrails(
+                        tenant=current_user.tenant_name,
+                        user_id=current_user.auth0_user_id,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        root_call_id=runtime_call_id,
+                        run_id=conversation_run_id,
+                        user_text=request.message,
+                        target_user_seq=prepared_run.initial_seq - 1,
+                        target_assistant_seq=prepared_run.initial_seq,
+                    )
                     event_generator = agent.run(
                         input=prepared_run.agent_input,
                         stream=True,
@@ -2020,6 +2032,17 @@ async def _chat_with_agent_impl(
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.
         await lifecycle.release_conversation_turn_lock()
+        schedule_prompt_guardrails(
+            tenant=current_user.tenant_name,
+            user_id=current_user.auth0_user_id,
+            conversation_id=conversation_id,
+            message_id=message_id,
+            root_call_id=lifecycle.runtime_call_id,
+            run_id=lifecycle.run_id,
+            user_text=request.message,
+            target_user_seq=prepared_run.initial_seq - 1,
+            target_assistant_seq=prepared_run.initial_seq,
+        )
         event_generator = agent.run(
             input=prepared_run.agent_input,
             stream=False,
