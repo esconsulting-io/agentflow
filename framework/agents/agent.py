@@ -132,10 +132,6 @@ _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_RETRY_LIMIT = 1
-# Cap on extra turns granted to consume a parent message that landed during the
-# final turn (see ``_run_turn_loop`` completion seam). Bounds an adversarial
-# parent that messages on every completion boundary.
-_MAX_COMPLETION_INJECTION_RECHECKS = 3
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -2181,7 +2177,7 @@ class Agent(PromptMixin, Executable):
 
         teardown_trace_events: list[Event] = []
         try:
-            if run_state.max_turns > 0 and not run_state.turn_state.completed:
+            if run_state.turn_budget.enabled and not run_state.turn_state.completed:
                 async for event in self._run_turn_loop(context=context, run_state=run_state):
                     yield event
         finally:
@@ -2197,6 +2193,13 @@ class Agent(PromptMixin, Executable):
             # every exit (success, exception, generator close) so the
             # trace tree is consistent.
             final_duration_seconds = time.perf_counter() - run_state.execution_start
+            context.add_custom_metric(
+                "turn_budget",
+                {
+                    **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
+                    "empty_response_retries": run_state.turn_state.empty_response_retries,
+                },
+            )
             fire_and_forget(
                 self._log_final_metrics(
                     context=context,
@@ -2609,7 +2612,7 @@ class Agent(PromptMixin, Executable):
         ts = run_state.turn_state
         seen_injection_ids: set[str] = set()
 
-        while not ts.completed and ts.turn < run_state.max_turns:
+        while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             outcome = TurnOutcome.CONTINUE
             async for event, turn_outcome in self._run_turn(
                 context=context,
@@ -2629,24 +2632,19 @@ class Agent(PromptMixin, Executable):
                 # never read. Re-check once before exiting and take one more turn
                 # to consume it. Bounded so a parent messaging on every
                 # completion boundary cannot uncap the run.
-                if (
-                    ts.completion_injection_rechecks < _MAX_COMPLETION_INJECTION_RECHECKS
-                    and await self._has_unconsumed_injections(
-                        context=context,
-                        run_state=run_state,
-                        seen_injection_ids=seen_injection_ids,
-                    )
+                if run_state.turn_budget.can_recheck_completion_injection() and await self._has_unconsumed_injections(
+                    context=context,
+                    run_state=run_state,
+                    seen_injection_ids=seen_injection_ids,
                 ):
-                    ts.completion_injection_rechecks += 1
-                    if run_state.max_turns > 0 and ts.turn >= run_state.max_turns:
-                        run_state.max_turns = ts.turn + 1
+                    run_state.turn_budget.record_completion_injection_recheck(ts.turn)
                     continue
                 ts.completed = True
                 break
             if outcome == TurnOutcome.FAIL:
                 return
 
-        if not ts.completed and run_state.max_turns > 0 and ts.turn >= run_state.max_turns:
+        if not ts.completed and run_state.turn_budget.is_exhausted(ts.turn):
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
@@ -2942,16 +2940,10 @@ class Agent(PromptMixin, Executable):
                     except Exception as exc:  # noqa: BLE001 — rejected draft cleanup must not abort the refine turn
                         _record_context_error(context, "Agent.supersede rejected draft row", exc)
                 # The refine turn re-enters ``_run_turn`` and increments
-                # ``ts.turn``, so without an extension a multi-attempt reflection
-                # on a tool-heavy task can tip ``ts.turn >= max_turns`` and divert
-                # the run into the forced-final wrap-up instead of the
-                # reflection-approved answer. Grant the refine turn its own slot
-                # (mirroring the parent-reply extension), bounded by
-                # ``max_reflection_attempts`` so a pathological judge cannot uncap
-                # the run — a reject can only fire that many times.
-                if run_state.max_turns > 0 and ts.reflection_turn_extensions < run_state.max_reflection_attempts:
-                    ts.reflection_turn_extensions += 1
-                    run_state.max_turns += 1
+                # ``ts.turn``. Grant that retry through the named turn-budget
+                # extension so the base ``max_turns`` contract stays constant
+                # and the effective cap remains auditable in one place.
+                run_state.turn_budget.grant_reflection_extension()
                 yield None, TurnOutcome.CONTINUE
                 return
 
@@ -2998,17 +2990,18 @@ class Agent(PromptMixin, Executable):
                 # A side-channel parent reply should not consume the child's
                 # final chance to continue its delegated task. Keep that escape
                 # hatch bounded so repeated parent pings cannot uncap the run.
-                if ts.turn >= run_state.max_turns:
-                    original_max_turns = max(run_state.max_turns - ts.parent_reply_extensions, 0)
-                    extension_limit = max(original_max_turns // 2, 1) if original_max_turns > 0 else 0
-                    if ts.parent_reply_extensions < extension_limit:
-                        ts.parent_reply_extensions += 1
-                        run_state.max_turns = ts.turn + 1
-                    else:
-                        logger.warning(
-                            f"Parent-reply continuation limit reached for {self.name} "
-                            f"(extensions={ts.parent_reply_extensions}, limit={extension_limit})"
-                        )
+                parent_reply_extension_granted = run_state.turn_budget.grant_parent_reply_extension(ts.turn)
+                if not parent_reply_extension_granted and run_state.turn_budget.is_exhausted(ts.turn):
+                    logger.warning(
+                        "Parent-reply continuation limit reached",
+                        event="agent.turn_budget.parent_reply_extension_limit",
+                        data={
+                            "agent": self.name,
+                            "extensions_granted": run_state.turn_budget.parent_reply_extensions_granted,
+                            "extension_limit": run_state.turn_budget.parent_reply_extension_limit,
+                            "turn": ts.turn,
+                        },
+                    )
                 yield None, TurnOutcome.CONTINUE
                 return
             yield None, TurnOutcome.COMPLETED
@@ -3025,7 +3018,7 @@ class Agent(PromptMixin, Executable):
             # increment back: the next loop iteration re-increments to the
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
-            ts.turn -= 1
+            ts.refund_empty_response_turn()
             backoff_seconds = 0.25 * ts.empty_response_retries
             # Surface a status event before the backoff sleep so the client
             # isn't staring at a frozen UI with nothing streamed. Mirrors the
@@ -3625,7 +3618,10 @@ class Agent(PromptMixin, Executable):
 
         yield Event.error(
             call_id=context.call_id,
-            error_message=f"Maximum conversation turns ({run_state.max_turns}) reached without a final response.",
+            error_message=(
+                f"Maximum conversation turns ({run_state.turn_budget.effective_max_turns}) "
+                "reached without a final response."
+            ),
             error_type="MaxTurnsExhaustedError",
             parent_call_id=context.parent_call_id,
             root_call_id=context.root_call_id,
@@ -3678,6 +3674,7 @@ class Agent(PromptMixin, Executable):
         # block ``_close_llmobs_span`` from running.
         try:
             llm = context.get_llm_metrics()
+            custom_metrics = dict(context.get_custom_metrics())
             await ExecutionService.log_execution_metrics(
                 call_id=context.call_id,
                 conversation_id=context.conversation_id,
@@ -3693,7 +3690,7 @@ class Agent(PromptMixin, Executable):
                     models_used=llm["models_used"],
                     context_window_size=llm["context_window_size"],
                     context_usage_percentage=llm["context_usage_percentage"],
-                    custom_metrics=context.get_custom_metrics(),
+                    custom_metrics=custom_metrics,
                 ),
             )
         except Exception as e:  # noqa: BLE001 — metrics are best-effort

@@ -127,8 +127,9 @@ async def test_reflection_refine_extends_turn_budget_so_run_is_not_forced_final(
     assert len(reject_events) == 1, "the first draft must be rejected"
     assert captured_persist == [("final", _SUBSTANTIVE, True)], "the approved refined draft must be persisted"
     assert run_state.turn_state.completed is True
-    assert run_state.turn_state.reflection_turn_extensions == 1
-    assert run_state.max_turns == 2, "one refine slot must be granted back"
+    assert run_state.turn_budget.base_max_turns == 1
+    assert run_state.turn_budget.reflection_extensions_granted == 1
+    assert run_state.turn_budget.effective_max_turns == 2, "one refine slot must be granted back"
 
 
 @pytest.mark.asyncio
@@ -160,8 +161,8 @@ async def test_reflection_turn_extension_is_bounded_by_max_attempts(monkeypatch,
     # second reject the gate stops reflecting; the third turn's draft is accepted
     # without a judge round-trip and the run terminates by completion.
     assert run_state.turn_state.reflection_attempts == 2
-    assert run_state.turn_state.reflection_turn_extensions == 2
-    assert run_state.max_turns == 1 + run_state.turn_state.reflection_turn_extensions
+    assert run_state.turn_budget.reflection_extensions_granted == 2
+    assert run_state.turn_budget.effective_max_turns == 1 + run_state.turn_budget.reflection_extensions_granted
     assert run_state.turn_state.completed is True
     assert captured_persist == [("final", _SUBSTANTIVE, False)]
     assert [

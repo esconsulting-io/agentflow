@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from framework.services.tenant_llm_service import ResolvedTenantModel
 
 
+# Bounds completion-boundary rechecks for parent messages that land after the
+# turn's top-of-loop injection poll.
+_COMPLETION_INJECTION_RECHECK_LIMIT = 3
+
+
 @dataclasses.dataclass
 class ChatTurnResult:
     """Result from a single chat turn (LLM call + streaming)."""
@@ -64,6 +69,86 @@ class ChatTurnPayload:
 
 
 @dataclasses.dataclass
+class TurnBudget:
+    """Owns the mutable turn cap for one agent run.
+
+    ``base_max_turns`` is the caller/config contract. Extensions are named and
+    bounded here so the loop has one place to answer "how many turns remain?"
+    and one audit payload for why the effective cap moved.
+    """
+
+    base_max_turns: int
+    reflection_extension_limit: int = 0
+    completion_injection_recheck_limit: int = _COMPLETION_INJECTION_RECHECK_LIMIT
+    reflection_extensions_granted: int = 0
+    completion_injection_rechecks: int = 0
+    completion_injection_extensions_granted: int = 0
+    parent_reply_extensions_granted: int = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.base_max_turns > 0
+
+    @property
+    def effective_max_turns(self) -> int:
+        return (
+            self.base_max_turns
+            + self.reflection_extensions_granted
+            + self.completion_injection_extensions_granted
+            + self.parent_reply_extensions_granted
+        )
+
+    @property
+    def parent_reply_extension_limit(self) -> int:
+        if not self.enabled:
+            return 0
+        return max(self.base_max_turns // 2, 1)
+
+    def remaining_turns(self, turn: int) -> int:
+        return max(self.effective_max_turns - turn, 0)
+
+    def has_turn_available(self, turn: int) -> bool:
+        return self.remaining_turns(turn) > 0
+
+    def is_exhausted(self, turn: int) -> bool:
+        return self.enabled and turn >= self.effective_max_turns
+
+    def grant_reflection_extension(self) -> bool:
+        if not self.enabled or self.reflection_extensions_granted >= self.reflection_extension_limit:
+            return False
+        self.reflection_extensions_granted += 1
+        return True
+
+    def can_recheck_completion_injection(self) -> bool:
+        return self.completion_injection_rechecks < self.completion_injection_recheck_limit
+
+    def record_completion_injection_recheck(self, turn: int) -> None:
+        self.completion_injection_rechecks += 1
+        if self.is_exhausted(turn):
+            self.completion_injection_extensions_granted += 1
+
+    def grant_parent_reply_extension(self, turn: int) -> bool:
+        if not self.is_exhausted(turn) or self.parent_reply_extensions_granted >= self.parent_reply_extension_limit:
+            return False
+        self.parent_reply_extensions_granted += 1
+        return True
+
+    def to_audit_dict(self, *, turn: int) -> dict[str, int]:
+        return {
+            "base_max_turns": self.base_max_turns,
+            "effective_max_turns": self.effective_max_turns,
+            "remaining_turns": self.remaining_turns(turn),
+            "reflection_extensions_granted": self.reflection_extensions_granted,
+            "reflection_extension_limit": self.reflection_extension_limit,
+            "completion_injection_rechecks": self.completion_injection_rechecks,
+            "completion_injection_recheck_limit": self.completion_injection_recheck_limit,
+            "completion_injection_extensions_granted": self.completion_injection_extensions_granted,
+            "parent_reply_extensions_granted": self.parent_reply_extensions_granted,
+            "parent_reply_extension_limit": self.parent_reply_extension_limit,
+        }
+
+
+@dataclasses.dataclass
 class TurnState:
     """Mutable state for the agent conversation loop in ``_do()``."""
 
@@ -77,13 +162,6 @@ class TurnState:
     # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
     continue_after_parent_message_reply: bool = False
-    parent_reply_extensions: int = 0
-    # ``max_turns`` slots granted back to refine-loops so a multi-attempt
-    # reflection on a tool-heavy task is not starved of its budget and diverted
-    # into the forced-final wrap-up. Bounded by ``max_reflection_attempts`` (a
-    # reject can only fire that many times), so a pathological judge cannot
-    # uncap the run.
-    reflection_turn_extensions: int = 0
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final
     # fallback so a long, productive run that ends on an empty wrap-up turn
@@ -99,11 +177,9 @@ class TurnState:
     # False when reflection buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
-    # Extra turns granted because a parent message landed during the final turn
-    # (after its top-of-turn injection check) and would otherwise be stranded
-    # unread. Bounded so a parent that messages on every completion boundary
-    # cannot uncap the run.
-    completion_injection_rechecks: int = 0
+
+    def refund_empty_response_turn(self) -> None:
+        self.turn = max(self.turn - 1, 0)
 
 
 class TurnOutcome(enum.Enum):
@@ -179,7 +255,7 @@ class _RunState:
     system_messages: list[dict[str, Any]]
     tools: list[dict[str, Any]]
     injection_invariants: "RuntimeContextInvariants"
-    max_turns: int
+    max_turns: dataclasses.InitVar[int]
     max_reflection_attempts: int
     effective_capabilities: dict[str, bool]
     # Raw user input for this turn: a plain string on text-only turns, or a
@@ -207,3 +283,10 @@ class _RunState:
     # silent, so the summary metadata surfaces it as
     # ``reflection_event_persist_failed``.
     reflection_event_persist_failed: bool = False
+    turn_budget: TurnBudget = dataclasses.field(init=False)
+
+    def __post_init__(self, max_turns: int) -> None:
+        self.turn_budget = TurnBudget(
+            base_max_turns=max_turns,
+            reflection_extension_limit=self.max_reflection_attempts,
+        )

@@ -30,8 +30,6 @@ from app.endpoints.detached_stream import (
     _fail_preflight_detached_stream,
     _recover_duplicate_detached_stream,
     _start_detached_sse_response,
-    _stream_accepted_event,
-    _stream_run_started_event,
 )
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
@@ -66,6 +64,7 @@ from app.endpoints.shared import (
     require_conversation_agent_scope,
     require_main_agent,
 )
+from app.endpoints.sse_event_shapes import stream_accepted_event, stream_run_started_event
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
@@ -1876,7 +1875,7 @@ async def _chat_with_agent_impl(
                     # existed, so relay the run id now that it does — clients
                     # need it to target /cancel/run/{run_id}.
                     await relay.publish(
-                        _stream_run_started_event(
+                        stream_run_started_event(
                             conversation_id=conversation_id,
                             root_call_id=runtime_call_id,
                             conversation_run_id=conversation_run_id,
@@ -1959,7 +1958,7 @@ async def _chat_with_agent_impl(
             response = await _start_detached_sse_response(
                 conversation_id=conversation_id,
                 root_call_id=runtime_call_id,
-                accepted_event=_stream_accepted_event(
+                accepted_event=stream_accepted_event(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     root_call_id=runtime_call_id,

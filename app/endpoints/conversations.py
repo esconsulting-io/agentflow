@@ -44,6 +44,11 @@ from app.endpoints.shared import (
     require_conversation_agent_scope,
     require_main_agent,
 )
+from app.endpoints.sse_event_shapes import (
+    CONVERSATION_STREAM_RECOVERY_MODE,
+    conversation_stream_complete_event,
+    conversation_stream_event,
+)
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from app.schemas.goals import GoalActionRequest, GoalOverviewResponse, GoalStartRequest, goal_overview_response
 from framework.agents.agent import Agent
@@ -128,7 +133,6 @@ CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
 CONVERSATION_STREAM_MARKER_LIMIT = 200
-CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
 STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
@@ -1475,7 +1479,7 @@ def _conversation_stream_delta(previous_snapshot: dict[str, Any], snapshot: dict
     }
 
 
-def _conversation_stream_event(
+def _conversation_stream_snapshot_or_update_event(
     event_type: Literal["conversation_snapshot", "conversation_update"],
     conversation_id: str,
     snapshot: dict[str, Any],
@@ -1484,27 +1488,30 @@ def _conversation_stream_event(
 ) -> dict[str, Any]:
     cursor = snapshot["cursor"]
     max_seq = cursor["max_seq"]
-    event = {
-        "event_id": _conversation_stream_sse_id(conversation_id, cursor),
-        "type": event_type,
-        "conversation_id": conversation_id,
-        "timestamp": utc_now_naive().isoformat(),
-        "seq": max_seq,
-    }
+    event_id = _conversation_stream_sse_id(conversation_id, cursor)
     if event_type == "conversation_snapshot":
-        public_snapshot = _public_conversation_stream_snapshot(snapshot)
-        event["content"] = public_snapshot
-        return event
+        return conversation_stream_event(
+            event_type=event_type,
+            conversation_id=conversation_id,
+            event_id=event_id,
+            seq=max_seq,
+            content=_public_conversation_stream_snapshot(snapshot),
+        )
     if previous_snapshot is None:
         raise ValueError("conversation_update events require a previous snapshot")
 
     delta = _conversation_stream_delta(previous_snapshot, snapshot)
-    event["content"] = {
-        "conversation_id": conversation_id,
-        "cursor": snapshot["cursor"],
-        "delta": delta,
-    }
-    return event
+    return conversation_stream_event(
+        event_type=event_type,
+        conversation_id=conversation_id,
+        event_id=event_id,
+        seq=max_seq,
+        content={
+            "conversation_id": conversation_id,
+            "cursor": snapshot["cursor"],
+            "delta": delta,
+        },
+    )
 
 
 async def _wait_for_conversation_stream_change(
@@ -1638,7 +1645,7 @@ async def _conversation_stream_events(
 
             snapshot_signature = _conversation_snapshot_signature(snapshot)
             if snapshot_signature != last_snapshot_signature:
-                event = _conversation_stream_event(
+                event = _conversation_stream_snapshot_or_update_event(
                     "conversation_snapshot" if last_snapshot_signature is None else "conversation_update",
                     conversation_id,
                     snapshot,
@@ -1678,17 +1685,12 @@ async def _conversation_stream_events(
                 # `Last-Event-ID` can disambiguate it from the
                 # snapshot/update event that fires immediately before it on
                 # the same `max_seq`.
-                yield {
-                    "event_id": _conversation_stream_sse_id(conversation_id, snapshot["cursor"]) + ":complete",
-                    "type": "conversation_stream_complete",
-                    "conversation_id": conversation_id,
-                    "content": {
-                        "conversation_id": conversation_id,
-                        "cursor": snapshot["cursor"],
-                    },
-                    "timestamp": utc_now_naive().isoformat(),
-                    "seq": max_seq,
-                }
+                yield conversation_stream_complete_event(
+                    conversation_id=conversation_id,
+                    event_id=_conversation_stream_sse_id(conversation_id, snapshot["cursor"]) + ":complete",
+                    cursor=snapshot["cursor"],
+                    seq=max_seq,
+                )
                 return
 
             await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)

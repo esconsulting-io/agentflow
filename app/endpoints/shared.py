@@ -14,6 +14,7 @@ from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     principal_has_scope,
 )
+from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import Auth0User
 from app.schemas.knowledge_bases import RetrievalOptions
 from config.settings import REFLECTION_ATTEMPTS_CEILING
@@ -1924,7 +1925,7 @@ def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, 
         "terminal": True,
         "conversation_id": conversation_id,
         "message_id": message_id,
-        "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
+        "recovery_stream": conversation_recovery_stream_url(conversation_id),
         "already_processed": True,
         "in_progress": existing_response.get("in_progress", False),
         "run_status": existing_response.get("run_status"),

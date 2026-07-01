@@ -29,7 +29,7 @@ def _sub_agent_context() -> ExecutionContext:
     )
 
 
-def _run_state() -> _RunState:
+def _run_state(*, max_turns: int = 3) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(),
         response_chain=SimpleNamespace(),
@@ -38,7 +38,7 @@ def _run_state() -> _RunState:
         system_messages=[],
         tools=[],
         injection_invariants=RuntimeContextInvariants(),
-        max_turns=3,
+        max_turns=max_turns,
         max_reflection_attempts=0,
         effective_capabilities={"planning": False, "retrieval": False, "reflection": False},
         original_user_content="original task",
@@ -564,8 +564,7 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
 async def test_parent_message_reply_gets_continuation_turn_at_max_turn_boundary(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
     context = _sub_agent_context()
-    run_state = _run_state()
-    run_state.max_turns = 1
+    run_state = _run_state(max_turns=1)
     injected_part = _injected_parent_message()
     phases: list[str] = []
     turn_results = [
@@ -612,8 +611,9 @@ async def test_parent_message_reply_gets_continuation_turn_at_max_turn_boundary(
         pass
 
     assert phases == ["parent_message_reply", "final"]
-    assert run_state.max_turns == 2
-    assert run_state.turn_state.parent_reply_extensions == 1
+    assert run_state.turn_budget.base_max_turns == 1
+    assert run_state.turn_budget.effective_max_turns == 2
+    assert run_state.turn_budget.parent_reply_extensions_granted == 1
     assert run_state.turn_state.completed is True
 
 
@@ -627,8 +627,7 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     never stranded unread."""
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
     context = _sub_agent_context()
-    run_state = _run_state()
-    run_state.max_turns = 1
+    run_state = _run_state(max_turns=1)
     late_part = SimpleNamespace(
         id="inject_late",
         seq=30,
@@ -689,8 +688,10 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
         pass
 
     assert phases == ["final", "final"]
-    assert run_state.turn_state.completion_injection_rechecks == 1
-    assert run_state.max_turns == 2
+    assert run_state.turn_budget.base_max_turns == 1
+    assert run_state.turn_budget.effective_max_turns == 2
+    assert run_state.turn_budget.completion_injection_rechecks == 1
+    assert run_state.turn_budget.completion_injection_extensions_granted == 1
     assert run_state.turn_state.completed is True
     # The late message was consumed exactly once on the extra turn.
     late_messages = [m for m in context.conversation_history if m.get("content") == late_part.content]
@@ -737,7 +738,7 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
         pass
 
     assert run_state.turn_state.completed is True
-    assert run_state.turn_state.completion_injection_rechecks == 0
+    assert run_state.turn_budget.completion_injection_rechecks == 0
     # One turn-top check + one completion recheck, then exit (no extra turn).
     assert poll_calls == 2
 
@@ -746,8 +747,7 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
 async def test_parent_message_reply_extension_cap_forces_final_turn(monkeypatch):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
     context = _sub_agent_context()
-    run_state = _run_state()
-    run_state.max_turns = 1
+    run_state = _run_state(max_turns=1)
     injected_parts = [
         _injected_parent_message(),
         SimpleNamespace(
@@ -806,7 +806,8 @@ async def test_parent_message_reply_extension_cap_forces_final_turn(monkeypatch)
         pass
 
     assert phases == ["parent_message_reply", "parent_message_reply"]
-    assert run_state.max_turns == 2
-    assert run_state.turn_state.parent_reply_extensions == 1
+    assert run_state.turn_budget.base_max_turns == 1
+    assert run_state.turn_budget.effective_max_turns == 2
+    assert run_state.turn_budget.parent_reply_extensions_granted == 1
     assert forced_final_calls == 1
     assert run_state.turn_state.completed is True

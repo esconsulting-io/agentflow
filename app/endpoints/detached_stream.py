@@ -4,7 +4,6 @@ detached-run consumption and preflight stream lifecycle."""
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-from datetime import datetime, timezone
 from typing import Any
 
 from app.endpoints.shared import (
@@ -12,6 +11,10 @@ from app.endpoints.shared import (
     _existing_chat_stream_event,
     _persist_error_assistant_message,
     logger,
+)
+from app.endpoints.sse_event_shapes import (
+    stream_detached_event,
+    utc_event_timestamp,
 )
 from config.settings import settings
 from framework.cancellation import cancel_call, is_call_active
@@ -346,20 +349,11 @@ class _DetachedSseRelay:
             self._close()
 
     def _stream_detached_event(self, reason: str) -> dict[str, Any]:
-        recovery_stream = f"/api/v1/conversations/{self._conversation_id}/stream" if self._conversation_id else None
-        return {
-            "type": "stream_detached",
-            "call_id": self._root_call_id,
-            "root_call_id": self._root_call_id,
-            "content": {
-                "terminal": True,
-                "reason": reason,
-                "conversation_id": self._conversation_id,
-                "recovery_stream": recovery_stream,
-                "message": "Live event delivery detached because the subscriber fell behind.",
-            },
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
+        return stream_detached_event(
+            root_call_id=self._root_call_id,
+            conversation_id=self._conversation_id,
+            reason=reason,
+        )
 
     def _close(self, terminal_event: Any | None = None, *, discard_queued: bool = False) -> None:
         self._subscriber_attached = False
@@ -394,57 +388,7 @@ def _detached_stream_error_payload(root_call_id: str, error_info: dict[str, Any]
             else "Execution failed",
             **classification,
         },
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-def _stream_accepted_event(
-    *,
-    conversation_id: str,
-    message_id: str,
-    root_call_id: str,
-    conversation_run_id: str | None,
-) -> dict[str, Any]:
-    content: dict[str, Any] = {
-        "conversation_id": conversation_id,
-        "message_id": message_id,
-        "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
-    }
-    if conversation_run_id is not None:
-        content["conversation_run_id"] = conversation_run_id
-    return {
-        "type": "stream_accepted",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": content,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-def _stream_run_started_event(
-    *,
-    conversation_id: str,
-    root_call_id: str,
-    conversation_run_id: str,
-) -> dict[str, Any]:
-    """Follow-up to ``stream_accepted`` carrying the conversation run id.
-
-    The preflight detached path publishes ``stream_accepted`` before the run
-    row exists, so its ``conversation_run_id`` is null. Once
-    ``start_conversation_run`` returns in the background task this event
-    relays the id so the client can correlate the stream to
-    ``/cancel/run/{run_id}``.
-    """
-    return {
-        "type": "stream_run_started",
-        "call_id": root_call_id,
-        "root_call_id": root_call_id,
-        "content": {
-            "conversation_id": conversation_id,
-            "conversation_run_id": conversation_run_id,
-            "recovery_stream": f"/api/v1/conversations/{conversation_id}/stream",
-        },
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": utc_event_timestamp(),
     }
 
 
