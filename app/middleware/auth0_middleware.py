@@ -12,14 +12,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 import threading
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from pydantic import BaseModel, Field
 
-from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, settings
+from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
@@ -36,6 +36,8 @@ _jwks_clients: dict[str, jwt.PyJWKClient] = {}
 _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
+RUNTIME_SESSION_TOKEN_USE = "runtime_session"
+RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
 
 
 class Auth0User(BaseModel):
@@ -68,6 +70,10 @@ class Auth0User(BaseModel):
     account_type: str | None = None
     role: str | None = None
     deployment_env: str | None = None
+    runtime_provider: str | None = None
+    runtime_scope_path: list[dict[str, Any]] = Field(default_factory=list)
+    runtime_effective_config: dict[str, Any] = Field(default_factory=dict)
+    runtime_context: dict[str, Any] = Field(default_factory=dict)
     token_claims: dict = Field(default_factory=dict)
     raw_token: str | None = None
 
@@ -183,6 +189,55 @@ def _matches_configured_auth_service_issuer(claims: dict | None) -> bool:
         return False
     token_issuer = str(claims.get("iss") or "").strip()
     return bool(token_issuer and _issuer_cache_key(token_issuer) == _issuer_cache_key(configured_issuer))
+
+
+def _runtime_session_issuers() -> tuple[str, ...]:
+    issuers: list[str] = []
+    for issuer in (
+        settings.AGENTFLOW_RUNTIME_SESSION_ISSUER,
+        "agentflow-runtime",
+    ):
+        normalized = str(issuer or "").strip()
+        if normalized and normalized not in issuers:
+            issuers.append(normalized)
+    return tuple(issuers)
+
+
+def _runtime_session_audiences() -> tuple[str, ...]:
+    audiences: list[str] = []
+    for audience in (
+        settings.AGENTFLOW_RUNTIME_SESSION_AUDIENCE,
+        "agentflow-api",
+    ):
+        normalized = str(audience or "").strip()
+        if normalized and normalized not in audiences:
+            audiences.append(normalized)
+    return tuple(audiences)
+
+
+def _runtime_session_secret() -> str:
+    secret = (settings.AGENTFLOW_RUNTIME_SESSION_SECRET or "").strip()
+    if secret:
+        return secret
+    if local_development_features_enabled():
+        return RUNTIME_LOCAL_SESSION_SECRET
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Runtime session token verification is not configured.",
+    )
+
+
+def _matches_configured_runtime_session_issuer(claims: dict | None) -> bool:
+    if not isinstance(claims, dict):
+        return False
+    token_issuer = str(claims.get("iss") or "").strip()
+    token_use = str(claims.get("token_use") or "").strip()
+    if token_use != RUNTIME_SESSION_TOKEN_USE:
+        return False
+    token_issuer_key = _issuer_cache_key(token_issuer)
+    return bool(
+        token_issuer_key and any(token_issuer_key == _issuer_cache_key(issuer) for issuer in _runtime_session_issuers())
+    )
 
 
 def _parse_trusted_issuer_audiences(raw: str | None, *, setting_name: str) -> list[Auth0TrustEntry]:
@@ -355,6 +410,33 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
     return verified_claims
 
 
+async def _verify_runtime_session_token(token: str, *, unverified_claims: dict | None = None) -> dict:
+    claims_hint = unverified_claims if isinstance(unverified_claims, dict) else _unverified_token_claims(token)
+    if not _matches_configured_runtime_session_issuer(claims_hint):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token")
+
+    token_issuer = str((claims_hint or {}).get("iss") or "").strip()
+    try:
+        verified_claims = jwt.decode(
+            token,
+            _runtime_session_secret(),
+            algorithms=["HS256"],
+            audience=list(_runtime_session_audiences()),
+            issuer=token_issuer,
+        )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime session token has expired",
+        ) from None
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token") from exc
+
+    if not isinstance(verified_claims, dict):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid runtime session token payload")
+    return verified_claims
+
+
 async def _verify_machine_token(token: str) -> dict:
     try:
         claims = await _verify_token_against_trust_entries(
@@ -423,7 +505,7 @@ async def _verify_user_token(token: str) -> dict:
     return claims
 
 
-TokenKind = Literal["auth_service", "machine", "user"]
+TokenKind = Literal["auth_service", "runtime", "machine", "user"]
 
 _VERIFIED_TOKEN_STATE = "_verified_token"
 _VERIFIED_TOKEN_KIND_STATE = "_verified_token_kind"
@@ -482,9 +564,12 @@ async def verify_token_for_request(request: Request | None, token: str) -> tuple
         return cached
 
     unverified_claims = _unverified_token_claims(token)
-    if _matches_configured_auth_service_issuer(unverified_claims):
+    if _matches_configured_runtime_session_issuer(unverified_claims):
+        claims = await _verify_runtime_session_token(token, unverified_claims=unverified_claims)
+        kind: TokenKind = "runtime"
+    elif _matches_configured_auth_service_issuer(unverified_claims):
         claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
-        kind: TokenKind = "auth_service"
+        kind = "auth_service"
     elif isinstance(unverified_claims, dict) and _is_machine_token_payload(unverified_claims):
         claims = await _verify_machine_token(token)
         kind = "machine"
@@ -761,6 +846,80 @@ async def _build_auth_service_principal(
     )
 
 
+async def _build_runtime_session_principal(
+    claims: dict,
+    *,
+    raw_token: str,
+) -> Auth0User:
+    subject = str(claims.get("sub") or "").strip()
+    if not subject:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid runtime session token: missing subject",
+        )
+
+    tenant_name = str(claims.get("tenant") or "").strip()
+    if not tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Runtime session token is missing required tenant claim.",
+        )
+
+    runtime_context = claims.get("runtime")
+    runtime_context = runtime_context if isinstance(runtime_context, dict) else {}
+    runtime_principal = runtime_context.get("principal")
+    runtime_principal = runtime_principal if isinstance(runtime_principal, dict) else {}
+    session_principal_type = str(claims.get("principal_type") or "").strip().lower()
+    principal_type: Literal["user", "machine"] = (
+        "machine" if session_principal_type in {"machine", "service"} else "user"
+    )
+
+    user_id = str(claims.get("user_id") or runtime_principal.get("userId") or subject).strip()
+    tenant_name = _apply_tenant_context(
+        tenant_name,
+        user_id=user_id,
+        invalid_detail="Runtime session token includes an invalid tenant claim.",
+    )
+
+    email = str(claims.get("email") or runtime_principal.get("email") or "").strip() or None
+    name = str(claims.get("name") or runtime_principal.get("displayName") or "").strip() or email
+    runtime_provider = str(runtime_context.get("provider") or claims.get("provider") or "").strip() or None
+    scope_path = runtime_context.get("scopePath")
+    if not isinstance(scope_path, list):
+        scope_path = []
+    effective_config = runtime_context.get("effectiveConfig")
+    if not isinstance(effective_config, dict):
+        effective_config = {}
+
+    _apply_usage_context(user_id=user_id, auth0_principal_type=principal_type)
+    await _apply_tenant_service_tier_context()
+
+    return Auth0User(
+        auth0_user_id=user_id,
+        email=email,
+        tenant_name=tenant_name,
+        name=name,
+        principal_type=principal_type,
+        auth0_client_id=str(claims.get("client_id") or "").strip() or None,
+        token_subject=subject,
+        token_scopes=_extract_token_scopes(claims),
+        token_use=str(claims.get("token_use") or "").strip() or RUNTIME_SESSION_TOKEN_USE,
+        account_id=str(claims.get("account_id") or runtime_context.get("accountId") or "").strip() or None,
+        authorized_account_id=str(claims.get("authorized_account_id") or "").strip() or None,
+        parent_account_id=str(claims.get("parent_account_id") or "").strip() or None,
+        root_account_id=str(claims.get("root_account_id") or "").strip() or None,
+        account_type=str(claims.get("account_type") or "").strip() or None,
+        role=str(claims.get("role") or "").strip() or None,
+        deployment_env=str(claims.get("deployment_env") or runtime_context.get("provider") or "").strip() or None,
+        runtime_provider=runtime_provider,
+        runtime_scope_path=list(scope_path),
+        runtime_effective_config=dict(effective_config),
+        runtime_context=dict(runtime_context),
+        token_claims=dict(claims),
+        raw_token=raw_token if principal_type == "user" else None,
+    )
+
+
 async def _build_user_principal(
     claims: dict,
     *,
@@ -859,7 +1018,7 @@ def parse_special_keys(payload: dict) -> dict:
     return payload
 
 
-def _get_dev_user() -> Auth0User:
+def _get_dev_user(request: Request | None = None) -> Auth0User:
     """
     Get a mock user for dev mode authentication bypass.
 
@@ -870,6 +1029,10 @@ def _get_dev_user() -> Auth0User:
     principal's display name and email.
     """
     tenant_name = os.environ.get("DEV_TENANT_NAME")
+    if request is not None and local_development_features_enabled():
+        requested_tenant = request.headers.get(SNC_TENANT_HEADER)
+        if isinstance(requested_tenant, str) and requested_tenant.strip():
+            tenant_name = requested_tenant.strip()
     if not tenant_name:
         raise RuntimeError(
             "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
@@ -914,7 +1077,7 @@ async def get_current_user(
     # - If credentials ARE provided, prefer real Auth0-derived identity (dynamic per user).
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user")
-        dev_user = _get_dev_user()
+        dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             user_id=dev_user.auth0_user_id,
@@ -939,7 +1102,7 @@ async def get_current_user(
     # contract: a machine token is rejected by re-running ``_verify_user_token``
     # against the user trust entries, not short-circuited to a different status.
     cached = _cached_verified_token(request, token)
-    if cached is not None and cached[0] in ("auth_service", "user"):
+    if cached is not None and cached[0] in ("auth_service", "runtime", "user"):
         kind, verified_claims = cached
         if kind == "auth_service":
             return await _build_auth_service_principal(
@@ -947,12 +1110,25 @@ async def get_current_user(
                 raw_token=token,
                 allow_machine=False,
             )
+        if kind == "runtime":
+            return await _build_runtime_session_principal(
+                verified_claims,
+                raw_token=token,
+            )
         return await _build_user_principal(
             verified_claims,
             raw_token=token,
         )
 
     unverified_claims = _unverified_token_claims(token)
+    if _matches_configured_runtime_session_issuer(unverified_claims):
+        verified_claims = await _verify_runtime_session_token(token, unverified_claims=unverified_claims)
+        _store_verified_token(request, token, "runtime", verified_claims)
+        return await _build_runtime_session_principal(
+            verified_claims,
+            raw_token=token,
+        )
+
     if _matches_configured_auth_service_issuer(unverified_claims):
         verified_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
         _store_verified_token(request, token, "auth_service", verified_claims)
@@ -984,7 +1160,7 @@ async def get_current_principal(
     """
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
-        dev_user = _get_dev_user()
+        dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             user_id=dev_user.auth0_user_id,
@@ -1019,6 +1195,11 @@ async def get_current_principal(
     # decided by a single signed verification below. A non-machine or
     # undecodable payload falls through to the unchanged user→machine path.
     unverified_claims = _unverified_token_claims(token)
+
+    if _matches_configured_runtime_session_issuer(unverified_claims):
+        runtime_claims = await _verify_runtime_session_token(token, unverified_claims=unverified_claims)
+        _store_verified_token(request, token, "runtime", runtime_claims)
+        return await _principal_from_verified(request, token, "runtime", runtime_claims)
 
     if _matches_configured_auth_service_issuer(unverified_claims):
         auth_service_claims = await _verify_auth_service_token(token, unverified_claims=unverified_claims)
@@ -1065,6 +1246,8 @@ async def _principal_from_verified(
     """
     if kind == "auth_service":
         return await _build_auth_service_principal(claims, raw_token=token, allow_machine=True)
+    if kind == "runtime":
+        return await _build_runtime_session_principal(claims, raw_token=token)
     if kind == "machine":
         return await _get_machine_principal(request, token, claims=claims)
 
@@ -1077,6 +1260,9 @@ async def _principal_from_verified(
 def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:
     if kind == "auth_service":
         return _extract_auth_service_claim(claims, "tenant")
+    if kind == "runtime":
+        tenant = claims.get("tenant")
+        return tenant.strip() if isinstance(tenant, str) and tenant.strip() else None
     if kind == "machine":
         return _extract_machine_token_tenant(claims)
     return _extract_user_token_tenant(claims)
@@ -1126,7 +1312,7 @@ async def get_optional_user(
     """
     # Dev mode bypass only when no real credentials are provided
     if settings.DEV_AUTH_BYPASS and not credentials:
-        dev_user = _get_dev_user()
+        dev_user = _get_dev_user(request)
         _apply_tenant_context(
             dev_user.tenant_name,
             user_id=dev_user.auth0_user_id,

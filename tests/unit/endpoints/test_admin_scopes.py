@@ -1,0 +1,791 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+
+from app.asgi import app
+from app.endpoints import admin_scopes
+from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from config import settings as config_settings
+from framework.plugins.contracts import (
+    AuthPrincipal,
+    ScopeOption,
+    ScopePath,
+    ScopeRef,
+    TenantMapping as PluginTenantMapping,
+)
+from framework.plugins.registry import plugin_registry
+from framework.services.scoped_config_override_service import ScopedConfigOverride
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding
+from framework.services.tenant_mapping_service import TenantMapping
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+class _FakeScopeDirectoryProvider:
+    label = "Teams"
+    description = "Team and user scopes"
+    scope_levels = [
+        {"id": "team", "label": "Team", "search_placeholder": "Search teams"},
+        {"id": "user", "label": "User", "parent_level_id": "team"},
+    ]
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[AuthPrincipal, ScopeRef | None]] = []
+
+    async def list_scope_options(
+        self,
+        *,
+        principal: AuthPrincipal,
+        parent: ScopeRef | None = None,
+    ) -> list[ScopeOption]:
+        self.calls.append((principal, parent))
+        if parent is None:
+            return [
+                ScopeOption(
+                    ref=ScopeRef(provider="teams", scope_type="team", scope_id="engineering"),
+                    display_name="Engineering",
+                    metadata={"option_id": "team:engineering"},
+                )
+            ]
+        return [
+            ScopeOption(
+                ref=ScopeRef(provider="teams", scope_type="user", scope_id="avery"),
+                display_name="Avery",
+                parent_ref=parent,
+                metadata={"role": "lead"},
+            )
+        ]
+
+
+class _FakeScopeResolver:
+    async def resolve_scope_path(
+        self,
+        *,
+        principal: AuthPrincipal,
+        scope: ScopeRef,
+    ) -> ScopePath | None:
+        return ScopePath(
+            segments=(
+                ScopeOption(
+                    ref=ScopeRef(provider=scope.provider, scope_type="team", scope_id="engineering"),
+                    display_name="Engineering",
+                ),
+                ScopeOption(
+                    ref=scope,
+                    display_name="Avery",
+                    parent_ref=ScopeRef(provider=scope.provider, scope_type="team", scope_id="engineering"),
+                ),
+            )
+        )
+
+
+class _FakeTenantMappingProvider:
+    async def resolve_tenant_mapping(
+        self,
+        *,
+        principal: AuthPrincipal,
+        scope: ScopeRef | None = None,
+    ) -> PluginTenantMapping | None:
+        if scope is None:
+            return None
+        return PluginTenantMapping(provider=scope.provider, scope=scope, tenant_name="tenant_a")
+
+
+class _FakeOverrideService:
+    def __init__(self) -> None:
+        self.upserts: list[dict[str, Any]] = []
+        self.clears: list[tuple[str, str, str]] = []
+
+    async def get_override(self, *, provider: str, scope_type: str, scope_id: str) -> ScopedConfigOverride | None:
+        if (provider, scope_type, scope_id) == ("teams", "team", "engineering"):
+            return ScopedConfigOverride(
+                id="override-team",
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                display_name="Engineering",
+                override_document={"theme": {"density": "compact"}, "enabled": True},
+                created_by_user_id="auth0|old",
+                updated_by_user_id="auth0|old",
+                created_at=None,
+                updated_at=None,
+            )
+        if (provider, scope_type, scope_id) == ("teams", "user", "avery"):
+            return ScopedConfigOverride(
+                id="override-user",
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                display_name="Avery",
+                override_document={"theme": {"accent": "green"}},
+                created_by_user_id="auth0|old",
+                updated_by_user_id="auth0|old",
+                created_at=None,
+                updated_at=None,
+            )
+        if (provider, scope_type, scope_id) == ("teams", "hq", "hq-1"):
+            return ScopedConfigOverride(
+                id="override-hq",
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                display_name="HQ 1",
+                override_document={"routing": {"queue": "hq"}, "features": {"hq_tools": True}},
+                created_by_user_id="auth0|old",
+                updated_by_user_id="auth0|old",
+                created_at=None,
+                updated_at=None,
+            )
+        if (provider, scope_type, scope_id) == ("teams", "account", "account-1"):
+            return ScopedConfigOverride(
+                id="override-account",
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                display_name="Account 1",
+                override_document={"routing": {"queue": "account"}, "features": {"account_tools": True}},
+                created_by_user_id="auth0|old",
+                updated_by_user_id="auth0|old",
+                created_at=None,
+                updated_at=None,
+            )
+        return None
+
+    async def upsert_override(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        override_document: dict[str, Any],
+        display_name: str | None = None,
+        user_id: str | None = None,
+    ) -> ScopedConfigOverride:
+        self.upserts.append(
+            {
+                "provider": provider,
+                "scope_type": scope_type,
+                "scope_id": scope_id,
+                "override_document": override_document,
+                "display_name": display_name,
+                "user_id": user_id,
+            }
+        )
+        return ScopedConfigOverride(
+            id="override-saved",
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            display_name=display_name,
+            override_document=override_document,
+            created_by_user_id=user_id,
+            updated_by_user_id=user_id,
+            created_at=None,
+            updated_at=None,
+        )
+
+    async def clear_override(self, *, provider: str, scope_type: str, scope_id: str) -> bool:
+        self.clears.append((provider, scope_type, scope_id))
+        return True
+
+
+class _FakeBindingService:
+    def __init__(self) -> None:
+        self.upserts: list[dict[str, Any]] = []
+        self.deletes: list[tuple[str, str, str, str, str]] = []
+
+    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **_: Any):
+        if (provider, scope_type, scope_id) != ("teams", "user", "avery"):
+            return []
+        return [
+            ScopedResourceBinding(
+                id="binding-user",
+                provider=provider,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                resource_type="knowledge_base",
+                resource_id="kb-user",
+                binding_action="add",
+                binding_document={},
+                inheritance_policy="inherit",
+                included_external_scope_ids=[],
+                excluded_external_scope_ids=[],
+                created_at=None,
+                updated_at=None,
+            )
+        ]
+
+    async def upsert_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+        binding_action: str = "add",
+        binding_document: dict[str, Any] | None = None,
+        inheritance_policy: str = "inherit",
+        included_external_scope_ids: list[str] | None = None,
+        excluded_external_scope_ids: list[str] | None = None,
+    ) -> ScopedResourceBinding:
+        binding_action = {"replace": "override"}.get(binding_action, binding_action)
+        self.upserts.append(
+            {
+                "provider": provider,
+                "scope_type": scope_type,
+                "scope_id": scope_id,
+                "resource_type": resource_type,
+                "resource_id": resource_id,
+                "binding_action": binding_action,
+                "binding_document": binding_document or {},
+                "inheritance_policy": inheritance_policy,
+                "included_external_scope_ids": included_external_scope_ids or [],
+                "excluded_external_scope_ids": excluded_external_scope_ids or [],
+            }
+        )
+        return ScopedResourceBinding(
+            id="binding-saved",
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            binding_action=binding_action,
+            binding_document=binding_document or {},
+            inheritance_policy=inheritance_policy,
+            included_external_scope_ids=included_external_scope_ids or [],
+            excluded_external_scope_ids=excluded_external_scope_ids or [],
+            created_at=None,
+            updated_at=None,
+        )
+
+    async def delete_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> bool:
+        self.deletes.append((provider, scope_type, scope_id, resource_type, resource_id))
+        return True
+
+
+class _FakeTenantMappingService:
+    def __init__(self) -> None:
+        self.upserts: list[dict[str, str | None]] = []
+        self.deletes: list[tuple[str, str, str]] = []
+
+    async def list_mappings(
+        self,
+        *,
+        provider: str | None = None,
+        external_scope_type: str | None = None,
+        agentflow_tenant: str | None = None,
+    ) -> list[TenantMapping]:
+        return [
+            TenantMapping(
+                id="mapping-1",
+                provider=provider or "teams",
+                external_scope_type=external_scope_type or "team",
+                external_scope_id="engineering",
+                display_name="Engineering",
+                agentflow_tenant=agentflow_tenant or "tenant_a",
+                created_at=None,
+                updated_at=None,
+            )
+        ]
+
+    async def upsert_mapping(
+        self,
+        *,
+        provider: str,
+        external_scope_type: str,
+        external_scope_id: str,
+        agentflow_tenant: str,
+        display_name: str | None = None,
+    ) -> TenantMapping:
+        self.upserts.append(
+            {
+                "provider": provider,
+                "external_scope_type": external_scope_type,
+                "external_scope_id": external_scope_id,
+                "agentflow_tenant": agentflow_tenant,
+                "display_name": display_name,
+            }
+        )
+        return TenantMapping(
+            id="mapping-saved",
+            provider=provider,
+            external_scope_type=external_scope_type,
+            external_scope_id=external_scope_id,
+            display_name=display_name,
+            agentflow_tenant=agentflow_tenant,
+            created_at=None,
+            updated_at=None,
+        )
+
+    async def delete_mapping(self, *, provider: str, external_scope_type: str, external_scope_id: str) -> bool:
+        self.deletes.append((provider, external_scope_type, external_scope_id))
+        return True
+
+
+def _admin_user() -> Auth0User:
+    return Auth0User(
+        auth0_user_id="auth0|admin",
+        email="admin@example.com",
+        tenant_name="tenant_a",
+        name="Admin User",
+        token_scopes=["agentflow:admin"],
+        token_use="user_exchange",
+        token_claims={"sub": "auth0|admin"},
+    )
+
+
+def _restore_override(key: object, previous: object) -> None:
+    if previous is _MISSING:
+        app.dependency_overrides.pop(key, None)
+    else:
+        app.dependency_overrides[key] = previous
+
+
+_MISSING = object()
+
+
+@pytest.fixture
+async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]:
+    registry_snapshot = plugin_registry.snapshot()
+    directory_provider = _FakeScopeDirectoryProvider()
+    override_service = _FakeOverrideService()
+    binding_service = _FakeBindingService()
+    tenant_mapping_service = _FakeTenantMappingService()
+
+    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "teams")
+    monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "teams")
+    monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "teams")
+
+    plugin_registry.register_scope_directory_provider("teams", directory_provider, replace=True)
+    plugin_registry.register_scope_resolver("teams", _FakeScopeResolver(), replace=True)
+    plugin_registry.register_tenant_mapping_provider("teams", _FakeTenantMappingProvider(), replace=True)
+
+    overrides = {
+        get_current_principal: app.dependency_overrides.get(get_current_principal, _MISSING),
+        admin_scopes.get_scoped_config_override_service: app.dependency_overrides.get(
+            admin_scopes.get_scoped_config_override_service,
+            _MISSING,
+        ),
+        admin_scopes.get_scoped_resource_binding_service: app.dependency_overrides.get(
+            admin_scopes.get_scoped_resource_binding_service,
+            _MISSING,
+        ),
+        admin_scopes.get_tenant_mapping_service: app.dependency_overrides.get(
+            admin_scopes.get_tenant_mapping_service,
+            _MISSING,
+        ),
+    }
+    app.dependency_overrides[get_current_principal] = _admin_user
+    app.dependency_overrides[admin_scopes.get_scoped_config_override_service] = lambda: override_service
+    app.dependency_overrides[admin_scopes.get_scoped_resource_binding_service] = lambda: binding_service
+    app.dependency_overrides[admin_scopes.get_tenant_mapping_service] = lambda: tenant_mapping_service
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield SimpleNamespace(
+            client=client,
+            directory_provider=directory_provider,
+            override_service=override_service,
+            binding_service=binding_service,
+            tenant_mapping_service=tenant_mapping_service,
+        )
+
+    for key, previous in overrides.items():
+        _restore_override(key, previous)
+    plugin_registry.restore(registry_snapshot)
+
+
+@pytest.mark.asyncio
+async def test_list_providers_and_options_use_configured_registry_provider(scope_api_client: SimpleNamespace) -> None:
+    providers_response = await scope_api_client.client.get("/api/v1/admin/scopes/providers")
+
+    assert providers_response.status_code == 200
+    assert providers_response.json() == {
+        "providers": [
+            {
+                "id": "teams",
+                "provider_id": "teams",
+                "label": "Teams",
+                "display_name": "Teams",
+                "description": "Team and user scopes",
+                "levels": [
+                    {
+                        "id": "team",
+                        "label": "Team",
+                        "description": None,
+                        "parent_level_id": None,
+                        "required": True,
+                        "placeholder": None,
+                        "search_placeholder": "Search teams",
+                        "empty_label": None,
+                        "metadata": {},
+                    },
+                    {
+                        "id": "user",
+                        "label": "User",
+                        "description": None,
+                        "parent_level_id": "team",
+                        "required": True,
+                        "placeholder": None,
+                        "search_placeholder": None,
+                        "empty_label": None,
+                        "metadata": {},
+                    },
+                ],
+                "metadata": {},
+            }
+        ]
+    }
+
+    options_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/options",
+        params={
+            "provider_id": "teams",
+            "level_id": "user",
+            "parent_level_id": "team",
+            "parent_value": "engineering",
+        },
+    )
+
+    assert options_response.status_code == 200
+    assert options_response.json()["items"] == [
+        {
+            "id": "user:avery",
+            "label": "Avery",
+            "value": "avery",
+            "level_id": "user",
+            "display_name": "Avery",
+            "description": None,
+            "parent_level_id": "team",
+            "parent_value": "engineering",
+            "disabled": False,
+            "metadata": {"role": "lead"},
+            "ref": {"provider": "teams", "scope_type": "user", "scope_id": "avery"},
+            "parent_ref": {"provider": "teams", "scope_type": "team", "scope_id": "engineering"},
+        }
+    ]
+    principal, parent = scope_api_client.directory_provider.calls[-1]
+    assert principal.subject == "auth0|admin"
+    assert parent == ScopeRef(provider="teams", scope_type="team", scope_id="engineering")
+
+
+@pytest.mark.asyncio
+async def test_path_and_effective_config_use_resolver_and_scoped_storage(scope_api_client: SimpleNamespace) -> None:
+    path_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/path",
+        params={"provider_id": "teams", "scope_type": "user", "scope_id": "avery"},
+    )
+
+    assert path_response.status_code == 200
+    assert path_response.json()["resolved"] is True
+    assert path_response.json()["path"] == [
+        {"provider": "teams", "scope_type": "team", "scope_id": "engineering"},
+        {"provider": "teams", "scope_type": "user", "scope_id": "avery"},
+    ]
+
+    effective_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/effective-config",
+        params={"provider_id": "teams", "scope_type": "user", "scope_id": "avery"},
+    )
+
+    assert effective_response.status_code == 200
+    body = effective_response.json()
+    assert body["config"] == {"theme": {"density": "compact", "accent": "green"}, "enabled": True}
+    assert [source["override_id"] for source in body["sources"][1:]] == ["override-team", "override-user"]
+    assert body["resource_bindings"] == [
+        {
+            "id": "binding-user",
+            "provider": "teams",
+            "scope_type": "user",
+            "scope_id": "avery",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-user",
+            "binding_action": "add",
+            "binding_document": {},
+            "inheritance_policy": "inherit",
+            "included_external_scope_ids": [],
+            "excluded_external_scope_ids": [],
+            "created_at": None,
+            "updated_at": None,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_effective_config_supports_tenant_default_hq_and_account_overrides(
+    scope_api_client: SimpleNamespace,
+) -> None:
+    tenant_default_response = await scope_api_client.client.post(
+        "/api/v1/admin/scopes/effective-config",
+        json={
+            "provider_id": "teams",
+            "tenant_baseline": {"routing": {"queue": "tenant"}, "features": {"chat": True}},
+        },
+    )
+
+    assert tenant_default_response.status_code == 200
+    tenant_body = tenant_default_response.json()
+    assert tenant_body["path"] == []
+    assert tenant_body["config"] == {"routing": {"queue": "tenant"}, "features": {"chat": True}}
+    assert tenant_body["sources"] == [
+        {
+            "source_type": "tenant_baseline",
+            "provider": "teams",
+            "scope_type": None,
+            "scope_id": None,
+            "display_name": "Tenant baseline",
+            "document": {"routing": {"queue": "tenant"}, "features": {"chat": True}},
+            "override_id": None,
+        }
+    ]
+
+    hq_response = await scope_api_client.client.post(
+        "/api/v1/admin/scopes/effective-config",
+        json={
+            "provider_id": "teams",
+            "tenant_baseline": {"routing": {"queue": "tenant"}, "features": {"chat": True}},
+            "path": [
+                {"scope_type": "product", "scope_id": "product-a"},
+                {"scope_type": "hq", "scope_id": "hq-1"},
+            ],
+        },
+    )
+
+    assert hq_response.status_code == 200
+    hq_body = hq_response.json()
+    assert hq_body["config"] == {
+        "routing": {"queue": "hq"},
+        "features": {"chat": True, "hq_tools": True},
+    }
+    assert [source["override_id"] for source in hq_body["sources"][1:]] == ["override-hq"]
+
+    account_response = await scope_api_client.client.post(
+        "/api/v1/admin/scopes/effective-config",
+        json={
+            "provider_id": "teams",
+            "tenant_baseline": {"routing": {"queue": "tenant"}, "features": {"chat": True}},
+            "path": [
+                {"scope_type": "product", "scope_id": "product-a"},
+                {"scope_type": "hq", "scope_id": "hq-1"},
+                {"scope_type": "account", "scope_id": "account-1"},
+            ],
+        },
+    )
+
+    assert account_response.status_code == 200
+    account_body = account_response.json()
+    assert account_body["config"] == {
+        "routing": {"queue": "account"},
+        "features": {"chat": True, "hq_tools": True, "account_tools": True},
+    }
+    assert [source["override_id"] for source in account_body["sources"][1:]] == [
+        "override-hq",
+        "override-account",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_local_override_get_returns_override_or_null(scope_api_client: SimpleNamespace) -> None:
+    override_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/overrides",
+        params={"provider_id": "teams", "scope_type": "team", "scope_id": "engineering"},
+    )
+
+    assert override_response.status_code == 200
+    assert override_response.json()["override"]["id"] == "override-team"
+    assert override_response.json()["override"]["override_document"] == {
+        "theme": {"density": "compact"},
+        "enabled": True,
+    }
+
+    fallback_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/overrides",
+        params={"provider_id": "teams", "scope_type": "account", "scope_id": "missing-account"},
+    )
+
+    assert fallback_response.status_code == 200
+    assert fallback_response.json() == {
+        "provider_id": "teams",
+        "scope_type": "account",
+        "scope_id": "missing-account",
+        "override": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_client: SimpleNamespace) -> None:
+    upsert_response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/overrides",
+        json={
+            "provider_id": "teams",
+            "scope_type": "team",
+            "scope_id": "engineering",
+            "display_name": " Engineering ",
+            "override_document": {"theme": {"density": "compact"}},
+        },
+    )
+
+    assert upsert_response.status_code == 200
+    assert upsert_response.json()["updated_by_user_id"] == "auth0|admin"
+    assert scope_api_client.override_service.upserts == [
+        {
+            "provider": "teams",
+            "scope_type": "team",
+            "scope_id": "engineering",
+            "display_name": "Engineering",
+            "override_document": {"theme": {"density": "compact"}},
+            "user_id": "auth0|admin",
+        }
+    ]
+
+    delete_response = await scope_api_client.client.delete(
+        "/api/v1/admin/scopes/overrides",
+        params={"provider_id": "teams", "scope_type": "team", "scope_id": "engineering"},
+    )
+
+    assert delete_response.status_code == 200
+    assert delete_response.json() == {"deleted": True}
+    assert scope_api_client.override_service.clears == [("teams", "team", "engineering")]
+
+
+@pytest.mark.asyncio
+async def test_resource_binding_list_upsert_and_delete_use_scoped_service(
+    scope_api_client: SimpleNamespace,
+) -> None:
+    list_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/resource-bindings",
+        params={"provider_id": "teams", "scope_type": "user", "scope_id": "avery"},
+    )
+
+    assert list_response.status_code == 200
+    assert list_response.json()["items"] == [
+        {
+            "id": "binding-user",
+            "provider": "teams",
+            "scope_type": "user",
+            "scope_id": "avery",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-user",
+            "binding_action": "add",
+            "binding_document": {},
+            "inheritance_policy": "inherit",
+            "included_external_scope_ids": [],
+            "excluded_external_scope_ids": [],
+            "created_at": None,
+            "updated_at": None,
+        }
+    ]
+
+    upsert_response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/resource-bindings",
+        json={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-account",
+            "binding": "override",
+            "binding_document": {"mode": "selected"},
+            "included_external_scope_ids": ["account-1"],
+            "excluded_external_scope_ids": ["account-2"],
+        },
+    )
+
+    assert upsert_response.status_code == 200
+    assert upsert_response.json()["id"] == "binding-saved"
+    assert scope_api_client.binding_service.upserts == [
+        {
+            "provider": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-account",
+            "binding_action": "override",
+            "binding_document": {"mode": "selected"},
+            "inheritance_policy": "inherit",
+            "included_external_scope_ids": ["account-1"],
+            "excluded_external_scope_ids": ["account-2"],
+        }
+    ]
+
+    delete_response = await scope_api_client.client.delete(
+        "/api/v1/admin/scopes/resource-bindings",
+        params={
+            "provider_id": "teams",
+            "scope_type": "account",
+            "scope_id": "account-1",
+            "resource_type": "knowledge_base",
+            "resource_id": "kb-account",
+        },
+    )
+
+    assert delete_response.status_code == 200
+    assert delete_response.json() == {"deleted": True}
+    assert scope_api_client.binding_service.deletes == [
+        ("teams", "account", "account-1", "knowledge_base", "kb-account")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tenant_mapping_crud_and_provider_resolution(scope_api_client: SimpleNamespace) -> None:
+    list_response = await scope_api_client.client.get(
+        "/api/v1/admin/scopes/tenant-mappings",
+        params={"provider_id": "teams"},
+    )
+
+    assert list_response.status_code == 200
+    assert list_response.json()["items"][0]["external_scope_id"] == "engineering"
+
+    upsert_response = await scope_api_client.client.put(
+        "/api/v1/admin/scopes/tenant-mappings",
+        json={
+            "provider_id": "teams",
+            "external_scope_type": "team",
+            "external_scope_id": "engineering",
+            "agentflow_tenant": "tenant_a",
+            "display_name": "Engineering",
+        },
+    )
+
+    assert upsert_response.status_code == 200
+    assert upsert_response.json()["id"] == "mapping-saved"
+    assert scope_api_client.tenant_mapping_service.upserts[-1] == {
+        "provider": "teams",
+        "external_scope_type": "team",
+        "external_scope_id": "engineering",
+        "agentflow_tenant": "tenant_a",
+        "display_name": "Engineering",
+    }
+
+    resolve_response = await scope_api_client.client.post(
+        "/api/v1/admin/scopes/tenant-mappings/resolve",
+        json={"provider_id": "teams", "scope_type": "team", "scope_id": "engineering", "persist": True},
+    )
+
+    assert resolve_response.status_code == 200
+    assert resolve_response.json()["source"] == "provider"
+    assert resolve_response.json()["persisted"] is True
+    assert scope_api_client.tenant_mapping_service.upserts[-1]["external_scope_id"] == "engineering"
+
+    delete_response = await scope_api_client.client.delete(
+        "/api/v1/admin/scopes/tenant-mappings",
+        params={"provider_id": "teams", "external_scope_type": "team", "external_scope_id": "engineering"},
+    )
+
+    assert delete_response.status_code == 200
+    assert delete_response.json() == {"deleted": True}
+    assert scope_api_client.tenant_mapping_service.deletes == [("teams", "team", "engineering")]

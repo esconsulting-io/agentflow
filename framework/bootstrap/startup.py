@@ -136,6 +136,11 @@ class Application:
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
+        from framework.plugins.loader import load_configured_plugins
+
+        plugin_discovery = load_configured_plugins()
+        logger.info(f"Loaded {plugin_discovery.loaded_count} AgentFlow plugin extension modules")
+
         await self._create_litellm_service()
         await self._load_application_tools()
 

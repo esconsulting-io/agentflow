@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from app.endpoints import (
     activity_router,
     admin_router,
+    admin_scopes_router,
     agent_conversations_router,
     agent_lab_router,
     artifact_types_router,
@@ -45,6 +46,7 @@ from app.endpoints import (
     prompt_blocks_router,
     prompts_router,
     recommendations_router,
+    runtime_auth_router,
     settings_router,
     skills_router,
     slack_admin_router,
@@ -534,6 +536,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 _V1_ROUTERS = (
     activity_router,
     admin_router,
+    admin_scopes_router,
     agent_conversations_router,
     agent_lab_router,
     approval_router,
@@ -567,6 +570,7 @@ _V1_ROUTERS = (
     prompts_router,
     questions_router,
     recommendations_router,
+    runtime_auth_router,
     settings_router,
     skills_router,
     slack_admin_router,

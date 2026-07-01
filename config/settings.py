@@ -382,6 +382,12 @@ def _env_path_list(name: str) -> list[str]:
 
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
+AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
+AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
+AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
+AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
+AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
+AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER", "default").strip() or "default"
 _STRICT_DISCOVERY_RAW = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "true").strip().lower()
 AGENTFLOW_STRICT_DISCOVERY = _STRICT_DISCOVERY_RAW not in {"0", "false", "no", "off"}
 
@@ -418,6 +424,11 @@ class Settings(BaseSettings):
     AUTH_SERVICE_AUDIENCE: str | None = None
     AUTH_SERVICE_JWKS_URL: str | None = None
     AUTH_SERVICE_ALGORITHMS: Annotated[list[str], NoDecode] = ["RS256"]
+    AGENTFLOW_RUNTIME_SESSION_SECRET: str | None = None
+    AGENTFLOW_RUNTIME_SESSION_ISSUER: str | None = None
+    AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
+    AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
+    AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
@@ -679,6 +690,12 @@ __all__ = [
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_CONTENT_PATHS",
+    "AGENTFLOW_EXTENSION_MODULES",
+    "AGENTFLOW_ADMIN_AUTH_PROVIDER",
+    "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
+    "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",
+    "AGENTFLOW_SCOPE_RESOLVER_PROVIDER",
+    "AGENTFLOW_TENANT_MAPPING_PROVIDER",
     "AGENTFLOW_STRICT_DISCOVERY",
     # Main agent name
     "MAIN_AGENT_NAME",

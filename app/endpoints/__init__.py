@@ -10,6 +10,7 @@ from app.endpoints import (  # noqa: F401
 )
 from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
+from app.endpoints.admin_scopes import router as admin_scopes_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
@@ -42,6 +43,7 @@ from app.endpoints.model_catalog import router as model_catalog_router
 from app.endpoints.prompt_blocks import router as prompt_blocks_router
 from app.endpoints.prompts import router as prompts_router
 from app.endpoints.recommendations import router as recommendations_router
+from app.endpoints.runtime_auth import router as runtime_auth_router
 from app.endpoints.settings import router as settings_router
 from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
@@ -59,6 +61,7 @@ from app.endpoints.wiki import router as wiki_router
 __all__ = [
     "budget_router",
     "admin_router",
+    "admin_scopes_router",
     "agent_lab_router",
     "management_router",
     "manifests_router",
@@ -82,6 +85,7 @@ __all__ = [
     "prompts_router",
     "prompt_blocks_router",
     "recommendations_router",
+    "runtime_auth_router",
     "settings_router",
     "slack_admin_router",
     "slack_events_router",

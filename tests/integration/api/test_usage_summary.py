@@ -113,6 +113,20 @@ def _assert_absent(payload: dict[str, object], fields: tuple[str, ...]) -> None:
         assert field not in payload
 
 
+def _freeze_usage_summary_clock(monkeypatch: pytest.MonkeyPatch, frozen_now: datetime) -> datetime:
+    import app.endpoints.usage as usage_endpoint
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return frozen_now.replace(tzinfo=None)
+            return frozen_now.astimezone(tz)
+
+    monkeypatch.setattr(usage_endpoint, "datetime", FixedDateTime)
+    return frozen_now
+
+
 @pytest.fixture(autouse=True)
 def _tenant_context():
     set_current_tenant(TENANT)
@@ -1026,8 +1040,8 @@ async def test_by_user_uses_recorded_monthly_spend_not_reservation_state(authed_
 
 
 @pytest.mark.asyncio
-async def test_by_user_includes_current_month_spend_for_users_outside_selected_range(authed_client):
-    now = datetime.now(timezone.utc)
+async def test_by_user_includes_current_month_spend_for_users_outside_selected_range(authed_client, monkeypatch):
+    now = _freeze_usage_summary_clock(monkeypatch, datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc))
     await _insert_event(
         created_at=now - timedelta(days=10),
         user_id="auth0|alice",
@@ -1214,9 +1228,9 @@ async def test_execution_metrics_do_not_feed_cost_summary_when_usage_events_are_
 
 
 @pytest.mark.asyncio
-async def test_execution_metrics_do_not_stack_on_usage_events(authed_client):
+async def test_execution_metrics_do_not_stack_on_usage_events(authed_client, monkeypatch):
     """Cost summary counts provider usage events, not execution-metric estimates."""
-    now = datetime.now(timezone.utc)
+    now = _freeze_usage_summary_clock(monkeypatch, datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc))
     await _insert_execution_metric(timestamp=now - timedelta(days=2), total_cost_usd=2.0)
     await _insert_event(created_at=now - timedelta(days=1), total_cost_usd=3.0)
     await _insert_execution_metric(timestamp=now, total_cost_usd=99.0)

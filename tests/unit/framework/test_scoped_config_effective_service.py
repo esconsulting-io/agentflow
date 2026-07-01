@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from framework.plugins.contracts import ScopeRef
+from framework.services.scoped_config_effective_service import (
+    ScopedConfigEffectiveService,
+    compute_effective_resource_bindings,
+    merge_json_objects,
+)
+from framework.services.scoped_config_override_service import ScopedConfigOverride
+from framework.services.scoped_resource_binding_service import ScopedResourceBinding
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+class _FakeOverrideService:
+    def __init__(self, overrides: dict[tuple[str, str, str], ScopedConfigOverride]) -> None:
+        self._overrides = overrides
+        self.calls: list[tuple[str, str, str]] = []
+
+    async def get_override(self, *, provider: str, scope_type: str, scope_id: str) -> ScopedConfigOverride | None:
+        self.calls.append((provider, scope_type, scope_id))
+        return self._overrides.get((provider, scope_type, scope_id))
+
+
+class _FakeBindingService:
+    def __init__(self, bindings: dict[tuple[str, str, str], list[ScopedResourceBinding]]) -> None:
+        self._bindings = bindings
+        self.calls: list[tuple[str, str, str]] = []
+
+    async def list_bindings(self, *, provider: str, scope_type: str, scope_id: str, **_: Any):
+        self.calls.append((provider, scope_type, scope_id))
+        return self._bindings.get((provider, scope_type, scope_id), [])
+
+
+def _override(
+    *,
+    scope_type: str,
+    scope_id: str,
+    document: dict[str, Any],
+    display_name: str,
+) -> ScopedConfigOverride:
+    return ScopedConfigOverride(
+        id=f"{scope_type}-{scope_id}",
+        provider="external",
+        scope_type=scope_type,
+        scope_id=scope_id,
+        display_name=display_name,
+        override_document=document,
+        created_by_user_id="user-1",
+        updated_by_user_id="user-2",
+        created_at=None,
+        updated_at=None,
+    )
+
+
+def _binding(
+    scope_type: str,
+    scope_id: str,
+    *,
+    resource_type: str = "knowledge_base",
+    resource_id: str = "kb-1",
+    binding_action: str = "add",
+    binding_document: dict[str, Any] | None = None,
+) -> ScopedResourceBinding:
+    return ScopedResourceBinding(
+        id=f"binding-{scope_type}-{scope_id}-{resource_id}",
+        provider="external",
+        scope_type=scope_type,
+        scope_id=scope_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        binding_action=binding_action,
+        binding_document=binding_document or {},
+        inheritance_policy="inherit",
+        included_external_scope_ids=[],
+        excluded_external_scope_ids=[],
+        created_at=None,
+        updated_at=None,
+    )
+
+
+def test_merge_json_objects_deep_merges_without_mutating_inputs() -> None:
+    base = {"theme": {"mode": "light", "density": "comfortable"}, "enabled": False}
+    override = {"theme": {"density": "compact"}, "enabled": True}
+
+    merged = merge_json_objects(base, override)
+
+    assert merged == {"theme": {"mode": "light", "density": "compact"}, "enabled": True}
+    assert base == {"theme": {"mode": "light", "density": "comfortable"}, "enabled": False}
+    assert override == {"theme": {"density": "compact"}, "enabled": True}
+
+
+@pytest.mark.asyncio
+async def test_effective_config_applies_override_documents_in_path_order() -> None:
+    override_service = _FakeOverrideService(
+        {
+            ("external", "product", "product-a"): _override(
+                scope_type="product",
+                scope_id="product-a",
+                display_name="Mariana Tek",
+                document={"features": {"agent_lab": True}, "theme": {"density": "comfortable"}},
+            ),
+            ("external", "account", "hq"): _override(
+                scope_type="account",
+                scope_id="hq",
+                display_name="Mariana Tek HQ",
+                document={"features": {"agent_lab": False}, "theme": {"accent": "blue"}},
+            ),
+        }
+    )
+    binding_service = _FakeBindingService({("external", "account", "hq"): [_binding("account", "hq")]})
+    service = ScopedConfigEffectiveService(
+        override_service=override_service,
+        resource_binding_service=binding_service,
+    )
+
+    result = await service.get_effective_config(
+        provider=" External ",
+        path=[
+            ScopeRef(provider="External", scope_type="Product", scope_id="product-a"),
+            ScopeRef(provider="external", scope_type="account", scope_id="hq"),
+        ],
+        tenant_baseline={"features": {"chat": True}, "theme": {"mode": "light"}},
+    )
+
+    assert result.provider == "external"
+    assert [scope.scope_type for scope in result.path] == ["product", "account"]
+    assert result.config == {
+        "features": {"chat": True, "agent_lab": False},
+        "theme": {"mode": "light", "density": "comfortable", "accent": "blue"},
+    }
+    assert [source.source_type for source in result.sources] == ["tenant_baseline", "override", "override"]
+    assert [source.scope_id for source in result.sources[1:]] == ["product-a", "hq"]
+    assert [binding.resource_id for binding in result.resource_bindings] == ["kb-1"]
+    assert [binding.resource_id for binding in result.effective_resource_bindings] == ["kb-1"]
+    assert [source.source_type for source in result.resource_binding_sources] == ["local"]
+    assert override_service.calls == [
+        ("external", "product", "product-a"),
+        ("external", "account", "hq"),
+    ]
+    assert binding_service.calls == [
+        ("external", "product", "product-a"),
+        ("external", "account", "hq"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_effective_config_rejects_mixed_provider_paths() -> None:
+    service = ScopedConfigEffectiveService(
+        override_service=_FakeOverrideService({}),
+        resource_binding_service=_FakeBindingService({}),
+    )
+
+    with pytest.raises(ValueError, match="path scope providers must match provider"):
+        await service.get_effective_config(
+            provider="external",
+            path=[ScopeRef(provider="other", scope_type="account", scope_id="hq")],
+        )
+
+
+@pytest.mark.asyncio
+async def test_effective_config_falls_back_to_inherited_override_when_leaf_is_deleted() -> None:
+    override_service = _FakeOverrideService(
+        {
+            ("external", "team", "engineering"): _override(
+                scope_type="team",
+                scope_id="engineering",
+                display_name="Engineering",
+                document={"theme": {"density": "compact"}, "features": {"chat": True}},
+            )
+        }
+    )
+    service = ScopedConfigEffectiveService(
+        override_service=override_service,
+        resource_binding_service=_FakeBindingService({}),
+    )
+
+    result = await service.get_effective_config(
+        provider="external",
+        path=[
+            ScopeRef(provider="external", scope_type="team", scope_id="engineering"),
+            ScopeRef(provider="external", scope_type="user", scope_id="avery"),
+        ],
+        tenant_baseline={"theme": {"mode": "light"}, "features": {"chat": False, "wiki": True}},
+    )
+
+    assert result.config == {
+        "theme": {"mode": "light", "density": "compact"},
+        "features": {"chat": True, "wiki": True},
+    }
+    assert [source.scope_id for source in result.sources[1:]] == ["engineering"]
+    assert override_service.calls == [
+        ("external", "team", "engineering"),
+        ("external", "user", "avery"),
+    ]
+
+
+def test_effective_resource_bindings_apply_add_remove_and_override_in_path_order() -> None:
+    leaf = ScopeRef(provider="external", scope_type="user", scope_id="avery")
+
+    effective = compute_effective_resource_bindings(
+        [
+            _binding(
+                "team",
+                "engineering",
+                resource_id="kb-1",
+                binding_document={"limits": {"top_k": 8}, "label": "Team KB"},
+            ),
+            _binding("team", "engineering", resource_type="skill", resource_id="skill-1"),
+            _binding("user", "avery", resource_id="kb-1", binding_action="remove"),
+            _binding(
+                "user",
+                "avery",
+                resource_type="skill",
+                resource_id="skill-1",
+                binding_action="override",
+                binding_document={"limits": {"top_k": 3}},
+            ),
+            _binding("user", "avery", resource_id="kb-2", binding_document={"label": "Avery KB"}),
+        ],
+        leaf_scope=leaf,
+    )
+
+    assert [(binding.resource_type, binding.resource_id) for binding in effective] == [
+        ("knowledge_base", "kb-2"),
+        ("skill", "skill-1"),
+    ]
+    assert effective[0].source_type == "local"
+    assert effective[0].binding_document == {"label": "Avery KB"}
+    assert effective[1].source_type == "local"
+    assert effective[1].binding_document == {"limits": {"top_k": 3}}

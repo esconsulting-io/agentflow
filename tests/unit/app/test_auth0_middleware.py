@@ -886,7 +886,7 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
         seen.append(tenant_name)
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_optional_user(_request(), None)
@@ -906,7 +906,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
         raise RuntimeError("tenant context unavailable")
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
 
@@ -944,13 +944,31 @@ async def test_get_current_user_returns_dev_user_when_bypass_enabled_and_no_cred
         seen.append(tenant_name)
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
 
     user = await auth0_middleware.get_current_user(_request(), None)
 
     assert user == expected_dev_user
     assert seen == ["dev-tenant"]
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_dev_bypass_honors_snc_tenant_header_in_local_dev(monkeypatch):
+    seen: list[str | None] = []
+
+    def capture_set_current_tenant(tenant_name: str | None) -> None:
+        seen.append(tenant_name)
+
+    monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
+    monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
+    monkeypatch.setattr(auth0_middleware, "local_development_features_enabled", lambda: True)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", capture_set_current_tenant)
+
+    user = await auth0_middleware.get_current_user(_request({"snc-tenant": "runtime_demo_tenant"}), None)
+
+    assert user.tenant_name == "runtime_demo_tenant"
+    assert seen == ["runtime_demo_tenant"]
 
 
 def test_parse_special_keys_extracts_agentflow_claims():
@@ -1220,7 +1238,7 @@ async def test_dev_auth_bypass_sets_usage_context_to_human(monkeypatch, _reset_u
     expected_dev_user = _auth0_user(user_id="dev|local-user", tenant="dev-tenant")
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_request(), None)
@@ -1345,7 +1363,7 @@ async def test_dev_bypass_binds_tool_context_tenant(monkeypatch):
     expected_dev_user = _auth0_user(user_id="dev|local-user", tenant="dev-tenant")
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda: expected_dev_user)
+    monkeypatch.setattr(auth0_middleware, "_get_dev_user", lambda _request=None: expected_dev_user)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     await auth0_middleware.get_current_user(_request(), None)

@@ -1,0 +1,307 @@
+"""Generic provider-scoped resource binding storage."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from framework.database.migration_models import ScopedResourceBindingModel
+from framework.plugins.contracts import ScopeRef
+from framework.services._scoped_storage_common import (
+    DatabaseProvider,
+    default_database_provider,
+    normalize_json_object,
+    normalize_key,
+    normalize_required_string,
+    normalize_scope_path,
+    normalize_string_list,
+)
+
+SCOPED_RESOURCE_BINDING_ACTIONS = frozenset({"add", "remove", "override"})
+SCOPED_RESOURCE_BINDING_ACTION_ALIASES = {
+    "include": "add",
+    "enable": "add",
+    "exclude": "remove",
+    "disable": "remove",
+    "replace": "override",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedResourceBinding:
+    id: str | None
+    provider: str
+    scope_type: str
+    scope_id: str
+    resource_type: str
+    resource_id: str
+    binding_action: str
+    binding_document: dict[str, Any]
+    inheritance_policy: str
+    included_external_scope_ids: list[str]
+    excluded_external_scope_ids: list[str]
+    created_at: datetime | None
+    updated_at: datetime | None
+
+
+def _binding_from_model(row: ScopedResourceBindingModel) -> ScopedResourceBinding:
+    return ScopedResourceBinding(
+        id=str(row.id) if row.id is not None else None,
+        provider=row.provider,
+        scope_type=row.scope_type,
+        scope_id=row.scope_id,
+        resource_type=row.resource_type,
+        resource_id=row.resource_id,
+        binding_action=getattr(row, "binding_action", "add") or "add",
+        binding_document=dict(getattr(row, "binding_document", None) or {}),
+        inheritance_policy=row.inheritance_policy,
+        included_external_scope_ids=list(row.included_external_scope_ids or []),
+        excluded_external_scope_ids=list(row.excluded_external_scope_ids or []),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+class ScopedResourceBindingService:
+    """Persistence for provider-agnostic scoped resource bindings."""
+
+    def __init__(self, database_provider: DatabaseProvider = default_database_provider) -> None:
+        self._database_provider = database_provider
+
+    async def upsert_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+        binding_action: str = "add",
+        binding_document: dict[str, Any] | None = None,
+        inheritance_policy: str = "inherit",
+        included_external_scope_ids: Sequence[object] | None = None,
+        excluded_external_scope_ids: Sequence[object] | None = None,
+    ) -> ScopedResourceBinding:
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+        resource_type = normalize_key(resource_type, "resource_type")
+        resource_id = normalize_required_string(resource_id, "resource_id")
+        binding_action = normalize_key(binding_action, "binding_action", max_length=32)
+        binding_action = SCOPED_RESOURCE_BINDING_ACTION_ALIASES.get(binding_action, binding_action)
+        if binding_action not in SCOPED_RESOURCE_BINDING_ACTIONS:
+            allowed = ", ".join(sorted(SCOPED_RESOURCE_BINDING_ACTIONS))
+            raise ValueError(f"binding_action must be one of: {allowed}")
+        binding_document = normalize_json_object(binding_document, "binding_document")
+        inheritance_policy = normalize_key(inheritance_policy, "inheritance_policy")
+        included_external_scope_ids = normalize_string_list(included_external_scope_ids, "included_external_scope_ids")
+        excluded_external_scope_ids = normalize_string_list(excluded_external_scope_ids, "excluded_external_scope_ids")
+        overlap = set(included_external_scope_ids) & set(excluded_external_scope_ids)
+        if overlap:
+            overlapping_ids = ", ".join(sorted(overlap))
+            raise ValueError(f"external scope ids cannot be both included and excluded: {overlapping_ids}")
+
+        insert_stmt = pg_insert(ScopedResourceBindingModel).values(
+            provider=provider,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            binding_action=binding_action,
+            binding_document=binding_document,
+            inheritance_policy=inheritance_policy,
+            included_external_scope_ids=included_external_scope_ids,
+            excluded_external_scope_ids=excluded_external_scope_ids,
+        )
+        stmt = insert_stmt.on_conflict_do_update(
+            index_elements=["provider", "scope_type", "scope_id", "resource_type", "resource_id"],
+            set_={
+                "binding_action": insert_stmt.excluded.binding_action,
+                "binding_document": insert_stmt.excluded.binding_document,
+                "inheritance_policy": insert_stmt.excluded.inheritance_policy,
+                "included_external_scope_ids": insert_stmt.excluded.included_external_scope_ids,
+                "excluded_external_scope_ids": insert_stmt.excluded.excluded_external_scope_ids,
+                "updated_at": sa.func.now(),
+            },
+        ).returning(ScopedResourceBindingModel)
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(stmt)
+            row = result.scalar_one()
+            await session.commit()
+            return _binding_from_model(row)
+
+    async def get_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> ScopedResourceBinding | None:
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+        resource_type = normalize_key(resource_type, "resource_type")
+        resource_id = normalize_required_string(resource_id, "resource_id")
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.select(ScopedResourceBindingModel).where(
+                    ScopedResourceBindingModel.provider == provider,
+                    ScopedResourceBindingModel.scope_type == scope_type,
+                    ScopedResourceBindingModel.scope_id == scope_id,
+                    ScopedResourceBindingModel.resource_type == resource_type,
+                    ScopedResourceBindingModel.resource_id == resource_id,
+                )
+            )
+            row = result.scalar_one_or_none()
+            return _binding_from_model(row) if row is not None else None
+
+    async def list_bindings(
+        self,
+        *,
+        provider: str | None = None,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+    ) -> list[ScopedResourceBinding]:
+        conditions = []
+        if provider is not None:
+            conditions.append(ScopedResourceBindingModel.provider == normalize_key(provider, "provider"))
+        if scope_type is not None:
+            conditions.append(ScopedResourceBindingModel.scope_type == normalize_key(scope_type, "scope_type"))
+        if scope_id is not None:
+            conditions.append(ScopedResourceBindingModel.scope_id == normalize_required_string(scope_id, "scope_id"))
+        if resource_type is not None:
+            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+        if resource_id is not None:
+            conditions.append(
+                ScopedResourceBindingModel.resource_id == normalize_required_string(resource_id, "resource_id")
+            )
+
+        stmt = sa.select(ScopedResourceBindingModel)
+        if conditions:
+            stmt = stmt.where(*conditions)
+        stmt = stmt.order_by(
+            ScopedResourceBindingModel.provider,
+            ScopedResourceBindingModel.scope_type,
+            ScopedResourceBindingModel.scope_id,
+            ScopedResourceBindingModel.resource_type,
+            ScopedResourceBindingModel.resource_id,
+        )
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(stmt)
+            return [_binding_from_model(row) for row in result.scalars().all()]
+
+    async def list_bindings_for_path(
+        self,
+        *,
+        provider: str,
+        path: list[ScopeRef] | tuple[ScopeRef, ...],
+        resource_type: str | None = None,
+    ) -> list[ScopedResourceBinding]:
+        provider = normalize_key(provider, "provider")
+        normalized_path = normalize_scope_path(provider=provider, path=path)
+        if not normalized_path:
+            return []
+
+        scope_keys = [(scope.scope_type, scope.scope_id) for scope in normalized_path]
+        conditions = [
+            ScopedResourceBindingModel.provider == provider,
+            sa.tuple_(ScopedResourceBindingModel.scope_type, ScopedResourceBindingModel.scope_id).in_(scope_keys),
+        ]
+        if resource_type is not None:
+            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+
+        stmt = (
+            sa.select(ScopedResourceBindingModel)
+            .where(*conditions)
+            .order_by(
+                ScopedResourceBindingModel.resource_type,
+                ScopedResourceBindingModel.resource_id,
+            )
+        )
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(stmt)
+            rows_by_scope: dict[tuple[str, str], list[ScopedResourceBinding]] = {key: [] for key in scope_keys}
+            for row in result.scalars().all():
+                rows_by_scope[(row.scope_type, row.scope_id)].append(_binding_from_model(row))
+
+        return [binding for key in scope_keys for binding in rows_by_scope.get(key, [])]
+
+    async def delete_binding(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> bool:
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+        resource_type = normalize_key(resource_type, "resource_type")
+        resource_id = normalize_required_string(resource_id, "resource_id")
+
+        stmt = (
+            sa.delete(ScopedResourceBindingModel)
+            .where(
+                ScopedResourceBindingModel.provider == provider,
+                ScopedResourceBindingModel.scope_type == scope_type,
+                ScopedResourceBindingModel.scope_id == scope_id,
+                ScopedResourceBindingModel.resource_type == resource_type,
+                ScopedResourceBindingModel.resource_id == resource_id,
+            )
+            .returning(ScopedResourceBindingModel.id)
+        )
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(stmt)
+            deleted_id = result.scalar_one_or_none()
+            await session.commit()
+            return deleted_id is not None
+
+    async def clear_scope_bindings(
+        self,
+        *,
+        provider: str,
+        scope_type: str,
+        scope_id: str,
+        resource_type: str | None = None,
+    ) -> int:
+        provider = normalize_key(provider, "provider")
+        scope_type = normalize_key(scope_type, "scope_type")
+        scope_id = normalize_required_string(scope_id, "scope_id")
+
+        conditions = [
+            ScopedResourceBindingModel.provider == provider,
+            ScopedResourceBindingModel.scope_type == scope_type,
+            ScopedResourceBindingModel.scope_id == scope_id,
+        ]
+        if resource_type is not None:
+            conditions.append(ScopedResourceBindingModel.resource_type == normalize_key(resource_type, "resource_type"))
+
+        stmt = sa.delete(ScopedResourceBindingModel).where(*conditions).returning(ScopedResourceBindingModel.id)
+
+        db = await self._database_provider()
+        async with db.async_session_factory() as session:
+            result = await session.execute(stmt)
+            deleted_ids = result.scalars().all()
+            await session.commit()
+            return len(deleted_ids)

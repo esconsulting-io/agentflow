@@ -99,6 +99,10 @@ from framework.execution.request_preparation import (
     _load_user_settings,
 )
 from framework.execution.runtime_context import RuntimeContext
+from framework.execution.scoped_runtime import (
+    apply_runtime_effective_resources_to_request,
+    merge_runtime_effective_settings,
+)
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
@@ -1681,6 +1685,8 @@ async def _chat_with_agent_impl(
             credentials=credentials,
             agent_id=id,
         )
+        user_settings = merge_runtime_effective_settings(user_settings, current_user)
+        apply_runtime_effective_resources_to_request(request, current_user)
 
         # Apply DB-stored user defaults; validate model against the registry
         # so a stale persisted value doesn't produce opaque LLM errors.

@@ -15,7 +15,7 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 359 non-doc mounted routes
+The expected sets below freeze the current surface: 377 non-doc mounted routes
 (see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
 four documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
@@ -59,8 +59,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # POST /api/v1/slack/events, POST /api/v1/slack/interactivity, and tenant-scoped
 # equivalents under /api/v1/slack/tenants/{tenant_id}/*, plus the tenant-admin
 # Slack control-plane routes. When you intentionally add or remove a non-doc
-# route, bump this count to match.
-EXPECTED_NON_DOC_ROUTE_COUNT = 359
+# route, bump this count to match. Runtime-scoped configuration adds the scoped
+# admin control-plane routes and runtime auth exchange endpoint.
+EXPECTED_NON_DOC_ROUTE_COUNT = 376
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

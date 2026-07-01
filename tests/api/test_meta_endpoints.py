@@ -214,6 +214,39 @@ async def test_models_excludes_tenant_disabled_models_and_providers(client_with_
 
 
 @pytest.mark.asyncio
+async def test_models_applies_runtime_scoped_availability(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy("platform", frozenset(), frozenset()),
+    )
+    app.dependency_overrides[get_current_user] = lambda: Auth0User(
+        auth0_user_id="runtime|scoped-user",
+        email="scoped-user@example.com",
+        tenant_name="syncly",
+        runtime_provider="teams",
+        runtime_scope_path=[
+            {"provider": "teams", "scopeType": "team", "scopeId": "engineering"},
+            {"provider": "teams", "scopeType": "user", "scopeId": "avery"},
+        ],
+        runtime_effective_config={
+            "modelAccess": {
+                "disabledProviders": ["xai"],
+                "disabledModels": ["openai/gpt-5.4"],
+            },
+        },
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert not any(item["provider"] == "xai" for item in body)
+    assert not any(item["id"] == "openai/gpt-5.4" for item in body)
+
+
+@pytest.mark.asyncio
 async def test_models_excludes_tenant_allowed_bedrock_models_outside_registry(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,

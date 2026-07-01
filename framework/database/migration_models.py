@@ -16,6 +16,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
@@ -1809,4 +1810,129 @@ class TenantIntegrationModel(Base):
             postgresql_where=sa.text("deleted_at IS NULL"),
         ),
         Index("ix_tenant_integrations_deleted", "deleted_at"),
+    )
+
+
+class TenantMappingModel(Base):
+    """Mapping from an external provider scope to an AgentFlow tenant."""
+
+    __tablename__ = "tenant_mappings"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    provider = Column(String(64), nullable=False)
+    external_scope_type = Column(String(64), nullable=False)
+    external_scope_id = Column(String(255), nullable=False)
+    display_name = Column(String(255), nullable=True)
+    agentflow_tenant = Column(String(63), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint(
+            "provider",
+            "external_scope_type",
+            "external_scope_id",
+            name="uq_tenant_mappings_provider_external_scope",
+        ),
+        Index("ix_tenant_mappings_provider", "provider"),
+        Index("ix_tenant_mappings_external_scope", "provider", "external_scope_type", "external_scope_id"),
+        Index("ix_tenant_mappings_agentflow_tenant", "agentflow_tenant"),
+    )
+
+
+class ScopedConfigOverrideModel(Base):
+    """Provider-scoped configuration override document for an arbitrary scope."""
+
+    __tablename__ = "scoped_config_overrides"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    provider = Column(String(64), nullable=False)
+    scope_type = Column(String(64), nullable=False)
+    scope_id = Column(String(255), nullable=False)
+    display_name = Column(String(255), nullable=True)
+    override_document = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    created_by_user_id = Column(String(255), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(override_document) = 'object'",
+            name="check_scoped_config_overrides_document_object",
+        ),
+        UniqueConstraint(
+            "provider",
+            "scope_type",
+            "scope_id",
+            name="uq_scoped_config_overrides_provider_scope",
+        ),
+        Index("ix_scoped_config_overrides_provider", "provider"),
+        Index("ix_scoped_config_overrides_scope", "provider", "scope_type", "scope_id"),
+        Index("ix_scoped_config_overrides_updated", "updated_at"),
+    )
+
+
+class ScopedResourceBindingModel(Base):
+    """Provider resource binding for an arbitrary scope."""
+
+    __tablename__ = "scoped_resource_bindings"
+    __mapper_args__ = {"eager_defaults": True}
+
+    id = Column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        server_default=sa.text("gen_random_uuid()"),
+    )
+    provider = Column(String(64), nullable=False)
+    scope_type = Column(String(64), nullable=False)
+    scope_id = Column(String(255), nullable=False)
+    resource_type = Column(String(64), nullable=False)
+    resource_id = Column(String(255), nullable=False)
+    binding_action = Column(String(32), nullable=False, server_default="add")
+    binding_document = Column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    inheritance_policy = Column(String(64), nullable=False, server_default="inherit")
+    included_external_scope_ids = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    excluded_external_scope_ids = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "binding_action IN ('add', 'remove', 'override')",
+            name="check_scoped_resource_bindings_action",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(binding_document) = 'object'",
+            name="check_scoped_resource_bindings_document_object",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(included_external_scope_ids) = 'array'",
+            name="check_scoped_resource_bindings_included_array",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(excluded_external_scope_ids) = 'array'",
+            name="check_scoped_resource_bindings_excluded_array",
+        ),
+        UniqueConstraint(
+            "provider",
+            "scope_type",
+            "scope_id",
+            "resource_type",
+            "resource_id",
+            name="uq_scoped_resource_bindings_provider_scope_resource",
+        ),
+        Index("ix_scoped_resource_bindings_scope", "provider", "scope_type", "scope_id"),
+        Index("ix_scoped_resource_bindings_resource", "provider", "resource_type", "resource_id"),
+        Index("ix_scoped_resource_bindings_inheritance_policy", "inheritance_policy"),
     )

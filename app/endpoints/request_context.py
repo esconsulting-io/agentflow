@@ -51,6 +51,7 @@ def set_resolved_request_tool_context(
             scopes=tuple(token_scopes),
             token_use=getattr(current_user, "token_use", None),
             deployment_env=getattr(current_user, "deployment_env", None),
+            runtime_context=dict(getattr(current_user, "runtime_context", {}) or {}),
             raw_token=bearer_token,
             claims=dict(token_claims),
         ),

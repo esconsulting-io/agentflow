@@ -33,6 +33,7 @@ class AuthPrincipal:
     scopes: tuple[str, ...] = ()
     token_use: str | None = None
     deployment_env: str | None = None
+    runtime_context: dict[str, Any] = field(default_factory=dict, repr=False)
     raw_token: str | None = field(default=None, repr=False)
     claims: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -119,6 +120,17 @@ def set_auth_principal(principal: AuthPrincipal | None) -> None:
 def get_auth_principal() -> AuthPrincipal | None:
     """Return the rich auth principal for the current execution context."""
     return current_auth_principal.get()
+
+
+def get_runtime_scoped_context() -> dict[str, Any]:
+    """Return plugin runtime scope/config metadata attached to the current request."""
+    principal = current_auth_principal.get()
+    if principal is None:
+        return {}
+    if isinstance(principal.runtime_context, dict) and principal.runtime_context:
+        return dict(principal.runtime_context)
+    runtime_claim = principal.claims.get("runtime") if isinstance(principal.claims, dict) else None
+    return dict(runtime_claim) if isinstance(runtime_claim, dict) else {}
 
 
 def set_tenant_context(tenant_id: str, user_id: str | None) -> None:

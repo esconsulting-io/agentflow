@@ -17,6 +17,7 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -111,7 +112,8 @@ async def list_agents() -> list[dict]:
 )
 async def list_available_models(current_user: Auth0User = Depends(get_current_user)) -> list[dict]:
     available_models: list[dict] = []
-    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
+    tenant_policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
+    policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
     model_ids = set(get_supported_model_ids_for_display())
     if policy.uses_byo:
         model_ids.update(policy.allowed_models)
