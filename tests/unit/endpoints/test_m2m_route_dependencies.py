@@ -55,11 +55,20 @@ def test_subagent_management_routes_use_current_principal_dependency() -> None:
 
 
 def test_tenant_provisioning_routes_use_current_principal_dependency() -> None:
-    route = _get_route(tenant_provisioning_router, "/tenants/{tenant}/provision")
-    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+    missing_principal = []
+    unexpected_user_dependency = []
+    for route in tenant_provisioning_router.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+        route_label = f"{sorted(route.methods)} {route.path}"
+        if get_current_principal not in dependency_calls:
+            missing_principal.append(route_label)
+        if get_current_user in dependency_calls:
+            unexpected_user_dependency.append(route_label)
 
-    assert get_current_principal in dependency_calls
-    assert get_current_user not in dependency_calls
+    assert missing_principal == []
+    assert unexpected_user_dependency == []
 
 
 def test_management_routes_require_current_user_dependency() -> None:

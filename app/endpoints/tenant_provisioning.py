@@ -35,6 +35,12 @@ class TenantProvisionResponse(BaseModel):
     errors: list[str] = []
 
 
+class TenantProvisionStatusResponse(BaseModel):
+    tenant: str
+    database_exists: bool
+    provisioned: bool
+
+
 class TenantDeprovisionRequest(BaseModel):
     """Options for a tenant deprovisioning run."""
 
@@ -82,6 +88,35 @@ async def provision_tenant(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
     return TenantProvisionResponse(**result)
+
+
+@router.get(
+    "/tenants/{tenant}/provisioning-status",
+    summary="Check whether a tenant database exists",
+    response_model=TenantProvisionStatusResponse,
+)
+async def get_tenant_provisioning_status(
+    tenant: str,
+    current_principal: Auth0User = Depends(get_current_principal),
+) -> TenantProvisionStatusResponse:
+    """Return tenant database readiness without opening a tenant-scoped DB connection."""
+    await require_tenant_admin_principal(
+        current_principal,
+        detail="Tenant admin permission required for tenant provisioning status.",
+    )
+
+    try:
+        database_exists = await TenantProvisioner().database_exists(tenant)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+
+    return TenantProvisionStatusResponse(
+        tenant=tenant,
+        database_exists=database_exists,
+        provisioned=database_exists,
+    )
 
 
 @router.delete(
