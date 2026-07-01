@@ -19,7 +19,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, DatabaseInterface, db_pgbouncer_mode_enabled
+from framework.database.base import DatabaseConfig, DatabaseInterface, db_pgbouncer_mode_enabled, parse_env_bool
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.logging.enhanced_logger import get_logger
 
@@ -33,6 +33,7 @@ logger = get_logger()
 # that tenant's database.
 _current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
 _tenant_database_instances: dict[str, DatabaseInterface] = {}
+_tenant_database_instances_guard = asyncio.Lock()
 _tenant_init_locks: dict[str, asyncio.Lock] = {}
 _tenant_init_locks_guard = asyncio.Lock()
 _healthcheck_database_instance: DatabaseInterface | None = None
@@ -51,6 +52,19 @@ _EXPECTED_ALEMBIC_HEADS: frozenset[str] | None = None
 
 
 _VALID_TENANT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+def _int_env(name: str, default: int, *, minimum: int) -> int:
+    raw = os.getenv(name)
+    try:
+        value = default if raw is None else int(raw)
+    except ValueError as exc:
+        logger.error(f"Invalid database pool configuration: {name} must be an integer")
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        logger.error(f"Invalid database pool configuration: {name} must be greater than or equal to {minimum}")
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
+    return value
 
 
 def validate_tenant_name(name: str) -> str:
@@ -98,8 +112,8 @@ async def tenant_context(tenant_name: str):
 
 
 def get_initialized_tenants() -> list[str]:
-    """Return tenant names with initialized database instances in this process."""
-    return list(_tenant_database_instances.keys())
+    """Return a snapshot of tenant names with initialized database instances in this process."""
+    return list(_tenant_database_instances.copy())
 
 
 async def _get_tenant_lock(tenant_name: str) -> asyncio.Lock:
@@ -189,18 +203,21 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
         parsed = parsed.set(drivername="postgresql+asyncpg")
 
     # Connection math for multi-replica deployment:
-    # Total PG connections = replicas * tenants * (pool_size + max_overflow)
-    # E.g. 4 replicas * 20 tenants * 15 = 1,200 connections.
-    # Aurora max_connections scales with instance size (~2000 for db.r6g.large).
-    # Tune via DB_POOL_SIZE / DB_MAX_OVERFLOW env vars.
+    # Total worst-case PG connections = replicas * tenants * (pool_size + max_overflow)
+    # plus one readiness slot per process. Defaults favor slot conservation
+    # because each tenant has an independent SQLAlchemy engine/pool in every
+    # replica. Use DB_MAX_OVERFLOW only when the database's max_connections
+    # budget has been checked against tenant count and replica count.
     return DatabaseConfig(
         database_type="postgresql",
         connection_string=parsed.render_as_string(hide_password=False),
-        pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
-        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
-        pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
-        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "3600")),
-        echo=os.getenv("DB_ECHO", "false").lower() == "true",
+        pool_size=_int_env("DB_POOL_SIZE", 5, minimum=1),
+        max_overflow=_int_env("DB_MAX_OVERFLOW", 0, minimum=0),
+        pool_timeout=_int_env("DB_POOL_TIMEOUT", 30, minimum=1),
+        pool_recycle=_int_env("DB_POOL_RECYCLE", 3600, minimum=1),
+        pool_pre_ping=parse_env_bool("DB_POOL_PRE_PING", True),
+        pool_use_lifo=parse_env_bool("DB_POOL_USE_LIFO", True),
+        echo=parse_env_bool("DB_ECHO", False),
         pgbouncer_mode=db_pgbouncer_mode_enabled(),
     )
 
@@ -210,6 +227,27 @@ def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
     if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
     return PostgreSQLDatabase(config)
+
+
+def _parse_healthcheck_database_config() -> DatabaseConfig:
+    """Return the unscoped readiness DB config without spending tenant pool capacity."""
+    return parse_database_url(_build_healthcheck_database_url()).model_copy(
+        update={
+            "pool_size": 1,
+            "max_overflow": 0,
+        }
+    )
+
+
+async def _healthcheck_database() -> DatabaseInterface:
+    """Return the singleton unscoped readiness database instance."""
+    global _healthcheck_database_instance
+    async with _healthcheck_database_lock:
+        if _healthcheck_database_instance is None:
+            instance = create_database_instance(_parse_healthcheck_database_config())
+            await instance.initialize()
+            _healthcheck_database_instance = instance
+        return _healthcheck_database_instance
 
 
 async def get_database() -> DatabaseInterface:
@@ -244,21 +282,31 @@ async def get_database() -> DatabaseInterface:
     if existing is not None:
         return existing
 
-    lock = await _get_tenant_lock(tenant_name)
-    async with lock:
-        existing = _tenant_database_instances.get(tenant_name)
-        if existing is not None:
-            return existing
-        if len(_tenant_database_instances) >= MAX_TENANT_DATABASE_INSTANCES:
-            raise RuntimeError("Tenant database instance cache is at capacity")
+    try:
+        lock = await _get_tenant_lock(tenant_name)
+        async with lock:
+            existing = _tenant_database_instances.get(tenant_name)
+            if existing is not None:
+                return existing
 
-        tenant_url = _build_tenant_database_url(tenant_name)
-        config = parse_database_url(tenant_url)
-        instance = create_database_instance(config)
-        await instance.initialize()
-        _tenant_database_instances[tenant_name] = instance
-        logger.info(f"Tenant database initialized: {tenant_name}")
-        return instance
+            async with _tenant_database_instances_guard:
+                # Serialize cross-tenant cache growth so the capacity check and insertion remain one critical section.
+                existing = _tenant_database_instances.get(tenant_name)
+                if existing is not None:
+                    return existing
+                if len(_tenant_database_instances) >= MAX_TENANT_DATABASE_INSTANCES:
+                    raise RuntimeError("Tenant database instance cache is at capacity")
+
+                tenant_url = _build_tenant_database_url(tenant_name)
+                config = parse_database_url(tenant_url)
+                instance = create_database_instance(config)
+                await instance.initialize()
+                _tenant_database_instances[tenant_name] = instance
+                logger.info(f"Tenant database initialized: {tenant_name}")
+                return instance
+    except Exception as e:
+        logger.error(f"Failed to initialize database for tenant {tenant_name}: {e}")
+        raise
 
 
 def _is_missing_tenant_error(exc: BaseException) -> bool:
@@ -281,14 +329,16 @@ async def get_async_session():
 async def close_database() -> None:
     """Close all database connections (tenant-scoped)."""
     global _healthcheck_database_instance
-    if _tenant_database_instances:
-        for tenant_name, db in list(_tenant_database_instances.items()):
-            try:
-                await db.close()
-            except DATABASE_CONNECTIVITY_ERRORS as e:
-                logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
-        _tenant_database_instances.clear()
-        logger.info("Tenant database connections closed")
+    async with _tenant_database_instances_guard:
+        if _tenant_database_instances:
+            for tenant_name, db in list(_tenant_database_instances.items()):
+                try:
+                    await db.close()
+                except DATABASE_CONNECTIVITY_ERRORS as e:
+                    logger.warning(f"Failed closing tenant database '{tenant_name}': {e}")
+            _tenant_database_instances.clear()
+            logger.info("Tenant database connections closed")
+        _tenant_init_locks.clear()
     if _healthcheck_database_instance is not None:
         try:
             await _healthcheck_database_instance.close()
@@ -300,14 +350,8 @@ async def close_database() -> None:
 
 async def _health_check_unscoped_database() -> bool:
     """Check database reachability before a request/worker has selected a tenant."""
-    global _healthcheck_database_instance
-    async with _healthcheck_database_lock:
-        if _healthcheck_database_instance is None:
-            config = parse_database_url(_build_healthcheck_database_url())
-            instance = create_database_instance(config)
-            await instance.initialize()
-            _healthcheck_database_instance = instance
-        return await _healthcheck_database_instance.health_check()
+    db = await _healthcheck_database()
+    return await db.health_check()
 
 
 async def health_check_database() -> bool:
@@ -364,14 +408,7 @@ async def _readiness_database() -> DatabaseInterface:
                 f"Database hard fault (config/capacity) during readiness check, surfacing instead of masking: {exc}"
             )
             raise
-        global _healthcheck_database_instance
-        async with _healthcheck_database_lock:
-            if _healthcheck_database_instance is None:
-                config = parse_database_url(_build_healthcheck_database_url())
-                instance = create_database_instance(config)
-                await instance.initialize()
-                _healthcheck_database_instance = instance
-            return _healthcheck_database_instance
+        return await _healthcheck_database()
 
 
 async def check_migrations_current() -> bool:

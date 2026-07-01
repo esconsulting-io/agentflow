@@ -158,26 +158,41 @@ class PostgreSQLDatabase(
 
     async def initialize(self) -> None:
         """Initialize the PostgreSQL connection and schema."""
+        engine: AsyncEngine | None = None
         try:
-            self.engine = create_async_engine(
+            engine = create_async_engine(
                 with_pgbouncer_dialect_args(self.config.connection_string, self.config.pgbouncer_mode),
                 pool_size=self.config.pool_size,
                 max_overflow=self.config.max_overflow,
                 pool_timeout=self.config.pool_timeout,
                 pool_recycle=self.config.pool_recycle,
+                pool_pre_ping=self.config.pool_pre_ping,
+                pool_use_lifo=self.config.pool_use_lifo,
                 echo=self.config.echo,
                 connect_args=asyncpg_pgbouncer_connect_args(self.config.pgbouncer_mode),
             )
 
             # Create session factory
-            self._async_session_factory = sessionmaker(bind=self.engine, class_=AsyncSession, expire_on_commit=False)
+            session_factory = sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+            self.engine = engine
+            self._async_session_factory = session_factory
 
             # Note: Tables are created by Alembic migrations, not auto-creation
             # This prevents conflicts between SQLAlchemy auto-creation and Alembic migrations
 
-            logger.info("PostgreSQL database initialized successfully")
+            logger.info(
+                "PostgreSQL database initialized successfully "
+                f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
+                f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
+                f"pool_pre_ping={self.config.pool_pre_ping}, pool_use_lifo={self.config.pool_use_lifo}, "
+                f"pgbouncer_mode={self.config.pgbouncer_mode})"
+            )
 
         except Exception as e:
+            if engine is not None:
+                await engine.dispose()
+                self.engine = None
+                self._async_session_factory = None
             logger.error(f"Failed to initialize PostgreSQL database: {e}")
             raise
 
@@ -185,6 +200,8 @@ class PostgreSQLDatabase(
         """Close the database connection."""
         if self.engine:
             await self.engine.dispose()
+            self.engine = None
+            self._async_session_factory = None
             logger.info("PostgreSQL database connection closed")
 
     async def health_check(self) -> bool:

@@ -46,7 +46,7 @@ HNSW_EF_SEARCH = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH", "200"))
 HNSW_EF_SEARCH_MAX = int(os.getenv("PGVECTOR_HNSW_EF_SEARCH_MAX", "1000"))
 
 
-def _parse_env_bool(name: str, default: bool) -> bool:
+def parse_env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
         return default
@@ -61,8 +61,9 @@ def _parse_env_bool(name: str, default: bool) -> bool:
 def db_pgbouncer_mode_enabled() -> bool:
     """Return whether this deployment uses pgbouncer transaction pooling."""
     global _DB_PGBOUNCER_MODE
-    if _DB_PGBOUNCER_MODE is None:
-        _DB_PGBOUNCER_MODE = _parse_env_bool("DB_PGBOUNCER_MODE", False)
+    if _DB_PGBOUNCER_MODE is not None:
+        return _DB_PGBOUNCER_MODE
+    _DB_PGBOUNCER_MODE = parse_env_bool("DB_PGBOUNCER_MODE", False)
     return _DB_PGBOUNCER_MODE
 
 
@@ -302,9 +303,11 @@ class DatabaseConfig(BaseModel):
     database_type: str  # Currently "postgresql"; other values are rejected by connection.create_database_instance.
     connection_string: str
     pool_size: int = 5
-    max_overflow: int = 10
+    max_overflow: int = 0
     pool_timeout: int = 30
     pool_recycle: int = 3600
+    pool_pre_ping: bool = True
+    pool_use_lifo: bool = True
     echo: bool = False  # SQLAlchemy echo for debugging
     pgbouncer_mode: bool = False
 

@@ -134,7 +134,7 @@ def _force_null_pool_for_security_tests():
     def _create_async_engine_null_pool(*args, **kwargs):
         kwargs["poolclass"] = NullPool
         # QueuePool-only kwargs must be stripped — NullPool rejects them.
-        for key in ("pool_size", "max_overflow", "pool_timeout", "pool_recycle", "pool_pre_ping"):
+        for key in ("pool_size", "max_overflow", "pool_timeout", "pool_recycle", "pool_pre_ping", "pool_use_lifo"):
             kwargs.pop(key, None)
         return original_create(*args, **kwargs)
 

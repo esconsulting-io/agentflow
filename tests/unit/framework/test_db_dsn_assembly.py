@@ -18,6 +18,8 @@ builders pins the routing contract.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -30,6 +32,12 @@ from framework.database.connection import (
 )
 
 
+def _reset_connection_state() -> None:
+    connection_module._tenant_database_instances.clear()
+    connection_module._tenant_init_locks.clear()
+    connection_module._healthcheck_database_instance = None
+
+
 @pytest.fixture(autouse=True)
 def _clear_aurora_env(monkeypatch):
     """Strip Aurora and DATABASE_URL env vars so each test sets exactly what it needs."""
@@ -39,11 +47,21 @@ def _clear_aurora_env(monkeypatch):
         "AURORA_PASSWORD",
         "AURORA_PORT",
         "DATABASE_URL",
+        "DB_ECHO",
         "DB_HEALTHCHECK_DATABASE",
+        "DB_MAX_OVERFLOW",
+        "DB_POOL_PRE_PING",
+        "DB_POOL_RECYCLE",
+        "DB_POOL_SIZE",
+        "DB_POOL_TIMEOUT",
+        "DB_POOL_USE_LIFO",
         "TENANT",
     ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(database_base, "_DB_PGBOUNCER_MODE", None)
+    _reset_connection_state()
     yield
+    _reset_connection_state()
 
 
 # ---------------------------------------------------------------------------
@@ -258,7 +276,6 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
     monkeypatch.setenv("AURORA_USERNAME", "admin")
     monkeypatch.setenv("AURORA_PASSWORD", "plain")
     monkeypatch.setenv("TENANT", "Acme")
-    connection_module._tenant_database_instances.clear()
     created_configs = []
 
     class FakeDatabase:
@@ -275,19 +292,54 @@ async def test_get_database_canonicalizes_tenant_before_cache_key(monkeypatch):
 
     monkeypatch.setattr(connection_module, "create_database_instance", fake_create_database_instance)
 
-    try:
-        first = await connection_module.get_database()
-        monkeypatch.setenv("TENANT", "ACME")
-        second = await connection_module.get_database()
-        cache_keys = list(connection_module._tenant_database_instances.keys())
-    finally:
-        connection_module._tenant_database_instances.clear()
+    first = await connection_module.get_database()
+    monkeypatch.setenv("TENANT", "ACME")
+    second = await connection_module.get_database()
+    cache_keys = list(connection_module._tenant_database_instances.keys())
 
     assert first is second
     assert first.initialized is True
     assert cache_keys == ["acme"]
     assert len(created_configs) == 1
     assert make_url(created_configs[0].connection_string).database == "acme"
+
+
+@pytest.mark.asyncio
+async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monkeypatch):
+    monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
+    monkeypatch.setenv("AURORA_USERNAME", "admin")
+    monkeypatch.setenv("AURORA_PASSWORD", "plain")
+    monkeypatch.setattr(connection_module, "MAX_TENANT_DATABASE_INSTANCES", 1)
+    created_configs = []
+
+    class FakeDatabase:
+        def __init__(self, config):
+            self.config = config
+            self.initialized = False
+
+        async def initialize(self) -> None:
+            await asyncio.sleep(0)
+            self.initialized = True
+
+    def fake_create_database_instance(config):
+        created_configs.append(config)
+        return FakeDatabase(config)
+
+    async def load_tenant(tenant_name: str):
+        async with connection_module.tenant_context(tenant_name):
+            return await connection_module.get_database()
+
+    monkeypatch.setattr(connection_module, "create_database_instance", fake_create_database_instance)
+
+    results = await asyncio.gather(load_tenant("tenant-a"), load_tenant("tenant-b"), return_exceptions=True)
+
+    successes = [result for result in results if not isinstance(result, BaseException)]
+    failures = [result for result in results if isinstance(result, RuntimeError)]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert "Tenant database instance cache is at capacity" in str(failures[0])
+    assert len(created_configs) == 1
+    assert successes[0].initialized is True
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +354,13 @@ def test_build_healthcheck_url_uses_database_url_when_present(monkeypatch):
 
     assert parsed.drivername == "postgresql+asyncpg"
     assert parsed.database == "template"
+
+
+def test_build_healthcheck_url_empty_database_url_without_aurora_is_missing_config(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "")
+
+    with pytest.raises(RuntimeError, match="DATABASE_URL environment variable is required"):
+        _build_healthcheck_database_url()
 
 
 def test_build_healthcheck_url_uses_postgres_database_for_aurora_without_tenant(monkeypatch):
@@ -329,13 +388,24 @@ def test_build_healthcheck_url_allows_database_override(monkeypatch):
     assert parsed.database == "syncly"
 
 
+def test_parse_healthcheck_database_config_uses_single_connection_pool(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/template")
+    monkeypatch.setenv("DB_POOL_SIZE", "20")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "20")
+
+    cfg = connection_module._parse_healthcheck_database_config()
+
+    assert make_url(cfg.connection_string).database == "template"
+    assert cfg.pool_size == 1
+    assert cfg.max_overflow == 0
+    assert cfg.pool_timeout == 30
+
+
 @pytest.mark.asyncio
 async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bound(monkeypatch):
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
     monkeypatch.setenv("AURORA_PASSWORD", "plain")
-    monkeypatch.setattr(connection_module, "_healthcheck_database_instance", None)
-    connection_module._tenant_database_instances.clear()
     token = connection_module.set_current_tenant(None)
     instances = []
 
@@ -363,12 +433,13 @@ async def test_health_check_database_uses_unscoped_connection_when_no_tenant_bou
         assert await connection_module.health_check_database() is True
     finally:
         connection_module._current_tenant.reset(token)
-        monkeypatch.setattr(connection_module, "_healthcheck_database_instance", None)
 
     assert len(instances) == 1
     assert instances[0].initialized is True
     assert instances[0].health_checks == 1
     assert make_url(instances[0].config.connection_string).database == "postgres"
+    assert instances[0].config.pool_size == 1
+    assert instances[0].config.max_overflow == 0
 
 
 @pytest.mark.asyncio
@@ -456,3 +527,54 @@ def test_parse_database_url_preserves_special_password():
     cfg = parse_database_url("postgresql://u:p%40w%2Frd@h:5432/db")
     parsed = make_url(cfg.connection_string)
     assert parsed.password == "p@w/rd"
+
+
+def test_parse_database_url_uses_slot_conserving_pool_defaults():
+    cfg = parse_database_url("postgresql://u:p@h:5432/db")
+
+    assert cfg.pool_size == 5
+    assert cfg.max_overflow == 0
+    assert cfg.pool_timeout == 30
+    assert cfg.pool_recycle == 3600
+    assert cfg.pool_pre_ping is True
+    assert cfg.pool_use_lifo is True
+    assert cfg.echo is False
+
+
+def test_parse_database_url_reads_explicit_pool_config(monkeypatch):
+    monkeypatch.setenv("DB_POOL_SIZE", "2")
+    monkeypatch.setenv("DB_MAX_OVERFLOW", "1")
+    monkeypatch.setenv("DB_POOL_TIMEOUT", "7")
+    monkeypatch.setenv("DB_POOL_RECYCLE", "300")
+    monkeypatch.setenv("DB_POOL_PRE_PING", "false")
+    monkeypatch.setenv("DB_POOL_USE_LIFO", "0")
+    monkeypatch.setenv("DB_ECHO", "yes")
+
+    cfg = parse_database_url("postgresql://u:p@h:5432/db")
+
+    assert cfg.pool_size == 2
+    assert cfg.max_overflow == 1
+    assert cfg.pool_timeout == 7
+    assert cfg.pool_recycle == 300
+    assert cfg.pool_pre_ping is False
+    assert cfg.pool_use_lifo is False
+    assert cfg.echo is True
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value", "expected_error"),
+    [
+        ("DB_POOL_SIZE", "0", "DB_POOL_SIZE must be greater than or equal to 1"),
+        ("DB_MAX_OVERFLOW", "-1", "DB_MAX_OVERFLOW must be greater than or equal to 0"),
+        ("DB_POOL_TIMEOUT", "0", "DB_POOL_TIMEOUT must be greater than or equal to 1"),
+        ("DB_POOL_RECYCLE", "0", "DB_POOL_RECYCLE must be greater than or equal to 1"),
+        ("DB_POOL_PRE_PING", "maybe", "DB_POOL_PRE_PING must be a boolean value"),
+        ("DB_POOL_USE_LIFO", "maybe", "DB_POOL_USE_LIFO must be a boolean value"),
+        ("DB_ECHO", "maybe", "DB_ECHO must be a boolean value"),
+    ],
+)
+def test_parse_database_url_rejects_malformed_pool_config(monkeypatch, env_name, env_value, expected_error):
+    monkeypatch.setenv(env_name, env_value)
+
+    with pytest.raises(ValueError, match=expected_error):
+        parse_database_url("postgresql://u:p@h:5432/db")

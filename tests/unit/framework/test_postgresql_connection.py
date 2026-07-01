@@ -1,0 +1,124 @@
+from typing import cast
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from framework.database.base import DatabaseConfig
+import framework.database.postgresql as postgresql_module
+from framework.database.postgresql import PostgreSQLDatabase
+
+
+@pytest.mark.asyncio
+async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch):
+    captured: dict[str, object] = {}
+    fake_engine = object()
+    fake_factory = object()
+
+    def fake_create_async_engine(url: str, **kwargs):
+        captured["url"] = url
+        captured["engine_kwargs"] = kwargs
+        return fake_engine
+
+    def fake_sessionmaker(**kwargs):
+        captured["sessionmaker_kwargs"] = kwargs
+        return fake_factory
+
+    monkeypatch.setattr(postgresql_module, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(postgresql_module, "sessionmaker", fake_sessionmaker)
+
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://u:p@h:5432/db",
+            pool_size=2,
+            max_overflow=0,
+            pool_timeout=7,
+            pool_recycle=300,
+            pool_pre_ping=True,
+            pool_use_lifo=True,
+            pgbouncer_mode=False,
+        )
+    )
+
+    await db.initialize()
+
+    assert captured["url"] == "postgresql+asyncpg://u:p@h:5432/db"
+    assert captured["engine_kwargs"] == {
+        "pool_size": 2,
+        "max_overflow": 0,
+        "pool_timeout": 7,
+        "pool_recycle": 300,
+        "pool_pre_ping": True,
+        "pool_use_lifo": True,
+        "echo": False,
+        "connect_args": {},
+    }
+    assert captured["sessionmaker_kwargs"] == {
+        "bind": fake_engine,
+        "class_": postgresql_module.AsyncSession,
+        "expire_on_commit": False,
+    }
+    assert db.async_session_factory is fake_factory
+
+
+@pytest.mark.asyncio
+async def test_close_disposes_engine_and_clears_session_factory():
+    class FakeEngine:
+        def __init__(self):
+            self.disposed = False
+
+        async def dispose(self):
+            self.disposed = True
+
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://u:p@h:5432/db",
+        )
+    )
+    engine = FakeEngine()
+    session_factory = object()
+    db.engine = cast(AsyncEngine, engine)
+    db._async_session_factory = session_factory
+
+    await db.close()
+
+    assert engine.disposed is True
+    assert db.engine is None
+    with pytest.raises(RuntimeError, match="Database not initialized"):
+        _ = db.async_session_factory
+
+
+@pytest.mark.asyncio
+async def test_initialize_disposes_engine_when_sessionmaker_fails(monkeypatch):
+    class FakeEngine:
+        def __init__(self):
+            self.disposed = False
+
+        async def dispose(self):
+            self.disposed = True
+
+    fake_engine = FakeEngine()
+
+    def fake_create_async_engine(*args, **kwargs):
+        return fake_engine
+
+    def broken_sessionmaker(**kwargs):
+        raise RuntimeError("session factory failed")
+
+    monkeypatch.setattr(postgresql_module, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(postgresql_module, "sessionmaker", broken_sessionmaker)
+    db = PostgreSQLDatabase(
+        DatabaseConfig(
+            database_type="postgresql",
+            connection_string="postgresql+asyncpg://u:p@h:5432/db",
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="session factory failed"):
+        await db.initialize()
+
+    assert fake_engine.disposed is True
+    assert db.engine is None
+    with pytest.raises(RuntimeError, match="Database not initialized"):
+        _ = db.async_session_factory
