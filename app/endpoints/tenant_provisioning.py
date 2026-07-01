@@ -105,6 +105,12 @@ async def get_tenant_provisioning_status(
         detail="Tenant admin permission required for tenant provisioning status.",
     )
 
+    if tenant != current_principal.tenant_name:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant provisioning status target must match the authenticated tenant.",
+        )
+
     try:
         database_exists = await TenantProvisioner().database_exists(tenant)
     except ValueError as exc:

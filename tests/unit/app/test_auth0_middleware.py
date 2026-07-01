@@ -6,6 +6,8 @@ import pytest
 from starlette.requests import Request
 
 from app.middleware import auth0_middleware
+import config.settings as config_settings
+from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping, plugin_registry
 
 
 def _credentials() -> HTTPAuthorizationCredentials:
@@ -26,6 +28,23 @@ def _auth0_user(*, user_id: str = "auth0|user-1", tenant: str = "tenant-good") -
         tenant_name=tenant,
         name="User Name",
     )
+
+
+class _FakeTenantMappingProvider:
+    def __init__(self, *, tenant_name: str) -> None:
+        self.tenant_name = tenant_name
+        self.calls: list[tuple[AuthPrincipal, ScopeRef]] = []
+
+    async def resolve_tenant_mapping(
+        self,
+        *,
+        principal: AuthPrincipal,
+        scope: ScopeRef | None = None,
+    ) -> TenantMapping | None:
+        if scope is None:
+            return None
+        self.calls.append((principal, scope))
+        return TenantMapping(provider=scope.provider, scope=scope, tenant_name=self.tenant_name)
 
 
 def _configure_auth_service(
@@ -516,6 +535,95 @@ async def test_get_current_user_sets_tenant_context_from_verified_jwt_claims(mon
     assert user.email == "user@example.com"
     assert user.tenant_name == "tenant-good"
     assert seen == ["tenant-good"]
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_applies_verified_scope_tenant_override(monkeypatch):
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            "name": "User Name",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+        }
+
+    provider = _FakeTenantMappingProvider(tenant_name="xplor_xas_sandbox_bms")
+    snapshot = plugin_registry.snapshot()
+    seen: list[str | None] = []
+
+    try:
+        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+        monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
+
+        user = await auth0_middleware.get_current_user(
+            _request(
+                {
+                    "snc-tenant": "xplor_xas_sandbox_bms",
+                    "x-agentflow-scope-id": "b7d19994-61cb-4939-85fe-19b2306a21df",
+                    "x-agentflow-scope-provider": "xplor",
+                    "x-agentflow-scope-type": "product",
+                }
+            ),
+            _credentials(),
+        )
+    finally:
+        plugin_registry.restore(snapshot)
+
+    assert user.tenant_name == "xplor_xas_sandbox_bms"
+    assert user.admin_tenant_name == "xplor"
+    assert seen == ["xplor_xas_sandbox_bms"]
+    assert len(provider.calls) == 1
+    principal, scope = provider.calls[0]
+    assert principal.tenant_name == "xplor"
+    assert principal.metadata["source_token"] == "test-token"
+    assert scope == ScopeRef(
+        provider="xplor",
+        scope_type="product",
+        scope_id="b7d19994-61cb-4939-85fe-19b2306a21df",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypatch):
+    async def fake_verify_user_token(_token: str) -> dict:
+        return {
+            "sub": "auth0|user-1",
+            "email": "user@example.com",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+        }
+
+    provider = _FakeTenantMappingProvider(tenant_name="other_tenant")
+    snapshot = plugin_registry.snapshot()
+
+    try:
+        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+        monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
+        monkeypatch.setattr(
+            auth0_middleware,
+            "set_current_tenant",
+            lambda _tenant: (_ for _ in ()).throw(AssertionError("tenant context should not be set")),
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await auth0_middleware.get_current_user(
+                _request(
+                    {
+                        "snc-tenant": "xplor_xas_sandbox_bms",
+                        "x-agentflow-scope-id": "b7d19994-61cb-4939-85fe-19b2306a21df",
+                        "x-agentflow-scope-provider": "xplor",
+                        "x-agentflow-scope-type": "product",
+                    }
+                ),
+                _credentials(),
+            )
+    finally:
+        plugin_registry.restore(snapshot)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Requested tenant override is not authorized for the selected scope."
 
 
 @pytest.mark.asyncio

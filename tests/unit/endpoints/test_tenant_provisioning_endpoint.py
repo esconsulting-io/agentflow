@@ -192,23 +192,15 @@ async def test_provision_tenant_rejects_cross_tenant_target():
 
 
 @pytest.mark.asyncio
-async def test_get_tenant_provisioning_status_allows_admin_to_check_mapped_tenant(monkeypatch):
-    database_exists_mock = AsyncMock(return_value=True)
+async def test_get_tenant_provisioning_status_rejects_cross_tenant_target():
+    with pytest.raises(HTTPException) as exc:
+        await get_tenant_provisioning_status(
+            "tenant-b",
+            current_principal=_machine_principal(tenant="tenant-a"),
+        )
 
-    class FakeProvisioner:
-        database_exists = database_exists_mock
-
-    monkeypatch.setattr(tenant_provisioning_endpoint, "TenantProvisioner", FakeProvisioner)
-
-    response = await get_tenant_provisioning_status(
-        "tenant-b",
-        current_principal=_machine_principal(tenant="tenant-a"),
-    )
-
-    database_exists_mock.assert_awaited_once_with("tenant-b")
-    assert response.tenant == "tenant-b"
-    assert response.database_exists is True
-    assert response.provisioned is True
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Tenant provisioning status target must match the authenticated tenant."
 
 
 @pytest.mark.asyncio

@@ -152,6 +152,12 @@ def _auth_service_user_has_tenant_admin_scope(current_principal: Auth0User) -> b
     )
 
 
+def _tenant_name_for_admin_lookup(current_principal: Auth0User) -> str:
+    return (
+        getattr(current_principal, "admin_tenant_name", None) or getattr(current_principal, "tenant_name", None) or ""
+    )
+
+
 async def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
@@ -184,7 +190,7 @@ async def require_tenant_admin_principal(current_principal: Auth0User, *, detail
 
     permission_type = await get_user_permission_type(
         auth0_user_id=current_principal.auth0_user_id,
-        tenant_name=current_principal.tenant_name,
+        tenant_name=_tenant_name_for_admin_lookup(current_principal),
     )
     if permission_type != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)

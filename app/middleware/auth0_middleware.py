@@ -52,6 +52,8 @@ class Auth0User(BaseModel):
     - raw_token: The raw verified user JWT retained for request-scoped
       downstream calls that explicitly need the caller token. ``None`` for
       machine principals and dev-bypass users (they take other code paths).
+    - admin_tenant_name: Optional source tenant used for admin permission
+      lookup when a verified scoped request targets a different data tenant.
     """
 
     auth0_user_id: str  # Auth0 user ID (e.g., "auth0|...")
@@ -76,11 +78,15 @@ class Auth0User(BaseModel):
     runtime_context: dict[str, Any] = Field(default_factory=dict)
     token_claims: dict = Field(default_factory=dict)
     raw_token: str | None = None
+    admin_tenant_name: str | None = None
 
 
 security = HTTPBearer(auto_error=False)
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
+AGENTFLOW_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
+AGENTFLOW_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"
+AGENTFLOW_SCOPE_ID_HEADER = "x-agentflow-scope-id"
 
 
 @dataclass(frozen=True)
@@ -920,10 +926,126 @@ async def _build_runtime_session_principal(
     )
 
 
+def _optional_header_value(request: Request | None, header_name: str) -> str | None:
+    if request is None:
+        return None
+    value = request.headers.get(header_name)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
+def _selected_scope_from_headers(request: Request) -> Any | None:
+    provider = _optional_header_value(request, AGENTFLOW_SCOPE_PROVIDER_HEADER)
+    scope_type = _optional_header_value(request, AGENTFLOW_SCOPE_TYPE_HEADER)
+    scope_id = _optional_header_value(request, AGENTFLOW_SCOPE_ID_HEADER)
+    if provider is None and scope_type is None and scope_id is None:
+        return None
+    if provider is None or scope_type is None or scope_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant-scoped requests require complete selected scope headers.",
+        )
+
+    from framework.plugins.contracts import ScopeRef
+
+    try:
+        return ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Selected scope headers are invalid.",
+        ) from exc
+
+
+async def _resolve_verified_user_tenant_override(
+    *,
+    request: Request | None,
+    auth0_user_id: str,
+    base_tenant_name: str,
+    email: str | None,
+    name: str | None,
+    claims: dict,
+    raw_token: str,
+) -> tuple[str, str | None]:
+    """Resolve a provider-verified tenant override for scoped admin UI calls."""
+    requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
+    if request is None or requested_tenant is None or requested_tenant == base_tenant_name:
+        return base_tenant_name, None
+
+    try:
+        requested_tenant = validate_tenant_name(requested_tenant)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested tenant override is invalid.",
+        ) from exc
+
+    selected_scope = _selected_scope_from_headers(request)
+    if selected_scope is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant override requires selected scope headers.",
+        )
+
+    import config.settings as config_settings
+    from framework.plugins.contracts import AuthPrincipal
+    from framework.plugins.registry import DEFAULT_PROVIDER_ID, PluginProviderNotFoundError, plugin_registry
+
+    configured_provider_id = config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER.strip() or DEFAULT_PROVIDER_ID
+    if selected_scope.provider != configured_provider_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Selected scope provider is not configured for tenant mapping.",
+        )
+
+    plugin_principal = AuthPrincipal(
+        provider="agentflow",
+        subject=auth0_user_id,
+        principal_type="user",
+        tenant_name=base_tenant_name,
+        tenant_id=base_tenant_name,
+        user_id=auth0_user_id,
+        email=email,
+        display_name=name,
+        scopes=tuple(_extract_token_scopes(claims)),
+        claims=dict(claims),
+        metadata={
+            "auth0_user_id": auth0_user_id,
+            "base_tenant_name": base_tenant_name,
+            "source_token": raw_token,
+        },
+    )
+    try:
+        provider = plugin_registry.get_tenant_mapping_provider(configured_provider_id)
+        mapping = await provider.resolve_tenant_mapping(principal=plugin_principal, scope=selected_scope)
+    except PluginProviderNotFoundError as exc:
+        logger.warning(f"Tenant mapping provider unavailable for scoped user tenant override: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Tenant mapping provider is unavailable.",
+        ) from exc
+    except Exception as exc:
+        logger.warning(f"Scoped user tenant override verification failed: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested tenant override could not be verified.",
+        ) from exc
+
+    if mapping is None or mapping.tenant_name != requested_tenant:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requested tenant override is not authorized for the selected scope.",
+        )
+
+    return requested_tenant, base_tenant_name
+
+
 async def _build_user_principal(
     claims: dict,
     *,
     raw_token: str,
+    request: Request | None = None,
 ) -> Auth0User:
     user_info = parse_special_keys(dict(claims))
 
@@ -954,6 +1076,24 @@ async def _build_user_principal(
             detail="User account is not associated with a tenant. Contact your administrator.",
         )
     try:
+        base_tenant_name = validate_tenant_name(str(tenant_name).strip())
+    except ValueError as exc:
+        logger.warning(f"Rejecting invalid tenant claim for user {auth0_user_id}")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account has an invalid tenant mapping. Contact your administrator.",
+        ) from exc
+    admin_tenant_name: str | None = None
+    tenant_name, admin_tenant_name = await _resolve_verified_user_tenant_override(
+        request=request,
+        auth0_user_id=auth0_user_id,
+        base_tenant_name=base_tenant_name,
+        email=email,
+        name=name,
+        claims=user_info,
+        raw_token=raw_token,
+    )
+    try:
         tenant_name = _apply_tenant_context(
             tenant_name,
             user_id=auth0_user_id,
@@ -976,6 +1116,7 @@ async def _build_user_principal(
         token_subject=auth0_user_id,
         token_claims=dict(claims),
         raw_token=raw_token,
+        admin_tenant_name=admin_tenant_name,
     )
 
 
@@ -1118,6 +1259,7 @@ async def get_current_user(
         return await _build_user_principal(
             verified_claims,
             raw_token=token,
+            request=request,
         )
 
     unverified_claims = _unverified_token_claims(token)
@@ -1143,6 +1285,7 @@ async def get_current_user(
     return await _build_user_principal(
         verified_claims,
         raw_token=token,
+        request=request,
     )
 
 
@@ -1254,7 +1397,7 @@ async def _principal_from_verified(
     auth0_user_id = str(claims.get("sub") or "").strip()
     if not auth0_user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token: missing user ID")
-    return await _build_user_principal(claims, raw_token=token)
+    return await _build_user_principal(claims, raw_token=token, request=request)
 
 
 def _tenant_from_verified_claims(kind: TokenKind, claims: dict) -> str | None:

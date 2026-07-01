@@ -32,15 +32,18 @@ def _principal(
     auth0_user_id: str = "auth0|test",
     raw_token: str | None = "fake-jwt",
     token_use: str | None = None,
+    tenant_name: str = "test-tenant",
+    admin_tenant_name: str | None = None,
 ) -> Auth0User:
     return Auth0User(
         auth0_user_id=auth0_user_id,
         email="test@example.com",
-        tenant_name="test-tenant",
+        tenant_name=tenant_name,
         principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
         token_use=token_use,
         raw_token=raw_token,
+        admin_tenant_name=admin_tenant_name,
     )
 
 
@@ -166,6 +169,22 @@ async def test_user_without_raw_token_uses_core_permission_lookup():
             detail="Tenant admin required.",
         )
     mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+
+
+@pytest.mark.asyncio
+async def test_scoped_user_uses_admin_tenant_for_core_permission_lookup():
+    with patch(
+        "app.endpoints.principal_guards.get_user_permission_type",
+        new=AsyncMock(return_value="admin"),
+    ) as mock_lookup:
+        await require_tenant_admin_principal(
+            _principal(
+                admin_tenant_name="xplor",
+                tenant_name="xplor_xas_sandbox_bms",
+            ),
+            detail="Tenant admin required.",
+        )
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="xplor")
 
 
 @pytest.mark.asyncio
