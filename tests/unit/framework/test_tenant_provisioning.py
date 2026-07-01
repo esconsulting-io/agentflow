@@ -18,6 +18,7 @@ the behaviour of bootstrap itself (covered by other unit tests).
 
 from __future__ import annotations
 
+import hashlib
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -484,6 +485,10 @@ async def test_s3_bucket_provisioning_omits_location_constraint_for_us_east_1(mo
     assert create_bucket_call == {"Bucket": "agentflow-dev-acme-pipeline"}
 
 
-def test_tenant_s3_bucket_name_rejects_database_valid_underscore_tenants():
-    with pytest.raises(ValueError, match="cannot be used in tenant-scoped S3 bucket names"):
-        get_tenant_s3_bucket_name("acme_corp")
+def test_tenant_s3_bucket_name_normalizes_database_valid_underscore_tenants(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    digest = hashlib.sha256(b"acme_corp").hexdigest()[:8]
+
+    assert get_tenant_s3_bucket_name("acme_corp") == f"agentflow-dev-acme-corp-{digest}-pipeline"
+    assert get_tenant_s3_bucket_name("acme-corp") == "agentflow-dev-acme-corp-pipeline"

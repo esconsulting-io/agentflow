@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import threading
 import time
 
@@ -242,11 +243,24 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
     assert created_clients == []
 
 
-def test_s3_service_rejects_bucket_unsafe_tenant_name():
+def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(monkeypatch):
     from framework.services import s3_service as module
 
-    with pytest.raises(ValueError, match="cannot be used in tenant-scoped S3 bucket names"):
-        module.S3Service("tenant_with_underscore")
+    monkeypatch.setenv("ENVIRONMENT", "dev")
+    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
+    created_clients = []
+
+    def _fake_boto3_client(service_name, **kwargs):
+        created_clients.append((service_name, kwargs))
+        return object()
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+    digest = hashlib.sha256(b"tenant_with_underscore").hexdigest()[:8]
+
+    service = module.S3Service("tenant_with_underscore")
+
+    assert service.bucket_name == f"agentflow-dev-tenant-with-underscore-{digest}-pipeline"
+    assert created_clients == []
 
 
 def test_s3_service_rejects_traversal_key_parts():

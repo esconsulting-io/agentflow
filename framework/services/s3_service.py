@@ -8,6 +8,7 @@ API verified: boto3 v1.x
 """
 
 from datetime import datetime, timezone
+import hashlib
 import mimetypes
 import os
 import threading
@@ -23,6 +24,29 @@ from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
+_S3_BUCKET_MAX_LENGTH = 63
+_S3_BUCKET_HASH_LENGTH = 8
+
+
+def _s3_bucket_tenant_segment(tenant: str, *, reserved_length: int) -> str:
+    tenant = validate_tenant_name(tenant)
+    segment = "".join(char if char in _S3_BUCKET_SAFE_TENANT_CHARS else "-" for char in tenant)
+    digest = hashlib.sha256(tenant.encode("utf-8")).hexdigest()[:_S3_BUCKET_HASH_LENGTH]
+
+    if segment != tenant:
+        segment = f"{segment}-{digest}"
+
+    max_segment_length = _S3_BUCKET_MAX_LENGTH - reserved_length
+    if max_segment_length < 1:
+        raise ValueError("S3 bucket prefix and environment leave no room for a tenant segment")
+
+    if len(segment) > max_segment_length:
+        prefix_length = max_segment_length - _S3_BUCKET_HASH_LENGTH - 1
+        if prefix_length < 1:
+            raise ValueError("S3 bucket prefix and environment leave no room for a stable tenant segment")
+        segment = f"{segment[:prefix_length].rstrip('-')}-{digest}"
+
+    return segment
 
 
 def get_tenant_s3_bucket_name(
@@ -33,14 +57,11 @@ def get_tenant_s3_bucket_name(
 ) -> str:
     """Return the tenant-scoped S3 bucket name used by AgentFlow storage paths."""
     tenant = validate_tenant_name(tenant)
-    if any(char not in _S3_BUCKET_SAFE_TENANT_CHARS for char in tenant):
-        raise ValueError(
-            "Tenant name is valid for database routing but cannot be used in tenant-scoped S3 bucket names"
-        )
-
     effective_environment = environment if environment is not None else os.getenv("ENVIRONMENT", "dev")
     effective_bucket_prefix = bucket_prefix if bucket_prefix is not None else os.getenv("BUCKET_PREFIX", "syncly")
-    return f"{effective_bucket_prefix}-{effective_environment}-{tenant}-pipeline"
+    reserved_length = len(effective_bucket_prefix) + len(effective_environment) + len("pipeline") + 3
+    bucket_tenant = _s3_bucket_tenant_segment(tenant, reserved_length=reserved_length)
+    return f"{effective_bucket_prefix}-{effective_environment}-{bucket_tenant}-pipeline"
 
 
 def _sanitize_s3_metadata(metadata: dict[str, Any]) -> dict[str, str]:
