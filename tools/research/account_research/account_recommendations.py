@@ -217,11 +217,13 @@ async def _generate_recommendations_stream(
             return
 
     yield ToolProgress(phase="loading_context", status="Loading account activity and CRM context")
-    gql_data = await execute_graphql(
-        "AccountSummaryPrompt",
-        RECOMMENDATIONS_PROMPT_QUERY,
-        {"accountId": account_id},
-        tool_name=_TOOL_NAME,
+    gql_data = await _execute_generator_graphql(
+        operation_name="AccountSummaryPrompt",
+        query=RECOMMENDATIONS_PROMPT_QUERY,
+        variables={"accountId": account_id},
+        account_id=account_id,
+        failure_message="Failed to load account context for recommendations",
+        error_type="READ_FAILED",
     )
 
     prompt_data = (gql_data or {}).get("accountSummaryPrompt")
@@ -394,22 +396,21 @@ async def _persist_recommendations(
     account_id: str,
     recommendations: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    # Nothing to recommend is a valid outcome: skip the upsert entirely so no
-    # empty mutation is sent, and surface [] to the caller.
-    if not recommendations:
-        return []
-
-    response = await execute_graphql(
-        "UpsertGeneratedRecommendations",
-        UPSERT_RECOMMENDATIONS_MUTATION,
-        {
+    # An empty recommendation set is still authoritative: Core uses it to clear
+    # any prior generated recommendations for this account/source.
+    response = await _execute_generator_graphql(
+        operation_name="UpsertGeneratedRecommendations",
+        query=UPSERT_RECOMMENDATIONS_MUTATION,
+        variables={
             "input": {
                 "accountId": account_id,
                 "source": _RECOMMENDATION_SOURCE,
                 "recommendations": recommendations,
             }
         },
-        tool_name=_TOOL_NAME,
+        account_id=account_id,
+        failure_message="Failed to persist account recommendations",
+        error_type="WRITE_FAILED",
     )
     persisted = (response or {}).get("upsertGeneratedRecommendations")
     if not isinstance(persisted, list):
@@ -429,6 +430,37 @@ async def _persist_recommendations(
     # previews) for 3 recommendations and the agent over-counts them in prose.
     flattened = [_flatten_persisted(entity, account_id=account_id) for entity in persisted]
     return _dedupe_fanned_out_recommendations(flattened)
+
+
+async def _execute_generator_graphql(
+    *,
+    operation_name: str,
+    query: str,
+    variables: dict[str, Any],
+    account_id: str,
+    failure_message: str,
+    error_type: str,
+) -> dict[str, Any] | None:
+    try:
+        return await execute_graphql(
+            operation_name,
+            query,
+            variables,
+            tool_name=_TOOL_NAME,
+            prefer_internal_auth=True,
+        )
+    except Exception as e:
+        error_msg = redact_text(str(e), max_chars=500)
+        logger.error(
+            "GraphQL operation failed while generating account recommendations",
+            event="account_recommendations.graphql_failed",
+            data={"operation_name": operation_name, "account_id": account_id, "error": error_msg},
+        )
+        raise ToolError(
+            f"{failure_message} for account {account_id}: {error_msg}",
+            tool_name=_TOOL_NAME,
+            error_type=error_type,
+        ) from e
 
 
 def _dedupe_fanned_out_recommendations(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

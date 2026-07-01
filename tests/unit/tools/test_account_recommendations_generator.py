@@ -122,7 +122,17 @@ async def test_generates_strict_schema_and_persists(monkeypatch):
     assert llm_kwargs["model_use_case"] == "tool"
 
     # The mutation was called with the right input shape, mapping the LLM output.
+    prompt_call = next(c for c in captured["graphql"] if c["operation_name"] == "AccountSummaryPrompt")
+    assert prompt_call["kwargs"] == {
+        "tool_name": "generate_account_recommendations",
+        "prefer_internal_auth": True,
+    }
+
     mutation_call = next(c for c in captured["graphql"] if c["operation_name"] == "UpsertGeneratedRecommendations")
+    assert mutation_call["kwargs"] == {
+        "tool_name": "generate_account_recommendations",
+        "prefer_internal_auth": True,
+    }
     sent = mutation_call["variables"]["input"]
     assert sent["accountId"] == _ACCOUNT_ID
     # No assignedToUserId is sent; the Core API assigns to the account owner(s).
@@ -231,6 +241,45 @@ async def test_non_string_account_name_is_rejected(monkeypatch):
 
     with pytest.raises(ToolError, match="Account name missing"):
         await _run()
+
+
+@pytest.mark.asyncio
+async def test_prompt_graphql_failure_is_logged_redacted_and_wrapped(monkeypatch):
+    set_tenant_context(_TENANT_ID, _USER_ID)
+    secret = "sk-testsecret1234567890"
+    captured_logs: list[dict[str, Any]] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "AccountSummaryPrompt"
+        assert kwargs == {
+            "tool_name": "generate_account_recommendations",
+            "prefer_internal_auth": True,
+        }
+        raise RuntimeError(f"Core GraphQL failed with token={secret}")
+
+    def fake_log_error(message, **kwargs):
+        captured_logs.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(generator.logger, "error", fake_log_error)
+
+    with pytest.raises(ToolError) as exc_info:
+        await _run(force_refresh=True)
+
+    assert exc_info.value.error_type == "READ_FAILED"
+    assert "Failed to load account context for recommendations" in str(exc_info.value)
+    assert secret not in str(exc_info.value)
+    assert captured_logs == [
+        {
+            "message": "GraphQL operation failed while generating account recommendations",
+            "event": "account_recommendations.graphql_failed",
+            "data": {
+                "operation_name": "AccountSummaryPrompt",
+                "account_id": _ACCOUNT_ID,
+                "error": "Core GraphQL failed with token=[REDACTED]",
+            },
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -471,7 +520,7 @@ async def test_rejects_unclean_account_id_before_any_io(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_empty_llm_recommendations_is_a_success(monkeypatch):
-    """A thin account where the model grounds no action returns [] and persists nothing."""
+    """A thin account where the model grounds no action clears prior generated rows."""
     captured = _install(monkeypatch, llm_payload={"recommendations": []}, mutation_result=[])
 
     result = await _run()
@@ -479,8 +528,8 @@ async def test_empty_llm_recommendations_is_a_success(monkeypatch):
     assert result["recommendations"] == []
     assert result["account_id"] == _ACCOUNT_ID
     assert result["account_name"] == "Acme"
-    # No upsert mutation is sent for an empty result.
-    assert not any(c["operation_name"] == "UpsertGeneratedRecommendations" for c in captured["graphql"])
+    mutation_call = next(c for c in captured["graphql"] if c["operation_name"] == "UpsertGeneratedRecommendations")
+    assert mutation_call["variables"]["input"]["recommendations"] == []
     # The empty outcome is still cached so the gate skips re-running a thin account.
     written_fields = {w["field"] for w in captured.get("field_writes", [])}
     assert "account_recommendations" in written_fields
