@@ -17,6 +17,11 @@ import pytest
 
 from app.endpoints import execution as execution_module
 from app.middleware.auth0_middleware import Auth0User
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -31,6 +36,12 @@ def _user() -> Auth0User:
 
 def _conversation(**kwargs: Any) -> SimpleNamespace:
     return SimpleNamespace(access_level="owner", **kwargs)
+
+
+def _agent_lab_session_metadata() -> dict[str, object]:
+    return {
+        AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE, "targets": [], "lanes": []}
+    }
 
 
 @pytest.mark.asyncio
@@ -168,6 +179,60 @@ async def test_continuation_with_unknown_id_raises_404(monkeypatch):
 
     assert exc.value.status_code == 404
     assert "conv_unknown123" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_continuation_rejects_non_lane_conversation_with_400(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id="auth0|alice",
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata=_agent_lab_session_metadata(),
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="agent_lab",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
+
+
+@pytest.mark.asyncio
+async def test_existing_agent_lab_session_rejects_non_agent_lab_continuation_with_400(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id="auth0|alice",
+        agent_id="MainAgent",
+        origin_type="agent_lab",
+        metadata=_agent_lab_session_metadata(),
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Conversation conv_abc12345 is not an Agent Lab lane conversation."
 
 
 @pytest.mark.asyncio

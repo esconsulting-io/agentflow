@@ -20,11 +20,18 @@ from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.database.base import AGENT_LAB_LANE_ORIGIN_TYPE, AGENT_LAB_ORIGIN_TYPE, ConversationData
+from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+    is_agent_lab_session_conversation,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
@@ -34,7 +41,6 @@ from framework.utils.icon_resolver import get_icon_metadata
 router = APIRouter(prefix="/agent-lab", tags=["Agent Lab"])
 logger = get_logger()
 
-_AGENT_LAB_METADATA_KEY = "agent_lab"
 _AGENT_LAB_EVENT_KEY = "agent_lab_event"
 _AGENT_LAB_MESSAGE_EVENT = "message"
 _MIN_TARGETS = 2
@@ -42,7 +48,7 @@ _MAX_TARGETS = 4
 _TITLE_MAX_CHARS = 120
 _PROMPT_MAX_CHARS = 20000
 _SESSION_MESSAGE_PART_LIMIT = 100
-_LANE_ORIGIN_ID_PREFIX = "agent_lab_lane"
+_LANE_ORIGIN_ID_PREFIX = AGENT_LAB_METADATA_KEY
 _DEFAULT_AGENT_LAB_TITLE = "Agent Lab"
 _DEFAULT_CONVERSATION_TITLE = "New Conversation"
 _TITLE_MODE_AUTO = "auto"
@@ -217,9 +223,9 @@ def _iso(value: datetime | None) -> str:
 
 
 def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
-    payload = conversation.metadata.get(_AGENT_LAB_METADATA_KEY)
+    payload = conversation.metadata.get(AGENT_LAB_METADATA_KEY)
     if not isinstance(payload, dict):
-        if _AGENT_LAB_METADATA_KEY in conversation.metadata:
+        if AGENT_LAB_METADATA_KEY in conversation.metadata:
             logger.warning(
                 f"Malformed Agent Lab metadata for conversation: {conversation.id}",
                 event="agent_lab_metadata_invalid",
@@ -228,6 +234,8 @@ def _agent_lab_payload(conversation: ConversationData) -> dict[str, Any]:
                     "payload_type": type(payload).__name__,
                 },
             )
+        return {}
+    if payload.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_SESSION_RECORD_TYPE:
         return {}
     return payload
 
@@ -239,7 +247,8 @@ def _agent_lab_metadata(
     title_mode: str,
 ) -> dict[str, Any]:
     return {
-        _AGENT_LAB_METADATA_KEY: {
+        AGENT_LAB_METADATA_KEY: {
+            AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
             "targets": [target.model_dump() for target in targets],
             "lanes": [lane.model_dump() for lane in lanes],
             "title_mode": title_mode,
@@ -447,7 +456,7 @@ async def _require_agent_lab_session(
     conversation = await ConversationService.get_conversation(session_id)
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab session '{session_id}' not found")
-    if conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
+    if not is_agent_lab_session_conversation(conversation):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Conversation '{session_id}' is not an Agent Lab session",
@@ -506,7 +515,7 @@ async def _cleanup_agent_lab_conversations(conversation_ids: list[str]) -> None:
             )
 
 
-async def _create_agent_lab_lane_conversation(
+async def _create_agent_lab_child_conversation(
     *,
     user_id: str,
     title: str,
@@ -517,10 +526,11 @@ async def _create_agent_lab_lane_conversation(
         owner_user_id=user_id,
         title=f"{title} - {target.display_name}",
         agent_id=target.agent_id,
-        origin_type=AGENT_LAB_LANE_ORIGIN_TYPE,
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
         origin_id=f"{_LANE_ORIGIN_ID_PREFIX}:{uuid.uuid4().hex}",
         metadata={
-            "agent_lab_lane": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
                 "session_id": session_id,
                 "target": target.model_dump(),
             }
@@ -542,17 +552,20 @@ async def list_agent_lab_sessions(
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ) -> AgentLabSessionListResponse:
+    session_metadata_filter = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE}}
     sessions, total = await asyncio.gather(
         ConversationService.list_conversations(
             user_id=current_user.auth0_user_id,
             limit=limit,
             offset=offset,
             origin_type=AGENT_LAB_ORIGIN_TYPE,
+            metadata_contains=session_metadata_filter,
             viewer_user_id=current_user.auth0_user_id,
         ),
         ConversationService.count_conversations(
             user_id=current_user.auth0_user_id,
             origin_type=AGENT_LAB_ORIGIN_TYPE,
+            metadata_contains=session_metadata_filter,
             viewer_user_id=current_user.auth0_user_id,
         ),
     )
@@ -586,7 +599,7 @@ async def create_agent_lab_session(
     try:
         lane_results = await asyncio.gather(
             *(
-                _create_agent_lab_lane_conversation(
+                _create_agent_lab_child_conversation(
                     user_id=current_user.auth0_user_id,
                     title=lane_title,
                     session_id=session.id,

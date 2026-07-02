@@ -312,6 +312,7 @@ class SubAgent(Agent):
         enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         mcp_use_user_credential: bool = False,
+        persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
         history_preloaded: bool = False,
@@ -336,6 +337,8 @@ class SubAgent(Agent):
         active_control_fields = self.control_field_names
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
+        if type(persist_trace_phases) is not bool:
+            raise ValueError("persist_trace_phases must be a boolean")
         if model is not None and "model" in active_control_fields:
             model = normalize_supported_model_id(model, field_name="sub-agent model override")
         if call_id is None:
@@ -441,6 +444,7 @@ class SubAgent(Agent):
             "request_context": run_request_context,
             "blocking": blocking if blocking is not None else True,
             "cancellation_token": cancellation_token,
+            "persist_trace_phases": persist_trace_phases,
             "depth": depth,
         }
         if mcp_use_user_credential:

@@ -245,6 +245,7 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
 async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_phase_persistence):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
+    context.persist_trace_phases = True
     run_state = _run_state()
 
     async def _get_pending_injections(**_kwargs):
@@ -290,6 +291,7 @@ async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_pha
 async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch, trace_phase_persistence):
     sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=3)
     context = _sub_agent_context()
+    context.persist_trace_phases = True
     run_state = _run_state()
     sleep = AsyncMock()
 

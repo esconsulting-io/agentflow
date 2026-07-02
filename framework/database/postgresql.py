@@ -361,6 +361,8 @@ class PostgreSQLDatabase(
         user_id: str | None = None,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -394,6 +396,12 @@ class PostgreSQLDatabase(
             filters.append(Conversation.origin_type == included_origin_types[0])
         elif included_origin_types:
             filters.append(Conversation.origin_type.in_(included_origin_types))
+
+        if metadata_key:
+            filters.append(Conversation.extra_metadata.op("?")(metadata_key))
+
+        if metadata_contains:
+            filters.append(Conversation.extra_metadata.contains(metadata_contains))
 
         if context_ref_filter:
             ref_conditions = [
@@ -932,6 +940,8 @@ class PostgreSQLDatabase(
         offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -948,6 +958,8 @@ class PostgreSQLDatabase(
                         user_id=user_id,
                         agent_id=agent_id,
                         origin_type=origin_type,
+                        metadata_key=metadata_key,
+                        metadata_contains=metadata_contains,
                         context_ref_filter=context_ref_filter,
                         exclude_origin_type=exclude_origin_type,
                         attention_status=attention_status,
@@ -977,6 +989,8 @@ class PostgreSQLDatabase(
         user_id: str | None = None,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -996,6 +1010,8 @@ class PostgreSQLDatabase(
                             user_id=user_id,
                             agent_id=agent_id,
                             origin_type=origin_type,
+                            metadata_key=metadata_key,
+                            metadata_contains=metadata_contains,
                             context_ref_filter=context_ref_filter,
                             exclude_origin_type=exclude_origin_type,
                             attention_status=attention_status,

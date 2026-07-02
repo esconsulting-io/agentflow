@@ -57,6 +57,7 @@ from framework.models.executable import Event, EventType
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
+from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -379,6 +380,9 @@ async def run_tool_directly(
                 )
             ).conversation
             conversation_id = conversation.id
+            # Agent Lab direct-run lanes keep phase rows for waterfall debugging;
+            # ordinary direct runs leave them transient.
+            persist_trace_phases = is_agent_lab_child_conversation(conversation)
             lifecycle.runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 
@@ -427,6 +431,7 @@ async def run_tool_directly(
                 "conversation_id": conversation_id,
                 "message_id": message_id,
                 "stream": request.stream,
+                "persist_trace_phases": persist_trace_phases,
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
@@ -572,6 +577,7 @@ async def run_sub_agent_directly(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
+        persist_trace_phases = is_agent_lab_child_conversation(conversation)
         tag_span("conversation_id", conversation_id)
 
         # Serialize turns on an existing conversation. This endpoint persists
@@ -696,6 +702,7 @@ async def run_sub_agent_directly(
             conversation_history=prepared_run.conversation_history,
             history_preloaded=True,
             initial_seq=prepared_run.initial_seq,
+            persist_trace_phases=persist_trace_phases,
             request_context=prepared_run.request_context,
             **kwargs,
         )

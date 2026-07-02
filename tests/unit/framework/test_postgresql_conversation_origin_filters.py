@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from framework.database.migration_models import (
@@ -149,6 +150,38 @@ async def test_list_conversations_can_include_multiple_origin_types() -> None:
 
     sql = compile_postgresql_sql(session.statement)
     assert "conversations.origin_type IN ('user_chat', 'workflow_chat')" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_filters_by_metadata_key() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(origin_type="agent_lab", metadata_key="agent_lab")
+
+    sql = compile_postgresql_sql(session.statement)
+    assert "conversations.origin_type = 'agent_lab'" in sql
+    assert "conversations.extra_metadata ? 'agent_lab'" in sql
+
+
+@pytest.mark.asyncio
+async def test_list_conversations_filters_by_metadata_containment() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+
+    await db.list_conversations(
+        origin_type="agent_lab",
+        metadata_contains={"agent_lab": {"record_type": "session"}},
+    )
+
+    compiled = session.statement.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert "conversations.origin_type =" in sql
+    assert "conversations.extra_metadata @> " in sql
+    assert "agent_lab" in compiled.params.values()
+    assert {"agent_lab": {"record_type": "session"}} in compiled.params.values()
 
 
 @pytest.mark.asyncio

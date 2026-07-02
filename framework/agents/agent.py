@@ -55,6 +55,7 @@ from framework.agents.trace_phases import (
     completed_phase_events,
     is_trace_phase_event,
     persist_trace_phase_completion,
+    trace_phase_events_from_exception,
 )
 from framework.artifacts import Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
@@ -240,7 +241,7 @@ def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) ->
     reach a DB write in ``persist_trace_phase_completion``; gating here keeps
     the per-delta hot path from spawning no-op tasks.
     """
-    if event.type != EventType.END or not is_trace_phase_event(event):
+    if not context.persist_trace_phases or event.type != EventType.END or not is_trace_phase_event(event):
         return
     fire_and_forget(
         _persist_trace_phase_completion_safe(context, event),
@@ -848,9 +849,7 @@ class Agent(PromptMixin, Executable):
             if not selected_tools:
                 tools = []
             else:
-                unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
-                if unresolved:
-                    raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
+                self._validate_selected_tool_filter_entries(selected_tools)
                 tool_filter = list(selected_tools)
                 selected_tool_names = set(self.tool_manager.get_filtered_tools(tool_filter=tool_filter, format="names"))
                 if (
@@ -863,6 +862,13 @@ class Agent(PromptMixin, Executable):
         else:
             tools = self.tool_definitions
         return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
+
+    def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
+        if selected_tools is None or not selected_tools:
+            return
+        unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
+        if unresolved:
+            raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
 
     def _filter_tool_definitions_for_runtime(
         self,
@@ -2127,6 +2133,8 @@ class Agent(PromptMixin, Executable):
             )
             return
 
+        self._validate_selected_tool_filter_entries(selected_tools)
+
         try:
             run_state = await self._prepare_run(
                 input=input,
@@ -2156,6 +2164,9 @@ class Agent(PromptMixin, Executable):
                 is_blocking_sub_agent=is_blocking_sub_agent,
             )
         except HistoryBudgetExceeded as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
             # Turn-start compaction enforces the per-call token ceiling and can
             # raise here, before any turn loop runs. Emit the same in-stream
             # error event the mid-turn tool-executor path emits so the client
@@ -2169,6 +2180,11 @@ class Agent(PromptMixin, Executable):
                 seq=context.next_seq(),
                 metadata=context.metadata,
             )
+            raise
+        except Exception as exc:
+            for trace_event in trace_phase_events_from_exception(exc):
+                _dispatch_trace_phase_completion(context, trace_event)
+                yield trace_event
             raise
 
         for trace_event in run_state.trace_events:

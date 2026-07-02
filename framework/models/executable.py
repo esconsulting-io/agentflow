@@ -169,6 +169,7 @@ class ExecutionContext:
     user_id: str | None = None
     assistant_message_state_part_id: str | None = None
     assistant_message_state: str | None = None
+    persist_trace_phases: bool = False
 
     class LLMMetrics(TypedDict):
         total_tokens: int
@@ -573,6 +574,9 @@ class Executable(ABC):
 
         if verbose is None:
             verbose = self.verbose
+        persist_trace_phases = kwargs.pop("persist_trace_phases", False)
+        if type(persist_trace_phases) is not bool:
+            raise ValueError("persist_trace_phases must be a boolean")
 
         # If external cancellation token provided, use it; otherwise register our own
         if cancellation_token is not None:
@@ -601,6 +605,7 @@ class Executable(ABC):
             cancellation_token=cancellation_token,
             tenant_id=kwargs.get("tenant_id") or get_tenant_id(),
             user_id=kwargs.get("user_id") or get_user_id(),
+            persist_trace_phases=persist_trace_phases,
             initial_seq=initial_seq,
             depth=kwargs.get("depth", 0),
         )

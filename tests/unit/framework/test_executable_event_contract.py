@@ -65,6 +65,45 @@ class _NestedTracePhaseTool(Executable):
 
 
 @pytest.mark.asyncio
+async def test_persist_trace_phases_is_consumed_by_execution_context_not_runtime_kwargs():
+    captured: dict[str, object] = {}
+
+    class _CaptureKwargsAgent(Executable):
+        _role = ExecutionType.AGENT
+
+        async def _do(self, _input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+            captured["context_flag"] = context.persist_trace_phases
+            captured["kwargs"] = kwargs
+            yield Event.delta(call_id=context.call_id, content="ok", seq=context.next_seq())
+
+    events = [
+        event
+        async for event in _CaptureKwargsAgent(name="capture_runtime_kwargs").run(
+            input="hello",
+            call_id="call_capture_runtime_kwargs",
+            persist_trace_phases=True,
+        )
+    ]
+
+    assert any(event.type == EventType.END for event in events)
+    assert captured["context_flag"] is True
+    assert "persist_trace_phases" not in captured["kwargs"]
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phases_rejects_non_boolean():
+    with pytest.raises(ValueError, match="persist_trace_phases must be a boolean"):
+        [
+            event
+            async for event in _SimpleAgent(name="reject_trace_phase_flag").run(
+                input="hello",
+                call_id="call_reject_trace_phase_flag",
+                persist_trace_phases=1,
+            )
+        ]
+
+
+@pytest.mark.asyncio
 async def test_executable_events_include_stable_identity_metadata():
     tool = _SimpleTool(name="contract_tool")
 
@@ -397,6 +436,7 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
             verbose=True,
             call_id="finalize_phase",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 
@@ -466,6 +506,7 @@ async def test_finalize_execution_trace_persistence_failure_does_not_block_termi
             verbose=True,
             call_id="finalize_phase_persist_failure",
             conversation_id="conv_1",
+            persist_trace_phases=True,
         )
     ]
 

@@ -102,7 +102,6 @@ class ConversationInboxCountsData(TypedDict):
 
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 AGENT_LAB_ORIGIN_TYPE = "agent_lab"
-AGENT_LAB_LANE_ORIGIN_TYPE = "agent_lab_lane"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
@@ -112,7 +111,6 @@ CONVERSATION_ORIGIN_TYPES = frozenset(
         "direct_tool_chat",
         "direct_sub_agent_chat",
         AGENT_LAB_ORIGIN_TYPE,
-        AGENT_LAB_LANE_ORIGIN_TYPE,
         SLACK_THREAD_ORIGIN_TYPE,
     }
 )
@@ -124,7 +122,6 @@ ConversationOriginType: TypeAlias = Literal[
     "direct_tool_chat",
     "direct_sub_agent_chat",
     "agent_lab",
-    "agent_lab_lane",
     "slack_thread",
 ]
 # Origin types whose conversations are surfaced to a human in the chat UI and
@@ -881,6 +878,8 @@ class DatabaseInterface(ABC):
         offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -898,6 +897,8 @@ class DatabaseInterface(ABC):
         user_id: str | None = None,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -1176,12 +1177,18 @@ class DatabaseInterface(ABC):
         *,
         bump_conversation_activity: bool = False,
         bump_replay_version: bool = True,
+        session: Any | None = None,
     ) -> ConversationPartData | None:
         """Update an existing conversation part record.
 
         ``bump_conversation_activity`` refreshes the parent conversation's
         activity/replay metadata. For visible root messages this also bumps
         ``last_message_at`` for unread calculations.
+
+        Trace-phase payload blobs are sidecar-managed and are not updated
+        through this lightweight row update path. Writers that need to attach
+        or replace ``input_data``/``output_data``/``error_info`` for phase rows
+        must call ``upsert_trace_phase_payloads`` in the same transaction.
         """
         pass
 
@@ -1206,6 +1213,16 @@ class DatabaseInterface(ABC):
         Returns the response part on success, or None if the request row
         is missing.
         """
+        pass
+
+    @abstractmethod
+    async def upsert_trace_phase_payloads(
+        self,
+        payloads: Sequence[Any],
+        *,
+        session: Any | None = None,
+    ) -> None:
+        """Persist compressed sidecar payloads for Agent Lab trace phase rows."""
         pass
 
     @abstractmethod

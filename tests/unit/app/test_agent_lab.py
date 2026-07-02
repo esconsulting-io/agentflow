@@ -26,7 +26,6 @@ from app.endpoints.agent_lab import (
     update_agent_lab_message_lane,
 )
 from framework.database.base import (
-    AGENT_LAB_LANE_ORIGIN_TYPE,
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_ORIGIN_TYPES,
     ConversationData,
@@ -34,23 +33,102 @@ from framework.database.base import (
 )
 from framework.database.migration_models import Conversation
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+    is_agent_lab_child_conversation,
+    is_agent_lab_session_conversation,
+)
 
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
 
 
-def test_agent_lab_origin_types_are_registered():
+def _agent_lab_metadata(record_type: str, **payload):
+    return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
+
+
+def _is_agent_lab_child_metadata(metadata: dict[str, object]) -> bool:
+    payload = metadata.get(AGENT_LAB_METADATA_KEY)
+    return isinstance(payload, dict) and payload.get(AGENT_LAB_RECORD_TYPE_KEY) == AGENT_LAB_CHILD_RECORD_TYPE
+
+
+def test_agent_lab_origin_type_is_registered():
     assert AGENT_LAB_ORIGIN_TYPE in CONVERSATION_ORIGIN_TYPES
-    assert AGENT_LAB_LANE_ORIGIN_TYPE in CONVERSATION_ORIGIN_TYPES
 
 
-def test_agent_lab_origin_types_are_in_migration_model_constraint():
+def test_agent_lab_origin_type_is_in_migration_model_constraint():
     constraint = next(
         item for item in Conversation.__table_args__ if getattr(item, "name", None) == "check_conversation_origin_type"
     )
 
     constraint_sql = str(constraint.sqltext)
     assert "'agent_lab'" in constraint_sql
-    assert "'agent_lab_lane'" in constraint_sql
+
+
+def test_agent_lab_session_and_lane_classification_are_mutually_exclusive():
+    conversation = ConversationData(
+        id="conv_ambiguous",
+        owner_user_id="auth0|user",
+        title="Ambiguous Agent Lab row",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata("unknown", targets=[], lanes=[], session_id="conv_parent"),
+        is_active=True,
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+
+    assert is_agent_lab_session_conversation(conversation) is False
+    assert is_agent_lab_child_conversation(conversation) is False
+
+
+def test_agent_lab_classification_treats_conversation_fakes_without_origin_as_not_agent_lab():
+    conversation = SimpleNamespace(id="conv_fake")
+
+    assert is_agent_lab_session_conversation(conversation) is False
+    assert is_agent_lab_child_conversation(conversation) is False
+
+
+def test_agent_lab_classification_requires_owned_metadata_key():
+    conversation = SimpleNamespace(id="conv_agent_lab_untyped", origin_type=AGENT_LAB_ORIGIN_TYPE, metadata={})
+
+    assert is_agent_lab_session_conversation(conversation) is False
+    assert is_agent_lab_child_conversation(conversation) is False
+
+
+def test_agent_lab_classification_rejects_invalid_owned_metadata():
+    session_conversation = SimpleNamespace(
+        id="conv_empty_session",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
+    )
+    empty_lane_conversation = SimpleNamespace(
+        id="conv_empty_lane",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE),
+    )
+    lane_without_session = SimpleNamespace(
+        id="conv_lane_without_session",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, target={"id": "MainAgent"}),
+    )
+
+    assert is_agent_lab_session_conversation(session_conversation) is False
+    assert is_agent_lab_child_conversation(empty_lane_conversation) is False
+    assert is_agent_lab_child_conversation(lane_without_session) is False
+
+
+def test_agent_lab_classification_accepts_database_extra_metadata_shape():
+    conversation = SimpleNamespace(
+        id="conv_lane",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=object(),
+        extra_metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="conv_parent"),
+    )
+
+    assert is_agent_lab_session_conversation(conversation) is False
+    assert is_agent_lab_child_conversation(conversation) is True
 
 
 def test_agent_lab_origin_downgrade_refuses_to_delete_existing_sessions(monkeypatch):
@@ -134,7 +212,8 @@ def test_conversation_to_session_reads_agent_lab_metadata():
             agent_id="agent-main",
             origin_type=AGENT_LAB_ORIGIN_TYPE,
             metadata={
-                "agent_lab": {
+                AGENT_LAB_METADATA_KEY: {
+                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                     "targets": [
                         {
                             "id": "agent-main",
@@ -218,7 +297,7 @@ def test_agent_lab_should_auto_title_stops_after_generated_title():
         title="Compare renewal risk",
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={"agent_lab": {"title_mode": "auto", "targets": [], "lanes": []}},
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, title_mode="auto", targets=[], lanes=[]),
         created_at=now,
         updated_at=now,
         is_active=True,
@@ -344,11 +423,13 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
         return targets
 
     async def fake_create_conversation(**kwargs):
-        if kwargs["origin_type"] == AGENT_LAB_LANE_ORIGIN_TYPE:
+        is_lane = _is_agent_lab_child_metadata(kwargs["metadata"])
+        if is_lane:
+            assert kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE
             lane_origin_ids.append(kwargs["origin_id"])
             if kwargs["agent_id"] == "agent-research":
                 raise RuntimeError("lane failed")
-        conversation_id = "conv_lab" if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE else lane_ids[kwargs["agent_id"]]
+        conversation_id = lane_ids[kwargs["agent_id"]] if is_lane else "conv_lab"
         return ConversationData(
             id=conversation_id,
             owner_user_id=kwargs["owner_user_id"],
@@ -387,7 +468,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
     assert deleted_ids == ["conv_lane_renewals", "conv_lane_main", "conv_lab"]
     assert len(lane_origin_ids) == 3
     assert len(set(lane_origin_ids)) == 3
-    assert all(origin_id.startswith("agent_lab_lane:") for origin_id in lane_origin_ids)
+    assert all(origin_id.startswith(f"{AGENT_LAB_METADATA_KEY}:") for origin_id in lane_origin_ids)
 
 
 @pytest.mark.asyncio
@@ -419,10 +500,8 @@ async def test_create_session_logs_success(monkeypatch):
 
     async def fake_create_conversation(**kwargs):
         created_conversations.append(kwargs)
-        if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE:
-            conversation_id = "conv_lab"
-        else:
-            conversation_id = f"conv_lane_{kwargs['agent_id']}"
+        is_lane = _is_agent_lab_child_metadata(kwargs["metadata"])
+        conversation_id = f"conv_lane_{kwargs['agent_id']}" if is_lane else "conv_lab"
         return ConversationData(
             id=conversation_id,
             owner_user_id=kwargs["owner_user_id"],
@@ -509,7 +588,8 @@ async def test_create_session_preserves_explicit_title(monkeypatch):
 
     async def fake_create_conversation(**kwargs):
         created_conversations.append(kwargs)
-        conversation_id = "conv_lab" if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE else f"lane_{kwargs['agent_id']}"
+        is_lane = _is_agent_lab_child_metadata(kwargs["metadata"])
+        conversation_id = f"lane_{kwargs['agent_id']}" if is_lane else "conv_lab"
         return ConversationData(
             id=conversation_id,
             owner_user_id=kwargs["owner_user_id"],
@@ -587,7 +667,8 @@ async def test_create_session_cleans_up_when_metadata_update_returns_none(monkey
         return targets
 
     async def fake_create_conversation(**kwargs):
-        conversation_id = "conv_lab" if kwargs["origin_type"] == AGENT_LAB_ORIGIN_TYPE else lane_ids[kwargs["agent_id"]]
+        is_lane = _is_agent_lab_child_metadata(kwargs["metadata"])
+        conversation_id = lane_ids[kwargs["agent_id"]] if is_lane else "conv_lab"
         return ConversationData(
             id=conversation_id,
             owner_user_id=kwargs["owner_user_id"],
@@ -696,7 +777,8 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "title_mode": "manual",
                 "targets": [
                     {
@@ -773,7 +855,8 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "targets": [
                     {
                         "id": "agent-main",
@@ -878,7 +961,8 @@ async def test_create_message_keeps_manual_title(monkeypatch):
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "title_mode": "manual",
                 "targets": [
                     {
@@ -945,7 +1029,8 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "targets": [],
                 "lanes": [
                     {
@@ -987,7 +1072,7 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
         title="Agent Lab",
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={"agent_lab": {"targets": [], "lanes": []}},
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
         created_at=now,
         updated_at=now,
         is_active=True,
@@ -1090,7 +1175,7 @@ async def test_update_message_lane_persists_single_recommended_lane(monkeypatch)
         title="Agent Lab",
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={"agent_lab": {"targets": [], "lanes": []}},
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
         created_at=now,
         updated_at=now,
         is_active=True,
@@ -1271,6 +1356,32 @@ async def test_require_agent_lab_session_rejects_non_agent_lab_origin(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_require_agent_lab_session_rejects_agent_lab_child_metadata(monkeypatch):
+    require_access = AsyncMock()
+    get_conversation = AsyncMock(
+        return_value=ConversationData(
+            id="conv_lane",
+            owner_user_id="auth0|user",
+            title="Agent Lab - Research",
+            origin_type=AGENT_LAB_ORIGIN_TYPE,
+            metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="conv_lab"),
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+    )
+
+    monkeypatch.setattr("app.endpoints.agent_lab.require_conversation_access", require_access)
+    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _require_agent_lab_session("conv_lane", "auth0|user")
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Conversation 'conv_lane' is not an Agent Lab session"
+
+
+@pytest.mark.asyncio
 async def test_agent_lab_targets_include_all_visible_agents_and_sub_agents(monkeypatch):
     main_agent = AgentConfig(
         id="agent-main",
@@ -1408,7 +1519,7 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
         title="Agent Lab",
         agent_id="agent-main",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
-        metadata={"agent_lab": {"targets": [], "lanes": []}},
+        metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
         created_at=now,
         updated_at=now,
         is_active=True,
@@ -1442,10 +1553,12 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
         "limit": 10,
         "offset": 20,
         "origin_type": AGENT_LAB_ORIGIN_TYPE,
+        "metadata_contains": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
         "viewer_user_id": "auth0|user",
     }
     assert count_kwargs == {
         "user_id": "auth0|user",
         "origin_type": AGENT_LAB_ORIGIN_TYPE,
+        "metadata_contains": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
         "viewer_user_id": "auth0|user",
     }

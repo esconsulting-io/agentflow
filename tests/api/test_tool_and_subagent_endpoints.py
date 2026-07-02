@@ -23,6 +23,11 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+)
 from framework.utils import request_dedup as request_dedup_module
 
 # Mark all tests in this module as API tests
@@ -52,12 +57,13 @@ def _conversation_stub(
     *,
     agent_id: str,
     origin_type: str | None = None,
+    metadata: dict[str, object] | None = None,
     access_level: str = "owner",
 ):
     return types.SimpleNamespace(
         id=conversation_id,
         agent_id=agent_id,
-        metadata={},
+        metadata=metadata or {},
         replay_version=0,
         origin_type=origin_type,
         access_level=access_level,
@@ -243,6 +249,7 @@ class SeqCapturingSubAgent(SubAgent):
 
 class OverrideCapturingSubAgent(SubAgent):
     captured_kwargs: dict[str, object] = {}
+    captured_persist_trace_phases: bool | None = None
     captured_tool_overrides: dict[str, object | None] = {}
 
     def __init__(self):
@@ -259,6 +266,7 @@ class OverrideCapturingSubAgent(SubAgent):
 
     async def _do(self, _input: str, context: ExecutionContext, **kwargs):  # type: ignore[override]
         OverrideCapturingSubAgent.captured_kwargs = kwargs
+        OverrideCapturingSubAgent.captured_persist_trace_phases = context.persist_trace_phases
         yield Event.delta(
             call_id=context.call_id,
             content="ok",
@@ -1525,6 +1533,73 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
 
 
 @pytest.mark.asyncio
+async def test_subagent_run_direct_persists_trace_phases_for_agent_lab(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="direct sub-agent Agent Lab lane trace persistence")
+    sub = OverrideCapturingSubAgent()
+    master.register_sub_agent(sub)
+
+    async def _get_sub_agent(subagent_id: str):
+        if subagent_id in {sub.id, sub.name}:
+            return sub
+        return None
+
+    master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(
+            conversation_id,
+            agent_id="OverrideMini",
+            origin_type="agent_lab",
+            metadata={
+                AGENT_LAB_METADATA_KEY: {
+                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
+                    "session_id": "conv_lab",
+                }
+            },
+        )
+
+    async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
+        return None
+
+    async def _mock_add_user_message_part(**_kwargs):
+        return None
+
+    async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
+        return 31
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
+    monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _mock_reserve_conversation_part_seq_block,
+    )
+
+    OverrideCapturingSubAgent.captured_kwargs = {}
+    OverrideCapturingSubAgent.captured_persist_trace_phases = None
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            json={
+                "message": "hi",
+                "conversation_id": "conv_lane_direct",
+                "message_id": "m_lane_direct",
+                "origin_type": "agent_lab",
+                "stream": False,
+                "verbose": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert OverrideCapturingSubAgent.captured_persist_trace_phases is True
+    assert "persist_trace_phases" not in OverrideCapturingSubAgent.captured_kwargs
+
+
+@pytest.mark.asyncio
 async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="direct sub-agent should not special-case by name")
     sub = NameOnlySalesforceSubAgent()
@@ -1622,6 +1697,89 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
         assert seen["agent_id"] == "db-agent-tool-test"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_persists_trace_phases_for_agent_lab(test_registry, monkeypatch):
+    from framework.tools.tool import Tool
+
+    captured_run_kwargs: dict[str, Any] = {}
+
+    def simple_tool() -> dict:
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct tool Agent Lab lane trace persistence")
+    master._db_agent_id = "db-agent-tool-lane"
+    tool = Tool(name="lane_tool", description="d", func=simple_tool)
+    master.register_tool(tool)
+    agent_id = test_registry.register(master)
+
+    async def _mock_get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(
+            conversation_id,
+            agent_id="db-agent-tool-lane",
+            origin_type="agent_lab",
+            metadata={
+                AGENT_LAB_METADATA_KEY: {
+                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
+                    "session_id": "conv_lab",
+                }
+            },
+        )
+
+    async def _capturing_run(**kwargs):
+        captured_run_kwargs.update(kwargs)
+        yield Event.end(
+            call_id=kwargs["call_id"],
+            result={"ok": True},
+            root_call_id=kwargs["root_call_id"],
+            seq=1,
+        )
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
+    monkeypatch.setattr(tool, "run", _capturing_run)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/lane_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "conv_lane_tool",
+                "message_id": "m_lane_tool",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    assert captured_run_kwargs["persist_trace_phases"] is True
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_new_agent_lab_origin_conversation(test_registry, monkeypatch):
+    master = Agent(name="MainAgent", description="regular chat cannot mint Agent Lab conversations")
+    master._db_agent_id = "db-agent-chat-agent-lab"
+    agent_id = test_registry.register(master)
+    create_conversation = AsyncMock()
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", create_conversation)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/chat",
+            json={
+                "message": "hi",
+                "message_id": "m_agent_lab_origin",
+                "origin_type": "agent_lab",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Agent Lab conversations must be created through Agent Lab"
+    create_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio

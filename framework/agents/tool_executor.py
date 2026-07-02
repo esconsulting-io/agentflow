@@ -1078,6 +1078,7 @@ class ToolExecutor:
             "presence_penalty": batch.params.presence_penalty,
             "reasoning_effort": batch.params.reasoning_effort,
             "request_context": batch.request_context.to_payload() if batch.request_context is not None else None,
+            "persist_trace_phases": context.persist_trace_phases,
         }
         if extra_config:
             config_payload.update(extra_config)
@@ -1473,6 +1474,7 @@ class ToolExecutor:
             "request_context": batch.request_context,
             "mcp_use_user_credential": batch.mcp_use_user_credential,
             "cancellation_token": context.cancellation_token,
+            "persist_trace_phases": context.persist_trace_phases,
             "skip_initial_pending_injection_check": True,
             "is_blocking_sub_agent": True,
             "depth": context.depth + 1,
@@ -1524,6 +1526,7 @@ class ToolExecutor:
             "temperature": batch.params.temperature,
             "request_context": batch.request_context,
             "cancellation_token": context.cancellation_token,
+            "persist_trace_phases": context.persist_trace_phases,
         }
         if self.tool_manager.has_approval_override(tool_name):
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)

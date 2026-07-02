@@ -31,6 +31,8 @@ from framework.services.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
+from framework.services.trace_phase_payloads import TracePhasePayloadWrite
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -575,6 +577,7 @@ class ExecutionService:
         completed = _database_datetime(completed_at, "completed_at") or utc_now_naive()
         request_input = json_object_arg(input_data, "input_data")
         response_output = json_object_arg(output_data, "output_data")
+        response_error = json_object_arg(error_info, "error_info") if error_info is not None else None
         phase_extra_metadata = json_object_arg(extra_metadata, "extra_metadata")
         phase_display_metadata = json_object_arg(display_metadata, "display_metadata")
         duration_ms = max(0, int((completed - started).total_seconds() * 1000))
@@ -596,6 +599,18 @@ class ExecutionService:
         }
 
         db = await get_database()
+        trace_payloads = [
+            TracePhasePayloadWrite(
+                part_id=call_id,
+                payload={"input_data": request_input},
+                created_at=started,
+            ),
+            TracePhasePayloadWrite(
+                part_id=build_execution_response_part_id(call_id),
+                payload={"output_data": response_output, "error_info": response_error},
+                created_at=completed,
+            ),
+        ]
         request_updates = {
             "part_type": TRACE_PHASE_REQUEST_PART_TYPE,
             "seq": request_seq,
@@ -603,7 +618,7 @@ class ExecutionService:
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
             "tool_name": phase_name,
-            "input_data": request_input,
+            "input_data": None,
             "status": status,
             "display_metadata": display,
             "extra_metadata": metadata,
@@ -611,78 +626,91 @@ class ExecutionService:
             "completed_at": completed,
             "duration_ms": duration_ms,
         }
-        existing_request = await db.update_conversation_part(
-            call_id,
-            request_updates,
-            bump_conversation_activity=False,
-            bump_replay_version=False,
-        )
-        persisted_request_seq = request_seq
-        if existing_request is None:
-            request_part = await _create_conversation_part_with_seq_recovery(
-                ConversationPartData(
-                    id=call_id,
-                    conversation_id=conversation_id,
-                    part_type=TRACE_PHASE_REQUEST_PART_TYPE,
-                    seq=request_seq,
-                    call_id=call_id,
-                    parent_call_id=parent_call_id,
-                    root_call_id=root_call_id,
-                    tool_name=phase_name,
-                    input_data=request_input,
-                    status=status,
-                    started_at=started,
-                    completed_at=completed,
-                    duration_ms=duration_ms,
-                    display_metadata=display,
-                    extra_metadata=metadata,
-                ),
-                operation="ExecutionService.record_trace_phase.request",
-            )
-            persisted_request_seq = request_part.seq
-        else:
-            persisted_request_seq = existing_request.seq
+        async with db.async_session_factory() as session:
+            try:
+                existing_request = await db.update_conversation_part(
+                    call_id,
+                    request_updates,
+                    bump_conversation_activity=False,
+                    bump_replay_version=False,
+                    session=session,
+                )
+                persisted_request_seq = request_seq
+                if existing_request is None:
+                    request_part = await _create_conversation_part_with_seq_recovery(
+                        ConversationPartData(
+                            id=call_id,
+                            conversation_id=conversation_id,
+                            part_type=TRACE_PHASE_REQUEST_PART_TYPE,
+                            seq=request_seq,
+                            call_id=call_id,
+                            parent_call_id=parent_call_id,
+                            root_call_id=root_call_id,
+                            tool_name=phase_name,
+                            input_data=None,
+                            status=status,
+                            started_at=started,
+                            completed_at=completed,
+                            duration_ms=duration_ms,
+                            display_metadata=display,
+                            extra_metadata=metadata,
+                        ),
+                        operation="ExecutionService.record_trace_phase.request",
+                        session=session,
+                    )
+                    persisted_request_seq = request_part.seq
+                else:
+                    persisted_request_seq = existing_request.seq
 
-        response_part_id = build_execution_response_part_id(call_id)
-        if response_seq_value <= persisted_request_seq:
-            response_seq_value = persisted_request_seq + 1
-        existing_response = await db.update_conversation_part(
-            response_part_id,
-            {
-                "seq": response_seq_value,
-                "output_data": response_output,
-                "error_info": error_info,
-                "status": status,
-                "completed_at": completed,
-                "duration_ms": duration_ms,
-                "extra_metadata": metadata,
-            },
-            bump_conversation_activity=True,
-            bump_replay_version=True,
-        )
-        if existing_response is not None:
-            return existing_response
-
-        return await _create_conversation_part_with_seq_recovery(
-            ConversationPartData(
-                id=response_part_id,
-                conversation_id=conversation_id,
-                part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
-                seq=response_seq_value,
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                tool_name=phase_name,
-                output_data=response_output,
-                error_info=error_info,
-                status=status,
-                started_at=completed,
-                completed_at=completed,
-                duration_ms=duration_ms,
-                extra_metadata=metadata,
-            ),
-            operation="ExecutionService.record_trace_phase.response",
-        )
+                response_part_id = build_execution_response_part_id(call_id)
+                if response_seq_value <= persisted_request_seq:
+                    response_seq_value = persisted_request_seq + 1
+                existing_response = await db.update_conversation_part(
+                    response_part_id,
+                    {
+                        "seq": response_seq_value,
+                        "output_data": None,
+                        "error_info": None,
+                        "status": status,
+                        "completed_at": completed,
+                        "duration_ms": duration_ms,
+                        "extra_metadata": metadata,
+                    },
+                    bump_conversation_activity=True,
+                    bump_replay_version=True,
+                    session=session,
+                )
+                if existing_response is not None:
+                    response_result = existing_response
+                else:
+                    response_result = await _create_conversation_part_with_seq_recovery(
+                        ConversationPartData(
+                            id=response_part_id,
+                            conversation_id=conversation_id,
+                            part_type=TRACE_PHASE_RESPONSE_PART_TYPE,
+                            seq=response_seq_value,
+                            call_id=call_id,
+                            parent_call_id=parent_call_id,
+                            root_call_id=root_call_id,
+                            tool_name=phase_name,
+                            output_data=None,
+                            error_info=None,
+                            status=status,
+                            started_at=completed,
+                            completed_at=completed,
+                            duration_ms=duration_ms,
+                            extra_metadata=metadata,
+                        ),
+                        operation="ExecutionService.record_trace_phase.response",
+                        session=session,
+                    )
+                await db.upsert_trace_phase_payloads(trace_payloads, session=session)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+        await notify_conversation_stream_changed(conversation_id)
+        return response_result
 
     @staticmethod
     async def supersede_assistant_message_state(

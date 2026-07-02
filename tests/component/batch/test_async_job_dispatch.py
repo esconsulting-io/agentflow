@@ -443,6 +443,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "tool_supports_async": True,
         "model": "openai/gpt-5.4",
         "temperature": 0.2,
+        "persist_trace_phases": True,
         "request_context": RuntimeContext(
             user_timezone="UTC",
             knowledge_bases=[],
@@ -502,6 +503,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         presence_penalty=None,
         reasoning_effort=None,
         mcp_use_user_credential=False,
+        persist_trace_phases=True,
         request_context=RuntimeContext(user_timezone="UTC", knowledge_bases=[], skills=["skill_a"], artifacts=[]),
         approval_config_override=None,
         has_approval_config_override=False,
@@ -732,6 +734,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "presence_penalty": 0.75,
         "reasoning_effort": "high",
         "verbosity": "low",
+        "persist_trace_phases": True,
         "request_context": RuntimeContext(user_timezone="UTC").to_payload(),
         "approval_config": {
             "enabled": True,
@@ -796,6 +799,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         verbosity="low",
         skip_initial_pending_injection_check=False,
         mcp_use_user_credential=False,
+        persist_trace_phases=True,
         request_context=RuntimeContext(user_timezone="UTC"),
         approval_config=ApprovalConfig(timeout_seconds=60, escalate_on_timeout=True),
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -830,6 +834,78 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
     ):
         await process_async_job(
             job_id="job_empty_sub_args",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending_flag():
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "skip_initial_pending_injection_check": "true",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="skip_initial_pending_injection_check must be a boolean"),
+    ):
+        await process_async_job(
+            job_id="job_bad_sub_agent_bool",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id="auth0|user_456",
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "persist_trace_phases": "true",
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
+    ):
+        await process_async_job(
+            job_id="job_bad_persist_trace_bool",
             request_payload=payload,
             tenant_id="tenant_a",
             user_id="auth0|user_456",

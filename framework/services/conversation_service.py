@@ -50,6 +50,11 @@ from framework.prompts.context_aggregation import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -89,6 +94,20 @@ def _validate_conversation_list_read_filters(
         raise ValueError("access_level filter requires a viewer user id")
     if unread is not None and viewer_user_id is None:
         raise ValueError("unread filter requires a viewer user id")
+
+
+def _validate_conversation_metadata_key_filter(metadata_key: str | None) -> None:
+    if metadata_key is None:
+        return
+    if not isinstance(metadata_key, str) or not metadata_key or metadata_key != metadata_key.strip():
+        raise ValueError("conversation metadata_key filter must be a non-empty canonical string")
+
+
+def _validate_conversation_metadata_contains_filter(metadata_contains: dict[str, Any] | None) -> None:
+    if metadata_contains is None:
+        return
+    if not isinstance(metadata_contains, dict) or not metadata_contains:
+        raise ValueError("conversation metadata_contains filter must be a non-empty JSON object")
 
 
 def _validate_conversation_attention_viewer_scope(
@@ -375,6 +394,8 @@ class ConversationService:
         offset: int = 0,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -386,6 +407,8 @@ class ConversationService:
         """List conversations with pagination."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        _validate_conversation_metadata_key_filter(metadata_key)
+        _validate_conversation_metadata_contains_filter(metadata_contains)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -406,6 +429,8 @@ class ConversationService:
             offset=offset,
             agent_id=agent_id,
             origin_type=origin_type,
+            metadata_key=metadata_key,
+            metadata_contains=metadata_contains,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
@@ -420,6 +445,8 @@ class ConversationService:
         user_id: str | None = None,
         agent_id: str | None = None,
         origin_type: str | None = None,
+        metadata_key: str | None = None,
+        metadata_contains: dict[str, Any] | None = None,
         context_ref_filter: dict[str, str] | None = None,
         exclude_origin_type: str | None = None,
         attention_status: str | None = None,
@@ -431,6 +458,8 @@ class ConversationService:
         """Count conversations matching list_conversations filters."""
         validate_conversation_origin_type_filter(origin_type)
         validate_conversation_origin_type_filter(exclude_origin_type, field_name="exclude_origin_type")
+        _validate_conversation_metadata_key_filter(metadata_key)
+        _validate_conversation_metadata_contains_filter(metadata_contains)
         if attention_status is not None and attention_status not in CONVERSATION_ATTENTION_STATUSES:
             raise ValueError(f"Unsupported conversation attention status: {attention_status}")
         resolved_attention_user_id = attention_user_id if attention_user_id is not None else user_id
@@ -449,6 +478,8 @@ class ConversationService:
             user_id=user_id,
             agent_id=agent_id,
             origin_type=origin_type,
+            metadata_key=metadata_key,
+            metadata_contains=metadata_contains,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
@@ -501,12 +532,14 @@ class ConversationService:
         )
 
     @staticmethod
-    def _agent_lab_lane_conversation_ids(conversation: ConversationData | None) -> list[str]:
+    def _agent_lab_child_conversation_ids(conversation: ConversationData | None) -> list[str]:
         if conversation is None or conversation.origin_type != AGENT_LAB_ORIGIN_TYPE:
             return []
         metadata = conversation.metadata if isinstance(conversation.metadata, Mapping) else {}
-        payload = metadata.get("agent_lab")
+        payload = metadata.get(AGENT_LAB_METADATA_KEY)
         if not isinstance(payload, Mapping):
+            return []
+        if payload.get(AGENT_LAB_RECORD_TYPE_KEY) != AGENT_LAB_SESSION_RECORD_TYPE:
             return []
         raw_lanes = payload.get("lanes")
         if not isinstance(raw_lanes, Sequence) or isinstance(raw_lanes, (str, bytes)):
@@ -531,7 +564,7 @@ class ConversationService:
         db = await get_database()
         conversation = await db.get_conversation(conversation_id)
         result_cache = get_result_cache()
-        for lane_conversation_id in ConversationService._agent_lab_lane_conversation_ids(conversation):
+        for lane_conversation_id in ConversationService._agent_lab_child_conversation_ids(conversation):
             await result_cache.clear_conversation(lane_conversation_id)
             await db.delete_conversation(lane_conversation_id)
         await result_cache.clear_conversation(conversation_id)

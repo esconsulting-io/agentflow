@@ -259,6 +259,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_seq",
             message_id="m1",
             conversation_history=[],
+            persist_trace_phases=True,
         )
         # Advance the parent's seq to a non-zero value
         for _ in range(50):
@@ -285,11 +286,13 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_persist_trace_phases: bool | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
                 setup_order.append("sub_agent")
                 SeqCapturingSub.captured_initial_seq = context.initial_seq
+                SeqCapturingSub.captured_persist_trace_phases = context.persist_trace_phases
                 SeqCapturingSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
@@ -310,6 +313,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_tool_executor_blocking",
             message_id="m1",
             conversation_history=_prior_history_with_sub_agent_segment("CaptureSubBlocking"),
+            persist_trace_phases=True,
         )
         for _ in range(40):
             context.next_seq()
@@ -383,12 +387,13 @@ class TestInitialSeqPropagation:
         # used for the delegated query, and the child runs from block_start + 1
         # so its first part sorts after the delegated query and inside the block.
         assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
+        assert SeqCapturingSub.captured_persist_trace_phases is True
         assert get_history.await_args.kwargs["before_seq"] == parent_seq_before
         assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25
         assert SeqCapturingSub.captured_kwargs.get("presence_penalty") == 0.75
-        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") == "high"
+        assert SeqCapturingSub.captured_kwargs.get("reasoning_effort") is None
         assert setup_order[-1] == "sub_agent"
         assert set(setup_order[:2]) == {"start", "delegated"}
 
@@ -424,6 +429,7 @@ class TestInitialSeqPropagation:
             conversation_id="conv_tool_executor_non_blocking",
             message_id="m1",
             conversation_history=[],
+            persist_trace_phases=True,
         )
         for _ in range(30):
             context.next_seq()
@@ -516,7 +522,8 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert payload["reasoning_effort"] == "medium"
+        assert payload["reasoning_effort"] is None
+        assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"
         assert payload["style"] == "balanced"
         assert payload["verbosity"] == "low"
@@ -854,10 +861,12 @@ class TestInitialSeqPropagation:
 
         class SeqCapturingBatchSub(SubAgent):
             captured_initial_seq: int | None = None
+            captured_persist_trace_phases: bool | None = None
             captured_kwargs: dict[str, object] = {}
 
             async def _do(self, _input, context, **kwargs):
                 SeqCapturingBatchSub.captured_initial_seq = context.initial_seq
+                SeqCapturingBatchSub.captured_persist_trace_phases = context.persist_trace_phases
                 SeqCapturingBatchSub.captured_kwargs = kwargs
                 yield Event.delta(
                     call_id=context.call_id,
@@ -901,9 +910,11 @@ class TestInitialSeqPropagation:
                 voice="professional",
                 style="step-by-step",
                 verbosity="high",
+                persist_trace_phases=True,
             )
 
         assert SeqCapturingBatchSub.captured_initial_seq == 777
+        assert SeqCapturingBatchSub.captured_persist_trace_phases is True
         assert SeqCapturingBatchSub.captured_kwargs.get("max_tokens") == 444
         assert SeqCapturingBatchSub.captured_kwargs.get("top_p") == 0.9
         assert SeqCapturingBatchSub.captured_kwargs.get("frequency_penalty") == 0.2

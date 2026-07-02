@@ -184,6 +184,7 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
         root_call_id="call_1",
         conversation_id="conv_1",
         message_id="message_1",
+        persist_trace_phases=True,
     )
 
     async def fake_chat(**_kwargs):

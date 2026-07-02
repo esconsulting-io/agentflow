@@ -190,8 +190,7 @@ class Conversation(Base):
             "'direct_tool_chat', "
             "'direct_sub_agent_chat', "
             "'slack_thread', "
-            "'agent_lab', "
-            "'agent_lab_lane'"
+            "'agent_lab'"
             ")",
             name="check_conversation_origin_type",
         ),

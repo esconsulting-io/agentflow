@@ -213,6 +213,7 @@ async def test_llmobs_close_is_emitted_as_trace_phase(monkeypatch):
         root_call_id="call_trace",
         conversation_id="conv_trace",
         message_id="message_trace",
+        persist_trace_phases=True,
     )
     close = Mock()
     record_trace_phase = AsyncMock()

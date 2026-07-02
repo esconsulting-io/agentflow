@@ -7,10 +7,11 @@ import pytest
 from framework.agents.trace_phases import (
     TracePhase,
     TracePhaseRecorder,
+    _trace_phase_event_sort_key,
     completed_phase_events,
     persist_trace_phase_completion,
 )
-from framework.models.executable import ExecutionContext
+from framework.models.executable import Event, EventType, ExecutionContext
 
 pytestmark = pytest.mark.unit
 
@@ -81,9 +82,42 @@ def test_trace_phase_recorder_marks_cancelled_capture_failed():
     assert end_event.content["error_type"] == "CancelledError"
 
 
+def test_trace_phase_event_sort_key_orders_missing_seq_by_timestamp():
+    later = Event(
+        type=EventType.END,
+        call_id="later",
+        timestamp=datetime(2026, 4, 26, 12, 0, 2, tzinfo=timezone.utc),
+        seq=None,
+    )
+    earlier = Event(
+        type=EventType.END,
+        call_id="earlier",
+        timestamp=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+        seq=None,
+    )
+
+    assert sorted([later, earlier], key=_trace_phase_event_sort_key) == [earlier, later]
+
+
+def test_trace_phase_event_sort_key_accepts_int_subclasses_but_not_bool():
+    class Seq(int):
+        pass
+
+    seq_event = Event(type=EventType.END, call_id="seq", seq=Seq(2))
+    bool_event = Event(type=EventType.END, call_id="bool", seq=True)  # type: ignore[arg-type]
+
+    assert _trace_phase_event_sort_key(seq_event)[0] == 2
+    assert _trace_phase_event_sort_key(bool_event)[0] == 2**31 - 1
+
+
 @pytest.mark.asyncio
 async def test_persist_trace_phase_completion_skips_malformed_event_payload():
-    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
     phase = TracePhase.start(context, "build_prompt", "Build prompt")
     event = phase.end_event(context, result={"message_count": 1})
     event.content["input"] = []  # type: ignore[index]
@@ -97,7 +131,12 @@ async def test_persist_trace_phase_completion_skips_malformed_event_payload():
 
 @pytest.mark.asyncio
 async def test_persist_trace_phase_completion_skips_missing_phase_name():
-    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
     phase = TracePhase.start(context, "build_prompt", "Build prompt")
     event = phase.end_event(context, result={"message_count": 1})
     event.metadata.additional_data.pop("phase_name")
@@ -107,3 +146,34 @@ async def test_persist_trace_phase_completion_skips_missing_phase_name():
         await persist_trace_phase_completion(context, event)
 
     record_trace_phase.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phase_completion_skips_when_policy_disabled():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_prompt", "Build prompt")
+    event = phase.end_event(context, result={"message_count": 1})
+
+    record_trace_phase = AsyncMock()
+    with patch("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+        await persist_trace_phase_completion(context, event)
+
+    record_trace_phase.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_trace_phase_completion_writes_when_policy_enabled():
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        persist_trace_phases=True,
+    )
+    phase = TracePhase.start(context, "build_prompt", "Build prompt")
+    event = phase.end_event(context, result={"message_count": 1})
+
+    record_trace_phase = AsyncMock()
+    with patch("framework.agents.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+        await persist_trace_phase_completion(context, event)
+
+    assert record_trace_phase.await_args.kwargs["phase_name"] == "build_prompt"

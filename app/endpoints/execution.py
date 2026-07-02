@@ -88,6 +88,7 @@ from framework.context.tool_context import (
     set_tool_approval_policies,
 )
 from framework.database.base import (
+    AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationData,
     conversation_access_satisfies,
@@ -119,6 +120,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_chat_error_classifier import (
     enrich_error_info,
 )
+from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.conversation_service import (
     ConversationService,
 )
@@ -629,7 +631,17 @@ async def _resolve_or_create_conversation(
                 detail=f"Conversation {requested_conversation_id} not found.",
             )
         require_conversation_agent_scope(existing, agent_id)
+        requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
+        existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
+        if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_child_conversation(existing):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Conversation {requested_conversation_id} is not an Agent Lab lane conversation.",
+            )
         return ConversationResolveResult(was_created=False, conversation=existing)
+
+    if origin_type == AGENT_LAB_ORIGIN_TYPE:
+        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
@@ -1802,6 +1814,7 @@ async def _chat_with_agent_impl(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
+        persist_trace_phases = is_agent_lab_child_conversation(conversation)
         tag_span("conversation_id", conversation_id)
         # A just-created conversation cannot already hold this turn's part, so
         # skip the two guaranteed-miss dedup queries (get_conversation_part +
@@ -1930,6 +1943,7 @@ async def _chat_with_agent_impl(
                         conversation_history=prepared_run.conversation_history,
                         request_context=prepared_run.request_context,
                         initial_seq=prepared_run.initial_seq,
+                        persist_trace_phases=persist_trace_phases,
                         history_preloaded=True,
                         preloaded_last_response=prepared_run.preloaded_last_response,
                         last_response_prechecked=True,
@@ -2089,6 +2103,7 @@ async def _chat_with_agent_impl(
             conversation_history=prepared_run.conversation_history,
             request_context=prepared_run.request_context,
             initial_seq=prepared_run.initial_seq,
+            persist_trace_phases=persist_trace_phases,
             history_preloaded=True,
             # Skip ResponseChainManager's DB lookup — already loaded the
             # conversation row above for checkpoint windowing.

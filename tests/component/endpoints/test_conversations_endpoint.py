@@ -34,11 +34,21 @@ from framework.goals.models import (
     GoalRunStatus,
     GoalSnapshot,
 )
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_CHILD_RECORD_TYPE,
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.unit,
 ]
+
+
+def _agent_lab_metadata(record_type: str, **payload):
+    return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: record_type, **payload}}
 
 
 @pytest.fixture(autouse=True)
@@ -899,6 +909,48 @@ def test_create_conversation_rejects_agent_id_requiring_whitespace_repair():
     assert response.status_code == 422
 
 
+def test_create_conversation_rejects_agent_lab_origin_type():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post("/conversations", json={"origin_type": "agent_lab"})
+
+    assert response.status_code == 422
+    assert "reserved for Agent Lab endpoints" in str(response.json()["detail"])
+
+
+def test_create_conversation_rejects_agent_lab_metadata_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/conversations",
+        json={
+            "origin_type": "user_chat",
+            "metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab"}},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "Agent Lab metadata keys are reserved" in str(response.json()["detail"])
+
+
+def test_create_conversation_rejects_agent_lab_origin_metadata_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.post(
+        "/conversations",
+        json={
+            "origin_type": "user_chat",
+            "origin_metadata": {AGENT_LAB_METADATA_KEY: {"session_id": "conv_lab", "targets": [], "lanes": []}},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "Agent Lab metadata keys are reserved" in str(response.json()["detail"])
+
+
 def test_conversation_routes_reject_unscoped_machine_principal():
     app = _build_test_app(_test_machine_without_conversation_scope)
     client = TestClient(app)
@@ -1127,6 +1179,7 @@ def test_list_conversation_messages_returns_flat_user_and_assistant_rows():
             "list_conversation_message_parts",
             new=AsyncMock(return_value=(visible_parts, len(visible_parts))),
         ),
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_msgs/messages")
 
@@ -1401,6 +1454,7 @@ def test_list_conversation_messages_returns_flat_user_assistant_page():
             "list_conversation_message_parts",
             new=list_mock,
         ),
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_1/messages", params={"limit": 10, "offset": 20})
 
@@ -1512,6 +1566,7 @@ def test_get_conversation_timeline_returns_correct_structure():
             "get_conversation_parts",
             new=AsyncMock(return_value=[user_part, agent_part]),
         ),
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_t1/timeline")
 
@@ -3247,7 +3302,12 @@ def test_get_conversation_context_usage_detail_returns_metric_snapshot():
         patch.object(
             conversations.ConversationService,
             "get_conversation",
-            new=AsyncMock(return_value=_make_conversation(origin_type=conversations.AGENT_LAB_LANE_ORIGIN_TYPE)),
+            new=AsyncMock(
+                return_value=_make_conversation(
+                    origin_type="agent_lab",
+                    metadata=_agent_lab_metadata(AGENT_LAB_CHILD_RECORD_TYPE, session_id="conv_parent"),
+                )
+            ),
         ) as get_conversation_mock,
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
     ):
@@ -3312,7 +3372,7 @@ def test_get_conversation_context_usage_detail_requires_conversation_access_befo
     mock_db.get_execution_metrics.assert_not_awaited()
 
 
-def test_get_conversation_context_usage_detail_requires_agent_lab_lane_before_loading_metrics():
+def test_get_conversation_context_usage_detail_requires_agent_lab_child_before_loading_metrics():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     mock_db = AsyncMock()
@@ -3333,6 +3393,35 @@ def test_get_conversation_context_usage_detail_requires_agent_lab_lane_before_lo
     assert "not an Agent Lab lane" in response.json()["detail"]
     access_mock.assert_awaited_once_with("conv_1", "auth0|user_test")
     get_conversation_mock.assert_awaited_once_with("conv_1")
+    mock_db.get_execution_metrics.assert_not_awaited()
+
+
+def test_get_conversation_context_usage_detail_rejects_agent_lab_session_before_loading_metrics():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    mock_db = AsyncMock()
+    mock_db.get_execution_metrics = AsyncMock()
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(
+                return_value=_make_conversation(
+                    origin_type="agent_lab",
+                    metadata=_agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[]),
+                )
+            ),
+        ) as get_conversation_mock,
+        patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
+    ):
+        response = client.get("/conversations/conv_session/context-usage/call_context")
+
+    assert response.status_code == 404
+    assert "not an Agent Lab lane" in response.json()["detail"]
+    access_mock.assert_awaited_once_with("conv_session", "auth0|user_test")
+    get_conversation_mock.assert_awaited_once_with("conv_session")
     mock_db.get_execution_metrics.assert_not_awaited()
 
 
@@ -3383,6 +3472,7 @@ def test_timeline_includes_tool_execution_events_in_correct_order():
             "get_conversation_parts",
             new=AsyncMock(return_value=[user_part, agent_part, tool_req, tool_resp]),
         ),
+        patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=[])),
     ):
         response = client.get("/conversations/conv_tools/timeline")
 
@@ -3482,6 +3572,29 @@ def test_update_conversation_rejects_extra_fields():
         )
 
     assert response.status_code == 422
+
+
+def test_update_conversation_rejects_agent_lab_metadata_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.put(
+        "/conversations/conv_upd",
+        json={"metadata": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE, targets=[], lanes=[])},
+    )
+
+    assert response.status_code == 422
+    assert "Agent Lab metadata keys are reserved" in str(response.json()["detail"])
+
+
+def test_update_conversation_rejects_agent_lab_origin_type():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    response = client.put("/conversations/conv_upd", json={"title": "New Title", "origin_type": "agent_lab"})
+
+    assert response.status_code == 422
+    assert "reserved for Agent Lab endpoints" in str(response.json()["detail"])
 
 
 def test_update_conversation_rejects_blank_title():
@@ -3585,10 +3698,9 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
         patch.object(conversations.GoalService, "create_goal", new=AsyncMock(return_value=snapshot)) as create_mock,
         patch.object(
             conversations,
-            "create_goal_start_follow_up_run",
-            new=AsyncMock(return_value=SimpleNamespace(id="run_goal_start", root_call_id="goal_start_1")),
-        ) as create_follow_up_run_mock,
-        patch.object(conversations, "run_goal_start_follow_up") as run_goal_start_follow_up_mock,
+            "create_and_enqueue_goal_start_follow_up",
+            new=AsyncMock(return_value=None),
+        ) as create_follow_up_mock,
         patch.object(conversations, "fire_and_forget", side_effect=_capture_fire_and_forget) as fire_and_forget_mock,
         patch.object(
             conversations.GoalService,
@@ -3632,19 +3744,13 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
     assert create_payload.objective == "Book a meeting with Contact A at Account 1"
     assert create_payload.criteria[0].title == "Confirm Contact A's availability"
     assert create_payload.metadata == {}
-    create_follow_up_run_mock.assert_awaited_once_with(
+    create_follow_up_mock.assert_awaited_once_with(
         snapshot=snapshot,
         user_id="auth0|user_test",
         agent_id="agent_1",
     )
-    run_goal_start_follow_up_mock.assert_called_once_with(
-        snapshot,
-        conversation_run_id="run_goal_start",
-        root_call_id="goal_start_1",
-    )
     assert any(
-        call.kwargs.get("description") == "goal start follow-up for conversation conv_goal"
-        for call in fire_and_forget_mock.call_args_list
+        call.kwargs.get("description") == "generate conversation title" for call in fire_and_forget_mock.call_args_list
     )
     events_mock.assert_awaited_once_with("goal_1", limit=20)
     continuations_mock.assert_awaited_once_with("goal_1", limit=20)

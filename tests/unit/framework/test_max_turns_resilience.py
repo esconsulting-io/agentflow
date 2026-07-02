@@ -38,7 +38,7 @@ from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
 
 
-def _context() -> ExecutionContext:
+def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
     # ``conversation_id=None`` keeps the real code paths but skips DB writes
     # (segment persistence is gated on a conversation id); the ``_run_turn``
     # control flow and the ``last_assistant_content`` tracking still execute.
@@ -46,6 +46,7 @@ def _context() -> ExecutionContext:
         call_id="root_call_1",
         root_call_id="root_call_1",
         conversation_history=[],
+        persist_trace_phases=persist_trace_phases,
     )
 
 
@@ -143,7 +144,7 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
         enable_reflection=False,
         max_turns=0,
     )
-    context = _context()
+    context = _context(persist_trace_phases=True)
     phase = TracePhase.start(context, "prepare_request_context", "Prepare request context")
     trace_events = [phase.start_event(), phase.end_event(context, result={"ready": True})]
     run_state = _run_state(max_turns=0)
@@ -176,6 +177,42 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
     # ...but only the END phase event is dispatched for persistence; the
     # START event is a no-op in persistence and must not be dispatched.
     assert dispatched == [(context, trace_events[1])]
+
+
+@pytest.mark.asyncio
+async def test_do_persists_prepare_failure_trace_events(monkeypatch):
+    agent = Agent(
+        name="TraceFailureAgent",
+        llm_service=SimpleNamespace(),
+        enable_planning=False,
+        enable_reflection=False,
+        max_turns=0,
+    )
+    context = _context(persist_trace_phases=True)
+    dispatched: list[tuple] = []
+
+    async def _prepare_request_context(_request_context, _context):  # noqa: ANN001
+        raise RuntimeError("request context failed")
+
+    def _capture(coro, **_kwargs):
+        if coro.cr_code.co_name == "_persist_trace_phase_completion_safe":
+            locals_ = coro.cr_frame.f_locals
+            dispatched.append((locals_["context"], locals_["event"]))
+        coro.close()
+
+    monkeypatch.setattr(agent, "_prepare_request_context", _prepare_request_context)
+    monkeypatch.setattr("framework.agents.agent.fire_and_forget", _capture)
+
+    events = []
+    with pytest.raises(RuntimeError, match="request context failed"):
+        async for event in agent._do("summarize tasks", context, max_turns=0):
+            events.append(event)
+
+    assert [event.type for event in events] == [EventType.START, EventType.END]
+    assert all(is_trace_phase_event(event) for event in events)
+    assert events[1].content["success"] is False
+    assert events[1].content["error_type"] == "RuntimeError"
+    assert dispatched == [(context, events[1])]
 
 
 @pytest.fixture

@@ -17,6 +17,30 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 _TENANT_ID = "tenant-7"
 
 
+class _FakeResult:
+    def __init__(self, rowcount: int | None) -> None:
+        self.rowcount = rowcount
+
+
+class _FakeSession:
+    def __init__(self, rowcounts: list[int | None]) -> None:
+        self._rowcounts = rowcounts
+        self.statements: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def __aenter__(self) -> _FakeSession:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        return False
+
+    def begin(self) -> _FakeSession:
+        return self
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _FakeResult:
+        self.statements.append((str(statement), params))
+        return _FakeResult(self._rowcounts.pop(0))
+
+
 @pytest.fixture
 def patch_generator(monkeypatch):
     """Patch the recommendation generator the handler imports lazily.
@@ -238,6 +262,67 @@ def test_recommendation_generation_handler_registered():
     handlers.register_all_handlers()
     assert "recommendation_generation" in scheduled_job_worker._HANDLERS
     assert scheduled_job_worker._HANDLERS["recommendation_generation"] is handlers.handle_recommendation_generation
+
+
+def test_retention_resolvers_honor_defaults_and_reject_invalid(monkeypatch):
+    class RetentionDays(int):
+        pass
+
+    monkeypatch.setattr(handlers, "LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", 30)
+    monkeypatch.setattr(handlers, "AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", 21)
+
+    assert handlers._resolve_snapshot_retention_days({}) == 30
+    assert handlers._resolve_agent_lab_trace_phase_retention_days({}) == 21
+    assert handlers._resolve_snapshot_retention_days({"retention_days": 14}) == 14
+    assert handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": 14}) == 14
+    assert handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": RetentionDays(14)}) == 14
+
+    for invalid_value in (0, -1, True, "14"):
+        with pytest.raises(ValueError, match="retention_days must be a positive integer"):
+            handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": invalid_value})
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_blobs(monkeypatch):
+    fake_session = _FakeSession([2, 1, 3])
+
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    result = await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
+
+    assert result == {"deleted_parts": 2, "deleted_orphan_payloads": 1, "deleted_blobs": 3}
+    assert len(fake_session.statements) == 3
+    assert "DELETE FROM conversation_parts" in fake_session.statements[0][0]
+    assert "origin_type = 'agent_lab'" in fake_session.statements[0][0]
+    assert "phase_request" in fake_session.statements[0][0]
+    assert "phase_response" in fake_session.statements[0][0]
+    assert fake_session.statements[0][1] == {"days": 14}
+    assert "DELETE FROM agent_lab_trace_phase_payloads" in fake_session.statements[1][0]
+    assert "DELETE FROM agent_lab_trace_phase_blobs" in fake_session.statements[2][0]
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_trace_phase_reaper_rejects_missing_rowcount(monkeypatch):
+    fake_session = _FakeSession([2, None, 3])
+
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    with pytest.raises(
+        RuntimeError, match="agent_lab_trace_phase_reaper orphan payload delete did not report rowcount"
+    ):
+        await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
+
+
+@pytest.mark.asyncio
+async def test_agent_lab_trace_phase_reaper_rejects_negative_rowcount(monkeypatch):
+    fake_session = _FakeSession([2, -1, 3])
+
+    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
+
+    with pytest.raises(
+        RuntimeError, match="agent_lab_trace_phase_reaper orphan payload delete reported negative rowcount"
+    ):
+        await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
 
 
 def test_default_scheduled_jobs_cover_all_registered_handlers():

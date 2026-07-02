@@ -11,8 +11,13 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import KB_PROCESSING_STALE_THRESHOLD_SECONDS, LLM_REQUEST_SNAPSHOT_RETENTION_DAYS
+from config.settings import (
+    AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
+    KB_PROCESSING_STALE_THRESHOLD_SECONDS,
+    LLM_REQUEST_SNAPSHOT_RETENTION_DAYS,
+)
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -39,6 +44,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "recommendation_generation", "schedule": "0 8 * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
+    {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
 )
 
 
@@ -231,6 +237,17 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
     return {"reaped": reaped, "results": results}
 
 
+def _resolve_positive_int_config(config: dict[str, Any], key: str, default: int) -> int:
+    """Resolve a positive integer job config value with a fail-closed default."""
+    value = config.get(key)
+    if value is None:
+        return default
+    # bool is an int subclass; reject it while accepting int subclasses used by config wrappers.
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{key} must be a positive integer (bool excluded), got {value!r}")
+    return value
+
+
 def _resolve_snapshot_retention_days(config: dict[str, Any]) -> int:
     """Resolve the LLM request-snapshot retention window (days) from job config.
 
@@ -238,12 +255,22 @@ def _resolve_snapshot_retention_days(config: dict[str, Any]) -> int:
     back to ``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS`` only when the key is genuinely
     unset. A non-positive or non-int value is invalid config, so reject it.
     """
-    retention_days = config.get("retention_days")
-    if retention_days is None:
-        return LLM_REQUEST_SNAPSHOT_RETENTION_DAYS
-    if not isinstance(retention_days, int) or isinstance(retention_days, bool) or retention_days <= 0:
-        raise ValueError(f"retention_days must be a positive integer, got {retention_days!r}")
-    return retention_days
+    return _resolve_positive_int_config(config, "retention_days", LLM_REQUEST_SNAPSHOT_RETENTION_DAYS)
+
+
+def _resolve_agent_lab_trace_phase_retention_days(config: dict[str, Any]) -> int:
+    """Resolve Agent Lab trace-phase retention (days) from job config."""
+    return _resolve_positive_int_config(config, "retention_days", AGENT_LAB_TRACE_PHASE_RETENTION_DAYS)
+
+
+def _required_rowcount(result: Any, *, job_type: str, step: str) -> int:
+    rowcount = getattr(result, "rowcount", None)
+    if rowcount is None:
+        raise RuntimeError(f"{job_type} {step} did not report rowcount")
+    count = int(rowcount)
+    if count < 0:
+        raise RuntimeError(f"{job_type} {step} reported negative rowcount")
+    return count
 
 
 async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -271,21 +298,98 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
                     "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
                 )
             )
-    except Exception as exc:
+            deleted_snapshots = _required_rowcount(
+                snapshots_result, job_type="llm_request_snapshot_reaper", step="snapshot delete"
+            )
+            deleted_blobs = _required_rowcount(blobs_result, job_type="llm_request_snapshot_reaper", step="blob delete")
+    except (RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             f"llm_request_snapshot_reaper failed for tenant {tenant_id}: {exc}",
             event="llm_request_snapshot_reaper.failed",
-            data={"tenant_id": tenant_id, "retention_days": retention_days, "error": str(exc)},
+            data={
+                "tenant_id": tenant_id,
+                "retention_days": retention_days,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
         )
         raise
 
-    deleted_snapshots = snapshots_result.rowcount or 0
-    deleted_blobs = blobs_result.rowcount or 0
     logger.info(
         f"llm_request_snapshot_reaper deleted {deleted_snapshots} snapshot(s) and "
         f"{deleted_blobs} orphan blob(s) for tenant {tenant_id}"
     )
     return {"deleted_snapshots": deleted_snapshots, "deleted_blobs": deleted_blobs}
+
+
+async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete retained Agent Lab phase rows, then sweep orphan payload blobs.
+
+    The origin predicate keeps the cleanup scoped to Agent Lab conversations;
+    the part-type predicate keeps it away from visible timeline rows.
+    """
+    retention_days = _resolve_agent_lab_trace_phase_retention_days(config)
+    logger.info(f"Running agent_lab_trace_phase_reaper for tenant {tenant_id} (retention {retention_days}d)")
+
+    try:
+        async with get_async_session() as session, session.begin():
+            parts_result = await session.execute(
+                text(
+                    "DELETE FROM conversation_parts cp "
+                    "USING conversations c "
+                    "WHERE cp.conversation_id = c.id "
+                    "AND c.origin_type = 'agent_lab' "
+                    "AND cp.part_type IN ('phase_request', 'phase_response') "
+                    "AND cp.started_at < now() - (:days * interval '1 day')"
+                ),
+                {"days": retention_days},
+            )
+            orphan_payloads_result = await session.execute(
+                text(
+                    "DELETE FROM agent_lab_trace_phase_payloads p "
+                    "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id)"
+                )
+            )
+            blobs_result = await session.execute(
+                text(
+                    "DELETE FROM agent_lab_trace_phase_blobs b "
+                    "WHERE NOT EXISTS ("
+                    "SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash"
+                    ")"
+                )
+            )
+            deleted_parts = _required_rowcount(
+                parts_result, job_type="agent_lab_trace_phase_reaper", step="phase part delete"
+            )
+            deleted_orphan_payloads = _required_rowcount(
+                orphan_payloads_result, job_type="agent_lab_trace_phase_reaper", step="orphan payload delete"
+            )
+            deleted_blobs = _required_rowcount(
+                blobs_result, job_type="agent_lab_trace_phase_reaper", step="blob delete"
+            )
+    except (RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            f"agent_lab_trace_phase_reaper failed for tenant {tenant_id}: {exc}",
+            event="agent_lab_trace_phase_reaper.failed",
+            data={
+                "tenant_id": tenant_id,
+                "retention_days": retention_days,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+        raise
+
+    logger.info(
+        f"agent_lab_trace_phase_reaper deleted {deleted_parts} phase part(s), "
+        f"{deleted_orphan_payloads} orphan payload link(s), and {deleted_blobs} orphan blob(s) "
+        f"for tenant {tenant_id}"
+    )
+    return {
+        "deleted_parts": deleted_parts,
+        "deleted_orphan_payloads": deleted_orphan_payloads,
+        "deleted_blobs": deleted_blobs,
+    }
 
 
 def register_all_handlers() -> None:
@@ -294,3 +398,4 @@ def register_all_handlers() -> None:
     register_job_handler("recommendation_generation", handle_recommendation_generation)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
+    register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)

@@ -54,7 +54,7 @@ from app.schemas.goals import GoalActionRequest, GoalOverviewResponse, GoalStart
 from framework.agents.agent import Agent
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
-    AGENT_LAB_LANE_ORIGIN_TYPE,
+    AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
     CONVERSATION_ORIGIN_TYPES,
@@ -105,6 +105,7 @@ from framework.scheduling.store import (
     update_scheduled_wakeup_due_at,
 )
 from framework.services.access_control_service import require_conversation_access
+from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
@@ -350,6 +351,9 @@ class ConversationCreateRequest(BaseModel):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == AGENT_LAB_ORIGIN_TYPE:
+            raise ValueError("'origin_type' is reserved for Agent Lab endpoints")
+        # Agent Lab-owned metadata keys are rejected for metadata and origin_metadata below.
         return v
 
     @field_validator("metadata", "origin_metadata")
@@ -358,6 +362,8 @@ class ConversationCreateRequest(BaseModel):
         value = _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
         if info.field_name == "metadata":
             validate_goal_metadata_update(value)
+        if contains_agent_lab_metadata(value):
+            raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
         return value
 
     @field_validator("context_refs")
@@ -469,10 +475,19 @@ class ConversationUpdateRequest(BaseModel):
     is_active: bool | None = None
     metadata: dict[str, Any] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_reserved_origin_type_updates(cls, value: Any) -> Any:
+        if isinstance(value, Mapping) and value.get("origin_type") == AGENT_LAB_ORIGIN_TYPE:
+            raise ValueError("'origin_type' is reserved for Agent Lab endpoints")
+        return value
+
     @field_validator("metadata")
     @classmethod
     def _reject_goal_projection_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         validate_goal_metadata_update(value)
+        if contains_agent_lab_metadata(value):
+            raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
         return value
 
     @model_validator(mode="after")
@@ -2859,7 +2874,7 @@ async def get_conversation_context_usage_detail(
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation '{conversation_id}' not found")
-    if conversation.origin_type != AGENT_LAB_LANE_ORIGIN_TYPE:
+    if not is_agent_lab_child_conversation(conversation):
         raise HTTPException(
             status_code=404,
             detail=f"Conversation '{conversation_id}' is not an Agent Lab lane",

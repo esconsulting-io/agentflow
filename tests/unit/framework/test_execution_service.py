@@ -59,6 +59,43 @@ class _UniqueSeqViolation(Exception):
     constraint_name = "idx_cp_conversation_seq"
 
 
+class _NoopAsyncContext:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeSession:
+    def __init__(self) -> None:
+        self.committed = False
+        self.rolled_back = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def begin_nested(self) -> _NoopAsyncContext:
+        return _NoopAsyncContext()
+
+    async def commit(self) -> None:
+        self.committed = True
+
+    async def rollback(self) -> None:
+        self.rolled_back = True
+
+
+class _SessionFactory:
+    def __init__(self) -> None:
+        self.session = _FakeSession()
+
+    def __call__(self) -> _FakeSession:
+        return self.session
+
+
 def _seq_collision_error() -> IntegrityError:
     return IntegrityError(statement="INSERT ...", params=None, orig=_UniqueSeqViolation())
 
@@ -67,7 +104,13 @@ def _seq_collision_error() -> IntegrityError:
 def mock_db():
     """Return a fresh AsyncMock standing in for ``DatabaseInterface``."""
     db = AsyncMock()
-    with patch("framework.services.execution_service.get_database", new=AsyncMock(return_value=db)):
+    db.async_session_factory = _SessionFactory()
+    notify = AsyncMock()
+    db.notify_conversation_stream_changed = notify
+    with (
+        patch("framework.services.execution_service.get_database", new=AsyncMock(return_value=db)),
+        patch("framework.services.execution_service.notify_conversation_stream_changed", new=notify),
+    ):
         yield db
 
 
@@ -677,7 +720,7 @@ async def test_checkpoint_assistant_message_state_marks_failed_partial(mock_db):
 
 @pytest.mark.asyncio
 async def test_record_trace_phase_persists_strict_request_and_response_rows(mock_db):
-    async def _echo(part):
+    async def _echo(part, **_kwargs):
         return part
 
     mock_db.update_conversation_part.side_effect = [None, None]
@@ -715,7 +758,7 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     response_part = mock_db.create_conversation_part.await_args_list[1].args[0]
 
     assert request_part.seq == 10
-    assert request_part.input_data == {"scope": "root"}
+    assert request_part.input_data is None
     assert request_part.display_metadata["icon"] == "clock"
     assert request_part.display_metadata["label"] == "Build prompt"
     assert request_part.display_metadata["display_name"] == "Build prompt"
@@ -725,14 +768,32 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     assert request_part.extra_metadata["show_in_timeline"] is False
     assert request_part.extra_metadata["agent_name"] == "MainAgent"
     assert response_part.seq == 11
-    assert response_part.output_data == {"message_count": 4}
+    assert response_part.output_data is None
+    assert response_part.error_info is None
     assert response_part.duration_ms == 1250
+    payloads = mock_db.upsert_trace_phase_payloads.await_args.args[0]
+    assert len(payloads) == 2
+    assert payloads[0].part_id == "call_1:phase:10:build_prompt"
+    assert payloads[0].payload == {"input_data": {"scope": "root"}}
+    assert payloads[0].created_at == started_at.replace(tzinfo=None)
+    assert payloads[1].part_id == "call_1:phase:10:build_prompt__response"
+    assert payloads[1].payload == {"output_data": {"message_count": 4}, "error_info": None}
+    assert payloads[1].created_at == completed_at.replace(tzinfo=None)
+    session = mock_db.async_session_factory.session
+    assert mock_db.update_conversation_part.await_args_list[0].kwargs["session"] is session
+    assert mock_db.update_conversation_part.await_args_list[1].kwargs["session"] is session
+    assert mock_db.create_conversation_part.await_args_list[0].kwargs["session"] is session
+    assert mock_db.create_conversation_part.await_args_list[1].kwargs["session"] is session
+    assert mock_db.upsert_trace_phase_payloads.await_args.kwargs["session"] is session
+    assert session.committed is True
+    assert session.rolled_back is False
+    mock_db.notify_conversation_stream_changed.assert_awaited_once_with("conv_1")
     assert result == response_part
 
 
 @pytest.mark.asyncio
 async def test_record_trace_phase_recovers_seq_collision(mock_db):
-    async def _create(part):
+    async def _create(part, **_kwargs):
         create_calls.append(part)
         if len(create_calls) == 1:
             raise _seq_collision_error()
@@ -763,8 +824,43 @@ async def test_record_trace_phase_recovers_seq_collision(mock_db):
     assert create_calls[1].part_type == "phase_request"
     assert create_calls[2].part_type == "phase_response"
     assert result == create_calls[2]
-    mock_db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1")
-    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1)
+    session = mock_db.async_session_factory.session
+    mock_db.upsert_trace_phase_payloads.assert_awaited_once()
+    assert mock_db.upsert_trace_phase_payloads.await_args.kwargs["session"] is session
+    mock_db.repair_conversation_part_seq_counter.assert_awaited_once_with("conv_1", session=session)
+    mock_db.reserve_conversation_part_seq_block.assert_awaited_once_with("conv_1", block_size=1, session=session)
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rolls_back_when_sidecar_write_fails(mock_db):
+    async def _echo(part, **_kwargs):
+        return part
+
+    mock_db.update_conversation_part.side_effect = [None, None]
+    mock_db.create_conversation_part.side_effect = _echo
+    mock_db.upsert_trace_phase_payloads.side_effect = RuntimeError("sidecar write failed")
+
+    with pytest.raises(RuntimeError, match="sidecar write failed"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=10,
+            response_seq=11,
+            started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+            input_data={"scope": "root"},
+            output_data={"message_count": 4},
+        )
+
+    session = mock_db.async_session_factory.session
+    assert session.committed is False
+    assert session.rolled_back is True
+    assert mock_db.create_conversation_part.await_count == 2
+    mock_db.notify_conversation_stream_changed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -846,6 +942,26 @@ async def test_record_trace_phase_rejects_non_object_payloads(mock_db):
             started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
             completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
             input_data=[],  # type: ignore[arg-type]
+        )
+
+    mock_db.update_conversation_part.assert_not_called()
+    mock_db.create_conversation_part.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_record_trace_phase_rejects_non_object_error_info(mock_db):
+    with pytest.raises(ValueError, match="error_info must be a JSON object"):
+        await ExecutionService.record_trace_phase(
+            conversation_id="conv_1",
+            call_id="call_1:phase:10:build_prompt",
+            parent_call_id="call_1",
+            root_call_id="call_1",
+            phase_name="build_prompt",
+            label="Build prompt",
+            seq=10,
+            started_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+            completed_at=datetime(2026, 4, 26, 12, 0, 1, tzinfo=timezone.utc),
+            error_info=[],  # type: ignore[arg-type]
         )
 
     mock_db.update_conversation_part.assert_not_called()

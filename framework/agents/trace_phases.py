@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeGuard
 
 from framework.database.base import json_object_arg
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
@@ -15,6 +15,7 @@ from framework.security.redaction import redact_text
 from framework.services.execution_service import ExecutionService
 
 TRACE_PHASE_ROLE = "phase"
+TRACE_PHASE_EXCEPTION_EVENTS_ATTR = "_agentflow_trace_phase_events"
 
 
 def _now() -> datetime:
@@ -136,6 +137,24 @@ def is_trace_phase_event(event: Event) -> bool:
     )
 
 
+def _is_int_not_bool(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _trace_phase_event_sort_key(event: Event) -> tuple[int, str]:
+    return (
+        event.seq if _is_int_not_bool(event.seq) else 2**31 - 1,
+        event.timestamp.isoformat() if isinstance(event.timestamp, datetime) else datetime.max.isoformat(),
+    )
+
+
+def trace_phase_events_from_exception(exc: BaseException) -> list[Event]:
+    events = getattr(exc, TRACE_PHASE_EXCEPTION_EVENTS_ATTR, None)
+    if not isinstance(events, list):
+        return []
+    return [event for event in events if isinstance(event, Event)]
+
+
 def _parse_event_datetime(value: str) -> datetime | None:
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -145,7 +164,12 @@ def _parse_event_datetime(value: str) -> datetime | None:
 
 async def persist_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed phase event for timeline rehydration without affecting execution flow."""
-    if event.type != EventType.END or not context.conversation_id or not is_trace_phase_event(event):
+    if (
+        event.type != EventType.END
+        or not context.persist_trace_phases
+        or not context.conversation_id
+        or not is_trace_phase_event(event)
+    ):
         return
     if not isinstance(event.content, dict):
         return
@@ -158,8 +182,8 @@ async def persist_trace_phase_completion(context: ExecutionContext, event: Event
         return
     started_at = event.content.get("started_at")
     start_seq = event.content.get("start_seq")
-    end_seq = event.seq if type(event.seq) is int else None
-    if not isinstance(started_at, str) or type(start_seq) is not int or event.timestamp is None:
+    end_seq = event.seq if _is_int_not_bool(event.seq) else None
+    if not isinstance(started_at, str) or not _is_int_not_bool(start_seq) or event.timestamp is None:
         return
     parsed_started_at = _parse_event_datetime(started_at)
     if parsed_started_at is None:
@@ -173,7 +197,7 @@ async def persist_trace_phase_completion(context: ExecutionContext, event: Event
         return
 
     success = event.content.get("success")
-    if type(success) is not bool:
+    if not isinstance(success, bool):
         return
     error_info = None
     if not success:
@@ -229,7 +253,7 @@ def completed_phase_events(
     start_seq: int | None,
     result: dict[str, Any] | None = None,
 ) -> list[Event]:
-    if started_at is None or ended_at is None or type(start_seq) is not int:
+    if started_at is None or ended_at is None or not _is_int_not_bool(start_seq):
         return []
 
     if context.seq_counter <= start_seq:
@@ -272,12 +296,14 @@ class TracePhaseRecorder:
         success = True
         error_type: str | None = None
         error_message: str | None = None
+        caught_exc: BaseException | None = None
         try:
             yield phase
         except (Exception, asyncio.CancelledError) as exc:
             success = False
             error_type = type(exc).__name__
             error_message = redact_text(str(exc))
+            caught_exc = exc
             raise
         finally:
             self.events.append(phase.start_event())
@@ -290,3 +316,9 @@ class TracePhaseRecorder:
                     error_message=error_message,
                 )
             )
+            if caught_exc is not None:
+                setattr(
+                    caught_exc,
+                    TRACE_PHASE_EXCEPTION_EVENTS_ATTR,
+                    sorted(self.events, key=_trace_phase_event_sort_key),
+                )

@@ -1128,11 +1128,11 @@ def _normalize_background_timeout_seconds(value: Any) -> float:
     return timeout_seconds
 
 
-def _mcp_use_user_credential_from_payload(value: Any) -> bool:
+def _optional_bool_from_payload(value: Any, field_name: str) -> bool:
     if value is None:
         return False
-    if not isinstance(value, bool):
-        raise ValueError("mcp_use_user_credential must be a boolean")
+    if type(value) is not bool:
+        raise ValueError(f"{field_name} must be a boolean")
     return value
 
 
@@ -1315,11 +1315,17 @@ async def process_async_job(
                 voice=request_payload.get("voice"),
                 style=request_payload.get("style"),
                 verbosity=request_payload.get("verbosity"),
-                skip_initial_pending_injection_check=(
-                    request_payload.get("skip_initial_pending_injection_check") is True
+                skip_initial_pending_injection_check=_optional_bool_from_payload(
+                    request_payload.get("skip_initial_pending_injection_check"),
+                    "skip_initial_pending_injection_check",
                 ),
-                mcp_use_user_credential=_mcp_use_user_credential_from_payload(
-                    request_payload.get("mcp_use_user_credential")
+                mcp_use_user_credential=_optional_bool_from_payload(
+                    request_payload.get("mcp_use_user_credential"),
+                    "mcp_use_user_credential",
+                ),
+                persist_trace_phases=_optional_bool_from_payload(
+                    request_payload.get("persist_trace_phases"),
+                    "persist_trace_phases",
                 ),
                 request_context=request_context,
                 approval_config=approval_config,
@@ -1350,8 +1356,13 @@ async def process_async_job(
                 frequency_penalty=request_payload.get("frequency_penalty"),
                 presence_penalty=request_payload.get("presence_penalty"),
                 reasoning_effort=request_payload.get("reasoning_effort"),
-                mcp_use_user_credential=_mcp_use_user_credential_from_payload(
-                    request_payload.get("mcp_use_user_credential")
+                mcp_use_user_credential=_optional_bool_from_payload(
+                    request_payload.get("mcp_use_user_credential"),
+                    "mcp_use_user_credential",
+                ),
+                persist_trace_phases=_optional_bool_from_payload(
+                    request_payload.get("persist_trace_phases"),
+                    "persist_trace_phases",
                 ),
                 request_context=request_context,
                 approval_config_override=(
@@ -2800,6 +2811,7 @@ async def process_sub_agent_job(
     verbosity: str | None = None,
     skip_initial_pending_injection_check: bool = False,
     mcp_use_user_credential: bool = False,
+    persist_trace_phases: bool = False,
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -2809,6 +2821,8 @@ async def process_sub_agent_job(
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
+        if type(persist_trace_phases) is not bool:
+            raise ValueError("persist_trace_phases must be a boolean")
         model = normalize_supported_model_id(model, field_name="background sub-agent model override")
         runner_kwargs = {
             "call_id": tool_call_id,
@@ -2832,6 +2846,7 @@ async def process_sub_agent_job(
             "verbosity": verbosity,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "mcp_use_user_credential": mcp_use_user_credential,
+            "persist_trace_phases": persist_trace_phases,
             "request_context": request_context,
             "cancellation_token": cancellation_token,
         }
@@ -2895,6 +2910,7 @@ async def process_tool_job(
     request_context: RuntimeContext | None = None,
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
+    persist_trace_phases: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
@@ -2902,6 +2918,8 @@ async def process_tool_job(
     try:
         if not isinstance(mcp_use_user_credential, bool):
             raise ValueError("mcp_use_user_credential must be a boolean")
+        if type(persist_trace_phases) is not bool:
+            raise ValueError("persist_trace_phases must be a boolean")
         model = normalize_supported_model_id(model, field_name="background tool model override")
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
@@ -2921,6 +2939,7 @@ async def process_tool_job(
             "reasoning_effort": reasoning_effort,
             "request_context": request_context,
             "cancellation_token": cancellation_token,
+            "persist_trace_phases": persist_trace_phases,
         }
         if mcp_use_user_credential:
             run_kwargs["mcp_use_user_credential"] = True

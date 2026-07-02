@@ -14,6 +14,11 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
+from framework.services.agent_lab_conversations import (
+    AGENT_LAB_METADATA_KEY,
+    AGENT_LAB_RECORD_TYPE_KEY,
+    AGENT_LAB_SESSION_RECORD_TYPE,
+)
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
@@ -773,14 +778,15 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
 
 
 @pytest.mark.asyncio
-async def test_delete_conversation_removes_agent_lab_lanes_before_parent():
+async def test_delete_conversation_removes_agent_lab_children_before_parent():
     result_cache = AsyncMock()
     db = AsyncMock()
     db.get_conversation.return_value = SimpleNamespace(
         id="conv_lab",
         origin_type=AGENT_LAB_ORIGIN_TYPE,
         metadata={
-            "agent_lab": {
+            AGENT_LAB_METADATA_KEY: {
+                AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE,
                 "lanes": [
                     {"conversation_id": "conv_lane_a"},
                     {"conversation_id": "conv_lane_b"},
@@ -810,6 +816,16 @@ async def test_delete_conversation_removes_agent_lab_lanes_before_parent():
         call("conv_lane_b"),
         call("conv_lab"),
     ]
+
+
+def test_agent_lab_child_cleanup_requires_session_record_type():
+    conversation = SimpleNamespace(
+        id="conv_lab",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata={AGENT_LAB_METADATA_KEY: {"lanes": [{"conversation_id": "conv_lane_a"}]}},
+    )
+
+    assert ConversationService._agent_lab_child_conversation_ids(conversation) == []
 
 
 @pytest.mark.asyncio

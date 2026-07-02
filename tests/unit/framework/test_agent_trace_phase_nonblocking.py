@@ -29,7 +29,13 @@ def _end_phase_event(context: ExecutionContext) -> Event:
 
 @pytest.mark.asyncio
 async def test_end_phase_persistence_is_backgrounded_not_inline(monkeypatch):
-    context = ExecutionContext(call_id="c1", root_call_id="c1", conversation_id="conv1", message_id="m1")
+    context = ExecutionContext(
+        call_id="c1",
+        root_call_id="c1",
+        conversation_id="conv1",
+        message_id="m1",
+        persist_trace_phases=True,
+    )
     started = asyncio.Event()
     release = asyncio.Event()
     finished = asyncio.Event()
@@ -60,7 +66,13 @@ async def test_end_phase_persistence_is_backgrounded_not_inline(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_gate_only_dispatches_end_phase_events():
-    context = ExecutionContext(call_id="c2", root_call_id="c2", conversation_id="conv2", message_id="m2")
+    context = ExecutionContext(
+        call_id="c2",
+        root_call_id="c2",
+        conversation_id="conv2",
+        message_id="m2",
+        persist_trace_phases=True,
+    )
     dispatched: list[object] = []
 
     def _capture(coro, **_kwargs):
@@ -84,8 +96,30 @@ async def test_gate_only_dispatches_end_phase_events():
 
 
 @pytest.mark.asyncio
+async def test_dispatch_skips_when_trace_persistence_policy_disabled():
+    context = ExecutionContext(call_id="c4", root_call_id="c4", conversation_id="conv4", message_id="m4")
+    dispatched: list[object] = []
+
+    def _capture(coro, **_kwargs):
+        dispatched.append(coro)
+        coro.close()
+
+    with pytest.MonkeyPatch().context() as mp:
+        mp.setattr("framework.agents.agent.fire_and_forget", _capture)
+        _dispatch_trace_phase_completion(context, _end_phase_event(context))
+
+    assert dispatched == []
+
+
+@pytest.mark.asyncio
 async def test_background_persistence_failure_is_recorded(monkeypatch):
-    context = ExecutionContext(call_id="c3", root_call_id="c3", conversation_id="conv3", message_id="m3")
+    context = ExecutionContext(
+        call_id="c3",
+        root_call_id="c3",
+        conversation_id="conv3",
+        message_id="m3",
+        persist_trace_phases=True,
+    )
 
     async def boom_record_trace_phase(**_kwargs):
         raise RuntimeError("db down")
