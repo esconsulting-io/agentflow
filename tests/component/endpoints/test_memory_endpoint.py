@@ -57,29 +57,75 @@ def _make_memory(
 def test_list_memories_returns_empty_list_for_new_user():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(memory, "list_memories_service", new=AsyncMock(return_value=[])) as mock_list:
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=[])) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=0)) as mock_count,
+    ):
         response = client.get("/memories")
 
     assert response.status_code == 200
-    assert response.json() == []
-    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
+    assert response.json() == {"memories": [], "total": 0, "limit": 50, "offset": 0}
+    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None, limit=50, offset=0)
+    mock_count.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
 
 
 def test_list_memories_returns_core_and_archival_rows():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    with patch.object(
-        memory,
-        "list_memories_service",
-        new=AsyncMock(return_value=[_make_memory("core", "core fact"), _make_memory("archival", "archival fact")]),
+    rows = [_make_memory("core", "core fact"), _make_memory("archival", "archival fact")]
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=rows)) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=2)) as mock_count,
     ):
         response = client.get("/memories")
 
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload) == 2
-    assert {item["kind"] for item in payload} == {"core", "archival"}
-    assert {item["scope"] for item in payload} == {"user"}
+    assert payload["total"] == 2
+    assert payload["limit"] == 50
+    assert payload["offset"] == 0
+    assert {item["kind"] for item in payload["memories"]} == {"core", "archival"}
+    assert {item["scope"] for item in payload["memories"]} == {"user"}
+    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None, limit=50, offset=0)
+    mock_count.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
+
+
+def test_list_memories_applies_spa_all_scope_pagination_filters():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    rows = [_make_memory("archival", "agent fact", scope="agent", agent_id="ResearchAgent")]
+    with (
+        patch.object(memory, "list_memories_service", new=AsyncMock(return_value=rows)) as mock_list,
+        patch.object(memory, "count_memories_service", new=AsyncMock(return_value=201)) as mock_count,
+    ):
+        response = client.get("/memories?scope=all&kind=archival&limit=200&offset=200")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "memories": [
+            {
+                "id": TEST_MEMORY_ID,
+                "kind": "archival",
+                "content": "agent fact",
+                "scope": "agent",
+                "agent_id": "ResearchAgent",
+                "created_at": rows[0].created_at.isoformat(),
+                "updated_at": rows[0].updated_at.isoformat(),
+            }
+        ],
+        "total": 201,
+        "limit": 200,
+        "offset": 200,
+    }
+    mock_list.assert_awaited_once_with(
+        "auth0|user_test",
+        scope="all",
+        agent_id=None,
+        kind="archival",
+        limit=200,
+        offset=200,
+    )
+    mock_count.assert_awaited_once_with("auth0|user_test", scope="all", agent_id=None, kind="archival")
 
 
 def test_create_memory_delegates_to_service():
