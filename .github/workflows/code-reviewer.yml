@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Run Code Reviewer
-        uses: esconsulting-io/code-reviewer@103e21aa98d2722cd1c0aa4012d40b4867afcc89
+        uses: esconsulting-io/code-reviewer@main
         with:
           openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
           github_token: ${{ github.token }}
