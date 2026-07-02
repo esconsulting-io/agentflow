@@ -38,16 +38,6 @@ jobs:
           head: ${{ github.event.pull_request.head.sha }}
           post_summary_comment: "true"
           post_comments: "false"
-          mode: "single"
-          review_strategy: "primary-plus-advisory"
-          advisory_selection_mode: "sparse-additive"
-          context_scout: "facts"
-          synthesis_grounding: "strict"
-          fact_check_mode: "demote-weak"
-          model_default: "minimax/minimax-m2.7"
-          model_deep: "moonshotai/kimi-k2.6"
-          model_second_opinion: "deepseek/deepseek-v4-flash"
-          model_call_timeout_ms: "120000"
-          focused_reviewers: "correctness,security,regression,architecture,tests,performance,observability"
-          focused_max_reviewers: "7"
+          # Strategy, models, retries, and timeouts intentionally inherit the
+          # action's defaults so measured improvements flow through upgrades.
           max_cost_usd: "0.25"
