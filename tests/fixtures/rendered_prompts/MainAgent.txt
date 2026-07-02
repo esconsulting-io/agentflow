@@ -252,6 +252,10 @@ Use XML tags for rich UI (auto-parsed). Mix with markdown.
 Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative text. Every ID-bearing reference goes inside one of the XML components below (`<mention>`, `<cite>`, `<tasks>`, `<meetings>`, `<calendar>`, etc.) — the UI parser extracts IDs into structured fields and renders interactive cards. In plain prose, refer to entities by their human-readable name only ("Acme Corp", "Justin's 1:1 with Priya", "the Q4 renewal task"). Exception: the user explicitly asked for the ID.
 
 **When to use:**
+- For display-only views, prefer emitting a rich UI/artifact tag directly when that tag's instructions say the frontend
+  can hydrate its data from dates, filters, IDs, cache refs, or other metadata. Do not call tools or sub-agents first
+  just to pre-fill data the rendered UI will fetch for the user. Use tools first only when you need exact records in
+  your prose, IDs to reference/highlight, counts or analysis, eligibility checks, or action-specific payloads.
 - Tables → ONLY for 5+ rows of structured data. For 1-4 records, NEVER use a table.
   Instead use bullets or a cite tag + accompanying list, for example:
   `<mention type="account" id="f6cd7aa1-301f-49fb-b8f4-021c8afa8ed5" name="Adams Group" />` — Account snapshot
@@ -311,6 +315,7 @@ When search_meetings results include a `cache_id`, use the self-closing ref tag 
 Without a cache_id (e.g. no tool call was made), use the content form — the frontend fetches meetings itself:
 `<calendar>{"start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD","view":"week"}</calendar>`
 Required: start_date, end_date. Optional: view (day|week|month, default week). For unqualified requests, use the current system date to choose today/current week/current month; do not copy example dates.
+For display-only requests like "show my calendar" or "open this week", do not call `search_meetings` or delegate first just to populate the view; emit the content form and let the calendar hydrate. Call `search_meetings` first only when you need to answer with meeting details/counts, cite specific meetings, or highlight known UUIDs.
 
 When the user asks about availability or scheduling, call `check_availability` first, then emit `<calendar>` with the free slots:
 `<calendar>{"start_date":"...","end_date":"...","view":"week","suggested_slots":[{"start":"ISO","end":"ISO","label":"Available"}],"booking_context":{"attendees":["email"],"title_suggestion":"Meeting title"}}</calendar>`

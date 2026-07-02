@@ -67,6 +67,143 @@ def test_format_meeting_includes_all_attendees_and_statuses():
     }
 
 
+def test_format_meeting_preserves_meeting_purpose_for_calendar_colors():
+    meeting = {
+        "uuid": "meeting-1",
+        "name": "Customer Sync",
+        "startDateTime": "2026-05-20T09:00:00+00:00",
+        "endDateTime": "2026-05-20T09:30:00+00:00",
+        "customFields": {
+            "meeting_purpose": {
+                "value": "qbr",
+                "label": "QBR",
+                "color": "#2563EB",
+            },
+            "private_notes": {"value": "not for the calendar artifact"},
+        },
+    }
+
+    formatted = meetings_tools._format_meeting(meeting)
+
+    assert formatted["customFields"] == {
+        "meeting_purpose": {
+            "value": "qbr",
+            "label": "QBR",
+            "color": "#2563EB",
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "custom_fields",
+    [
+        "unexpected non-dict payload",
+        {"meeting_purpose": None},
+        {"meeting_purpose": "customer"},
+        {"meeting_purpose": {"label": "Customer", "color": "#059669"}},
+    ],
+)
+def test_format_meeting_ignores_malformed_meeting_purpose(custom_fields):
+    meeting = {
+        "uuid": "meeting-1",
+        "name": "Customer Sync",
+        "startDateTime": "2026-05-20T09:00:00+00:00",
+        "endDateTime": "2026-05-20T09:30:00+00:00",
+        "customFields": custom_fields,
+    }
+
+    formatted = meetings_tools._format_meeting(meeting)
+
+    assert "customFields" not in formatted
+
+
+def test_restore_search_context_merges_meeting_purpose_custom_field():
+    purpose = {"value": "customer", "label": "Customer", "color": "#059669"}
+    original_meeting_1 = {
+        "uuid": "meeting-1",
+        "customFields": {
+            "other_field": {"value": "keep this on the raw detail row"},
+        },
+    }
+    meetings = [
+        original_meeting_1,
+        {
+            "uuid": "meeting-2",
+            "customFields": "unexpected non-dict payload",
+        },
+        {
+            "uuid": "meeting-3",
+            "customFields": {"meeting_purpose": None},
+        },
+        {
+            "uuid": "meeting-4",
+            "accounts": [],
+        },
+        {
+            "uuid": "meeting-5",
+        },
+    ]
+    original_non_dict_custom_fields = meetings[1]["customFields"]
+
+    restored = meetings_tools._restore_search_context(
+        meetings,
+        {
+            "meeting-1": {
+                "accounts": [{"accountId": "acct-1", "accountName": "Acme"}],
+                "customFields": {"meeting_purpose": purpose},
+            },
+            "meeting-2": {"customFields": {"meeting_purpose": purpose}},
+            "meeting-3": {"customFields": {"meeting_purpose": purpose}},
+            "meeting-4": {"accounts": [{"accountId": "acct-2", "accountName": "Beta"}]},
+            "meeting-5": {"customFields": {"meeting_purpose": purpose}},
+        },
+    )
+
+    assert restored[0] is not original_meeting_1
+    assert restored[0]["customFields"] is not original_meeting_1["customFields"]
+    assert "accounts" not in original_meeting_1
+    assert original_meeting_1["customFields"] == {"other_field": {"value": "keep this on the raw detail row"}}
+    assert restored[0]["accounts"] == [{"accountId": "acct-1", "accountName": "Acme"}]
+    assert restored[0]["customFields"] == {
+        "meeting_purpose": purpose,
+        "other_field": {"value": "keep this on the raw detail row"},
+    }
+    assert restored[0]["customFields"]["meeting_purpose"] is not purpose
+    assert original_non_dict_custom_fields == "unexpected non-dict payload"
+    assert restored[1]["customFields"] == "unexpected non-dict payload"
+    assert restored[2]["customFields"] == {"meeting_purpose": None}
+    assert restored[3]["accounts"] == []
+    assert restored[4]["customFields"] == {"meeting_purpose": purpose}
+    assert restored[4]["customFields"]["meeting_purpose"] is not purpose
+
+
+def test_restore_search_context_preserves_existing_detail_meeting_purpose():
+    search_purpose = {"value": "customer", "label": "Customer", "color": "#059669"}
+    detail_purpose = {"value": "internal", "label": "Internal", "color": "#7C3AED"}
+    meetings = [{"uuid": "meeting-1", "customFields": {"meeting_purpose": detail_purpose}}]
+
+    restored = meetings_tools._restore_search_context(
+        meetings,
+        {"meeting-1": {"customFields": {"meeting_purpose": search_purpose}}},
+    )
+
+    assert restored[0]["customFields"] == {"meeting_purpose": detail_purpose}
+    assert meetings[0]["customFields"] == {"meeting_purpose": detail_purpose}
+
+
+def test_restore_search_context_preserves_existing_non_list_detail_accounts():
+    detail_accounts = {"unexpected": "shape"}
+    meetings = [{"uuid": "meeting-1", "accounts": detail_accounts}]
+
+    restored = meetings_tools._restore_search_context(
+        meetings,
+        {"meeting-1": {"accounts": [{"accountId": "acct-1", "accountName": "Acme"}]}},
+    )
+
+    assert restored[0]["accounts"] == detail_accounts
+    assert meetings[0]["accounts"] == detail_accounts
+
+
 @pytest.mark.parametrize(
     "exception_name",
     ["TranscriptSummaryExecutionError", "TranscriptSummaryValidationError"],
@@ -222,6 +359,7 @@ async def test_search_meetings_keeps_plain_search_rows_lightweight(monkeypatch):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         operations.append(operation_name)
         assert operation_name == "SearchSynclyMeetings"
+        assert "customFields" in query
         return {
             "searchSynclyMeetings": {
                 "data": [
@@ -231,6 +369,14 @@ async def test_search_meetings_keeps_plain_search_rows_lightweight(monkeypatch):
                         "startDateTime": "2026-05-20T09:00:00+00:00",
                         "endDateTime": "2026-05-20T09:30:00+00:00",
                         "accounts": [{"accountId": "acct-1", "accountName": "Acme"}],
+                        "customFields": {
+                            "meeting_purpose": {
+                                "value": "qbr",
+                                "label": "QBR",
+                                "color": "#2563EB",
+                            },
+                            "other_field": {"value": "skip me"},
+                        },
                     },
                     {
                         "uuid": "meeting-2",
@@ -254,6 +400,14 @@ async def test_search_meetings_keeps_plain_search_rows_lightweight(monkeypatch):
     assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-1", "meeting-2"]
     assert result["meetings"][0]["account"] == "Acme"
     assert result["meetings"][1]["account"] == "Beta"
+    assert result["meetings"][0]["customFields"] == {
+        "meeting_purpose": {
+            "value": "qbr",
+            "label": "QBR",
+            "color": "#2563EB",
+        }
+    }
+    assert "customFields" not in result["meetings"][1]
     assert "attendees" not in result["meetings"][0]
 
 
@@ -404,13 +558,31 @@ async def test_search_meetings_pages_for_attendee_filters(monkeypatch):
             offset = variables["input"].get("offset", 0)
             captured_offsets.append(offset)
             meeting_id = f"meeting-{offset + 1}"
+            custom_fields = (
+                {
+                    "meeting_purpose": {
+                        "value": "customer",
+                        "label": "Customer",
+                        "color": "#059669",
+                    }
+                }
+                if meeting_id == "meeting-2"
+                else {}
+            )
             return {
                 "searchSynclyMeetings": {
-                    "data": [{"uuid": meeting_id, "name": f"Meeting {offset + 1}"}],
+                    "data": [
+                        {
+                            "uuid": meeting_id,
+                            "name": f"Meeting {offset + 1}",
+                            "customFields": custom_fields,
+                        }
+                    ],
                     "pagination": {"total": 2},
                 }
             }
         if operation_name == "MeetingsByUuids":
+            assert "customFields" not in query
             meeting_id = variables["uuids"][0]
             attendees = (
                 [{"email": "target@example.com", "name": "Target", "isInternal": False}]
@@ -424,6 +596,9 @@ async def test_search_meetings_pages_for_attendee_filters(monkeypatch):
                         "name": meeting_id,
                         "startDateTime": "2026-05-20T09:00:00+00:00",
                         "endDateTime": "2026-05-20T09:30:00+00:00",
+                        "customFields": {
+                            "other_field": {"value": "keep out of formatted calendar payload"},
+                        },
                         "attendees": attendees,
                     }
                 ]
@@ -445,6 +620,13 @@ async def test_search_meetings_pages_for_attendee_filters(monkeypatch):
         "partial": False,
     }
     assert result["meetings"][0]["uuid"] == "meeting-2"
+    assert result["meetings"][0]["customFields"] == {
+        "meeting_purpose": {
+            "value": "customer",
+            "label": "Customer",
+            "color": "#059669",
+        }
+    }
 
 
 @pytest.mark.asyncio
@@ -498,6 +680,7 @@ async def test_search_meetings_reports_partial_filter_metadata(monkeypatch):
 async def test_search_meetings_exact_lookup_returns_attendee_response_status(monkeypatch):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         assert operation_name == "MeetingsByUuids"
+        assert "customFields" in query
         assert variables["uuids"] == ["meeting-1", "meeting-2"]
         return {
             "meetingsByUuids": [
@@ -506,6 +689,7 @@ async def test_search_meetings_exact_lookup_returns_attendee_response_status(mon
                     "name": "Internal Prep",
                     "startDateTime": "2026-05-20T10:00:00+00:00",
                     "endDateTime": "2026-05-20T10:30:00+00:00",
+                    "customFields": {"meeting_purpose": {"value": "internal", "label": "Internal"}},
                     "attendees": [
                         {
                             "email": "andy@example.com",
@@ -520,6 +704,13 @@ async def test_search_meetings_exact_lookup_returns_attendee_response_status(mon
                     "name": "Customer Sync",
                     "startDateTime": "2026-05-20T09:00:00+00:00",
                     "endDateTime": "2026-05-20T09:30:00+00:00",
+                    "customFields": {
+                        "meeting_purpose": {
+                            "value": "customer",
+                            "label": "Customer",
+                            "color": "#059669",
+                        }
+                    },
                     "attendees": [
                         {
                             "email": "justin@example.com",
@@ -538,6 +729,19 @@ async def test_search_meetings_exact_lookup_returns_attendee_response_status(mon
 
     assert result["count"] == 2
     assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-1", "meeting-2"]
+    assert result["meetings"][0]["customFields"] == {
+        "meeting_purpose": {
+            "value": "customer",
+            "label": "Customer",
+            "color": "#059669",
+        }
+    }
+    assert result["meetings"][1]["customFields"] == {
+        "meeting_purpose": {
+            "value": "internal",
+            "label": "Internal",
+        }
+    }
     assert result["meetings"][0]["attendees"] == [
         {
             "name": "Justin",

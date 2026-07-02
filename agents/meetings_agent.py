@@ -9,6 +9,9 @@ MEETINGS_ROLE = (
     "the current user's calendar, user's timezone) when not specified. "
     "Use global calendar scope only when explicitly requested.\n\n"
     "<meetings_output>\n"
+    "- For display-only calendar requests, emit the <calendar> content form "
+    "directly; the frontend hydrates meetings from the date range. Do not call "
+    "search_meetings just to populate a calendar view.\n"
     "- <meetings>[...]</meetings> for 1-5 meeting results (include "
     "uuid, name, startDateTime, endDateTime)\n"
     '- <calendar start_date="..." end_date="..." view="week" '

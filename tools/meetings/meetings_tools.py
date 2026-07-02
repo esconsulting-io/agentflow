@@ -221,6 +221,32 @@ def _format_attendee_for_result(attendee: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _meeting_purpose_custom_fields(custom_fields: Any) -> dict[str, Any] | None:
+    """Return the calendar-safe custom field payload, ignoring malformed values."""
+    if not isinstance(custom_fields, dict):
+        return None
+    meeting_purpose = custom_fields.get("meeting_purpose")
+    if not isinstance(meeting_purpose, dict) or "value" not in meeting_purpose:
+        return None
+    return {"meeting_purpose": dict(meeting_purpose)}
+
+
+def _restore_meeting_purpose_custom_field(meeting: dict[str, Any], context: dict[str, Any]) -> None:
+    """Fill meeting_purpose from search context only when detail data did not provide the key."""
+    context_custom_fields = _meeting_purpose_custom_fields(context.get("customFields"))
+    if context_custom_fields is None:
+        return
+    if "customFields" not in meeting:
+        meeting["customFields"] = context_custom_fields
+        return
+
+    custom_fields = meeting.get("customFields")
+    if not isinstance(custom_fields, dict):
+        return
+    if "meeting_purpose" not in custom_fields:
+        custom_fields["meeting_purpose"] = context_custom_fields["meeting_purpose"]
+
+
 def _format_meeting(meeting: dict) -> dict:
     """Flatten meeting data into a compact LLM-friendly dict, omitting null values.
 
@@ -278,6 +304,10 @@ def _format_meeting(meeting: dict) -> dict:
     if meeting.get("meetingLink"):
         result["meeting_link"] = meeting["meetingLink"]
 
+    custom_fields = _meeting_purpose_custom_fields(meeting.get("customFields"))
+    if custom_fields is not None:
+        result["customFields"] = custom_fields
+
     # Account info: search results use "accounts", full objects no longer provide closestRecord.
     accounts = meeting.get("accounts")
     if isinstance(accounts, list) and accounts:
@@ -297,13 +327,17 @@ async def _fetch_meeting_for_update(uuid: str) -> dict[str, Any] | None:
     return data.get("meeting") if isinstance(data, dict) else None
 
 
-async def _fetch_raw_meetings_by_uuid(uuids: list[str]) -> list[dict[str, Any]]:
+async def _fetch_raw_meetings_by_uuid(
+    uuids: list[str],
+    *,
+    include_custom_fields: bool = False,
+) -> list[dict[str, Any]]:
     """Batch-fetch full meeting details in a single GraphQL call."""
     if not uuids:
         return []
     data = await execute_graphql(
         "MeetingsByUuids",
-        MEETINGS_BATCH_QUERY,
+        _meetings_batch_query(include_custom_fields=include_custom_fields),
         {"uuids": uuids},
         tool_name="search_meetings",
     )
@@ -325,7 +359,7 @@ async def _fetch_meetings_by_uuid(
     response_status: str | None = None,
 ) -> dict[str, Any]:
     """Batch-fetch and format full meeting details."""
-    meetings = await _fetch_raw_meetings_by_uuid(uuids)
+    meetings = await _fetch_raw_meetings_by_uuid(uuids, include_custom_fields=True)
     if any(v is not None for v in (attendee_email, external_only, internal_only, response_status)):
         meetings = _apply_client_side_filters(
             meetings,
@@ -395,13 +429,19 @@ def _meeting_ids_from_search_rows(rows: list[dict[str, Any]]) -> list[str]:
     return ids
 
 
-def _accounts_by_meeting_id(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    accounts_by_id: dict[str, list[dict[str, Any]]] = {}
+def _search_context_by_meeting_id(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    context_by_id: dict[str, dict[str, Any]] = {}
     for meeting in rows:
         if not isinstance(meeting, dict):
             continue
+        context: dict[str, Any] = {}
         accounts = meeting.get("accounts")
-        if not isinstance(accounts, list):
+        if isinstance(accounts, list):
+            context["accounts"] = accounts
+        custom_fields = _meeting_purpose_custom_fields(meeting.get("customFields"))
+        if custom_fields is not None:
+            context["customFields"] = custom_fields
+        if not context:
             continue
         for meeting_id in (
             meeting.get("uuid"),
@@ -409,35 +449,56 @@ def _accounts_by_meeting_id(rows: list[dict[str, Any]]) -> dict[str, list[dict[s
             meeting.get("sourceRecordId"),
         ):
             if isinstance(meeting_id, str) and meeting_id:
-                accounts_by_id[meeting_id] = accounts
-    return accounts_by_id
+                context_by_id[meeting_id] = context
+    return context_by_id
 
 
-def _restore_search_accounts(
+def _restore_search_context(
     meetings: list[dict[str, Any]],
-    accounts_by_id: dict[str, list[dict[str, Any]]],
-) -> None:
+    context_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Restore search-only context after detail fetches.
+
+    Detail account keys win over search accounts, including explicit empty
+    lists and malformed values. Absent account keys are restored from search
+    rows because batch detail results may not carry account context. Existing
+    ``customFields`` keys with non-dict/null values are preserved. Existing
+    ``meeting_purpose`` keys, including explicit ``None``, win over search
+    context; absent keys are filled from search rows.
+    """
+    restored: list[dict[str, Any]] = []
     for meeting in meetings:
-        if not isinstance(meeting, dict) or isinstance(meeting.get("accounts"), list):
+        if not isinstance(meeting, dict):
             continue
+        restored_meeting = dict(meeting)
+        accounts = restored_meeting.get("accounts")
+        if isinstance(accounts, list):
+            restored_meeting["accounts"] = list(accounts)
+        custom_fields = restored_meeting.get("customFields")
+        if isinstance(custom_fields, dict):
+            restored_meeting["customFields"] = dict(custom_fields)
         for meeting_id in (
-            meeting.get("uuid"),
-            meeting.get("meetingId"),
-            meeting.get("sourceRecordId"),
+            restored_meeting.get("uuid"),
+            restored_meeting.get("meetingId"),
+            restored_meeting.get("sourceRecordId"),
         ):
             if not isinstance(meeting_id, str) or not meeting_id:
                 continue
-            cached_accounts = accounts_by_id.get(meeting_id)
-            if isinstance(cached_accounts, list):
-                meeting["accounts"] = cached_accounts
-                break
+            context = context_by_id.get(meeting_id)
+            if context is None:
+                continue
+            if "accounts" in context and "accounts" not in restored_meeting:
+                restored_meeting["accounts"] = context["accounts"]
+            _restore_meeting_purpose_custom_field(restored_meeting, context)
+            break
+        restored.append(restored_meeting)
+    return restored
 
 
 async def _fetch_detailed_search_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fetch full meeting details for search-index hits and retain search-only account context."""
+    """Fetch full meeting details for search-index hits and retain search-only calendar context."""
     detailed = await _fetch_raw_meetings_by_uuid(_meeting_ids_from_search_rows(rows))
-    _restore_search_accounts(detailed, _accounts_by_meeting_id(rows))
-    return detailed
+    return _restore_search_context(detailed, _search_context_by_meeting_id(rows))
 
 
 def _pagination_total(payload: dict[str, Any]) -> int | None:
@@ -690,6 +751,7 @@ query MeetingDetail($uuid: ID!) {
 }
 """
 
+
 MEETINGS_BATCH_QUERY = """
 query MeetingsByUuids($uuids: [ID!]!) {
   meetingsByUuids(uuids: $uuids) {
@@ -699,6 +761,21 @@ query MeetingsByUuids($uuids: [ID!]!) {
   }
 }
 """
+
+MEETINGS_BATCH_WITH_CUSTOM_FIELDS_QUERY = """
+query MeetingsByUuids($uuids: [ID!]!) {
+  meetingsByUuids(uuids: $uuids) {
+    uuid sourceRecordId name description startDateTime endDateTime timezone
+    meetingLink isRecurring hasBotScheduled customFields
+    attendees { name email isInternal responseStatus }
+  }
+}
+"""
+
+
+def _meetings_batch_query(*, include_custom_fields: bool) -> str:
+    return MEETINGS_BATCH_WITH_CUSTOM_FIELDS_QUERY if include_custom_fields else MEETINGS_BATCH_QUERY
+
 
 CREATE_MEETING_MUTATION = """
 mutation NewMeeting($input: NewMeetingInput!) {
