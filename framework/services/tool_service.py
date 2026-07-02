@@ -134,6 +134,19 @@ def _normalize_integration_dependencies_config(value: Any, *, owner_label: str) 
     return integration_dependencies_to_dicts(normalized, include_runtime_only=True)
 
 
+def _persist_integration_dependencies(
+    value: list[dict[str, Any]] | None,
+    *,
+    owner_label: str,
+) -> list[dict[str, Any]]:
+    if not value:
+        return []
+    first = value[0]
+    if isinstance(first, dict) and "integration_id" in first:
+        return list(value)
+    return _normalize_integration_dependencies_config(value, owner_label=owner_label)
+
+
 @dataclass
 class ToolData:
     """Persistence row for a tool. Agent assignments live in ``agent_tools``."""
@@ -262,12 +275,27 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     timeout_override = config.get("execution_timeout")
     if timeout_override is not None:
         tool_kwargs["execution_timeout"] = timeout_override
+    raw_integration_deps = list(config.get("integration_dependencies") or [])
+    uses_toolkit_deps = (
+        bool(raw_integration_deps)
+        and isinstance(raw_integration_deps[0], dict)
+        and "integration_id" in raw_integration_deps[0]
+    )
+    if uses_toolkit_deps:
+        tool_kwargs["integration_dependencies"] = []
     tool = Tool(**tool_kwargs)
     tool._id = tool_data.id
     tool.version = int((tool_data.metadata or {}).get("version") or 1)
     tool.updated_at = tool_data.updated_at
     tool.persistent_metadata = dict(tool_data.metadata or {})
     tool.persistent_tool_type = tool_data.tool_type
+    tool.runtime_configuration = dict(tool_data.configuration or {})
+    from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
+
+    if not raw_integration_deps:
+        register_customer_tool_integration_dependencies(tool_data.name, [])
+    elif uses_toolkit_deps:
+        register_customer_tool_integration_dependencies(tool_data.name, raw_integration_deps)
     return tool
 
 
@@ -298,6 +326,30 @@ def _validate_tool_runtime_contract(
             raise ValueError("MCP tool configuration.execution_timeout must be a positive number")
         _approval_timeout_from_config(configuration)
         parse_mcp_tool_configuration(configuration)
+        return
+    if tool_type == "customer_toolkit" and (function_code or "") == "":
+        if not configuration.get("export_name"):
+            raise ValueError("customer_toolkit tools require configuration.export_name")
+        if configuration.get("sandbox_mode") != "deno":
+            raise ValueError("customer_toolkit tools require sandbox_mode='deno'")
+        return
+    if configuration.get("sandbox_mode") == "deno" and (function_code or "").strip():
+        if not configuration.get("export_name"):
+            raise ValueError("JavaScript tools require configuration.export_name")
+        execution_timeout = configuration.get("execution_timeout")
+        schema = configuration.get("args_schema") or {"type": "object", "properties": {}}
+        Tool(
+            name=name,
+            description=description or "",
+            function_code=function_code,
+            args_schema=schema,
+            param_descriptions=configuration.get("param_descriptions"),
+            secure_execution=configuration.get("secure_execution", True),
+            sandbox_mode="deno",
+            execution_timeout=10.0 if execution_timeout is None else execution_timeout,
+            auth=configuration.get("auth"),
+            supports_async=configuration.get("supports_async", False),
+        )
         return
     if function_code is None:
         raise ValueError("Only MCP tools may persist function_code=NULL")
@@ -359,6 +411,9 @@ class ToolService:
         supports_async: bool = False,
         tool_type: str = "custom",
         metadata: dict[str, Any] | None = None,
+        network_allowlist: list[str] | None = None,
+        export_name: str | None = None,
+        param_names: list[str] | None = None,
         session: AsyncSession | None = None,
     ) -> ToolData:
         """Create a new user tool."""
@@ -391,7 +446,7 @@ class ToolService:
             "credentials": _encrypt_tool_credentials(credentials),
             "credential_requirements": credential_requirements or [],
             "client_dependencies": client_dependencies or [],
-            "integration_dependencies": _normalize_integration_dependencies_config(
+            "integration_dependencies": _persist_integration_dependencies(
                 integration_dependencies,
                 owner_label=f"Tool {name!r}",
             ),
@@ -400,6 +455,9 @@ class ToolService:
             "auth": tool_auth,
             "supports_async": supports_async,
             "parameters": parameters or {},
+            "network_allowlist": network_allowlist or [],
+            "export_name": export_name,
+            "param_names": param_names or [],
         }
         _validate_tool_runtime_contract(
             name=name,
@@ -440,6 +498,166 @@ class ToolService:
 
         logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}")
         return tool_data
+
+    @staticmethod
+    async def replace_deleted_user_tool(
+        tool_id: str,
+        *,
+        agent_id: str,
+        user_id: str,
+        name: str,
+        description: str | None,
+        function_code: str,
+        parameters: dict[str, Any] | None = None,
+        tags: list[str] | None = None,
+        group: str | None = None,
+        icon: str | None = None,
+        icon_type: str | None = None,
+        icon_color: str | None = None,
+        icon_variant: str | None = None,
+        animation_type: str | None = None,
+        source_type: str | None = None,
+        show_in_timeline: bool = True,
+        show_in_panel: bool = False,
+        args_schema: dict[str, Any] | None = None,
+        param_descriptions: dict[str, str] | None = None,
+        secure_execution: bool = True,
+        sandbox_mode: str = "auto",
+        execution_timeout: float | None = None,
+        llm_usage: dict[str, Any] | None = None,
+        credentials: dict[str, Any] | None = None,
+        credential_requirements: list[str] | None = None,
+        client_dependencies: list[str] | None = None,
+        require_approval: bool = False,
+        evictable: bool = False,
+        auth: str | None = None,
+        supports_async: bool = False,
+        tool_type: str = "custom",
+        metadata: dict[str, Any] | None = None,
+        integration_dependencies: list[dict[str, Any]] | None = None,
+        network_allowlist: list[str] | None = None,
+        export_name: str | None = None,
+        param_names: list[str] | None = None,
+        session: AsyncSession | None = None,
+    ) -> ToolData:
+        """Reuse a soft-deleted tool row for a new registration with the same name."""
+        if tool_type == "mcp":
+            raise ValueError("Use ToolService.create_mcp_tool() to create MCP tools")
+
+        existing = await ToolService.get_tool(tool_id, session=session)
+        if existing is None:
+            raise ValueError(f"Tool {tool_id!r} not found")
+        if existing.name != name:
+            raise ValueError(f"Tool {tool_id!r} name mismatch: expected {name!r}, found {existing.name!r}")
+        if (existing.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) != TOOL_INACTIVE_REASON_DELETED:
+            raise ValueError(f"Tool {name!r} is not deleted")
+
+        tool_auth = validate_tool_execution_policy(
+            tool_name=name,
+            auth=auth,
+            supports_async=supports_async,
+        )
+        configuration = {
+            "tags": tags or [],
+            "group": group,
+            "icon": icon,
+            "icon_type": icon_type,
+            "icon_color": icon_color,
+            "icon_variant": icon_variant,
+            "animation_type": animation_type,
+            "source_type": source_type,
+            "show_in_timeline": show_in_timeline,
+            "show_in_panel": show_in_panel,
+            "args_schema": args_schema,
+            "param_descriptions": param_descriptions,
+            "secure_execution": secure_execution,
+            "sandbox_mode": sandbox_mode,
+            "execution_timeout": execution_timeout,
+            "llm_usage": llm_usage,
+            "credentials": _encrypt_tool_credentials(credentials),
+            "credential_requirements": credential_requirements or [],
+            "client_dependencies": client_dependencies or [],
+            "require_approval": require_approval,
+            "evictable": evictable,
+            "auth": tool_auth,
+            "supports_async": supports_async,
+            "parameters": parameters or {},
+            "integration_dependencies": _persist_integration_dependencies(
+                integration_dependencies,
+                owner_label=f"Tool {name!r}",
+            ),
+            "network_allowlist": network_allowlist or [],
+            "export_name": export_name,
+            "param_names": param_names or [],
+        }
+        _validate_tool_runtime_contract(
+            name=name,
+            description=description,
+            function_code=function_code,
+            configuration=configuration,
+            tool_type=tool_type,
+        )
+
+        current_version = int((existing.metadata or {}).get("version") or 1)
+        metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
+        metadata_payload.pop(TOOL_INACTIVE_REASON_KEY, None)
+        metadata_payload.update(
+            {
+                "ui_created": True,
+                "created_via": "api",
+                "created_for_agent": agent_id,
+                "version": current_version + 1,
+            }
+        )
+
+        now = utc_now_naive()
+        params = {
+            "tool_id": tool_id,
+            "user_id": user_id,
+            "description": description,
+            "function_code": function_code,
+            "configuration": json.dumps(configuration),
+            "metadata": json.dumps(metadata_payload),
+            "updated_at": now,
+        }
+
+        async def execute_replace(write_session: AsyncSession) -> None:
+            await write_session.execute(
+                sa.text(
+                    """
+                    UPDATE tools
+                    SET
+                        created_by_user_id = :user_id,
+                        description = :description,
+                        function_code = :function_code,
+                        configuration = CAST(:configuration AS jsonb),
+                        extra_metadata = CAST(:metadata AS jsonb),
+                        is_active = true,
+                        updated_at = :updated_at
+                    WHERE id = :tool_id
+                      AND is_system_tool = false
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') = :deleted_reason
+                    """
+                ),
+                {
+                    **params,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+
+        if session is not None:
+            await execute_replace(session)
+        else:
+            async with (await get_database()).async_session_factory() as raw_session:
+                db_session = cast(AsyncSession, raw_session)
+                await execute_replace(db_session)
+                await db_session.commit()
+
+        revived = await ToolService.get_tool(tool_id, session=session)
+        if revived is None or not revived.is_active:
+            raise RuntimeError(f"Failed to replace deleted tool {name!r}")
+        logger.info(f"Replaced deleted tool '{name}' (ID: {tool_id}) for agent {agent_id}")
+        return revived
 
     @staticmethod
     async def create_mcp_tool(
@@ -767,7 +985,7 @@ class ToolService:
         if "credentials" in sanitized_patch:
             sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
         if "integration_dependencies" in sanitized_patch:
-            sanitized_patch["integration_dependencies"] = _normalize_integration_dependencies_config(
+            sanitized_patch["integration_dependencies"] = _persist_integration_dependencies(
                 sanitized_patch["integration_dependencies"],
                 owner_label=f"Tool {tool.name!r}",
             )

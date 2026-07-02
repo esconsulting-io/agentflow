@@ -54,6 +54,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 
 logger = get_logger()
 
@@ -225,6 +226,12 @@ def _validate_optional_id_list(
         seen.add(raw)
         validated.append(raw)
     return validated
+
+
+def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[str] | None:
+    if v is None:
+        return None
+    return validate_sandbox_network_allowlist(v, field_name=field_name)
 
 
 def _validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
@@ -500,6 +507,38 @@ def _validate_integration_dependencies(
     except (TypeError, ValueError) as exc:
         raise ValueError(str(exc)) from exc
     return integration_dependencies_to_dicts(normalized, include_runtime_only=True)
+
+
+def _normalize_request_integration_dependencies(
+    value: list[dict[str, Any]] | None,
+    *,
+    field_name: str,
+) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    if not value:
+        return []
+    coerced: list[dict[str, Any]] = []
+    for entry in value:
+        if isinstance(entry, dict):
+            coerced.append(entry)
+        else:
+            model_dump = getattr(entry, "model_dump", None)
+            if callable(model_dump):
+                coerced.append(model_dump())
+            else:
+                raise ValueError(f"'{field_name}' entries must be objects")
+    first = coerced[0]
+    if "integration_id" in first:
+        return [IntegrationDependencyRequest.model_validate(entry).model_dump() for entry in coerced]
+    return _validate_integration_dependencies(coerced, field_name)
+
+
+def _uses_toolkit_integration_dependencies(deps: list[dict[str, Any]] | None) -> bool:
+    if not deps:
+        return False
+    first = deps[0]
+    return isinstance(first, dict) and "integration_id" in first
 
 
 # =============================================================================
@@ -1269,6 +1308,15 @@ class CapabilityRequest(BaseModel):
         return _validate_optional_id_list(v, "knowledge_bases")
 
 
+class IntegrationDependencyRequest(BaseModel):
+    """Integration dependency declared for a customer tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    integration_id: str = Field(..., min_length=1, max_length=128)
+    mode: Literal["required", "optional", "runtime_only"]
+
+
 class ToolRegistrationRequest(BaseModel):
     """Request model for registering tools."""
 
@@ -1276,7 +1324,11 @@ class ToolRegistrationRequest(BaseModel):
 
     name: str = Field(..., max_length=128)
     description: str = Field(..., max_length=TOOL_TEXT_MAX_CHARS)
-    function_code: str = Field(..., max_length=TOOL_FUNCTION_CODE_MAX_CHARS)  # Python code for the tool function
+    function_code: str = Field(
+        ...,
+        max_length=TOOL_FUNCTION_CODE_MAX_CHARS,
+        description="Python source for RestrictedPython tools or JavaScript/TypeScript for tools",
+    )
     parameters: dict[str, Any] = Field(default_factory=dict)
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
@@ -1298,6 +1350,11 @@ class ToolRegistrationRequest(BaseModel):
     param_descriptions: dict[str, str] | None = None
     # Security/runtime
     secure_execution: bool = True
+    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    export_name: str | None = Field(default=None, max_length=128)
+    param_names: list[str] | None = None
+    network_allowlist: list[str] = Field(default_factory=list)
+    integration_dependencies: list[dict[str, Any]] | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     # Registration targets
     target_sub_agent_id: str | None = None
@@ -1307,7 +1364,6 @@ class ToolRegistrationRequest(BaseModel):
     # Optional client credentials toggles/config
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] = Field(default_factory=list)
-    integration_dependencies: list[dict[str, Any]] | None = Field(default=None)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
     @classmethod
@@ -1324,10 +1380,20 @@ class ToolRegistrationRequest(BaseModel):
     def validate_client_dependencies(cls, v: list[str] | None, info):
         return _validate_optional_id_list(v, info.field_name) or []
 
-    @field_validator("integration_dependencies")
+    @field_validator("param_names")
     @classmethod
-    def validate_integration_dependencies(cls, v: list[dict[str, Any]] | None, info):
-        return _validate_integration_dependencies(v, info.field_name)
+    def validate_param_names(cls, v: list[str] | None, info):
+        return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("network_allowlist")
+    @classmethod
+    def validate_network_allowlist(cls, v: list[str] | None, info):
+        return _validate_network_allowlist(v, info.field_name)
+
+    @field_validator("integration_dependencies", mode="before")
+    @classmethod
+    def validate_integration_dependencies(cls, value: list[dict[str, Any]] | None):
+        return _normalize_request_integration_dependencies(value, field_name="integration_dependencies")
 
 
 class ToolUpdateRequest(BaseModel):
@@ -1348,6 +1414,11 @@ class ToolUpdateRequest(BaseModel):
     args_schema: dict[str, Any] | None = None
     param_descriptions: dict[str, str] | None = None
     secure_execution: bool | None = None
+    sandbox_mode: Literal["auto", "deno", "restricted"] | None = None
+    export_name: str | None = Field(default=None, max_length=128)
+    param_names: list[str] | None = None
+    network_allowlist: list[str] | None = None
+    integration_dependencies: list[dict[str, Any]] | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     require_approval: bool | None = None
     evictable: bool | None = None
@@ -1356,7 +1427,6 @@ class ToolUpdateRequest(BaseModel):
     llm_usage: dict[str, Any] | None = None
     credentials: dict[str, Any] | None = None
     client_dependencies: list[str] | None = None
-    integration_dependencies: list[dict[str, Any]] | None = Field(default=None)
     expected_revision: int | None = Field(default=None, ge=1)
 
     @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials")
@@ -1369,10 +1439,20 @@ class ToolUpdateRequest(BaseModel):
     def validate_client_dependencies(cls, v: list[str] | None, info):
         return _validate_optional_id_list(v, info.field_name)
 
-    @field_validator("integration_dependencies")
+    @field_validator("param_names")
     @classmethod
-    def validate_integration_dependencies(cls, v: list[dict[str, Any]] | None, info):
-        return _validate_integration_dependencies(v, info.field_name)
+    def validate_param_names(cls, v: list[str] | None, info):
+        return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("network_allowlist")
+    @classmethod
+    def validate_network_allowlist(cls, v: list[str] | None, info):
+        return _validate_network_allowlist(v, info.field_name)
+
+    @field_validator("integration_dependencies", mode="before")
+    @classmethod
+    def validate_update_integration_dependencies(cls, value: list[dict[str, Any]] | None):
+        return _normalize_request_integration_dependencies(value, field_name="integration_dependencies")
 
 
 class ToolGenerationRequest(BaseModel):
@@ -1418,7 +1498,13 @@ class ToolDryRunRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     # Optional hints
     args_schema: dict[str, Any] | None = None
+    sandbox_mode: Literal["auto", "deno", "restricted"] = "auto"
+    export_name: str | None = Field(default=None, max_length=128)
+    param_names: list[str] | None = None
+    network_allowlist: list[str] = Field(default_factory=list)
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
+    auth: Literal["user", "service", "internal"] | None = None
+    supports_async: StrictBool = False
     # Context
     attachment_ids: list[str] | None = None
     knowledge_bases: list[str] | None = None
@@ -1436,6 +1522,16 @@ class ToolDryRunRequest(BaseModel):
     @classmethod
     def validate_schema_configs(cls, v: dict[str, Any] | None, info):
         return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
+
+    @field_validator("param_names")
+    @classmethod
+    def validate_param_names(cls, v: list[str] | None, info):
+        return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("network_allowlist")
+    @classmethod
+    def validate_network_allowlist(cls, v: list[str] | None, info):
+        return _validate_network_allowlist(v, info.field_name)
 
 
 class ToolPersistenceRequest(BaseModel):

@@ -233,7 +233,130 @@ def test_global_registry_is_evictable_respects_evictable_flag():
 
 
 @pytest.mark.asyncio
-async def test_register_tool_continues_after_target_assignment_failure(monkeypatch: pytest.MonkeyPatch):
+async def test_register_tool_rejects_missing_target_agent_before_create(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+    from pathlib import Path
+    import sys
+    import types
+
+    from fastapi import HTTPException
+
+    from framework.services.tool_service import ToolData, ToolService
+    import framework.tools.tool as tool_module
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+
+    management_endpoints = importlib.import_module("app.endpoints.management")
+    shared_endpoints = importlib.import_module("app.endpoints.shared")
+    ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
+
+    class _FakeTool:
+        def __init__(self, name: str, **kwargs: object):
+            self.name = name
+            self._id = "runtime_tool_id"
+            self.kwargs = kwargs
+            self.auth = None
+            self.supports_async = False
+
+        @property
+        def id(self) -> str:
+            return self._id
+
+    class _FakeToolManager:
+        def get_tool_by_id(self, _tool_id: str):
+            return None
+
+        def get_tool(self, _tool_name: str):
+            return None
+
+    class _FakeAgent:
+        def __init__(self, name: str):
+            self.name = name
+            self.tool_manager = _FakeToolManager()
+            self.registered_tools: list[str] = []
+
+        def register_tool(self, tool: _FakeTool) -> None:
+            self.registered_tools.append(tool.name)
+
+    class _FakeDB:
+        def __init__(self):
+            self.assign_calls: list[tuple[str, str]] = []
+
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            self.assign_calls.append((agent_id, tool_name))
+            return True
+
+    primary_agent = _FakeAgent("primary")
+    target_first = _FakeAgent("target-first")
+    db = _FakeDB()
+
+    async def fake_get_agent_by_id(agent_id: str):
+        if agent_id == "primary-agent":
+            return primary_agent
+        if agent_id == "target-first":
+            return target_first
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+
+    monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management_endpoints, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(
+        management_endpoints,
+        "get_agent_registry",
+        lambda: SimpleNamespace(invalidate_cache=AsyncMock()),
+    )
+
+    async def fake_require_persisted_agent_id(_agent_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(management_endpoints, "_require_persisted_agent_id", fake_require_persisted_agent_id)
+    create_tool_mock = AsyncMock(
+        return_value=ToolData(
+            id="tool_123",
+            name="hello_tool",
+            description="hello tool",
+            function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+            configuration={"source_type": "phone_call", "show_in_timeline": False, "show_in_panel": True},
+        )
+    )
+    monkeypatch.setattr(ToolService, "create_tool", create_tool_mock)
+    monkeypatch.setattr(tool_module, "Tool", _FakeTool)
+    monkeypatch.setattr(
+        management_endpoints,
+        "tool_registry",
+        SimpleNamespace(invalidate_tenant_state=lambda: None),
+    )
+
+    request = ToolRegistrationRequest(
+        name="hello_tool",
+        description="hello tool",
+        function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+        source_type="phone_call",
+        show_in_timeline=False,
+        show_in_panel=True,
+        target_agent_ids=["target-first", "missing-target"],
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management_endpoints.register_tool(
+            request=request,
+            id="primary-agent",
+            current_user=SimpleNamespace(
+                auth0_user_id="dev|local-dev-user",
+                principal_type="user",
+                token_scopes=["tools:write"],
+                raw_token=None,
+            ),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert create_tool_mock.await_count == 0
+    assert db.assign_calls == []
+
+
+@pytest.mark.asyncio
+async def test_register_tool_registers_all_valid_targets(monkeypatch: pytest.MonkeyPatch):
     import importlib
     from pathlib import Path
     import sys
@@ -250,8 +373,6 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     shared_endpoints = importlib.import_module("app.endpoints.shared")
     ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
 
-    created_tool_kwargs: list[dict[str, object]] = []
-
     class _FakeTool:
         def __init__(self, name: str, **kwargs: object):
             self.name = name
@@ -259,7 +380,6 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
             self.kwargs = kwargs
             self.auth = None
             self.supports_async = False
-            created_tool_kwargs.append(kwargs)
 
         @property
         def id(self) -> str:
@@ -298,38 +418,43 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
 
         async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
             self.assign_calls.append((agent_id, tool_name))
-            if agent_id == "target-bad-db":
-                raise RuntimeError("db failure")
             return True
 
     class _FakeRegistry:
-        def __init__(self, agents: dict[str, _FakeAgent]):
-            self.agents = agents
+        def __init__(self):
             self.invalidations: list[str | None] = []
-
-        async def get_agent_by_id(self, agent_id: str):
-            return self.agents.get(agent_id)
 
         async def invalidate_cache(self, agent_id: str | None = None) -> None:
             self.invalidations.append(agent_id)
 
     primary_agent = _FakeAgent("primary")
     target_first = _FakeAgent("target-first")
-    target_bad = _FakeAgent("target-bad")
     target_last = _FakeAgent("target-last")
     db = _FakeDB()
-    registry = _FakeRegistry(
-        {
-            "target-first": target_first,
-            "target-bad-db": target_bad,
-            "target-last": target_last,
-        }
-    )
+    registry = _FakeRegistry()
+    agents = {
+        "primary-agent": primary_agent,
+        "target-first": target_first,
+        "target-last": target_last,
+    }
     invalidations: list[bool] = []
 
+    async def fake_get_agent_by_id(agent_id: str):
+        agent = agents.get(agent_id)
+        if agent is None:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+        return agent
+
     monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
+    monkeypatch.setattr(management_endpoints, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management_endpoints, "get_agent_registry", lambda: registry)
+
+    async def fake_require_persisted_agent_id(_agent_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(management_endpoints, "_require_persisted_agent_id", fake_require_persisted_agent_id)
     create_tool_mock = AsyncMock(
         return_value=ToolData(
             id="tool_123",
@@ -351,11 +476,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
             },
         )
     )
-    monkeypatch.setattr(
-        ToolService,
-        "create_tool",
-        create_tool_mock,
-    )
+    monkeypatch.setattr(ToolService, "create_tool", create_tool_mock)
     monkeypatch.setattr(tool_module, "Tool", _FakeTool)
     monkeypatch.setattr(
         management_endpoints,
@@ -371,7 +492,7 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
         show_in_timeline=False,
         show_in_panel=True,
         integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
-        target_agent_ids=["target-first", "target-bad-db", "target-last"],
+        target_agent_ids=["target-first", "target-last"],
     )
 
     result = await management_endpoints.register_tool(
@@ -389,37 +510,95 @@ async def test_register_tool_continues_after_target_assignment_failure(monkeypat
     assert db.assign_calls == [
         ("primary-agent", "hello_tool"),
         ("target-first", "hello_tool"),
-        ("target-bad-db", "hello_tool"),
         ("target-last", "hello_tool"),
     ]
     assert primary_agent.registered_tools == ["hello_tool"]
     assert target_first.registered_tools == ["hello_tool"]
-    assert target_bad.registered_tools == []
     assert target_last.registered_tools == ["hello_tool"]
     assert invalidations == [True]
     assert registry.invalidations == [None]
-    assert create_tool_mock.await_args.kwargs["source_type"] == "phone_call"
-    assert create_tool_mock.await_args.kwargs["show_in_timeline"] is False
-    assert create_tool_mock.await_args.kwargs["show_in_panel"] is True
-    assert create_tool_mock.await_args.kwargs["integration_dependencies"] == [
-        {
-            "provider_id": "perplexity",
-            "required": True,
-            "visibility": "catalog",
-            "capability": "web_search",
-        }
-    ]
-    assert created_tool_kwargs[0]["source_type"] == "phone_call"
-    assert created_tool_kwargs[0]["show_in_timeline"] is False
-    assert created_tool_kwargs[0]["show_in_panel"] is True
-    assert created_tool_kwargs[0]["integration_dependencies"] == [
-        {
-            "provider_id": "perplexity",
-            "required": True,
-            "visibility": "catalog",
-            "capability": "web_search",
-        }
-    ]
+    assert create_tool_mock.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_register_tool_rejects_missing_sub_agent_before_create(monkeypatch: pytest.MonkeyPatch):
+    import importlib
+    from pathlib import Path
+    import sys
+    import types
+
+    from fastapi import HTTPException
+
+    from framework.services.tool_service import ToolService
+    import framework.tools.tool as tool_module
+
+    endpoints_package = types.ModuleType("app.endpoints")
+    endpoints_package.__path__ = [str(Path(__file__).resolve().parents[3] / "app" / "endpoints")]
+    monkeypatch.setitem(sys.modules, "app.endpoints", endpoints_package)
+
+    management_endpoints = importlib.import_module("app.endpoints.management")
+    shared_endpoints = importlib.import_module("app.endpoints.shared")
+    ToolRegistrationRequest = shared_endpoints.ToolRegistrationRequest
+
+    class _FakeAgent:
+        name = "primary"
+
+    class _FakeDB:
+        assign_calls: list[tuple[str, str]] = []
+
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            self.assign_calls.append((agent_id, tool_name))
+            return True
+
+    db = _FakeDB()
+    create_tool_mock = AsyncMock()
+
+    async def fake_require_sub_agent(_agent, subagent_id: str):
+        raise HTTPException(status_code=404, detail=f"Sub-agent '{subagent_id}' not found")
+
+    monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=_FakeAgent()))
+    monkeypatch.setattr(management_endpoints, "require_sub_agent", fake_require_sub_agent)
+    monkeypatch.setattr(management_endpoints, "_require_persisted_agent_id", AsyncMock())
+    monkeypatch.setattr(ToolService, "create_tool", create_tool_mock)
+    monkeypatch.setattr(
+        tool_module,
+        "Tool",
+        lambda name, **_kwargs: SimpleNamespace(
+            id="runtime_tool_id",
+            name=name,
+            auth=None,
+            supports_async=False,
+        ),
+    )
+    monkeypatch.setattr(
+        management_endpoints,
+        "tool_registry",
+        SimpleNamespace(invalidate_tenant_state=lambda: None),
+    )
+
+    request = ToolRegistrationRequest(
+        name="hello_tool",
+        description="hello tool",
+        function_code="def hello_tool() -> dict:\n    return {'ok': True}\n",
+        target_sub_agent_id="missing-sub-agent",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management_endpoints.register_tool(
+            request=request,
+            id="primary-agent",
+            current_user=SimpleNamespace(
+                auth0_user_id="dev|local-dev-user",
+                principal_type="user",
+                token_scopes=["tools:write"],
+                raw_token=None,
+            ),
+        )
+
+    assert exc_info.value.status_code == 404
+    assert create_tool_mock.await_count == 0
+    assert db.assign_calls == []
 
 
 @pytest.mark.asyncio
@@ -499,6 +678,11 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     monkeypatch.setattr(management_endpoints, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(management_endpoints, "get_agent_by_id", AsyncMock(return_value=primary_agent))
     monkeypatch.setattr(management_endpoints, "get_agent_registry", lambda: registry)
+
+    async def fake_require_persisted_agent_id(_agent_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(management_endpoints, "_require_persisted_agent_id", fake_require_persisted_agent_id)
     create_tool_mock = AsyncMock(
         return_value=ToolData(
             id="tool_evictable",

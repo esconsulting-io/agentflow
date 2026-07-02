@@ -125,6 +125,8 @@ class IntegrationResponse(BaseModel):
     auth_scheme: str
     credential_mode: str
     docs_url: str | None = None
+    auth_scheme: str
+    credential_mode: str
     capabilities: list[str]
     fields: list[IntegrationFieldSpecResponse]
     tool_bindings: list[IntegrationToolBindingResponse]

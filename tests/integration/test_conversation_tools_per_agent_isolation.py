@@ -80,7 +80,7 @@ async def seeded_two_agent_conversations():
             await db.create_agent(_agent_config(_SUB_AGENT, _SUB_AGENT))
 
         main_conv = await ConversationService.create_conversation(
-            user_id=_USER_ID,
+            owner_user_id=_USER_ID,
             agent_id=_MAIN_AGENT,
             title="Acme renewal planning",
         )
@@ -92,7 +92,7 @@ async def seeded_two_agent_conversations():
         )
 
         sub_conv = await ConversationService.create_conversation(
-            user_id=_USER_ID,
+            owner_user_id=_USER_ID,
             agent_id=_SUB_AGENT,
             title="Acme renewal planning",
         )

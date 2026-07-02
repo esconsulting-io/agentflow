@@ -33,10 +33,27 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
     async def fake_require_agent_control_plane_admin(_current_user):
         return None
 
+    async def fake_require_persisted_agent_id(_agent_id: str) -> None:
+        return None
+
     async def fake_create_tool(**_kwargs):
         raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
 
+    class FakeToolManager:
+        def get_tool_by_id(self, _tool_id: str):
+            return None
+
+        def get_tool(self, _tool_name: str):
+            return None
+
+    fake_agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return fake_agent
+
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(management, "_require_persisted_agent_id", fake_require_persisted_agent_id)
+    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "create_tool", fake_create_tool)
 
     with pytest.raises(IntegrityError):
@@ -1572,6 +1589,148 @@ async def test_unregister_tool_uses_persisted_tool_id(monkeypatch: pytest.Monkey
     assert tenant_state_invalidated is True
     assert cache_invalidated_for == ["agent-db-id"]
     assert result.message == "Tool 'customer_echo' disabled for agent 'agent-db-id'"
+
+
+@pytest.mark.asyncio
+async def test_unregister_tool_permanent_deletes_when_unassigned(monkeypatch: pytest.MonkeyPatch) -> None:
+    persisted = ToolData(
+        id="customer-tool-id",
+        name="customer_echo",
+        description="Echo a value.",
+        function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+        created_by_user_id="admin-user",
+        is_system_tool=False,
+    )
+    runtime_tool = _runtime_tool("customer_echo", id="customer-tool-id")
+    deleted_tool_ids: list[str] = []
+    global_cache_invalidated = False
+
+    class FakeToolManager:
+        @staticmethod
+        def get_tool(name: str):
+            return runtime_tool if name == "customer_echo" else None
+
+        @staticmethod
+        def remove_tool(name: str):
+            assert name == "customer_echo"
+            return True
+
+    class FakeAgent:
+        name = "MainAgent"
+        _db_agent_id = "agent-db-id"
+        tool_manager = FakeToolManager()
+
+    class FakeDB:
+        @staticmethod
+        async def unassign_tool_from_agent(agent_id: str, tool_name: str):
+            assert agent_id == "agent-db-id"
+            assert tool_name == "customer_echo"
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return FakeAgent()
+
+    async def fake_get_tool(tool_id: str):
+        return persisted if tool_id == "customer-tool-id" else None
+
+    async def fake_get_database():
+        return FakeDB()
+
+    async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
+        assert tool_data is persisted
+        assert current_user.auth0_user_id == "admin-user"
+        deleted_tool_ids.append(tool_data.id)
+
+    async def fake_invalidate_global_tool_caches_after_committed_mutation(_operation: str):
+        nonlocal global_cache_invalidated
+        global_cache_invalidated = True
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(management, "get_database", fake_get_database)
+    monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
+    monkeypatch.setattr(
+        management,
+        "_delete_persisted_user_tool_if_unassigned",
+        fake_delete_persisted_user_tool_if_unassigned,
+    )
+    monkeypatch.setattr(
+        management,
+        "_invalidate_global_tool_caches_after_committed_mutation",
+        fake_invalidate_global_tool_caches_after_committed_mutation,
+    )
+    monkeypatch.setattr(management, "_invalidate_tool_registry_after_committed_mutation", lambda _operation: None)
+
+    result = await management.unregister_tool(
+        id="agent-db-id",
+        tool_identifier="customer-tool-id",
+        permanent=True,
+        current_user=_user_principal(auth0_user_id="admin-user"),
+    )
+
+    assert deleted_tool_ids == ["customer-tool-id"]
+    assert global_cache_invalidated is True
+    assert result.message == "Tool 'customer_echo' disabled for agent 'agent-db-id' and deleted"
+
+
+@pytest.mark.asyncio
+async def test_delete_catalog_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    persisted = ToolData(
+        id="customer-tool-id",
+        name="customer_echo",
+        description="Echo a value.",
+        function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+        created_by_user_id="admin-user",
+        is_system_tool=False,
+    )
+    deleted = False
+    global_cache_invalidated = False
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    async def fake_resolve_persisted_user_tool_for_delete(tool_identifier: str, current_user):
+        assert tool_identifier == "customer-tool-id"
+        assert current_user.auth0_user_id == "admin-user"
+        return persisted
+
+    async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
+        nonlocal deleted
+        assert tool_data is persisted
+        assert current_user.auth0_user_id == "admin-user"
+        deleted = True
+
+    async def fake_invalidate_global_tool_caches_after_committed_mutation(_operation: str):
+        nonlocal global_cache_invalidated
+        global_cache_invalidated = True
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(
+        management,
+        "_resolve_persisted_user_tool_for_delete",
+        fake_resolve_persisted_user_tool_for_delete,
+    )
+    monkeypatch.setattr(
+        management,
+        "_delete_persisted_user_tool_if_unassigned",
+        fake_delete_persisted_user_tool_if_unassigned,
+    )
+    monkeypatch.setattr(
+        management,
+        "_invalidate_global_tool_caches_after_committed_mutation",
+        fake_invalidate_global_tool_caches_after_committed_mutation,
+    )
+
+    result = await management.delete_catalog_tool(
+        tool_identifier="customer-tool-id",
+        current_user=_user_principal(auth0_user_id="admin-user"),
+    )
+
+    assert deleted is True
+    assert global_cache_invalidated is True
+    assert result.message == "Tool 'customer_echo' deleted"
 
 
 @pytest.mark.asyncio

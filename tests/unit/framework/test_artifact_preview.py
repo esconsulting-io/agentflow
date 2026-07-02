@@ -17,11 +17,18 @@ import pytest
 
 from framework.artifacts import compute_artifact_preview, validate_preview
 from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+from framework.artifacts.summarizers import _SUMMARIZERS
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 
 # Load framework artifact defaults at import time so ``_DEFAULTS`` is populated
 # before ``@pytest.mark.parametrize`` evaluates its list below.
 load_artifact_defaults()
+
+
+def _artifact_types_with_summarizers() -> list[str]:
+    """Artifact types that currently have a registered summarizer."""
+    return sorted(artifact_type for artifact_type in _DEFAULTS if artifact_type in _SUMMARIZERS)
+
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -83,14 +90,19 @@ def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     assert isinstance(preview["title"], str) and preview["title"].strip()
 
 
-@pytest.mark.parametrize("artifact_type", sorted(_DEFAULTS.keys()))
+@pytest.mark.parametrize("artifact_type", _artifact_types_with_summarizers())
 def test_every_registered_artifact_handles_empty_content(artifact_type: str):
     """Empty-content contract: feeding ``{}`` to every summarizer must still
     produce a valid preview. This is where ``draft_email``'s former "To ?"
     dead-branch would have surfaced; an always-truthy placeholder like
     ``title="?"`` technically satisfies ``validate_preview`` but is still
     an anti-pattern the summarizer author should notice here.
+
+    Demo-only artifacts (for example ``atscale_cube_overview``) register and
+    unregister during other unit tests; skip when a type lost its summarizer.
     """
+    if artifact_type not in _SUMMARIZERS:
+        pytest.skip(f"Summarizer for {artifact_type!r} is not registered in this test session")
     preview = compute_artifact_preview(artifact_type, {})
     assert preview is not None, f"{artifact_type!r} summarizer returned falsy for empty content"
     assert "title" in preview

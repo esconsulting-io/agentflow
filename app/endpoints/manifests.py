@@ -18,6 +18,7 @@ from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.database.connection import get_database
+from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import prompt_block_registry
 from framework.skills import list_skills
@@ -122,6 +123,13 @@ async def skills(db, agent_id: str) -> list[dict]:
     ]
 
 
+def _integration_dependencies_payload(tool) -> list[dict]:
+    declared = getattr(tool, "integration_dependencies", ()) or ()
+    if declared:
+        return integration_dependencies_to_dicts(declared)
+    return integration_dependency_payload(tool.name)
+
+
 def tools(agent: Agent) -> list[dict]:
     """Return registered tool metadata for the agent.
 
@@ -142,9 +150,7 @@ def tools(agent: Agent) -> list[dict]:
             "auth": tool.auth,
             "supports_async": tool.supports_async,
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
-            "integration_dependencies": integration_dependencies_to_dicts(
-                getattr(tool, "integration_dependencies", ())
-            ),
+            "integration_dependencies": _integration_dependencies_payload(tool),
         }
         for tool in agent.get_tools()
         if tool.role == ExecutionType.TOOL

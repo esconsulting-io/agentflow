@@ -6,7 +6,7 @@ from dataclasses import asdict
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
@@ -18,10 +18,10 @@ from framework.services.customer_toolkit_service import (
     export_customer_toolkit,
     import_customer_toolkit,
     list_customer_toolkits,
-    preview_customer_toolkit_manifest,
+    preview_customer_toolkit_source,
     uninstall_customer_toolkit,
 )
-from framework.tools.secure_executor import customer_toolkits_enabled
+from framework.tools.sandbox.probe import customer_toolkits_enabled
 
 router = APIRouter(
     prefix="/toolkits",
@@ -30,18 +30,29 @@ router = APIRouter(
 
 
 class ToolkitValidateRequest(BaseModel):
-    """Request body for validating a customer toolkit manifest."""
+    """Request body for validating a tenant JavaScript toolkit module."""
 
     model_config = ConfigDict(extra="forbid")
 
-    manifest: dict[str, Any]
+    source: str
+    module_name: str
+    filename: str = "module.ts"
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_legacy_manifest(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "manifest" in data:
+            raise ValueError(
+                "manifest-based toolkit requests were replaced with source, module_name, and optional filename. "
+                "Post the JavaScript module source instead of a JSON manifest."
+            )
+        return data
 
 
 class ToolkitImportRequest(ToolkitValidateRequest):
-    """Request body for importing a customer toolkit manifest."""
+    """Request body for importing a tenant JavaScript toolkit module."""
 
     target_agent_ids: list[str] | None = None
-    credentials_by_tool: Any | None = Field(default=None, repr=False)
 
     @field_validator("target_agent_ids")
     @classmethod
@@ -62,18 +73,19 @@ class ToolkitImportRequest(ToolkitValidateRequest):
 
 
 class ToolkitToolPreviewResponse(BaseModel):
+    export_name: str
     name: str
     description: str
-    credential_requirements: list[str]
-    requires_approval: bool
+    args_schema: dict[str, Any]
+    integration_dependencies: list[dict[str, str]]
+    network_allowlist: list[str]
+    tags: list[str]
 
 
 class ToolkitValidateResponse(BaseModel):
     valid: Literal[True]
-    toolkit_id: str
-    name: str | None = None
-    version: str
-    description: str | None = None
+    module_name: str
+    sha256: str
     tools: list[ToolkitToolPreviewResponse]
 
 
@@ -83,12 +95,11 @@ class ImportedToolkitToolResponse(BaseModel):
     status: Literal["created", "updated"]
     assigned_agent_ids: list[str]
     revision: int
+    export_name: str
 
 
 class ToolkitImportResponse(BaseModel):
-    toolkit_id: str
-    toolkit_name: str | None = None
-    toolkit_version: str
+    module_name: str
     sha256: str
     s3_key: str
     tools: list[ImportedToolkitToolResponse]
@@ -97,24 +108,26 @@ class ToolkitImportResponse(BaseModel):
 class ListedToolkitToolResponse(BaseModel):
     name: str
     id: str
+    export_name: str | None = None
     revision: int | None = None
 
 
 class ListedToolkitResponse(BaseModel):
-    toolkit_id: str
-    name: str | None = None
-    version: str
+    module_name: str
     sha256: str | None = None
     s3_key: str | None = None
     tools: list[ListedToolkitToolResponse]
 
 
 class ToolkitExportResponse(BaseModel):
-    manifest: dict[str, Any]
+    module_name: str
+    sha256: str | None = None
+    source: str
+    tools: list[ToolkitToolPreviewResponse]
 
 
 class ToolkitUninstallResponse(BaseModel):
-    toolkit_id: str
+    module_name: str
     removed_tools: list[str]
 
 
@@ -133,13 +146,17 @@ async def validate_toolkit(
     request: ToolkitValidateRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
-    """Validate a customer toolkit manifest without importing tools."""
+    """Validate a customer toolkit JavaScript module without importing tools."""
     await _require_toolkit_admin(current_user)
     try:
-        preview = preview_customer_toolkit_manifest(request.manifest)
+        preview = preview_customer_toolkit_source(
+            request.source,
+            module_name=request.module_name,
+            filename=request.filename,
+        )
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"valid": True, **preview}
+    return preview
 
 
 @router.post("/import", response_model=ToolkitImportResponse)
@@ -147,15 +164,16 @@ async def import_toolkit(
     request: ToolkitImportRequest,
     current_user: Auth0User = Depends(get_current_user),
 ):
-    """Import a customer toolkit into the current tenant."""
+    """Import a customer toolkit JavaScript module into the current tenant."""
     await _require_toolkit_admin(current_user)
     try:
         result = await import_customer_toolkit(
             tenant_id=current_user.tenant_name,
             user_id=current_user.auth0_user_id,
-            manifest_payload=request.manifest,
+            source=request.source,
+            module_name=request.module_name,
+            filename=request.filename,
             target_agent_ids=request.target_agent_ids,
-            credentials_by_tool=request.credentials_by_tool,
         )
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -169,38 +187,38 @@ async def import_toolkit(
 
 @router.get("", response_model=list[ListedToolkitResponse])
 async def list_toolkits(current_user: Auth0User = Depends(get_current_user)):
-    """List customer toolkits imported into the current tenant."""
+    """List customer toolkit modules imported into the current tenant."""
     await _require_toolkit_admin(current_user)
     return await list_customer_toolkits()
 
 
-@router.get("/{toolkit_id}/export", response_model=ToolkitExportResponse)
+@router.get("/{module_name}/export", response_model=ToolkitExportResponse)
 async def export_toolkit(
-    toolkit_id: str,
+    module_name: str,
     current_user: Auth0User = Depends(get_current_user),
 ) -> ToolkitExportResponse:
-    """Export an installed customer toolkit as a manifest."""
+    """Export an installed customer toolkit module."""
     await _require_toolkit_admin(current_user)
     try:
-        manifest = await export_customer_toolkit(toolkit_id)
+        payload = await export_customer_toolkit(module_name)
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return ToolkitExportResponse(manifest=manifest)
+    return ToolkitExportResponse(**payload)
 
 
-@router.delete("/{toolkit_id}", response_model=ToolkitUninstallResponse)
+@router.delete("/{module_name}", response_model=ToolkitUninstallResponse)
 async def uninstall_toolkit(
-    toolkit_id: str,
+    module_name: str,
     current_user: Auth0User = Depends(get_current_user),
 ) -> ToolkitUninstallResponse:
-    """Remove all tools imported by a customer toolkit."""
+    """Remove all tools imported from a customer toolkit module."""
     await _require_toolkit_admin(current_user)
     try:
-        result = await uninstall_customer_toolkit(toolkit_id)
+        result = await uninstall_customer_toolkit(module_name)
     except CustomerToolkitError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     tool_registry.invalidate_tenant_state()
     registry = get_agent_registry()
     await registry.invalidate_cache()
-    return ToolkitUninstallResponse(toolkit_id=result.toolkit_id, removed_tools=result.removed_tools)
+    return ToolkitUninstallResponse(module_name=result.module_name, removed_tools=result.removed_tools)

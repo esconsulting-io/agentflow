@@ -1,0 +1,132 @@
+"""Discover exported sandbox tools via ``deno doc --json``."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from typing import Any
+
+from framework.tools.sandbox.bundle import materialize_sandbox_bundle, sandbox_bundle_config_path
+from framework.tools.sandbox.deno_argv import require_deno_executable
+from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
+
+
+class DenoDiscoverError(ValueError):
+    """Raised when ``deno doc`` discovery fails."""
+
+
+_UNSUPPORTED_TAG_RE = re.compile(r"^@([A-Za-z0-9_.]+)(?:\s+(.*))?$")
+
+
+def discover_exported_tools_from_source(source: str, *, filename: str = "module.ts") -> list[dict[str, Any]]:
+    """Return raw tool discovery payloads parsed from Deno's documentation JSON."""
+    if not source.strip():
+        raise DenoDiscoverError("source cannot be blank")
+
+    suffix = ".ts"
+    if filename.endswith(".js"):
+        suffix = ".js"
+    elif filename.endswith(".tsx"):
+        suffix = ".tsx"
+    elif filename.endswith(".mts"):
+        suffix = ".mts"
+
+    module_basename = f"module{suffix}"
+
+    with tempfile.TemporaryDirectory(prefix="agentflow-deno-discover-") as tmp_dir:
+        materialize_sandbox_bundle(bundle_dir=tmp_dir, source=source, module_basename=module_basename)
+        module_path = os.path.join(tmp_dir, module_basename)
+        bundle_config = sandbox_bundle_config_path(tmp_dir)
+
+        try:
+            deno_path = require_deno_executable()
+        except FileNotFoundError as exc:
+            raise DenoDiscoverError(str(exc)) from exc
+
+        doc_argv = [deno_path, "doc", "--json", *sandbox_import_restriction_flags()]
+        if bundle_config is not None:
+            doc_argv.extend(["--import-map", bundle_config])
+        doc_argv.append(module_path)
+
+        try:
+            completed = subprocess.run(
+                doc_argv,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise DenoDiscoverError(f"Failed to execute Deno binary: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise DenoDiscoverError("deno doc timed out while discovering tools") from exc
+
+        if completed.returncode != 0:
+            message = (completed.stderr or completed.stdout or "deno doc failed").strip()
+            raise DenoDiscoverError(message)
+
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise DenoDiscoverError("deno doc returned invalid JSON") from exc
+
+    return _extract_exported_functions(payload)
+
+
+def _extract_exported_functions(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes = payload.get("nodes")
+    if not isinstance(nodes, dict):
+        raise DenoDiscoverError("deno doc JSON is missing nodes")
+
+    tools: list[dict[str, Any]] = []
+    for node in nodes.values():
+        if not isinstance(node, dict):
+            continue
+        symbols = node.get("symbols")
+        if not isinstance(symbols, list):
+            continue
+        for symbol in symbols:
+            if not isinstance(symbol, dict):
+                continue
+            export_name = symbol.get("name")
+            if not isinstance(export_name, str) or not export_name:
+                continue
+            declarations = symbol.get("declarations")
+            if not isinstance(declarations, list):
+                continue
+            for declaration in declarations:
+                if not isinstance(declaration, dict):
+                    continue
+                if declaration.get("declarationKind") != "export":
+                    continue
+                if declaration.get("kind") != "function":
+                    continue
+                function_def = declaration.get("def")
+                if not isinstance(function_def, dict):
+                    continue
+                tools.append(
+                    {
+                        "export_name": export_name,
+                        "jsdoc": declaration.get("jsDoc") if isinstance(declaration.get("jsDoc"), dict) else {},
+                        "params": function_def.get("params") if isinstance(function_def.get("params"), list) else [],
+                        "is_async": bool(function_def.get("isAsync")),
+                    }
+                )
+                break
+
+    if not tools:
+        raise DenoDiscoverError("No exported functions found in source")
+    return tools
+
+
+def parse_unsupported_jsdoc_tag(value: str) -> tuple[str, str | None]:
+    match = _UNSUPPORTED_TAG_RE.match(value.strip())
+    if match is None:
+        return value.strip(), None
+    return match.group(1), (match.group(2) or "").strip() or None
+
+
+__all__ = ["DenoDiscoverError", "discover_exported_tools_from_source", "parse_unsupported_jsdoc_tag"]

@@ -30,6 +30,14 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /uvx /bin/
 
 WORKDIR /app
 
+FROM denoland/deno:2.8.3 AS sandbox-builder
+
+WORKDIR /build
+COPY sandbox/agentflow-sandbox/ ./
+RUN deno cache main.ts \
+    && deno bundle -o main.bundle.js main.ts \
+    && deno compile --allow-read --deny-net --output /build/agentflow-sandbox-smoke main.ts
+
 FROM base AS production-dependencies
 
 COPY pyproject.toml uv.lock .python-version ./
@@ -59,6 +67,8 @@ RUN groupadd --gid 1000 agentflow \
     && useradd --uid 1000 --gid agentflow --shell /bin/bash --create-home agentflow
 
 COPY --from=production-dependencies /opt/venv /opt/venv
+COPY --from=denoland/deno:bin-2.8.3 /deno /opt/agentflow/bin/deno
+COPY --from=sandbox-builder /build/main.bundle.js /opt/agentflow/runner/main.bundle.js
 COPY --chown=agentflow:agentflow . .
 
 RUN mkdir -p /app/uploads/knowledge_bases \

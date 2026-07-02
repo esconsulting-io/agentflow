@@ -1,0 +1,160 @@
+"""Python host bridge handlers for Deno sandbox tools."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any
+
+from framework.exceptions import ToolError
+from framework.integrations.availability import get_integration_availability
+from framework.integrations.tool_dependencies import (
+    IntegrationDependencyMode,
+    IntegrationToolDependency,
+)
+from framework.services.tenant_external_api_key_service import (
+    INTEGRATION_SPECS,
+    resolve_integration_credentials,
+)
+
+
+@dataclass(frozen=True)
+class SandboxHostContext:
+    tool_name: str
+    tenant_id: str
+
+
+class SandboxHostBridge:
+    """Resolve host RPC requests from a running Deno sandbox worker."""
+
+    def __init__(
+        self,
+        context: SandboxHostContext,
+        *,
+        integration_dependencies: tuple[IntegrationToolDependency, ...] = (),
+    ) -> None:
+        self._context = context
+        self._dependencies = integration_dependencies
+
+    @classmethod
+    def from_tool_configuration(
+        cls,
+        tool_name: str,
+        configuration: dict[str, Any],
+        *,
+        tenant_id: str,
+    ) -> SandboxHostBridge:
+        """Build a bridge scoped to one tool's persisted sandbox configuration."""
+        return cls(
+            SandboxHostContext(tool_name=tool_name, tenant_id=_require_tenant_id(tenant_id, tool_name=tool_name)),
+            integration_dependencies=integration_dependencies_from_configuration(tool_name, configuration),
+        )
+
+    def handle(self, method: str, params: dict[str, Any] | None) -> Any:
+        return asyncio.run(self.handle_async(method, params or {}))
+
+    async def handle_async(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "integration.credential":
+            return await self._integration_credential(params)
+        raise ToolError(
+            f"Unsupported sandbox host method {method!r}",
+            tool_name=self._context.tool_name,
+            is_retryable=False,
+            error_type="SANDBOX_HOST_ERROR",
+        )
+
+    async def _integration_credential(self, params: dict[str, Any]) -> dict[str, str]:
+        tenant_id = _require_tenant_id(self._context.tenant_id, tool_name=self._context.tool_name)
+        integration_id = params.get("integration_id")
+        if not isinstance(integration_id, str) or not integration_id.strip():
+            raise ToolError(
+                "integration.credential requires integration_id",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INVALID_ARGUMENT",
+            )
+        integration_id = integration_id.strip()
+        self._assert_declared_dependency(integration_id)
+        if integration_id not in INTEGRATION_SPECS:
+            raise ToolError(
+                f"Unknown integration id {integration_id!r}",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INVALID_ARGUMENT",
+            )
+
+        availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
+        if not availability.configured:
+            display_name = INTEGRATION_SPECS[integration_id].display_name
+            raise ToolError(
+                availability.reason or f"{display_name} integration is not configured.",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_NOT_CONFIGURED",
+            )
+
+        credentials = await resolve_integration_credentials(integration_id, tenant_id=tenant_id)
+        spec = INTEGRATION_SPECS[integration_id]
+        missing_required = [
+            field.field_id for field in spec.fields if field.required and field.field_id not in credentials
+        ]
+        if missing_required:
+            display_name = spec.display_name
+            raise ToolError(
+                f"{display_name} integration is not configured.",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_NOT_CONFIGURED",
+            )
+        return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
+
+    def _assert_declared_dependency(self, integration_id: str) -> None:
+        declared = {dependency.integration_id for dependency in self._dependencies}
+        if integration_id not in declared:
+            raise ToolError(
+                f"Tool {self._context.tool_name!r} has not declared integration dependency {integration_id!r}",
+                tool_name=self._context.tool_name,
+                is_retryable=False,
+                error_type="INTEGRATION_NOT_DECLARED",
+            )
+
+
+def _require_tenant_id(tenant_id: str | None, *, tool_name: str) -> str:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ToolError(
+            "Tenant context is required for sandbox integration credentials",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="MISSING_TENANT_CONTEXT",
+        )
+    return tenant_id.strip()
+
+
+def integration_dependencies_from_configuration(
+    tool_name: str,
+    configuration: dict[str, Any],
+) -> tuple[IntegrationToolDependency, ...]:
+    """Parse persisted tool configuration into integration dependency tuples."""
+    parsed: list[IntegrationToolDependency] = []
+    for entry in configuration.get("integration_dependencies") or []:
+        if not isinstance(entry, dict):
+            continue
+        integration_id = entry.get("integration_id")
+        mode_raw = entry.get("mode")
+        if not integration_id or not mode_raw:
+            continue
+        parsed.append(
+            IntegrationToolDependency(
+                integration_id=str(integration_id),
+                tool_name=tool_name,
+                mode=IntegrationDependencyMode(str(mode_raw)),
+            )
+        )
+    return tuple(parsed)
+
+
+__all__ = [
+    "SandboxHostBridge",
+    "SandboxHostContext",
+    "integration_dependencies_from_configuration",
+]

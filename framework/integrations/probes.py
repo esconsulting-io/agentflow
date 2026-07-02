@@ -9,7 +9,7 @@ consumes each credential (``tools/research/...``, ``tools/basic/weather.py``,
 Probes are kept as cheap as faithful validation allows: most are read-only
 lookups bounded to a single result, or token/auth handshakes that return
 nothing billable. A couple still incur a small per-press cost — the Perplexity
-probe issues a 1-token ``sonar-pro`` completion (sonar models carry a per-request
+probe issues a 1-token ``sonar-pro`` Sonar request (sonar models carry a per-request
 fee that ``max_tokens=1`` only minimizes) and the YouTube probe spends 1 quota
 unit — so a connection test is not entirely free for those providers.
 
@@ -29,7 +29,9 @@ from dataclasses import dataclass
 
 import httpx
 
+from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.manifests import get_integration_manifest
+from framework.integrations.perplexity import PERPLEXITY_SONAR_ENDPOINT, PERPLEXITY_SONAR_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -107,7 +109,7 @@ async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
     """Validate a Perplexity key with a 1-token chat completion.
 
     Mirrors ``tools/research/search_web.py`` (Bearer auth, sonar-pro at
-    ``https://api.perplexity.ai/chat/completions``). ``max_tokens=1`` keeps the
+    ``https://api.perplexity.ai/v1/sonar``). ``max_tokens=1`` keeps the
     request cheap while still requiring a valid key (401 on a bad one). Note the
     completion is billable (sonar models carry a per-request fee), not free.
     """
@@ -120,14 +122,14 @@ async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
         "Accept": "application/json",
     }
     payload = {
-        "model": "sonar-pro",
+        "model": PERPLEXITY_SONAR_MODEL,
         "messages": [{"role": "user", "content": "ping"}],
         "max_tokens": 1,
     }
     try:
         async with _new_client() as client:
             response = await client.post(
-                "https://api.perplexity.ai/chat/completions",
+                PERPLEXITY_SONAR_ENDPOINT,
                 headers=headers,
                 json=payload,
             )
@@ -412,11 +414,29 @@ async def _probe_youtube(credentials: dict[str, str]) -> ProbeResult:
     return _classify("YouTube", response.status_code)
 
 
+async def _probe_alpaca(credentials: dict[str, str]) -> ProbeResult:
+    """Validate Alpaca credentials via a read-only paper account lookup."""
+    for required in ("api_key_id", "secret_key"):
+        if required not in credentials:
+            return _missing_field(ALPACA_DISPLAY_NAME, required)
+    headers = {
+        "APCA-API-KEY-ID": credentials["api_key_id"],
+        "APCA-API-SECRET-KEY": credentials["secret_key"],
+    }
+    try:
+        async with _new_client() as client:
+            response = await client.get(ALPACA_ACCOUNT_ENDPOINT, headers=headers)
+    except _PROBE_TRANSPORT_ERRORS:
+        return _unreachable(ALPACA_DISPLAY_NAME)
+    return _classify(ALPACA_DISPLAY_NAME, response.status_code)
+
+
 INTEGRATION_PROBES: dict[str, ProbeFn] = {
     "perplexity": _probe_perplexity,
     "newsapi": _probe_newsapi,
     "x_bearer_token": _probe_x_bearer_token,
     "reddit": _probe_reddit,
+    "alpaca": _probe_alpaca,
     "theirstack": _probe_theirstack,
     "technologychecker": _probe_technologychecker,
     "opencorporates": _probe_opencorporates,

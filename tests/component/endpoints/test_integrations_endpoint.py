@@ -271,6 +271,9 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert perplexity["source"] == "tenant"
     assert perplexity["configured"] is True
     assert perplexity["status"] == INTEGRATION_STATUS_CONFIGURED
+    assert perplexity["docs_url"] == "https://docs.perplexity.ai/docs/sonar/quickstart"
+    assert perplexity["required_tools"] == ["search_web", "deep_research"]
+    assert perplexity["optional_tools"] == ["company_news"]
     assert perplexity["field_status"][0] == {
         "id": "api_key",
         "configured": True,
@@ -426,6 +429,9 @@ def test_get_integration_returns_single(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["id"] == "perplexity"
+    assert response.json()["docs_url"] == "https://docs.perplexity.ai/docs/sonar/quickstart"
+    assert response.json()["required_tools"] == ["search_web", "deep_research"]
+    assert response.json()["optional_tools"] == ["company_news"]
     assert [field["id"] for field in response.json()["fields"]] == ["api_key"]
     assert response.json()["credential_mode"] == "external_api_key"
 
@@ -562,6 +568,8 @@ def test_save_reddit_without_user_agent_succeeds(monkeypatch):
     )
 
     assert response.status_code == 200
+    assert response.json()["configured"] is True
+    assert response.json()["source"] == "tenant"
     service.save_integration_credentials.assert_awaited_once_with(
         tenant_id="tenant-a",
         integration_id="reddit",

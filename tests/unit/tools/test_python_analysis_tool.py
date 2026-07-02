@@ -48,6 +48,21 @@ class _RaisingSecureExecutor:
         raise RuntimeError("sandbox backend exploded")
 
 
+class _ResultFieldSecureExecutor:
+    def __init__(self, timeout, mode):
+        self.timeout = timeout
+        self.mode = mode
+
+    def execute_securely(self, code, function_name, args, kwargs):
+        return SimpleNamespace(
+            success=True,
+            result={"result": {"a": 1}},
+            output='analysis log\n{"result": {"a": 1}}',
+            error=None,
+            execution_time=0.123,
+        )
+
+
 class _WasmStyleSecureExecutor:
     def __init__(self, timeout, mode):
         self.timeout = timeout
@@ -77,8 +92,8 @@ def test_python_analysis_simple_result(monkeypatch):
     assert _FakeSecureExecutor.last_mode == "auto"
 
 
-def test_python_analysis_reads_wasm_result_text(monkeypatch):
-    monkeypatch.setattr(python_analysis_module, "SecureExecutor", _WasmStyleSecureExecutor)
+def test_python_analysis_reads_result_field(monkeypatch):
+    monkeypatch.setattr(python_analysis_module, "SecureExecutor", _ResultFieldSecureExecutor)
 
     resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
 

@@ -6,8 +6,15 @@ import httpx
 from pydantic import Field
 
 from framework import tool
+from framework.exceptions import ToolError
+from framework.integrations.availability import resolve_required_integration_api_key
+from framework.integrations.perplexity import (
+    PERPLEXITY_DISPLAY_NAME,
+    PERPLEXITY_INTEGRATION_ID,
+    PERPLEXITY_SONAR_ENDPOINT,
+    PERPLEXITY_SONAR_MODEL,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from framework.tools.progress import ToolProgress
 from tools.research.validation import require_int_range
 
@@ -114,9 +121,12 @@ async def search_web_text(
     """
     query = _require_query(query)
     num_results = require_int_range(num_results, minimum=1, maximum=MAX_SEARCH_WEB_RESULTS, field_name="num_results")
-    api_key = await resolve_external_api_key("perplexity")
-    if not api_key:
-        raise ValueError("PERPLEXITY_API_KEY not found in environment variables")
+    api_key = await resolve_required_integration_api_key(
+        "perplexity",
+        integration_id=PERPLEXITY_INTEGRATION_ID,
+        tool_name="search_web",
+        display_name=PERPLEXITY_DISPLAY_NAME,
+    )
 
     logger.info(f"Making request to Perplexity API with query: {query}")
     try:
@@ -126,7 +136,7 @@ async def search_web_text(
             "Accept": "application/json",
         }
         payload = {
-            "model": "sonar-pro",
+            "model": PERPLEXITY_SONAR_MODEL,
             "messages": [
                 {
                     "role": "system",
@@ -137,7 +147,7 @@ async def search_web_text(
         }
 
         response = await _get_perplexity_http_client().post(
-            "https://api.perplexity.ai/chat/completions",
+            PERPLEXITY_SONAR_ENDPOINT,
             headers=headers,
             json=payload,
         )
@@ -261,6 +271,8 @@ async def search_web_text(
     except httpx.HTTPError as e:
         logger.error(f"HTTP error occurred: {str(e)}")
         raise Exception(f"HTTP error occurred: {str(e)}") from e
+    except ToolError:
+        raise
     except Exception as e:
         logger.error(f"Error searching web: {str(e)}")
         raise Exception(f"Error searching web: {str(e)}") from e

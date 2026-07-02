@@ -20,6 +20,7 @@ def _as_dict(chunk: Any) -> dict[str, Any]:
 async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     search_web_module = importlib.import_module("tools.research.search_web")
     search_web_module._http_clients_by_loop.clear()
+    calls: list[dict[str, Any]] = []
 
     class _FakeResponse:
         status_code = 200
@@ -49,6 +50,7 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
             return None
 
         async def post(self, *args: Any, **kwargs: Any) -> _FakeResponse:
+            calls.append({"args": args, "kwargs": kwargs})
             return _FakeResponse()
 
     monkeypatch.setenv("PERPLEXITY_API_KEY", "test-key")
@@ -67,6 +69,8 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
     assert chunks[0]["phase"] == "requesting"
     assert chunks[1]["phase"] == "received_results"
     assert chunks[-1]["search_metadata"]["num_results"] == 2
+    assert calls[0]["args"][0] == "https://api.perplexity.ai/v1/sonar"
+    assert calls[0]["kwargs"]["json"]["model"] == "sonar-pro"
 
 
 async def test_search_web_rejects_invalid_result_count() -> None:

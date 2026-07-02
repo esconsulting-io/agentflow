@@ -9,7 +9,6 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.models.agent_models import AgentConfig
 from framework.services.tool_service import ToolData, tool_runtime_from_data
-from framework.tools import tool as tool_module
 from framework.tools.tool import Tool
 
 pytestmark = pytest.mark.unit
@@ -330,11 +329,11 @@ async def test_load_tool_config_overrides_does_not_block_agent_creation_on_db_fa
 async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(monkeypatch: pytest.MonkeyPatch):
     """A freshly rebuilt chat agent must expose newly persisted tenant tools."""
 
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
+    class FakeDenoSandboxExecutor:
+        def __init__(self, timeout: float = 10.0) -> None:  # noqa: ARG002
             pass
 
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+    monkeypatch.setattr("framework.tools.sandbox.deno_executor.DenoSandboxExecutor", FakeDenoSandboxExecutor)
 
     customer_tool = tool_runtime_from_data(
         ToolData(
@@ -344,7 +343,8 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             function_code="def customer_lookup(value: str) -> dict:\n    return {'value': value}\n",
             configuration={
                 "secure_execution": True,
-                "sandbox_mode": "wasm",
+                "sandbox_mode": "deno",
+                "export_name": "customer_lookup",
                 "args_schema": {
                     "type": "object",
                     "properties": {"value": {"type": "string"}},
@@ -402,7 +402,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         scoped_lookup.assert_awaited_once_with("FactoryGateAgent")
         assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
         assert customer_tool.secure_execution is True
-        assert customer_tool.sandbox_mode == "wasm"
+        assert customer_tool.sandbox_mode == "deno"
         assert "customer_lookup" in agent.resolve_selected_tool_names(None)
         assert agent.resolve_selected_tool_names(["tool-new-customer"]) == {"customer_lookup"}
     finally:

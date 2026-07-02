@@ -136,29 +136,33 @@ def test_persisted_tool_runtime_rejects_unknown_integration_dependency() -> None
 def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
     captured: dict[str, object] = {}
 
-    class FakeSecureExecutor:
-        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:
+    class FakeDenoSandboxExecutor:
+        def __init__(self, timeout: float = 10.0) -> None:
             captured["timeout"] = timeout
-            captured["mode"] = mode
 
-    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+    monkeypatch.setattr("framework.tools.sandbox.deno_executor.DenoSandboxExecutor", FakeDenoSandboxExecutor)
 
     data = ToolData(
         id="tool-runtime-sandbox",
         name="persisted_sandbox_tool",
         description="Persisted sandbox mode probe",
-        function_code="def persisted_sandbox_tool() -> dict:\n    return {'ok': True}\n",
-        configuration={"secure_execution": True, "sandbox_mode": "wasm", "execution_timeout": 7.0},
+        function_code="",
+        configuration={
+            "secure_execution": True,
+            "sandbox_mode": "deno",
+            "execution_timeout": 7.0,
+            "export_name": "persisted_sandbox_tool",
+        },
         tool_type="customer_toolkit",
-        metadata={"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 3},
+        metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
     )
 
     tool = tool_runtime_from_data(data)
 
-    assert tool.sandbox_mode == "wasm"
+    assert tool.sandbox_mode == "deno"
     assert tool.persistent_tool_type == "customer_toolkit"
-    assert tool.persistent_metadata == {"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 3}
-    assert captured == {"timeout": 7.0, "mode": "wasm"}
+    assert tool.persistent_metadata == {"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3}
+    assert captured == {"timeout": 7.0}
 
 
 def test_persisted_function_code_tool_validates_provided_args_schema():

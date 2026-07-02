@@ -31,8 +31,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 @pytest.fixture(autouse=True)
-def disable_customer_toolkit_wasm_gate_by_default(monkeypatch):
-    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "false")
+def disable_customer_toolkit_sandbox_gate_by_default(monkeypatch):
+    monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "false")
 
 
 class _FakeDB:
@@ -554,14 +554,14 @@ class TestReadinessGatedOnAppInit:
         async def migrations_current():
             return True
 
-        monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_WASM", "true")
+        monkeypatch.setenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", "true")
         monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
         monkeypatch.setattr("framework.database.connection.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
         monkeypatch.setattr(
             app.state,
             "customer_toolkit_sandbox",
-            {"ready": False, "mode": "wasm", "error": "wasm unavailable"},
+            {"ready": False, "mode": "deno", "error": "deno unavailable"},
             raising=False,
         )
 
@@ -571,7 +571,7 @@ class TestReadinessGatedOnAppInit:
         assert json.loads(resp.body) == {
             "ready": False,
             "reason": "customer toolkit sandbox unavailable",
-            "sandbox": {"ready": False, "mode": "wasm", "error": "wasm unavailable"},
+            "sandbox": {"ready": False, "mode": "deno", "error": "deno unavailable"},
         }
 
     @pytest.mark.asyncio

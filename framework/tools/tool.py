@@ -29,6 +29,7 @@ from framework.context.tool_context import (
     apply_tool_approval_policy,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
+    get_tenant_id,
     get_user_id,
 )
 from framework.database.connection import get_current_tenant
@@ -279,7 +280,7 @@ class Tool(Executable):
     - Tool registration with agents
     - Parameter validation and parsing
     - Retry logic and error handling
-    - Secure execution with WASM sandboxing
+    - Secure execution with Deno sandboxing or RestrictedPython
 
     Return Type Contract:
         Tools may return any of these types:
@@ -373,7 +374,7 @@ class Tool(Executable):
             animation_type: Optional animation type for the icon
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
-            sandbox_mode: Secure executor mode ("auto", "wasm", or "restricted")
+            sandbox_mode: Secure executor mode ("auto", "restricted", or "deno")
             execution_timeout: Timeout for secure execution
             retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
             max_retries: Maximum number of retry attempts
@@ -414,12 +415,14 @@ class Tool(Executable):
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
-        if sandbox_mode not in {"auto", "wasm", "restricted"}:
-            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto', 'wasm', or 'restricted'")
+        if sandbox_mode not in {"auto", "restricted", "deno"}:
+            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto', 'restricted', or 'deno'")
         self.secure_execution = secure_execution
         self.sandbox_mode = sandbox_mode
         self.execution_timeout = execution_timeout
         self._secure_executor = None
+        self._deno_executor = None
+        self.runtime_configuration: dict[str, Any] = {}
 
         # Retry configuration
         self.retry_strategy = retry_strategy
@@ -464,13 +467,17 @@ class Tool(Executable):
         self.randomize_progress = bool(randomize_progress)
 
         # Validate function or code
-        if self.func is None and self.function_code is None:
+        if self.func is None and self.function_code is None and self.sandbox_mode != "deno":
             raise ValueError("Tool requires either a function or function_code")
-        if self.function_code is not None:
+        if self.function_code and self.sandbox_mode != "deno":
             _validate_function_code_has_no_reserved_params(self.name, self.function_code)
 
         # Initialize secure executor if needed
-        if self.secure_execution and self.function_code:
+        if self.secure_execution and self.sandbox_mode == "deno":
+            from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
+
+            self._deno_executor = DenoSandboxExecutor(timeout=self.execution_timeout)
+        elif self.secure_execution and self.function_code:
             self._secure_executor = SecureExecutor(timeout=self.execution_timeout, mode=self.sandbox_mode)
 
         # Analyze function if provided
@@ -517,8 +524,16 @@ class Tool(Executable):
                 _validate_model_has_no_reserved_params(self.name, provided_schema)
                 self.args_schema = provided_schema
         else:
-            # Generate schema from function signature
-            self.args_schema = self._generate_schema()
+            if self.sandbox_mode == "deno":
+                schema = provided_schema if isinstance(provided_schema, dict) else {"type": "object", "properties": {}}
+                _validate_schema_has_no_reserved_params(self.name, schema)
+                public_schema = _strip_framework_injected_params_from_schema(schema)
+                self.args_schema = create_model_from_openai_schema(
+                    public_schema,
+                    model_name=f"{name}ParametersFromSchema",
+                )
+            else:
+                self.args_schema = self._generate_schema()
 
         # Infer content type from return type annotation
         self.inferred_content_type = self._infer_content_type()
@@ -907,7 +922,11 @@ class Tool(Executable):
         async def execute_function():
             await self._initialize_client_dependencies()
             # Use secure execution if configured and function code is available
-            if self.secure_execution and self.function_code and self._secure_executor:
+            if (
+                self.secure_execution
+                and (self.function_code or self.sandbox_mode == "deno")
+                and (self._secure_executor or self._deno_executor)
+            ):
                 return await self._execute_securely(
                     validated_args,
                     context,
@@ -1025,12 +1044,21 @@ class Tool(Executable):
         execution_timeout: float | None = None,
     ) -> Any:
         """Execute function code securely in sandbox."""
+        effective_timeout = float(execution_timeout if execution_timeout is not None else self.execution_timeout)
+        outer_start = time.monotonic()
+
+        if self.sandbox_mode == "deno":
+            return await self._execute_securely_deno(
+                validated_args,
+                execution_timeout=effective_timeout,
+                outer_start=outer_start,
+            )
+
         if not self.function_code:
             raise ValueError("No function code available for secure execution")
 
         if not self._secure_executor:
             raise ValueError("No secure executor available for secure execution")
-        effective_timeout = float(execution_timeout if execution_timeout is not None else self.execution_timeout)
 
         # Extract function name from code
         function_name = self._extract_function_name(self.function_code)
@@ -1045,8 +1073,6 @@ class Tool(Executable):
         )
         if accepts_credentials or (self.credentials is not None and accepts_var_kwargs):
             kwargs["credentials"] = self._credentials_for_injection()
-
-        outer_start = time.monotonic()
 
         def execute_sync():
             # Type assertion - we've already checked these are not None above
@@ -1115,6 +1141,129 @@ class Tool(Executable):
                 error_message=str(e),
             )
             raise
+
+    async def _execute_securely_deno(
+        self,
+        validated_args: dict[str, Any],
+        *,
+        execution_timeout: float,
+        outer_start: float,
+    ) -> Any:
+        if not self._deno_executor:
+            raise ValueError("No Deno sandbox executor available for secure execution")
+
+        from framework.tools.sandbox.module_source import load_module_source
+
+        metadata = self.persistent_metadata or {}
+        configuration = self.runtime_configuration or {}
+        export_name = configuration.get("export_name") or metadata.get("export_name")
+        if not export_name and self.function_code:
+            export_name = self._extract_js_export_name(self.function_code)
+        if not export_name:
+            raise ToolExecutionError(
+                message="Deno tool is missing export_name configuration",
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=f"secure_execute_{self.name}",
+                is_retryable=False,
+                error_type="CONFIGURATION_ERROR",
+            )
+
+        source = self.function_code or await load_module_source(metadata)
+        network_allowlist = list(configuration.get("network_allowlist") or [])
+        param_names = list(configuration.get("param_names") or [])
+        if not param_names:
+            args_schema = configuration.get("args_schema") or self.args_schema
+            if isinstance(args_schema, dict):
+                properties = args_schema.get("properties")
+                if isinstance(properties, dict):
+                    param_names = list(properties.keys())
+
+        tenant_id = get_tenant_id()
+        if not tenant_id:
+            raise ToolExecutionError(
+                message="Tenant context is required for sandbox tool execution",
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=f"secure_execute_{self.name}",
+                is_retryable=False,
+                error_type="MISSING_TENANT_CONTEXT",
+            )
+
+        def execute_sync():
+            assert self._deno_executor is not None
+            from framework.tools.sandbox.host_bridge import SandboxHostBridge
+
+            self._deno_executor.timeout = execution_timeout
+            return self._deno_executor.execute_export(
+                tenant_id=tenant_id,
+                source=source,
+                export_name=str(export_name),
+                args=dict(validated_args),
+                param_names=param_names,
+                network_allowlist=network_allowlist,
+                host_bridge=SandboxHostBridge.from_tool_configuration(
+                    self.name,
+                    configuration,
+                    tenant_id=tenant_id,
+                ),
+            )
+
+        try:
+            result = await run_with_timeout(
+                execute_sync,
+                timeout=execution_timeout,
+                timeout_type="general",
+                wrap_errors=False,
+                _executor=get_sandbox_tool_executor(),
+            )
+        except asyncio.TimeoutError as e:
+            self._observe_custom_secure_tool_execution(
+                success=False,
+                duration_seconds=time.monotonic() - outer_start,
+                error_type="TIMEOUT",
+                error_message=str(e),
+            )
+            raise ToolExecutionError(
+                message=f"Tool execution timed out after {execution_timeout} seconds",
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=f"secure_execute_{self.name}",
+                is_retryable=False,
+                error_type="TIMEOUT",
+                details={"timeout_seconds": execution_timeout},
+            ) from e
+
+        if not result.success:
+            self._observe_custom_secure_tool_execution(
+                success=False,
+                duration_seconds=result.execution_time or (time.monotonic() - outer_start),
+                error_type="SECURE_EXECUTION_ERROR",
+                error_message=result.error,
+            )
+            raise ToolExecutionError(
+                message=f"Secure execution failed: {redact_text(str(result.error))}",
+                tool_name=self.name,
+                inputs=redact_value(validated_args),
+                execution_id=f"secure_execute_{self.name}",
+                is_retryable=False,
+                error_type="SECURE_EXECUTION_ERROR",
+            )
+
+        self._observe_custom_secure_tool_execution(
+            success=True,
+            duration_seconds=result.execution_time or (time.monotonic() - outer_start),
+        )
+        return result.result
+
+    @staticmethod
+    def _extract_js_export_name(code: str) -> str:
+        import re
+
+        match = re.search(r"export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)", code)
+        if not match:
+            raise ValueError("No exported function found in Deno function_code")
+        return match.group(1)
 
     def _is_custom_secure_tool(self) -> bool:
         metadata = self.persistent_metadata or {}

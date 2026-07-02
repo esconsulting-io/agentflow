@@ -47,6 +47,7 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
         "openweather",
         "youtube",
         "snowflake",
+        "alpaca",
     }
     assert INTEGRATION_SPECS is INTEGRATION_MANIFESTS
     assert external_key_service.INTEGRATION_SPECS is INTEGRATION_MANIFESTS
@@ -65,6 +66,8 @@ def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> Non
         "opencorporates",
         "openweather",
         "youtube",
+        "alpaca_api_key_id",
+        "alpaca_secret_key",
     }
     assert set(EXTERNAL_API_KEY_PROVIDERS) == expected_key_ids
     assert "snowflake" not in EXTERNAL_API_KEY_PROVIDERS

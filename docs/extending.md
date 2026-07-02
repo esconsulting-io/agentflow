@@ -150,53 +150,55 @@ async def enrich_account(account_id: str) -> dict:
 
 ## Customer-owned toolkits
 
-Customers do not write into this repo. A tenant admin imports a toolkit manifest
-through the API; AgentFlow validates the manifest, archives the exact manifest
-to that tenant's S3 bucket under `toolkits/`, and creates tenant-local DB-backed
-tools with `is_system_tool=false` and `tool_type="customer_toolkit"`.
+Customers do not write into this repo. A tenant admin imports a JavaScript
+toolkit module through the API; AgentFlow parses JSDoc `@tool` metadata from the
+source, archives the module to that tenant's S3 bucket under `toolkits/`, and
+creates tenant-local DB-backed tools with `is_system_tool=false` and
+`tool_type="customer_toolkit"`.
+
+The validate/import request body is `source`, `module_name`, and optional
+`filename` (default `module.ts`). The legacy `manifest` JSON shape is rejected
+with HTTP `422` and an explicit migration error.
+
+```typescript
+/**
+ * @tool
+ * @name customer_echo
+ * @description Echo a value.
+ * @param value - Input value
+ */
+export async function customer_echo(value) {
+  return { value };
+}
+```
 
 ```json
 {
-  "toolkit_id": "acme_tools",
-  "name": "Acme Tools",
-  "version": "1.0.0",
-  "tools": [
-    {
-      "name": "customer_echo",
-      "description": "Echo a value.",
-      "function_code": "def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
-      "args_schema": {
-        "type": "object",
-        "properties": {
-          "value": {"type": "string"}
-        },
-        "required": ["value"]
-      }
-    }
-  ]
+  "source": "/** @tool ... */ export async function customer_echo(value) { return { value }; }",
+  "module_name": "acme-tools",
+  "filename": "module.ts"
 }
 ```
 
 Flow:
 
-1. `POST /api/v1/toolkits/validate` with `{ "manifest": ... }` to check the contract.
-2. `POST /api/v1/toolkits/import` with `{ "manifest": ..., "target_agent_ids": ["MainAgent"] }`.
-3. `GET /api/v1/toolkits` to list imported customer toolkits.
+1. `POST /api/v1/toolkits/validate` with `{ "source": "...", "module_name": "acme-tools" }` to preview discovered tools.
+2. `POST /api/v1/toolkits/import` with the same body plus optional `target_agent_ids: ["MainAgent"]`.
+3. `GET /api/v1/toolkits` to list imported customer toolkit modules.
+4. `GET /api/v1/toolkits/{module_name}/export` to round-trip the archived source.
+5. `DELETE /api/v1/toolkits/{module_name}` to uninstall every tool in the module.
 
-If a tool needs secrets, declare `credential_requirements` on the tool and send
-the matching values in `credentials_by_tool` on import. Credentials are stored
-with the DB tool configuration and are never written into the archived S3
-manifest. Customer toolkit tools always run through secure execution with the
-WASM sandbox selected; imports fail closed if the runtime contract cannot be
-prepared.
+If a tool needs platform integration credentials, declare
+`@integrationDependencies.<integration_id> required` in JSDoc. Those dependencies
+are persisted on the tool configuration and resolved at execution time through
+the tenant external API key service. Customer toolkit tools always run through
+secure execution in the JavaScript sandbox; imports fail closed if the runtime
+contract cannot be prepared.
 
-The manifest contract is intentionally narrow: one top-level function per tool is
-allowed, parameters must be keyword-callable and explicit, no decorators are
-allowed, and the JSON schema properties must match the public function
-parameters. Boolean fields must be JSON booleans, not strings; repeated `tags`,
-`credential_requirements`, or `required` entries are rejected. Safe imports are
-limited to `json`, `math`, `statistics`, and `datetime`; filesystem, network,
-subprocess, and dynamic code execution APIs are rejected before import.
+The module contract is intentionally narrow: each exported function with a
+`@tool` JSDoc block becomes one tool, tool names must satisfy the sandbox
+naming rules, and args schemas are derived from the TypeScript signature plus
+`@param` descriptions. Network access requires an explicit `@allowNet` allowlist.
 
 Operational checks:
 
@@ -209,8 +211,10 @@ Operational checks:
 - Validate the release image, not only a developer shell:
 
 ```bash
-uv run python scripts/check_wasm_sandbox.py
+uv run python scripts/check_deno_sandbox.py
 ```
+
+`scripts/check_wasm_sandbox.py` is a legacy alias for the same check.
 
 Every tenant-owned sandboxed tool execution emits redacted telemetry with the
 tenant, tool name, toolkit id/version, sandbox mode, success/failure, duration,

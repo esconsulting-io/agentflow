@@ -20,7 +20,7 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -28,6 +28,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import (
     AgentConfigResponse,
     AgentConfigUpdate,
+    IntegrationDependencyRequest,
     MessageResponse,
     ResourceAvailabilityUpdate,
     ToolDryRunRequest,
@@ -37,19 +38,23 @@ from app.endpoints.shared import (
     ToolRegistrationRequest,
     ToolUpdateRequest,
     _resolve_agent_db_id,
+    _uses_toolkit_integration_dependencies,
     config_to_dict,
     get_agent_by_id,
     get_agent_registry,
-    get_sub_agent_by_id,
     logger,
+    require_sub_agent,
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import local_development_features_enabled
+from framework.agents.agent import Agent
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
+from framework.agents.sub_agent import SubAgent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
+from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig
@@ -251,6 +256,149 @@ def _tool_error_http_detail(error: ToolError) -> dict:
     }
 
 
+def _js_integration_dependencies_shape_error(deps: list[dict[str, Any]]) -> str:
+    """Explain the toolkit integration_dependencies contract for JavaScript tools."""
+    optional_note = (
+        "integration_dependencies are optional; omit them or pass [] when the tool does not call "
+        "external services (for example a pure date utility). "
+    )
+    first = deps[0] if deps and isinstance(deps[0], dict) else {}
+    if "provider_id" in first:
+        provider_id = first.get("provider_id")
+        capability = first.get("capability")
+        suggested_id = provider_id if isinstance(provider_id, str) and provider_id.strip() else "perplexity"
+        received = f'{{"provider_id": {provider_id!r}, "capability": {capability!r}}}'
+        expected = f'[{{"integration_id": "{suggested_id}", "mode": "required"}}]'
+        return (
+            optional_note
+            + "When you do declare dependencies, JavaScript tools use a different shape than Python tools. "
+            f"Received provider-style entry {received}; expected toolkit-style entries like {expected}. "
+            "Valid mode values are required, optional, and runtime_only. "
+            "You can also declare dependencies in JSDoc with "
+            "@integrationDependencies.<integration_id> required."
+        )
+    return (
+        optional_note + 'When provided, integration_dependencies entries must include "integration_id" and "mode", '
+        'for example [{"integration_id": "perplexity", "mode": "required"}]. '
+        "Valid mode values are required, optional, and runtime_only."
+    )
+
+
+def _integration_dependencies_payload(deps: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    if not deps:
+        return []
+    if not _uses_toolkit_integration_dependencies(deps):
+        raise HTTPException(status_code=422, detail=_js_integration_dependencies_shape_error(deps))
+    normalized: list[dict[str, str]] = []
+    try:
+        for entry in deps:
+            validated = IntegrationDependencyRequest.model_validate(entry)
+            normalized.append({"integration_id": validated.integration_id, "mode": validated.mode})
+    except ValidationError as exc:
+        detail = "; ".join(f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors())
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid integration_dependencies for JavaScript tools: {detail}",
+        ) from exc
+    return normalized
+
+
+def _resolve_tool_registration_runtime(
+    request: ToolRegistrationRequest,
+) -> dict[str, Any]:
+    from framework.tools.sandbox.registration import (
+        DenoToolRegistrationError,
+        looks_like_javascript_source,
+        looks_like_python_source,
+        resolve_deno_tool_registration,
+        validate_integration_dependencies_payload,
+        validate_python_tool_sandbox_mode,
+    )
+
+    if looks_like_javascript_source(request.function_code) and looks_like_python_source(request.function_code):
+        raise HTTPException(status_code=422, detail="function_code appears to mix Python and JavaScript")
+
+    if looks_like_javascript_source(request.function_code):
+        try:
+            resolved = resolve_deno_tool_registration(
+                name=request.name,
+                description=request.description,
+                function_code=request.function_code,
+                sandbox_mode=request.sandbox_mode,
+                export_name=request.export_name,
+                param_names=request.param_names,
+                args_schema=request.args_schema,
+                param_descriptions=request.param_descriptions,
+                integration_dependencies=_integration_dependencies_payload(request.integration_dependencies),
+                network_allowlist=request.network_allowlist,
+                supports_async=request.supports_async,
+            )
+        except DenoToolRegistrationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "sandbox_mode": resolved.sandbox_mode,
+            "export_name": resolved.export_name,
+            "param_names": resolved.param_names,
+            "args_schema": resolved.args_schema,
+            "param_descriptions": resolved.param_descriptions,
+            "integration_dependencies": validate_integration_dependencies_payload(resolved.integration_dependencies),
+            "network_allowlist": resolved.network_allowlist,
+            "supports_async": resolved.supports_async,
+        }
+
+    try:
+        validate_python_tool_sandbox_mode(request.sandbox_mode)
+    except DenoToolRegistrationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "sandbox_mode": request.sandbox_mode,
+        "export_name": request.export_name,
+        "param_names": list(request.param_names or []),
+        "args_schema": request.args_schema,
+        "param_descriptions": request.param_descriptions,
+        "integration_dependencies": (
+            validate_integration_dependencies_payload(
+                _integration_dependencies_payload(request.integration_dependencies)
+            )
+            if _uses_toolkit_integration_dependencies(request.integration_dependencies)
+            else request.integration_dependencies
+        ),
+        "network_allowlist": list(request.network_allowlist),
+        "supports_async": request.supports_async,
+    }
+
+
+def _resolve_tool_update_runtime(
+    *,
+    name: str,
+    description: str,
+    function_code: str,
+    sandbox_mode: str,
+    export_name: str | None,
+    param_names: list[str] | None,
+    args_schema: dict[str, Any] | None,
+    param_descriptions: dict[str, str] | None,
+    integration_dependencies: list[dict[str, Any]] | None,
+    network_allowlist: list[str] | None,
+    supports_async: bool,
+) -> dict[str, Any]:
+    request = ToolRegistrationRequest(
+        name=name,
+        description=description,
+        function_code=function_code,
+        sandbox_mode=sandbox_mode,  # type: ignore[arg-type]
+        export_name=export_name,
+        param_names=param_names,
+        args_schema=args_schema,
+        param_descriptions=param_descriptions,
+        integration_dependencies=integration_dependencies,
+        network_allowlist=network_allowlist or [],
+        supports_async=supports_async,
+    )
+    return _resolve_tool_registration_runtime(request)
+
+
 def _get_runtime_tool_by_id(agent, tool_id: str):
     """Look up an active runtime tool by runtime ID."""
     entry = agent.tool_manager.get_tool_by_id(tool_id)
@@ -421,6 +569,14 @@ def _mcp_server_id_for_tool(tool, persisted_tool: ToolData | None) -> str | None
     return None
 
 
+def _tool_integration_dependencies_for_response(tool) -> list[dict[str, Any]]:
+    """Return catalog-visible integration dependencies for one runtime tool."""
+    declared = getattr(tool, "integration_dependencies", ()) or ()
+    if declared:
+        return integration_dependencies_to_dicts(declared)
+    return integration_dependency_payload(tool.name)
+
+
 async def _build_tool_info(
     tool,
     agent,
@@ -536,7 +692,7 @@ async def _build_tool_info(
         auth=getattr(tool, "auth", None),
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
-        integration_dependencies=integration_dependencies_to_dicts(getattr(tool, "integration_dependencies", ())),
+        integration_dependencies=_tool_integration_dependencies_for_response(tool),
         has_credentials=getattr(tool, "credentials", None) is not None,
         is_system_tool=is_system_tool,
         origin=origin,
@@ -562,10 +718,118 @@ def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> No
         raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
 
 
+async def _delete_persisted_user_tool_if_unassigned(
+    persisted: ToolData,
+    *,
+    current_user: Auth0User,
+) -> None:
+    """Soft-delete a persisted user tool when it has no active agent assignments."""
+    if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+        return
+
+    _require_can_mutate_persisted_tool(persisted, current_user)
+
+    active_assignments = await ToolService.count_active_assignments(persisted.name)
+    if active_assignments > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Tool '{persisted.name}' is still assigned to {active_assignments} agent(s). "
+                "Unassign it from every agent before deleting."
+            ),
+        )
+
+    try:
+        deleted = await ToolService.delete_tool(persisted.id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if not deleted:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"Tool '{persisted.name}' could not be deleted because it still has active agent assignments"),
+        )
+
+
+async def _resolve_persisted_user_tool_for_delete(tool_identifier: str, current_user: Auth0User) -> ToolData:
+    persisted = await ToolService.get_tool(tool_identifier)
+    if persisted is None:
+        persisted = await ToolService.get_tool_by_name(tool_identifier, include_inactive=True)
+    if persisted is None:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
+    if persisted.is_system_tool:
+        raise HTTPException(status_code=403, detail="System tools cannot be deleted")
+    _require_can_mutate_persisted_tool(persisted, current_user)
+    return persisted
+
+
 async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent control-plane changes."
     )
+
+
+async def _require_persisted_agent_id(agent_id: str) -> None:
+    """Reject tool mutations when the target agent row does not exist."""
+    if not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip():
+        raise HTTPException(status_code=400, detail="Agent ID is required")
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text(
+                """
+                SELECT id
+                FROM agents
+                WHERE id = :agent_ref OR lower(name) = lower(:agent_ref)
+                LIMIT 1
+                """
+            ),
+            {"agent_ref": agent_id},
+        )
+        if result.fetchone() is None:
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+
+
+@dataclass(frozen=True)
+class _ValidatedRegistrationTargets:
+    additional_agents: list[tuple[str, Agent]]
+    sub_agent: SubAgent | None
+
+
+def _agents_refer_to_same_registration(
+    left: Agent,
+    left_ref: str,
+    right: Agent,
+    right_ref: str,
+) -> bool:
+    left_id = _resolve_agent_db_id(left, left_ref)
+    right_id = _resolve_agent_db_id(right, right_ref)
+    return left_id == right_id
+
+
+async def _validate_tool_registration_targets(
+    *,
+    primary_agent_id: str,
+    primary_agent: Agent,
+    target_agent_ids: list[str] | None,
+    target_sub_agent_id: str | None,
+) -> _ValidatedRegistrationTargets:
+    """Resolve every requested registration target before any DB/runtime mutation."""
+    additional_agents: list[tuple[str, Agent]] = []
+    if target_agent_ids:
+        for target_id in target_agent_ids:
+            target_agent = await get_agent_by_id(target_id)
+            if not _agents_refer_to_same_registration(primary_agent, primary_agent_id, target_agent, target_id):
+                additional_agents.append((target_id, target_agent))
+
+    sub_agent: SubAgent | None = None
+    if target_sub_agent_id:
+        sub_agent = await require_sub_agent(primary_agent, target_sub_agent_id)
+
+    return _ValidatedRegistrationTargets(additional_agents=additional_agents, sub_agent=sub_agent)
 
 
 def _tool_data_from_assignment_row(row) -> ToolData:
@@ -905,6 +1169,21 @@ async def update_global_tool_approval(
         enabled=bool(updated.is_active),
         persisted_tool=updated,
     )
+
+
+@router.delete("/tools/catalog/{tool_identifier}", response_model=MessageResponse)
+async def delete_catalog_tool(
+    tool_identifier: str = Path(..., description="The tool ID"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Permanently delete a persisted user-created tool from the tenant catalog."""
+    await _require_agent_control_plane_admin(current_user)
+    require_tool_scope_for_machine(current_user, "tools:write")
+
+    persisted = await _resolve_persisted_user_tool_for_delete(tool_identifier, current_user)
+    await _delete_persisted_user_tool_if_unassigned(persisted, current_user=current_user)
+    await _invalidate_global_tool_caches_after_committed_mutation("catalog tool delete")
+    return MessageResponse(message=f"Tool '{persisted.name}' deleted")
 
 
 @router.get("/{id}", response_model=AgentInfo)
@@ -1252,119 +1531,132 @@ async def register_tool(
     """
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
+    from framework.tools.sandbox.registration import looks_like_python_source
     from framework.tools.secure_executor import SecureExecutor
 
-    # Async `function_code` only runs under the WASM sandbox; the
-    # RestrictedPython fallback returns a cryptic "requires WASM sandbox"
-    # error at first invocation. Reject at registration time so the
-    # operator sees the environment mismatch immediately, not on the
-    # first user request.
-    if request.function_code and SecureExecutor._code_defines_async_function(request.function_code):
-        executor = SecureExecutor()
-        if not executor._use_wasm:
+    runtime_fields = _resolve_tool_registration_runtime(request)
+
+    # Async Python function_code cannot run under RestrictedPython. Require Deno
+    # sandbox readiness when operators register async Python tools (legacy path).
+    if looks_like_python_source(request.function_code) and SecureExecutor._code_defines_async_function(
+        request.function_code
+    ):
+        from framework.tools.sandbox.deno_executor import deno_runtime_available
+
+        if not deno_runtime_available():
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "Async function_code tools require the WASM sandbox, which is not "
-                    "available in this environment. Either install `wasm_exec` and "
-                    "restart the server, or rewrite the tool as a synchronous function."
+                    "Async function_code tools require the Deno sandbox runner, which is not "
+                    "available in this environment. Install Deno and the sandbox runner entrypoint, "
+                    "or rewrite the tool as a synchronous function."
                 ),
             )
     if request.secure_execution is not True:
         raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
+
+    await _require_persisted_agent_id(id)
+    primary_agent = await get_agent_by_id(id)
+    validated_targets = await _validate_tool_registration_targets(
+        primary_agent_id=id,
+        primary_agent=primary_agent,
+        target_agent_ids=request.target_agent_ids,
+        target_sub_agent_id=request.target_sub_agent_id,
+    )
+
+    create_kwargs = {
+        "agent_id": id,
+        "user_id": current_user.auth0_user_id,
+        "name": request.name,
+        "description": request.description,
+        "function_code": request.function_code,
+        "parameters": request.parameters,
+        "tags": request.tags,
+        "group": request.group,
+        "icon": request.icon,
+        "icon_type": request.icon_type,
+        "icon_color": request.icon_color,
+        "icon_variant": request.icon_variant,
+        "animation_type": request.animation_type,
+        "source_type": request.source_type,
+        "show_in_timeline": request.show_in_timeline,
+        "show_in_panel": request.show_in_panel,
+        "args_schema": runtime_fields.get("args_schema", request.args_schema),
+        "param_descriptions": runtime_fields.get("param_descriptions", request.param_descriptions),
+        "secure_execution": True,
+        "sandbox_mode": runtime_fields["sandbox_mode"],
+        "execution_timeout": request.execution_timeout,
+        "llm_usage": request.llm_usage,
+        "credentials": request.credentials,
+        "client_dependencies": request.client_dependencies,
+        "require_approval": request.require_approval,
+        "evictable": request.evictable,
+        "auth": request.auth,
+        "supports_async": runtime_fields.get("supports_async", request.supports_async),
+        "integration_dependencies": runtime_fields.get("integration_dependencies"),
+        "network_allowlist": runtime_fields.get("network_allowlist"),
+        "export_name": runtime_fields.get("export_name"),
+        "param_names": runtime_fields.get("param_names"),
+    }
+
+    tool_data = None
+    existing = await ToolService.get_tool_by_name(request.name, include_inactive=True)
+    if existing is not None and (existing.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+        try:
+            tool_data = await ToolService.replace_deleted_user_tool(existing.id, **create_kwargs)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # Create tool in database first (with persistence). The ``tools.name``
     # column has a unique index (``idx_tools_name_unique``), so duplicate
     # names raise ``IntegrityError`` at commit time. Surface that as a
     # 409 instead of letting the generic 500 handler eat it — callers
     # need to know the conflict is on the name, not a server failure.
-    try:
-        tool_data = await ToolService.create_tool(
-            agent_id=id,
-            user_id=current_user.auth0_user_id,
-            name=request.name,
-            description=request.description,
-            function_code=request.function_code,
-            parameters=request.parameters,
-            tags=request.tags,
-            group=request.group,
-            icon=request.icon,
-            icon_type=request.icon_type,
-            icon_color=request.icon_color,
-            icon_variant=request.icon_variant,
-            animation_type=request.animation_type,
-            source_type=request.source_type,
-            show_in_timeline=request.show_in_timeline,
-            show_in_panel=request.show_in_panel,
-            args_schema=request.args_schema,
-            param_descriptions=request.param_descriptions,
-            secure_execution=True,
-            execution_timeout=request.execution_timeout,
-            llm_usage=request.llm_usage,
-            credentials=request.credentials,
-            client_dependencies=request.client_dependencies,
-            integration_dependencies=request.integration_dependencies,
-            require_approval=request.require_approval,
-            evictable=request.evictable,
-            auth=request.auth,
-            supports_async=request.supports_async,
-        )
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except IntegrityError as exc:
-        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-            raise
-        raise HTTPException(
-            status_code=409,
-            detail=f"A tool named '{request.name}' already exists in this tenant",
-        ) from exc
+    if tool_data is None:
+        try:
+            tool_data = await ToolService.create_tool(**create_kwargs)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except IntegrityError as exc:
+            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+                raise
+            raise HTTPException(
+                status_code=409,
+                detail=f"A tool named '{request.name}' already exists in this tenant",
+            ) from exc
 
     # Assign tool to agent via junction table (required for DB persistence)
     db = await get_database()
     await db.assign_tool_to_agent(id, request.name)
 
     # Now register tool instance with agent for runtime use
-    agent = await get_agent_by_id(id)
+    agent = primary_agent
 
     # Build runtime Tool from the persisted row so all create paths
     # (this endpoint + tenant lazy-load) produce identical instances.
     tool = tool_runtime_from_data(tool_data)
 
+    # Tenant lazy-load or a prior registration may already hold this tool/name/id.
+    existing_by_id = agent.tool_manager.get_tool_by_id(tool.id)
+    if existing_by_id is not None:
+        agent.tool_manager.remove_tool(existing_by_id.name)
+    elif agent.tool_manager.get_tool(tool.name) is not None:
+        agent.tool_manager.remove_tool(tool.name)
+
     # Register with agent (runtime)
     agent.register_tool(tool)
 
-    # Optionally register with additional targets
-    registry = get_agent_registry()
-    if request.target_agent_ids:
-        # Load all target agents concurrently
-        agent_results = await asyncio.gather(
-            *(registry.get_agent_by_id(tid) for tid in request.target_agent_ids),
-            return_exceptions=True,
-        )
-        target_agents = []
-        for target_id, result in zip(request.target_agent_ids, agent_results, strict=True):
-            if isinstance(result, Exception):
-                logger.warning(f"Failed to load target agent '{target_id}' during tool registration: {result}")
-            elif result and result is not agent:
-                target_agents.append((target_id, result))
-        for target_id, target_agent in target_agents:
-            try:
-                await db.assign_tool_to_agent(target_id, request.name)
-                if (
-                    target_agent.tool_manager.get_tool_by_id(tool.id) is None
-                    and target_agent.tool_manager.get_tool(tool.name) is None
-                ):
-                    target_agent.register_tool(tool)
-            except (RuntimeError, OSError) as e:
-                logger.warning(f"Failed to register tool '{request.name}' with target agent '{target_id}': {e}")
+    for target_id, target_agent in validated_targets.additional_agents:
+        await db.assign_tool_to_agent(target_id, request.name)
+        if (
+            target_agent.tool_manager.get_tool_by_id(tool.id) is None
+            and target_agent.tool_manager.get_tool(tool.name) is None
+        ):
+            target_agent.register_tool(tool)
 
-    if request.target_sub_agent_id:
-        # Attach to a specific sub-agent under this agent
-        sub_agent = await get_sub_agent_by_id(agent, request.target_sub_agent_id)
-        if sub_agent:
-            # Also assign in junction table for persistence
-            await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
-            sub_agent.register_tool(tool)
+    if validated_targets.sub_agent is not None:
+        await db.assign_tool_to_agent(request.target_sub_agent_id, request.name)
+        validated_targets.sub_agent.register_tool(tool)
 
     await _invalidate_global_tool_caches_after_committed_mutation("tool registration")
 
@@ -1585,20 +1877,54 @@ async def dry_run_tool(
     # Build a temporary Tool instance with secure execution enabled
     from framework.tools.tool import Tool
 
-    exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
-    tool = Tool(
-        name="_dry_run_tool",
-        description="Temporary tool for dry-run",
-        function_code=request.function_code,
-        secure_execution=True,
-        execution_timeout=exec_timeout,
-        args_schema=request.args_schema if request.args_schema else None,
+    dry_run_name = request.export_name or "_dry_run_tool"
+    runtime_fields = _resolve_tool_registration_runtime(
+        ToolRegistrationRequest(
+            name=dry_run_name,
+            description="Temporary tool for dry-run",
+            function_code=request.function_code,
+            sandbox_mode=request.sandbox_mode,
+            export_name=request.export_name,
+            param_names=request.param_names,
+            args_schema=request.args_schema,
+            network_allowlist=request.network_allowlist,
+            auth=request.auth,
+            supports_async=request.supports_async,
+        )
     )
+
+    exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
+    try:
+        tool = Tool(
+            name=dry_run_name,
+            description="Temporary tool for dry-run",
+            function_code=request.function_code,
+            secure_execution=True,
+            execution_timeout=exec_timeout,
+            sandbox_mode=runtime_fields["sandbox_mode"],
+            args_schema=runtime_fields.get("args_schema", request.args_schema),
+            supports_async=bool(runtime_fields.get("supports_async", False)),
+            auth=request.auth,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    tool.runtime_configuration = {
+        key: runtime_fields[key]
+        for key in (
+            "sandbox_mode",
+            "export_name",
+            "param_names",
+            "network_allowlist",
+            "args_schema",
+            "integration_dependencies",
+        )
+        if key in runtime_fields and runtime_fields[key] is not None
+    }
 
     # Validate and execute via the same secure path used by persisted tools.
     try:
         validated_args = tool._parse_and_validate_input(request.arguments or {})
-        result = await tool._execute_securely(validated_args, context=None)  # type: ignore
+        result = await tool._execute_securely(validated_args, None)  # type: ignore[arg-type]
     except ToolValidationError as e:
         raise HTTPException(status_code=422, detail=_tool_error_http_detail(e)) from e
     except ToolExecutionError as e:
@@ -1663,6 +1989,24 @@ async def update_tool(
     if update_data.get("integration_dependencies") is None:
         update_data.pop("integration_dependencies", None)
 
+    existing_configuration = dict(persisted.configuration or {})
+    effective_description = description if description_provided else (persisted.description or "")
+    effective_function_code = function_code if function_code_provided else (persisted.function_code or "")
+    effective_sandbox_mode = update_data.get("sandbox_mode", existing_configuration.get("sandbox_mode", "auto"))
+    effective_export_name = update_data.get("export_name", existing_configuration.get("export_name"))
+    effective_param_names = update_data.get("param_names", existing_configuration.get("param_names"))
+    effective_args_schema = update_data.get("args_schema", existing_configuration.get("args_schema"))
+    effective_param_descriptions = update_data.get(
+        "param_descriptions", existing_configuration.get("param_descriptions")
+    )
+    effective_network_allowlist = update_data.get("network_allowlist", existing_configuration.get("network_allowlist"))
+    raw_integration_deps = update_data.get("integration_dependencies")
+    if raw_integration_deps is None:
+        effective_integration_dependencies = list(existing_configuration.get("integration_dependencies") or [])
+    else:
+        effective_integration_dependencies = raw_integration_deps
+    effective_supports_async = update_data.get("supports_async", existing_configuration.get("supports_async", False))
+
     config_keys = {
         "parameters",
         "tags",
@@ -1683,9 +2027,48 @@ async def update_tool(
         "llm_usage",
         "credentials",
         "client_dependencies",
+        "sandbox_mode",
+        "export_name",
+        "param_names",
+        "network_allowlist",
         "integration_dependencies",
     }
     configuration_patch = {key: update_data[key] for key in config_keys if key in update_data}
+
+    should_resolve_runtime = (
+        function_code_provided
+        or any(
+            key in update_data
+            for key in (
+                "sandbox_mode",
+                "export_name",
+                "param_names",
+                "args_schema",
+                "param_descriptions",
+                "network_allowlist",
+                "integration_dependencies",
+                "supports_async",
+            )
+        )
+        or effective_sandbox_mode == "deno"
+        or existing_configuration.get("sandbox_mode") == "deno"
+    )
+    if should_resolve_runtime and effective_function_code.strip():
+        resolved_runtime = _resolve_tool_update_runtime(
+            name=persisted.name,
+            description=effective_description,
+            function_code=effective_function_code,
+            sandbox_mode=str(effective_sandbox_mode),
+            export_name=effective_export_name,
+            param_names=effective_param_names,
+            args_schema=effective_args_schema,
+            param_descriptions=effective_param_descriptions,
+            integration_dependencies=effective_integration_dependencies,
+            network_allowlist=effective_network_allowlist,
+            supports_async=bool(effective_supports_async),
+        )
+        configuration_patch.update(resolved_runtime)
+
     if not description_provided and not function_code_provided and not configuration_patch:
         raise HTTPException(status_code=422, detail="No supported tool update fields were provided")
 
@@ -1766,6 +2149,10 @@ async def persist_tool(
 async def unregister_tool(
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
+    permanent: Annotated[
+        bool,
+        Query(description="When true, also delete the persisted tool if it has no remaining agent assignments"),
+    ] = False,
     current_user: Auth0User = Depends(get_current_user),
 ):
     """Disable a tool assignment for an agent."""
@@ -1787,8 +2174,28 @@ async def unregister_tool(
     await db.unassign_tool_from_agent(agent_id, tool.name)
     success = agent.tool_manager.remove_tool(tool.name)
     if success:
+        deleted = False
+        if permanent:
+            persisted_for_delete = persisted
+            if persisted_for_delete is None:
+                persisted_for_delete = await ToolService.get_tool_by_name(tool.name, include_inactive=True)
+            if persisted_for_delete is not None:
+                try:
+                    await _delete_persisted_user_tool_if_unassigned(
+                        persisted_for_delete,
+                        current_user=current_user,
+                    )
+                    deleted = True
+                except HTTPException as exc:
+                    if exc.status_code != 409:
+                        raise
         _invalidate_tool_registry_after_committed_mutation("tool disable")
-        await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool disable")
+        if deleted:
+            await _invalidate_global_tool_caches_after_committed_mutation("catalog tool delete")
+        else:
+            await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool disable")
+        if deleted:
+            return MessageResponse(message=f"Tool '{tool.name}' disabled for agent '{agent_id}' and deleted")
         return MessageResponse(message=f"Tool '{tool.name}' disabled for agent '{agent_id}'")
     else:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")

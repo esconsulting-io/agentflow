@@ -157,6 +157,29 @@ async def test_reddit_probe_missing_field_returns_result_not_raises(monkeypatch)
     assert client.calls == []
 
 
+async def test_alpaca_probe_missing_field_returns_result_not_raises(monkeypatch):
+    client = _install_client(monkeypatch, response=_FakeResponse(200))
+    result = await run_integration_probe("alpaca", {"api_key_id": _SECRET_MARKER})
+    assert result.ok is False
+    assert result.error is not None
+    assert "secret_key" in result.error
+    assert client.calls == []
+
+
+async def test_alpaca_probe_success_on_2xx(monkeypatch):
+    client = _install_client(monkeypatch, response=_FakeResponse(200))
+    result = await run_integration_probe(
+        "alpaca",
+        {"api_key_id": _SECRET_MARKER, "secret_key": _SECRET_MARKER},
+    )
+    assert result == ProbeResult(ok=True, error=None)
+    assert client.calls
+    headers = client.calls[0].get("headers")
+    assert isinstance(headers, dict)
+    assert headers["APCA-API-KEY-ID"] == _SECRET_MARKER
+    _assert_no_secret_leak(result)
+
+
 def test_integration_probes_registry_covers_every_probe():
     expected = {
         "perplexity",
@@ -168,6 +191,7 @@ def test_integration_probes_registry_covers_every_probe():
         "opencorporates",
         "openweather",
         "youtube",
+        "alpaca",
     }
     assert set(INTEGRATION_PROBES) == expected
 
@@ -277,8 +301,10 @@ async def test_simple_probe_sends_credential_on_the_wire(monkeypatch):
     result = await run_integration_probe("perplexity", {"api_key": _SECRET_MARKER})
     assert result.ok is True
     assert client.calls, "probe issued no HTTP request"
+    assert client.calls[0]["url"] == "https://api.perplexity.ai/v1/sonar"
     headers = client.calls[0]["headers"]
     assert headers["Authorization"] == f"Bearer {_SECRET_MARKER}"
+    assert client.calls[0]["json"]["model"] == "sonar-pro"
 
 
 # ---------------------------------------------------------------------------
@@ -469,6 +495,7 @@ _CREDS_BY_INTEGRATION: dict[str, dict[str, str]] = {
     "newsapi": {"api_key": _SECRET_MARKER},
     "x_bearer_token": {"api_key": _SECRET_MARKER},
     "reddit": _REDDIT_CREDS,
+    "alpaca": {"api_key_id": _SECRET_MARKER, "secret_key": _SECRET_MARKER},
     "theirstack": {"api_key": _SECRET_MARKER},
     "technologychecker": {"api_key": _SECRET_MARKER},
     "opencorporates": {"api_key": _SECRET_MARKER},

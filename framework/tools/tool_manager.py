@@ -8,9 +8,11 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
+from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
@@ -146,6 +148,10 @@ class ToolManager:
             "auth": getattr(tool, "auth", None),
             "supports_async": getattr(tool, "supports_async", False),
             "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
+            "integration_dependencies": (
+                integration_dependencies_to_dicts(getattr(tool, "integration_dependencies", ()) or ())
+                or integration_dependency_payload(tool.name)
+            ),
         }
         if include_role:
             result["role"] = tool.role.value
@@ -460,6 +466,7 @@ class ToolManager:
                     "group": getattr(tool, "group", None),
                     "icon": tool.icon,
                     "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
+                    "integration_dependencies": integration_dependency_payload(tool.name),
                 }
                 for tool in tools
             ]

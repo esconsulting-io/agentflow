@@ -100,7 +100,7 @@ async def test_orphaned_attachment_downloads_via_artifact_anchor(
     # Conversation owner is the viewer; original uploader is a different user
     # so the legacy uploader-fallback can't paper over the orphan.
     conversation = await ConversationService.create_conversation(
-        user_id=VIEWER_ID,
+        owner_user_id=VIEWER_ID,
         title="podcast download via artifact",
     )
     conversation_id = conversation.id

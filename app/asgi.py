@@ -669,17 +669,18 @@ async def readiness_check():
     if not migrations_ok:
         return JSONResponse(content={"ready": False, "reason": "pending migrations"}, status_code=503)
 
-    from framework.tools.secure_executor import customer_toolkits_require_wasm
+    from framework.tools.sandbox.probe import customer_sandbox_required
 
     sandbox_readiness = getattr(app.state, "customer_toolkit_sandbox", None)
-    if customer_toolkits_require_wasm() and (
+    if customer_sandbox_required() and (
         not isinstance(sandbox_readiness, dict) or sandbox_readiness.get("ready") is not True
     ):
         return JSONResponse(
             content={
                 "ready": False,
                 "reason": "customer toolkit sandbox unavailable",
-                "sandbox": sandbox_readiness or {"ready": False, "mode": "wasm", "error": "sandbox probe not run"},
+                "sandbox": sandbox_readiness
+                or {"ready": False, "mode": "javascript", "error": "sandbox probe not run"},
             },
             status_code=503,
         )

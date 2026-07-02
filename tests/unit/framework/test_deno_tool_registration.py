@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from pydantic import ValidationError
+import pytest
+
+from app.endpoints.shared import IntegrationDependencyRequest, ToolRegistrationRequest
+from framework.tools.sandbox.registration import (
+    DenoToolRegistrationError,
+    resolve_deno_tool_registration,
+    validate_python_tool_sandbox_mode,
+)
+
+pytestmark = pytest.mark.unit
+
+_ADD_SOURCE = """
+/**
+ * @description Add two numbers
+ * @param a - First addend
+ * @param b - Second addend
+ */
+export function add_a_number(a, b) {
+  return a + b;
+}
+"""
+
+
+def test_resolve_deno_tool_registration_infers_positional_contract() -> None:
+    resolved = resolve_deno_tool_registration(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code=_ADD_SOURCE,
+    )
+
+    assert resolved.sandbox_mode == "deno"
+    assert resolved.export_name == "add_a_number"
+    assert resolved.param_names == ["a", "b"]
+    assert resolved.args_schema["required"] == ["a", "b"]
+    assert resolved.supports_async is False
+
+
+def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
+    explicit_schema = {
+        "type": "object",
+        "properties": {
+            "a": {"type": "string"},
+            "b": {"type": "string"},
+        },
+        "required": ["a", "b"],
+    }
+    resolved = resolve_deno_tool_registration(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code="export function add_a_number(a, b) { return a + b; }",
+        args_schema=explicit_schema,
+    )
+
+    assert resolved.args_schema == explicit_schema
+
+
+def test_resolve_deno_tool_registration_rejects_python_with_deno_mode() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="JavaScript/TypeScript"):
+        resolve_deno_tool_registration(
+            name="legacy_tool",
+            description="Legacy",
+            function_code="def legacy_tool() -> dict:\n    return {'ok': True}\n",
+            sandbox_mode="deno",
+        )
+
+
+def test_validate_python_tool_sandbox_mode_rejects_deno() -> None:
+    with pytest.raises(DenoToolRegistrationError, match="sandbox_mode='deno'"):
+        validate_python_tool_sandbox_mode("deno")
+
+
+def test_tool_registration_request_accepts_deno_fields() -> None:
+    request = ToolRegistrationRequest(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code=_ADD_SOURCE,
+        sandbox_mode="deno",
+        export_name="add_a_number",
+        param_names=["a", "b"],
+        network_allowlist=["api.example.com"],
+        integration_dependencies=[
+            IntegrationDependencyRequest(integration_id="perplexity", mode="required"),
+        ],
+    )
+
+    assert request.sandbox_mode == "deno"
+    assert request.param_names == ["a", "b"]
+
+
+def test_tool_registration_request_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        ToolRegistrationRequest(
+            name="add_a_number",
+            description="Add two numbers",
+            function_code=_ADD_SOURCE,
+            manifest={"toolkit_id": "legacy"},
+        )
+
+
+def test_resolve_tool_registration_runtime_for_inline_js() -> None:
+    from app.endpoints.management import _resolve_tool_registration_runtime
+
+    request = ToolRegistrationRequest(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code="export function add_a_number(a, b) { return a + b; }",
+    )
+    resolved = _resolve_tool_registration_runtime(request)
+
+    assert resolved["sandbox_mode"] == "deno"
+    assert resolved["export_name"] == "add_a_number"
+    assert resolved["param_names"] == ["a", "b"]
+    assert resolved["args_schema"]["required"] == ["a", "b"]
+
+
+def test_resolve_tool_registration_runtime_rejects_provider_shaped_integration_dependencies() -> None:
+    from fastapi import HTTPException
+
+    from app.endpoints.management import _resolve_tool_registration_runtime
+
+    request = ToolRegistrationRequest(
+        name="add_a_number",
+        description="Add two numbers",
+        function_code="export function add_a_number(a, b) { return a + b; }",
+        integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        _resolve_tool_registration_runtime(request)
+
+    assert exc_info.value.status_code == 422
+    detail = exc_info.value.detail
+    assert "optional" in detail
+    assert "omit them" in detail
+    assert "provider-style entry" in detail
+    assert "toolkit-style entries" in detail
+
+
+def test_integration_dependencies_payload_translates_validation_error_to_422() -> None:
+    from fastapi import HTTPException
+
+    from app.endpoints.management import _integration_dependencies_payload
+
+    with pytest.raises(HTTPException) as exc_info:
+        _integration_dependencies_payload([{"integration_id": "slack", "mode": "bogus"}])
+
+    assert exc_info.value.status_code == 422
+    assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.detail

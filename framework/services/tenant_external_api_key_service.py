@@ -589,3 +589,30 @@ def get_tenant_external_api_key_service() -> TenantExternalApiKeyService:
 
 async def resolve_external_api_key(provider: str, tenant_id: str | None = None) -> str | None:
     return await get_tenant_external_api_key_service().resolve_api_key(tenant_id or _current_tenant(), provider)
+
+
+async def resolve_integration_credentials(
+    integration_id: str,
+    *,
+    tenant_id: str | None = None,
+) -> dict[str, str]:
+    """Resolve plaintext credential fields for one integration.
+
+    Returns ``field_id -> value`` for every configured field in the integration
+    spec. Required fields without a tenant or platform value are omitted.
+    """
+    spec = INTEGRATION_SPECS.get(integration_id)
+    if spec is None:
+        supported = ", ".join(sorted(INTEGRATION_SPECS))
+        raise ValueError(f"Unknown integration id {integration_id!r}. Supported integrations: {supported}")
+
+    effective_tenant_id = tenant_id if tenant_id is not None else _current_tenant()
+    service = get_tenant_external_api_key_service()
+    resolved: dict[str, str] = {}
+    for field in spec.fields:
+        value = await service.resolve_api_key(effective_tenant_id, field.key_id)
+        if value:
+            resolved[field.field_id] = value
+        elif field.default is not None:
+            resolved[field.field_id] = field.default
+    return resolved

@@ -76,7 +76,6 @@ dependencies = [
     { name = "trafilatura" },
     { name = "typing-extensions" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "wasm-exec" },
     { name = "xhtml2pdf" },
     { name = "xlrd" },
     { name = "xmltodict" },
@@ -164,7 +163,6 @@ server = [
     { name = "trafilatura" },
     { name = "typing-extensions" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "wasm-exec" },
     { name = "xhtml2pdf" },
     { name = "xlrd" },
     { name = "xmltodict" },
@@ -245,7 +243,6 @@ requires-dist = [
     { name = "trafilatura", specifier = ">=2.0.0" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
-    { name = "wasm-exec", specifier = ">=0.1.9" },
     { name = "xhtml2pdf", specifier = ">=0.2.17" },
     { name = "xlrd", specifier = ">=2.0.1" },
     { name = "xmltodict", specifier = ">=0.13.0" },
@@ -331,7 +328,6 @@ server = [
     { name = "trafilatura", specifier = ">=2.0.0" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27.0" },
-    { name = "wasm-exec", specifier = ">=0.1.9" },
     { name = "xhtml2pdf", specifier = ">=0.2.17" },
     { name = "xlrd", specifier = ">=2.0.1" },
     { name = "xmltodict", specifier = ">=0.13.0" },
@@ -3770,31 +3766,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c0/91/b2eb59c2cf243de5de1e91c963655df78c015509f51297685a8c86a27b8c/w3lib-2.4.1.tar.gz", hash = "sha256:8dd69ee39ff6398d708c793abc779c334a69bac7cee1cdf71736c669ed6be864", size = 48494, upload-time = "2026-03-20T09:50:27.477Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/66/c3/f8b216cbd742e5b84c40f045204c764ccb7524d2aeab021054ec69446b0a/w3lib-2.4.1-py3-none-any.whl", hash = "sha256:40930132907e68de906a5b89331ab8c8ff4f01bd35b5539ef7896017d814138d", size = 21695, upload-time = "2026-03-20T09:50:26.187Z" },
-]
-
-[[package]]
-name = "wasm-exec"
-version = "0.1.9"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "wasmtime" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b2/fe/965223988cfdb00922d7b5a1e25e221c3971346cd2417f82a67be08da18a/wasm_exec-0.1.9.tar.gz", hash = "sha256:5221aee65b1ca310a681003654f1c20ff67ea20dc55bec9e2f28420d8898671d", size = 9832804, upload-time = "2024-01-24T16:50:45.063Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/6b/aa/a57373ee24079dfa94f52a6ccec49133a8f5eed81641aa2b4ddb62214d61/wasm_exec-0.1.9-py3-none-any.whl", hash = "sha256:9526a1d93b8007b8f5fd7c50458f9f834cdbd390044d37bd1dabe10ea0daa1c8", size = 9863373, upload-time = "2024-01-24T16:50:42.321Z" },
-]
-
-[[package]]
-name = "wasmtime"
-version = "9.0.0"
-source = { registry = "https://pypi.org/simple" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/7c/796babb20615d2f22d3accd769402340c1c488e2c99dddf2f9b268c6b84f/wasmtime-9.0.0-py3-none-any.whl", hash = "sha256:08f74faa950b6180ec149164b84f463854d6423260cb5b4725b05746aaa92f6e", size = 4511792, upload-time = "2023-05-22T16:28:11.386Z" },
-    { url = "https://files.pythonhosted.org/packages/b5/c3/29643b15f5e3a4e11b0937072c567ee4754527a10ae6faa9af36ff78a749/wasmtime-9.0.0-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:6dad1b1ccfb93b8f3f75679104941dfa9cba17214068964d638b66eee8f93a73", size = 5205555, upload-time = "2023-05-22T16:28:14.218Z" },
-    { url = "https://files.pythonhosted.org/packages/51/ec/5240c2e7220dfd03d27a8adfc7743438dcf518afdea8b16535c36bc00888/wasmtime-9.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:51c3ce94d46febcae8797ac1bc90be3d5c2dce48186284ea2735ad431bea2587", size = 4920135, upload-time = "2023-05-22T16:28:16.864Z" },
-    { url = "https://files.pythonhosted.org/packages/8b/5a/1bde183df0f38245ef9c3748e416e1757c534aea68edd50a146c6ae38426/wasmtime-9.0.0-py3-none-manylinux1_x86_64.whl", hash = "sha256:5e0a64b2ef708c107e418c7741c8be0de0cc152efc1d51264e77fcf4f977cef0", size = 6640651, upload-time = "2023-05-22T16:28:19.447Z" },
-    { url = "https://files.pythonhosted.org/packages/45/e8/220f677276f05a8ca23106934af13db6dc144725312f1d622765e08828ee/wasmtime-9.0.0-py3-none-manylinux2014_aarch64.whl", hash = "sha256:e798ff868ea21a250d5382e54c15866720e8d9ff0b0d2b8728fe1f2f5b9469b6", size = 6523316, upload-time = "2023-05-22T16:28:22.044Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/77/04eaca5b44b802f7c55e4b6d3899b3eaca654385fee81ca4e893760d2729/wasmtime-9.0.0-py3-none-win_amd64.whl", hash = "sha256:2f81805c9bda88792363eaf7104270989c5b1e17ccec398b56dfb5f91d2e84f2", size = 4511800, upload-time = "2023-05-22T16:28:24.575Z" },
 ]
 
 [[package]]

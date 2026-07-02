@@ -335,3 +335,157 @@ def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
             },
         )
     ]
+
+
+def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
+    from framework.services import s3_service as module
+
+    # Clear any ambient AWS / S3 endpoint config so this test exercises the
+    # default branch deterministically regardless of the developer's .env.
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+
+    created_clients: list[tuple[str, dict]] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        created_clients.append((service_name, kwargs))
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a")
+
+    assert service.endpoint_url is None
+    assert "endpoint_url" not in service._client_kwargs()
+    assert service._get_s3_client() is fake_client
+    assert created_clients == [("s3", {"region_name": service.aws_region})]
+
+
+def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
+    from framework.services import s3_service as module
+
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.setenv("S3_ENDPOINT_URL", "http://[::1]:4569")
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+
+    captured: list[dict] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        captured.append(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a")
+    assert service.endpoint_url == "http://[::1]:4569"
+    assert service._get_s3_client() is fake_client
+    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://[::1]:4569"}]
+
+
+def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
+    from framework.services import s3_service as module
+
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://localhost:4569")
+
+    captured: list[dict] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        captured.append(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a")
+    assert service.endpoint_url == "http://localhost:4569"
+    assert service._get_s3_client() is fake_client
+    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]
+
+
+def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
+    from framework.services import s3_service as module
+
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.setenv("S3_ENDPOINT_URL", "http://should-be-overridden:4569")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://also-overridden:4569")
+
+    captured: list[dict] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        captured.append(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a", endpoint_url="http://[::1]:4569")
+    assert service.endpoint_url == "http://[::1]:4569"
+    assert service._get_s3_client() is fake_client
+    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://[::1]:4569"}]
+
+
+def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
+    from framework.services import s3_service as module
+
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake-secret")
+    monkeypatch.delenv("S3_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+
+    captured: list[dict] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        captured.append(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a", endpoint_url="http://[::1]:4569")
+    assert service._get_s3_client() is fake_client
+    assert captured == [
+        {
+            "region_name": service.aws_region,
+            "endpoint_url": "http://[::1]:4569",
+            "aws_access_key_id": "fake-key",
+            "aws_secret_access_key": "fake-secret",
+        }
+    ]
+
+
+def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
+    from framework.services import s3_service as module
+
+    # Clear ambient credentials and set S3_ENDPOINT_URL to the empty string
+    # (what `make s3-create-bucket TENANT=foo S3_ENDPOINT_URL=` produces).
+    # The empty string should fall through to AWS_ENDPOINT_URL_S3, not be
+    # passed to boto3 as endpoint_url="".
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.setenv("S3_ENDPOINT_URL", "")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://localhost:4569")
+
+    captured: list[dict] = []
+    fake_client = object()
+
+    def _fake_boto3_client(service_name, **kwargs):
+        captured.append(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(module.boto3, "client", _fake_boto3_client)
+
+    service = module.S3Service("tenant-a")
+    assert service.endpoint_url == "http://localhost:4569"
+    assert service._get_s3_client() is fake_client
+    assert captured == [{"region_name": service.aws_region, "endpoint_url": "http://localhost:4569"}]

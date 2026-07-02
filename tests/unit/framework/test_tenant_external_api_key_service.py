@@ -442,15 +442,20 @@ def test_key_id_for_field_rejects_unknown_integration_and_field():
 
 
 def test_integration_specs_cover_all_provider_key_ids():
-    # The 11 underlying external key ids resolve to 9 external-key integrations
-    # (reddit groups 3). Snowflake is manifest-backed but not external-key-backed.
-    assert len(INTEGRATION_SPECS) == 10
+    # Eleven integrations: singles, grouped reddit/alpaca, and manifest-only snowflake.
+    assert len(INTEGRATION_SPECS) == 11
     assert "reddit" in INTEGRATION_SPECS
+    assert "alpaca" in INTEGRATION_SPECS
+    assert "snowflake" in INTEGRATION_SPECS
     assert INTEGRATION_SPECS["snowflake"].fields == ()
     assert {field.field_id for field in INTEGRATION_SPECS["reddit"].fields} == {
         "client_id",
         "client_secret",
         "user_agent",
+    }
+    assert {field.field_id for field in INTEGRATION_SPECS["alpaca"].fields} == {
+        "api_key_id",
+        "secret_key",
     }
 
 

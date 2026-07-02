@@ -89,14 +89,27 @@ def _to_ascii(value: str) -> str:
 class S3Service:
     """S3 service for tenant-scoped file operations."""
 
-    def __init__(self, tenant: str):
+    def __init__(self, tenant: str, *, endpoint_url: str | None = None):
         """Initialize S3 service for a specific tenant.
 
         Args:
             tenant: Tenant name (used in bucket name construction)
+            endpoint_url: Optional override for the S3 endpoint URL. When set,
+                boto3 talks to this URL instead of AWS (useful for S3rver,
+                LocalStack, MinIO). Resolution order:
+                  1. this kwarg (if non-empty)
+                  2. ``S3_ENDPOINT_URL`` env var
+                  3. ``AWS_ENDPOINT_URL_S3`` env var (the AWS SDK standard)
+                  4. unset (default AWS S3)
 
         Note: Bucket access is validated by the operation being performed.
         Construction does not resolve credentials or call AWS.
+
+        Note: ``get_s3_service(tenant)`` caches one ``S3Service`` instance per
+        tenant for the lifetime of the process; constructing
+        ``S3Service(tenant, endpoint_url=...)`` after a cached instance exists
+        for that tenant will return the cached one. Set the endpoint via env
+        vars before the first request, or pass ``endpoint_url`` consistently.
         """
         tenant = validate_tenant_name(tenant)
         self.tenant = tenant
@@ -104,27 +117,35 @@ class S3Service:
         self.aws_secret_access_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         self.aws_region = os.getenv("AWS_REGION", "us-east-1")
 
+        resolved_endpoint = endpoint_url or os.getenv("S3_ENDPOINT_URL") or os.getenv("AWS_ENDPOINT_URL_S3") or None
+        self.endpoint_url = resolved_endpoint if resolved_endpoint else None
+
         self.bucket_name = get_tenant_s3_bucket_name(tenant)
 
         self.s3_client = None
         self._s3_client_lock = threading.Lock()
 
-        logger.info(f"S3Service initialized for tenant '{tenant}': bucket={self.bucket_name}")
+        log_parts = [f"bucket={self.bucket_name}"]
+        if self.endpoint_url:
+            log_parts.append(f"endpoint_url={self.endpoint_url}")
+        logger.info(f"S3Service initialized for tenant '{tenant}': " + ", ".join(log_parts))
+
+    def _client_kwargs(self) -> dict[str, Any]:
+        """Build the kwargs for ``boto3.client('s3', ...)`` based on configured settings."""
+        kwargs: dict[str, Any] = {"region_name": self.aws_region}
+        if self.endpoint_url:
+            kwargs["endpoint_url"] = self.endpoint_url
+        if self.aws_access_key_id and self.aws_secret_access_key:
+            kwargs["aws_access_key_id"] = self.aws_access_key_id
+            kwargs["aws_secret_access_key"] = self.aws_secret_access_key
+        return kwargs
 
     def _get_s3_client(self):
         """Lazily initialize S3 client to avoid boto3 credential resolution during service construction."""
         if self.s3_client is None:
             with self._s3_client_lock:
                 if self.s3_client is None:
-                    if self.aws_access_key_id and self.aws_secret_access_key:
-                        self.s3_client = boto3.client(
-                            "s3",
-                            aws_access_key_id=self.aws_access_key_id,
-                            aws_secret_access_key=self.aws_secret_access_key,
-                            region_name=self.aws_region,
-                        )
-                    else:
-                        self.s3_client = boto3.client("s3", region_name=self.aws_region)
+                    self.s3_client = boto3.client("s3", **self._client_kwargs())
         return self.s3_client
 
     async def ensure_bucket_provisioned(self) -> bool:

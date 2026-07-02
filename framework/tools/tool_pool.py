@@ -125,3 +125,7 @@ async def shutdown_tool_pools(timeout: float = 5.0) -> None:
             await asyncio.sleep(0.01)
 
     logger.info("Tool threadpools shut down")
+
+    from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+
+    await shutdown_sandbox_worker_pool()

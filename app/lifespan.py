@@ -221,34 +221,34 @@ async def lifespan(app: FastAPI):
 
 def _check_customer_toolkit_sandbox(app: FastAPI) -> None:
     """Run the customer-toolkit sandbox probe once during startup."""
-    from framework.tools.secure_executor import (
+    from framework.tools.sandbox.probe import (
+        customer_sandbox_required,
         customer_toolkits_enabled,
-        customer_toolkits_require_wasm,
-        probe_wasm_sandbox,
+        probe_sandbox_runner,
     )
 
     if not customer_toolkits_enabled():
-        app.state.customer_toolkit_sandbox = {"ready": False, "mode": "wasm", "disabled": True}
+        app.state.customer_toolkit_sandbox = {"ready": False, "mode": "javascript", "disabled": True}
         logger.info("Customer toolkit sandbox probe skipped: customer toolkits disabled")
         return
 
-    probe = probe_wasm_sandbox()
+    probe = probe_sandbox_runner()
     app.state.customer_toolkit_sandbox = probe.to_dict()
     if probe.ready:
         logger.info(
-            "Customer toolkit WASM sandbox probe succeeded",
+            "Customer toolkit JavaScript sandbox probe succeeded",
             event="customer_toolkit.sandbox.ready",
             data=probe.to_dict(),
         )
         return
 
     logger.warning(
-        "Customer toolkit WASM sandbox probe failed",
+        "Customer toolkit Deno sandbox probe failed",
         event="customer_toolkit.sandbox.unavailable",
         data=probe.to_dict(),
     )
-    if customer_toolkits_require_wasm():
-        raise RuntimeError(f"Customer toolkit WASM sandbox unavailable: {probe.error or 'unknown error'}")
+    if customer_sandbox_required():
+        raise RuntimeError(f"Customer toolkit Deno sandbox unavailable: {probe.error or 'unknown error'}")
 
 
 async def _cleanup_knowledge_bases():

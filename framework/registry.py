@@ -780,11 +780,14 @@ class GlobalToolRegistry:
         """
         tenant_state = await self.get_tenant_state()
         code_tools, decorator_targets_by_tool = self._code_tool_snapshot()
-        return tenant_state._resolve_effective_tools_for_agent(
+        tools = tenant_state._resolve_effective_tools_for_agent(
             agent_name,
             code_tools=code_tools,
             decorator_targets_by_tool=decorator_targets_by_tool,
         )
+        from framework.integrations.availability import filter_required_integration_tools
+
+        return await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
 
     def invalidate_tenant_state(self, global_invalidation: bool = False) -> None:
         """
