@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 import hashlib
@@ -11,7 +10,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from config.settings import DEFAULT_TITLE_LLM_MODEL
+from config.settings import DEFAULT_GOAL_CHECKPOINT_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -32,6 +31,7 @@ from framework.goals.models import (
     GoalEvidence,
     GoalSnapshot,
 )
+from framework.goals.prompt_json import json_for_goal_prompt
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
@@ -40,7 +40,6 @@ from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
-from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
@@ -50,10 +49,18 @@ _ID_MAX_CHARS = 255
 _MESSAGE_MAX_CHARS = 6000
 _MAX_TURN_MESSAGES = 20
 _SOURCE_EVENT_HASH_PREFIX = "sha256:"
-_CHECKPOINT_TIMEOUT_SECONDS = 15.0
 _GOAL_CONTROLLER_CHECKPOINT_OUTCOME_VALUES = ("continue", "ask_user", "block", "complete", "cancel")
 
 GoalControllerOutcome = Literal["none", "continue", "ask_user", "block", "complete", "cancel"]
+GoalCheckpointRunOutcome = Literal[
+    "checkpointed",
+    "already_checkpointed",
+    "missing_goal",
+    "conversation_mismatch",
+    "stale",
+    "no_visible_turn",
+    "noop",
+]
 GoalControllerCriterionStatus = Literal["unchanged", "pending", "in_progress", "satisfied", "failed", "skipped"]
 GoalControllerEvidenceSourceType = Literal["conversation_part", "tool_result", "workflow_event"]
 GoalControllerAttentionMarkerKind = Literal["none", "needs_approval", "needs_reply", "needs_review"]
@@ -89,6 +96,18 @@ class GoalControllerEvidenceSource:
         if self.content:
             payload["content"] = self.content
         return payload
+
+
+@dataclass(frozen=True, slots=True)
+class GoalCheckpointRunResult:
+    """Discriminated result for a post-run controller pass."""
+
+    outcome: GoalCheckpointRunOutcome
+    snapshot: GoalSnapshot | None = None
+
+    @property
+    def checkpointed(self) -> bool:
+        return self.outcome == "checkpointed"
 
 
 class GoalControllerEvidenceDecision(BaseModel):
@@ -136,8 +155,8 @@ _EVIDENCE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "source_type": {"type": "string", "enum": ["conversation_part", "tool_result", "workflow_event"]},
-        "source_id": {"type": "string", "maxLength": _ID_MAX_CHARS},
-        "summary": {"type": "string", "maxLength": 500},
+        "source_id": {"type": "string", "minLength": 1, "maxLength": _ID_MAX_CHARS},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 500},
     },
     "required": ["source_type", "source_id", "summary"],
     "additionalProperties": False,
@@ -145,7 +164,7 @@ _EVIDENCE_SCHEMA: dict[str, Any] = {
 
 
 def _criterion_update_schema(criteria_ids: Sequence[str]) -> dict[str, Any]:
-    criterion_id_schema: dict[str, Any] = {"type": "string", "maxLength": _ID_MAX_CHARS}
+    criterion_id_schema: dict[str, Any] = {"type": "string", "minLength": 1, "maxLength": _ID_MAX_CHARS}
     if criteria_ids:
         criterion_id_schema["enum"] = list(criteria_ids)
     return {
@@ -204,25 +223,40 @@ async def checkpoint_active_goal_after_run_best_effort(
     status: str,
     goal_id: str | None = None,
     expected_goal_version: int | None = None,
+    user_id: str | None = None,
 ) -> None:
     """Schedule post-run active-goal projection without blocking the chat response."""
-    if status != "completed":
-        safe_increment("goal_controller.skipped", tags=["reason:run_status"])
-        return
-    if goal_id is None or expected_goal_version is None:
-        safe_increment("goal_controller.skipped", tags=["reason:no_goal_context"])
-        return
+    try:
+        if status != "completed":
+            safe_increment("goal_controller.skipped", tags=["reason:run_status"])
+            return
+        if goal_id is None or expected_goal_version is None:
+            safe_increment("goal_controller.skipped", tags=["reason:no_goal_context"])
+            return
+        if user_id is None:
+            snapshot = await GoalService.get_goal(goal_id)
+            user_id = snapshot.goal.created_by_user_id if snapshot is not None else None
+        if user_id is None:
+            safe_increment("goal_controller.skipped", tags=["reason:no_goal_owner"])
+            return
 
-    safe_increment("goal_controller.scheduled")
-    fire_and_forget(
-        _checkpoint_active_goal_after_run(
+        from framework.services.goal_checkpoint_jobs import enqueue_goal_checkpoint_after_run
+
+        await enqueue_goal_checkpoint_after_run(
             conversation_id=conversation_id,
             root_call_id=root_call_id,
             goal_id=goal_id,
             expected_goal_version=expected_goal_version,
-        ),
-        description=f"goal checkpoint controller for conversation {conversation_id}",
-    )
+            user_id=user_id,
+        )
+        safe_increment("goal_controller.scheduled")
+    except Exception as exc:  # noqa: BLE001 - post-run checkpoint scheduling must not fail chat cleanup.
+        safe_increment("goal_controller.schedule_failed")
+        logger.warning(
+            f"Failed to schedule goal checkpoint after run conversation_id={conversation_id} "
+            f"root_call_id={root_call_id}: {exc}",
+            exc_info=True,
+        )
 
 
 async def _checkpoint_active_goal_after_run(
@@ -233,17 +267,15 @@ async def _checkpoint_active_goal_after_run(
     expected_goal_version: int,
 ) -> None:
     try:
-        snapshot = await asyncio.wait_for(
-            checkpoint_active_goal_after_completed_run(
-                conversation_id=conversation_id,
-                root_call_id=root_call_id,
-                goal_id=goal_id,
-                expected_goal_version=expected_goal_version,
-            ),
-            timeout=_CHECKPOINT_TIMEOUT_SECONDS,
+        result = await checkpoint_active_goal_after_completed_run_result(
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            goal_id=goal_id,
+            expected_goal_version=expected_goal_version,
         )
-        await _continue_goal_after_checkpoint(snapshot)
-        safe_increment("goal_controller.completed", tags=[f"outcome:{'mutated' if snapshot is not None else 'noop'}"])
+        if result.checkpointed:
+            await _continue_goal_after_checkpoint(result.snapshot)
+        safe_increment("goal_controller.completed", tags=[f"outcome:{result.outcome}"])
     except Exception as exc:  # noqa: BLE001 - goal projection must not mask a completed chat turn
         safe_increment("goal_controller.failed")
         logger.warning(
@@ -275,22 +307,40 @@ async def checkpoint_active_goal_after_completed_run(
     expected_goal_version: int,
     evaluator_func: GoalControllerEvaluator | None = None,
 ) -> GoalSnapshot | None:
+    result = await checkpoint_active_goal_after_completed_run_result(
+        conversation_id=conversation_id,
+        root_call_id=root_call_id,
+        goal_id=goal_id,
+        expected_goal_version=expected_goal_version,
+        evaluator_func=evaluator_func,
+    )
+    return result.snapshot if result.checkpointed else None
+
+
+async def checkpoint_active_goal_after_completed_run_result(
+    *,
+    conversation_id: str,
+    root_call_id: str,
+    goal_id: str,
+    expected_goal_version: int,
+    evaluator_func: GoalControllerEvaluator | None = None,
+) -> GoalCheckpointRunResult:
     """Record a controller checkpoint when the completed root run materially changed a goal."""
     idempotency_key = _idempotency_key(goal_id, root_call_id)
     if await GoalService.has_event_idempotency_key(goal_id, idempotency_key):
         safe_increment("goal_controller.skipped", tags=["reason:already_checkpointed"])
-        return None
+        return GoalCheckpointRunResult("already_checkpointed", await GoalService.get_goal(goal_id))
 
     snapshot = await GoalService.get_goal(goal_id)
     if snapshot is None:
         safe_increment("goal_controller.skipped", tags=["reason:missing_goal"])
-        return None
+        return GoalCheckpointRunResult("missing_goal")
     if snapshot.goal.conversation_id != conversation_id:
         safe_increment("goal_controller.skipped", tags=["reason:conversation_mismatch"])
-        return None
+        return GoalCheckpointRunResult("conversation_mismatch", snapshot)
     if snapshot.goal.status not in GOAL_ACTIVE_STATUSES or snapshot.goal.version != expected_goal_version:
         safe_increment("goal_controller.skipped", tags=["reason:stale_goal_context"])
-        return None
+        return GoalCheckpointRunResult("stale", snapshot)
 
     parts = await ConversationService.get_conversation_parts(
         conversation_id,
@@ -300,7 +350,7 @@ async def checkpoint_active_goal_after_completed_run(
 
     visible_turn = _visible_turn_messages(parts)
     if not visible_turn or not any(message.role == "assistant" for message in visible_turn):
-        return None
+        return GoalCheckpointRunResult("no_visible_turn", snapshot)
     recent_events = await GoalService.list_recent_events(goal_id, limit=20)
     evidence_sources = [
         *_turn_evidence_sources(parts, visible_turn),
@@ -317,8 +367,8 @@ async def checkpoint_active_goal_after_completed_run(
         idempotency_key=idempotency_key,
     )
     if checkpoint is None:
-        return None
-    return await GoalService.record_checkpoint(snapshot.goal.id, checkpoint)
+        return GoalCheckpointRunResult("noop", snapshot)
+    return GoalCheckpointRunResult("checkpointed", await GoalService.record_checkpoint(snapshot.goal.id, checkpoint))
 
 
 async def evaluate_goal_checkpoint(
@@ -328,12 +378,12 @@ async def evaluate_goal_checkpoint(
 ) -> GoalControllerDecision:
     """Use a small structured-output LLM pass to decide whether to checkpoint the active goal."""
     criteria_ids = [criterion.id for criterion in snapshot.criteria]
-    response = await LiteLLMService(default_model=DEFAULT_TITLE_LLM_MODEL).create_chat_completion(
+    response = await LiteLLMService(default_model=DEFAULT_GOAL_CHECKPOINT_LLM_MODEL).create_chat_completion(
         messages=[
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": _evaluation_prompt(snapshot, visible_turn, evidence_sources)},
         ],
-        model=DEFAULT_TITLE_LLM_MODEL,
+        model=DEFAULT_GOAL_CHECKPOINT_LLM_MODEL,
         temperature=0,
         max_tokens=1400,
         stream=False,
@@ -412,7 +462,7 @@ def _workflow_event_sources(events: Sequence[GoalEventData]) -> list[GoalControl
                 source_type="workflow_event",
                 id=event.id,
                 summary=summary,
-                content=_truncate(_json_for_prompt(event.payload), _MESSAGE_MAX_CHARS),
+                content=_truncate(json_for_goal_prompt(event.payload), _MESSAGE_MAX_CHARS),
             )
         )
     return sources
@@ -450,7 +500,7 @@ def _decision_to_checkpoint(
             or decision.criterion_updates
             or decision.evidence
         ):
-            raise ValueError("goal controller noop decisions must use outcome='none' and empty update fields")
+            raise ValueError("noop decisions must use outcome='none' and empty checkpoint fields")
         return None
     if decision.outcome == "none":
         raise ValueError("goal controller decision requested a checkpoint with outcome='none'")
@@ -469,7 +519,7 @@ def _decision_to_checkpoint(
             for update in (_criterion_update_from_decision(item, valid_sources) for item in decision.criterion_updates)
             if update is not None
         ],
-        evidence=[_evidence_from_decision(item, valid_sources) for item in decision.evidence],
+        evidence=_evidence_list_from_decisions(decision.evidence, valid_sources),
         source_event_id=_bounded_source_event_id(root_call_id),
         idempotency_key=idempotency_key,
         metadata={"controller": _CONTROLLER_NAME, "root_call_id": root_call_id},
@@ -492,7 +542,11 @@ def _criterion_update_from_decision(
 ) -> GoalCriterionUpdate | None:
     status = None if decision.status == "unchanged" else cast(GoalCriterionStatus, decision.status)
     note = _optional_text(decision.note)
-    evidence = [_evidence_from_decision(item, valid_sources) for item in decision.evidence]
+    evidence = _evidence_list_from_decisions(decision.evidence, valid_sources)
+    if status in {"satisfied", "failed"} and not evidence:
+        raise ValueError(
+            f"goal controller criterion update {decision.criterion_id!r} requires evidence for status {status!r}"
+        )
     if status is None and note is None and not evidence:
         return None
     return GoalCriterionUpdate(
@@ -517,12 +571,19 @@ def _evidence_from_decision(
     )
 
 
+def _evidence_list_from_decisions(
+    decisions: Sequence[GoalControllerEvidenceDecision],
+    valid_sources: set[tuple[str, str]],
+) -> list[GoalEvidence]:
+    return [_evidence_from_decision(decision, valid_sources) for decision in decisions]
+
+
 def _evaluation_prompt(
     snapshot: GoalSnapshot,
     visible_turn: Sequence[GoalControllerTurnMessage],
     evidence_sources: Sequence[GoalControllerEvidenceSource],
 ) -> str:
-    return _json_for_prompt(
+    return json_for_goal_prompt(
         {
             "goal": {
                 "id": snapshot.goal.id,
@@ -545,10 +606,6 @@ def _evaluation_prompt(
             "evidence_sources": [source.to_prompt_payload() for source in evidence_sources],
         }
     )
-
-
-def _json_for_prompt(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
 
 
 def _extract_response_text(response: Any) -> str:

@@ -9,6 +9,7 @@ from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.batch.provider_batches import ProviderBatchError
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
+from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.workers.batch_worker import (
     CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
@@ -52,6 +53,10 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
             new=AsyncMock(return_value=0),
         ) as recover_async_mock,
         patch(
+            "framework.workers.batch_worker.reconcile_stale_goal_continuations",
+            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, checkpointed=0)),
+        ) as reconcile_mock,
+        patch(
             "framework.workers.batch_worker.get_submitted_provider_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_submitted_provider_jobs_mock,
@@ -64,6 +69,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
 
     recover_batch_mock.assert_awaited_once_with(tenant_id="tenant_a")
     recover_async_mock.assert_awaited_once_with(tenant_id="tenant_a")
+    reconcile_mock.assert_awaited_once_with()
     get_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
     get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
 
@@ -81,6 +87,10 @@ async def test_batch_worker_continues_after_provider_poll_failure():
         patch(
             "framework.workers.batch_worker.recover_stale_async_jobs",
             new=AsyncMock(return_value=0),
+        ),
+        patch(
+            "framework.workers.batch_worker.reconcile_stale_goal_continuations",
+            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, checkpointed=0)),
         ),
         patch(
             "framework.workers.batch_worker.get_submitted_provider_jobs",

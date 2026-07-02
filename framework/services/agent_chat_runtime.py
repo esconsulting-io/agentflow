@@ -524,6 +524,7 @@ async def consume_agent_chat_stream(
     schedule_memory: bool = True,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
+    active_goal_target: Any | None = None,
     note_progress_func: Callable[[str], Awaitable[None]] | None = None,
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
@@ -664,12 +665,21 @@ async def consume_agent_chat_stream(
                     status=final_status,
                     error_info=error_info,
                 )
+                checkpoint_goal_id = (
+                    getattr(active_goal_target, "goal_id", None) if active_goal_target is not None else active_goal_id
+                )
+                checkpoint_goal_version = (
+                    getattr(active_goal_target, "goal_version", None)
+                    if active_goal_target is not None
+                    else active_goal_version
+                )
                 await checkpoint_active_goal_after_run(
                     conversation_id=conversation_id,
                     root_call_id=root_call_id,
                     status=final_status,
-                    goal_id=active_goal_id,
-                    expected_goal_version=active_goal_version,
+                    goal_id=checkpoint_goal_id,
+                    expected_goal_version=checkpoint_goal_version,
+                    user_id=user_id,
                 )
             finally:
                 if lock_lease is not None:

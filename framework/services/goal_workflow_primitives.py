@@ -14,6 +14,7 @@ from framework.goals.models import (
     merge_json_objects,
 )
 from framework.services.goal_service import GoalService, GoalServiceError
+from framework.services.goal_workflow_cancellation import cancel_goal_workflow_instance
 from framework.utils.graphql_helper import execute_graphql
 
 GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
@@ -66,21 +67,12 @@ async def request_goal_workflow_primitive(
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    if payload.idempotency_key is None:
-        raise ToolError(
-            "idempotency_key is required to request a goal workflow primitive",
-            tool_name=_TOOL_NAME,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-
     continuation = await GoalService.create_continuation(payload)
     workflow_entry: dict[str, Any] | None = None
-    workflow_start_attempted = False
+    updated_continuation = continuation
+    captured_workflow_run_id: str | None = None
     try:
-        updated_continuation = continuation
         if continuation.workflow_run_id is None:
-            workflow_start_attempted = True
             workflow_entry = await request_goal_workflow_primitive_via_api(
                 continuation,
                 primitive=primitive_value,
@@ -90,6 +82,7 @@ async def request_goal_workflow_primitive(
                 object_id=object_id_value,
             )
             workflow_run_id = _required_entry_workflow_run_id(workflow_entry)
+            captured_workflow_run_id = workflow_run_id
             workflow_id = _required_entry_workflow_id(workflow_entry)
             updated_continuation = await GoalService.record_continuation_workflow_link(
                 continuation.id,
@@ -120,9 +113,19 @@ async def request_goal_workflow_primitive(
         )
         if snapshot.goal.status != "waiting":
             raise GoalServiceError("Goal workflow primitive checkpoint did not mark the goal as waiting")
-    except Exception:
-        if not workflow_start_attempted and continuation.workflow_run_id is None:
-            await GoalService.close_continuation(continuation.id, status="failed")
+    except Exception as exc:
+        if _should_close_continuation_after_request_error(exc):
+            await GoalService.close_continuation(updated_continuation.id, status="failed")
+        elif captured_workflow_run_id is not None and updated_continuation.workflow_run_id is None:
+            try:
+                await cancel_goal_workflow_instance(
+                    workflow_run_id=captured_workflow_run_id,
+                    reason="AgentFlow could not persist the goal continuation workflow link.",
+                )
+            except Exception:  # noqa: BLE001 - preserve the original workflow-entry failure when cleanup fails.
+                pass
+            else:
+                await GoalService.close_continuation(updated_continuation.id, status="failed")
         raise
 
     if workflow_entry is None:
@@ -239,6 +242,10 @@ def _required_entry_workflow_run_id(payload: dict[str, Any]) -> str:
 
 def _required_entry_workflow_id(payload: dict[str, Any]) -> str:
     return _canonical_string(payload.get("journeyUuid"), "requestAgentflowGoalWorkflowPrimitive.journeyUuid")
+
+
+def _should_close_continuation_after_request_error(exc: Exception) -> bool:
+    return isinstance(exc, ToolError) and exc.error_type == "GOAL_WORKFLOW_PRIMITIVE_ENTRY_FAILED"
 
 
 def _primitive(value: Any) -> GoalWorkflowPrimitiveType:

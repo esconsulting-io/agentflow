@@ -559,7 +559,7 @@ async def test_record_checkpoint_closes_version_bound_continuations_after_succes
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
-    closed_calls: list[dict[str, Any]] = []
+    advance_calls: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -587,9 +587,13 @@ async def test_record_checkpoint_closes_version_bound_continuations_after_succes
     async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
         return None
 
-    async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
+    async def _close_open_continuations(_session: _Session, **_kwargs: Any) -> None:
         assert _session is session
-        closed_calls.append(kwargs)
+        raise AssertionError("active checkpoints must advance open continuations")
+
+    async def _advance_open_continuations_to_version(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        advance_calls.append(kwargs)
 
     async def _project_goal_attention_marker(*_args: object, **_kwargs: object) -> None:
         return None
@@ -615,13 +619,18 @@ async def test_record_checkpoint_closes_version_bound_continuations_after_succes
         staticmethod(_project_conversation_goal_snapshot),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(
+        GoalService,
+        "_advance_open_continuations_to_version",
+        staticmethod(_advance_open_continuations_to_version),
+    )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
     checkpoint = GoalCheckpoint(expected_version=3, outcome="continue", actor_type="agent", summary="Reply handled")
 
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
-    assert closed_calls == [{"goal_id": "goal_1", "status": "cancelled", "now": _now()}]
+    assert advance_calls == [{"goal_id": "goal_1", "from_version": 3, "to_version": 4, "now": _now()}]
     assert session.committed is True
     assert notifications == [("conv_1", True)]
 
@@ -712,6 +721,7 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
     session = _Session()
     snapshot = _snapshot()
     update_calls: list[dict[str, Any]] = []
+    advance_calls: list[dict[str, Any]] = []
     marker_calls: list[dict[str, Any]] = []
 
     async def _get_database() -> _Db:
@@ -740,9 +750,13 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
     async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
         return None
 
-    async def _close_open_continuations(_session: _Session, **kwargs: Any) -> None:
+    async def _close_open_continuations(_session: _Session, **_kwargs: Any) -> None:
         assert _session is session
-        assert kwargs["status"] == "cancelled"
+        raise AssertionError("ask-user checkpoints must keep active continuations open")
+
+    async def _advance_open_continuations_to_version(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        advance_calls.append(kwargs)
 
     async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
@@ -765,6 +779,11 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
         staticmethod(_project_conversation_goal_snapshot),
     )
     monkeypatch.setattr(GoalService, "_close_open_continuations", staticmethod(_close_open_continuations))
+    monkeypatch.setattr(
+        GoalService,
+        "_advance_open_continuations_to_version",
+        staticmethod(_advance_open_continuations_to_version),
+    )
     monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
@@ -779,6 +798,7 @@ async def test_record_checkpoint_ask_user_waits_and_projects_conversation_marker
 
     assert await GoalService.record_checkpoint("goal_1", checkpoint) is snapshot
     assert update_calls[0]["metadata"] == {"kept": True}
+    assert advance_calls == [{"goal_id": "goal_1", "from_version": 3, "to_version": 4, "now": _now()}]
     assert marker_calls[0]["marker_kind"] == "needs_approval"
     assert session.committed is True
 
@@ -1093,8 +1113,18 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
         append_calls.append(kwargs)
         return 42
 
-    async def _mark_continuation_completed(*_args: object, **_kwargs: object) -> GoalContinuationData:
-        raise AssertionError("continuation should stay active until the follow-up checkpoint succeeds")
+    async def _mark_continuation_completed(_session: _Session, **kwargs: Any) -> GoalContinuationData:
+        assert _session is session
+        assert kwargs == {"continuation_id": "gcont_1", "now": _now()}
+        return _continuation(status="completed")
+
+    async def _append_continuation_closed_event(_session: _Session, **kwargs: Any) -> int:
+        assert _session is session
+        assert kwargs["goal"].id == "goal_1"
+        assert kwargs["continuation"].id == "gcont_1"
+        assert kwargs["previous_status"] == "active"
+        assert kwargs["now"] == _now()
+        return 43
 
     async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
         assert _session is session
@@ -1126,6 +1156,11 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
     monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
     monkeypatch.setattr(
         GoalService,
+        "_append_continuation_closed_event",
+        staticmethod(_append_continuation_closed_event),
+    )
+    monkeypatch.setattr(
+        GoalService,
         "_project_conversation_goal_snapshot",
         staticmethod(_project_conversation_goal_snapshot),
     )
@@ -1152,7 +1187,7 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
     assert result.source_event_id == "reply_1"
     assert result.actor_id == "run_1"
     assert result.metadata == {"message_id": "msg_1"}
-    assert result.continuation_status == "active"
+    assert result.continuation_status == "completed"
     assert append_calls == [
         {
             "event_type": "continuation_requested",
@@ -1181,7 +1216,7 @@ async def test_record_continuation_request_records_callback_and_projects_goal(
             "goal_id": "goal_1",
             "status": "waiting",
             "version": 3,
-            "event_sequence": 42,
+            "event_sequence": 43,
             "now": _now(),
         }
     ]
@@ -1457,6 +1492,9 @@ class _CloseContinuationResult:
     def one_or_none(self) -> dict[str, Any] | None:
         return self._row
 
+    def all(self) -> list[dict[str, Any]]:
+        return [self._row] if self._row is not None else []
+
 
 class _CloseContinuationSession(_Session):
     def __init__(self, row: dict[str, Any] | None) -> None:
@@ -1477,6 +1515,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
     session = _Session()
     append_calls: list[dict[str, Any]] = []
     projection_calls: list[dict[str, Any]] = []
+    cancel_calls: list[dict[str, str]] = []
 
     async def _get_database() -> _Db:
         return _Db(session)
@@ -1505,8 +1544,15 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         assert _session is session
         projection_calls.append(kwargs)
 
+    async def _cancel_goal_workflow_instance_best_effort(**kwargs: str) -> None:
+        cancel_calls.append(kwargs)
+
     monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(
+        "framework.services.goal_workflow_cancellation.cancel_goal_workflow_instance_best_effort",
+        _cancel_goal_workflow_instance_best_effort,
+    )
     monkeypatch.setattr(GoalService, "_fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))
     monkeypatch.setattr(GoalService, "_close_continuation", staticmethod(_close_continuation))
     monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
@@ -1551,6 +1597,9 @@ async def test_close_continuation_marks_one_active_continuation_failed(
         }
     ]
     assert session.committed is True
+    assert cancel_calls == [
+        {"workflow_run_id": "run_1", "reason": "AgentFlow goal continuation failed."},
+    ]
 
 
 async def test_complete_continuation_projects_closed_event_for_panel_refresh(
@@ -1697,6 +1746,7 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
 ) -> None:
     session = _Session()
     snapshot = _snapshot()
+    projection_calls: list[dict[str, Any]] = []
     notifications: list[tuple[str, bool]] = []
 
     async def _get_database() -> _Db:
@@ -1741,6 +1791,23 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     async def _append_event(*_args: object, **_kwargs: object) -> int:
         raise AssertionError("duplicate request must not append another event")
 
+    async def _mark_continuation_completed(_session: _Session, **kwargs: Any) -> GoalContinuationData:
+        assert _session is session
+        assert kwargs == {"continuation_id": "gcont_1", "now": _now()}
+        return _continuation(status="completed")
+
+    async def _append_continuation_closed_event(_session: _Session, **kwargs: Any) -> int:
+        assert _session is session
+        assert kwargs["goal"].id == "goal_1"
+        assert kwargs["continuation"].id == "gcont_1"
+        assert kwargs["previous_status"] == "active"
+        assert kwargs["now"] == _now()
+        return 8
+
+    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+        assert _session is session
+        projection_calls.append(kwargs)
+
     async def _fetch_snapshot(_session: _Session, goal_id: str) -> object:
         assert _session is session
         assert goal_id == "goal_1"
@@ -1764,6 +1831,17 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
         staticmethod(_fetch_event_by_idempotency_key),
     )
     monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(GoalService, "_mark_continuation_completed", staticmethod(_mark_continuation_completed))
+    monkeypatch.setattr(
+        GoalService,
+        "_append_continuation_closed_event",
+        staticmethod(_append_continuation_closed_event),
+    )
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
     monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
 
     result = await GoalService.record_continuation_request(
@@ -1785,8 +1863,19 @@ async def test_record_continuation_request_duplicate_event_returns_existing_reco
     assert result.source_event_id == "stored_reply_1"
     assert result.actor_id == "stored_run_1"
     assert result.metadata == {"message_id": "stored_msg_1"}
+    assert result.continuation_status == "completed"
+    assert projection_calls == [
+        {
+            "conversation_id": "conv_1",
+            "goal_id": "goal_1",
+            "status": "waiting",
+            "version": 3,
+            "event_sequence": 8,
+            "now": _now(),
+        }
+    ]
     assert session.committed is True
-    assert notifications == []
+    assert notifications == [("conv_1", True)]
 
 
 async def test_record_continuation_request_and_enqueue_follow_up_commits_after_job(

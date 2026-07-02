@@ -406,6 +406,7 @@ async def _consume_detached_chat_stream(
     schedule_memory: bool = True,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
+    active_goal_target: Any | None = None,
 ) -> None:
     """Consume an agent run independently from the browser's SSE connection.
 
@@ -426,6 +427,7 @@ async def _consume_detached_chat_stream(
         schedule_memory=schedule_memory,
         active_goal_id=active_goal_id,
         active_goal_version=active_goal_version,
+        active_goal_target=active_goal_target,
         note_progress_func=detached_run_note_progress,
         finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
         error_event_factory=_detached_stream_error_payload,

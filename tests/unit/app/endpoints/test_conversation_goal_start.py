@@ -75,8 +75,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     async def _generate_title_background(conversation_id: str, seed_message: str) -> None:
         title_requests.append((conversation_id, seed_message))
 
-    async def _run_goal_start_follow_up(snapshot_arg: GoalSnapshot, **kwargs: object) -> None:
-        follow_up_calls.append({"snapshot": snapshot_arg, **kwargs})
+    async def _create_and_enqueue_goal_start_follow_up(*, snapshot: GoalSnapshot, **kwargs: object) -> None:
+        follow_up_calls.append({"snapshot": snapshot, **kwargs})
 
     monkeypatch.setattr(conversations, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
@@ -87,12 +87,11 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     monkeypatch.setattr(conversations.GoalService, "create_goal", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(
         conversations,
-        "create_goal_start_follow_up_run",
-        AsyncMock(return_value=SimpleNamespace(id="run_1", root_call_id="root_1")),
+        "create_and_enqueue_goal_start_follow_up",
+        _create_and_enqueue_goal_start_follow_up,
     )
     monkeypatch.setattr(conversations, "_goal_overview_for_snapshot", AsyncMock(return_value=SimpleNamespace()))
     monkeypatch.setattr(conversations, "_generate_title_background", _generate_title_background)
-    monkeypatch.setattr(conversations, "run_goal_start_follow_up", _run_goal_start_follow_up)
     monkeypatch.setattr(conversations, "fire_and_forget", _fire_and_forget)
 
     try:
@@ -111,10 +110,7 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         if tasks:
             await asyncio.gather(*tasks)
 
-    assert scheduled == [
-        "generate conversation title",
-        "goal start follow-up for conversation conv_1",
-    ]
+    assert scheduled == ["generate conversation title"]
     assert title_requests == [
         (
             "conv_1",
@@ -124,8 +120,8 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     assert follow_up_calls == [
         {
             "snapshot": snapshot,
-            "conversation_run_id": "run_1",
-            "root_call_id": "root_1",
+            "user_id": "auth0|user_test",
+            "agent_id": "MainAgent",
         }
     ]
 

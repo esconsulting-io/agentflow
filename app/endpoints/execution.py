@@ -22,6 +22,7 @@ from app.endpoints.chat_preparation import (
     _load_child_sub_agents,
     _prepare_agent_chat_run,
     _with_timeout,
+    refresh_active_goal_runtime_prompt_block,
 )
 from app.endpoints.conversations import _generate_title_background
 from app.endpoints.detached_stream import (
@@ -1057,6 +1058,12 @@ class _ExecutionLifecycle:
             self.run_finalized = True
 
 
+@dataclass(slots=True)
+class _GoalCheckpointTarget:
+    goal_id: str | None = None
+    goal_version: int | None = None
+
+
 async def _acquire_request_lock_and_slot(
     *,
     current_user: Auth0User,
@@ -1122,6 +1129,7 @@ async def _finish_conversation_run_from_events(
     root_call_id: str,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
+    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     for event in events:
         await agent_chat_runtime.record_conversation_run_event_markers(
@@ -1136,12 +1144,17 @@ async def _finish_conversation_run_from_events(
         status=final_status,
         error_info=error_info,
     )
+    checkpoint_goal_id = goal_checkpoint_target.goal_id if goal_checkpoint_target is not None else active_goal_id
+    checkpoint_goal_version = (
+        goal_checkpoint_target.goal_version if goal_checkpoint_target is not None else active_goal_version
+    )
     await checkpoint_active_goal_after_run_best_effort(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         status=final_status,
-        goal_id=active_goal_id,
-        expected_goal_version=active_goal_version,
+        goal_id=checkpoint_goal_id,
+        expected_goal_version=checkpoint_goal_version,
+        user_id=user_id,
     )
     return final_status, error_info
 
@@ -1151,6 +1164,8 @@ async def _serialized_chat_run(
     tenant_id: str | None,
     conversation_id: str,
     event_generator: AsyncIterator[Any],
+    request_context: RuntimeContext | None = None,
+    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
 ) -> AsyncIterator[Any]:
     """Hold the per-conversation root-turn mutex for the duration of a /chat run.
 
@@ -1171,6 +1186,14 @@ async def _serialized_chat_run(
         serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id),
         contextlib.aclosing(event_generator) as guarded,
     ):
+        if request_context is not None and request_context.goal_mode_active:
+            snapshot = await refresh_active_goal_runtime_prompt_block(
+                request_context,
+                conversation_id=conversation_id,
+            )
+            if goal_checkpoint_target is not None:
+                goal_checkpoint_target.goal_id = snapshot.goal.id if snapshot is not None else None
+                goal_checkpoint_target.goal_version = snapshot.goal.version if snapshot is not None else None
         async for event in guarded:
             yield event
 
@@ -1192,6 +1215,7 @@ async def _execute_non_stream_run(
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
+    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
 ) -> dict[str, Any]:
     """Consume a non-stream agent run and finalize its durable state.
 
@@ -1229,6 +1253,7 @@ async def _execute_non_stream_run(
             root_call_id=root_call_id,
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
+            goal_checkpoint_target=goal_checkpoint_target,
         )
         run_finalized = True
         # Mirror the detached streaming path: only schedule sleep-time
@@ -1318,6 +1343,7 @@ async def _execute_prepared_run(
     detached_description: str,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
+    goal_checkpoint_target: _GoalCheckpointTarget | None = None,
 ) -> Any:
     """Run an already-prepared agent generator to a terminal HTTP response.
 
@@ -1358,6 +1384,7 @@ async def _execute_prepared_run(
                 schedule_memory=schedule_memory,
                 active_goal_id=active_goal_id,
                 active_goal_version=active_goal_version,
+                active_goal_target=goal_checkpoint_target,
             ),
             description=detached_description,
         )
@@ -1380,6 +1407,7 @@ async def _execute_prepared_run(
             schedule_memory=schedule_memory,
             active_goal_id=active_goal_id,
             active_goal_version=active_goal_version,
+            goal_checkpoint_target=goal_checkpoint_target,
             lock_lease=lifecycle.lock_lease,
             persist_error_on_failure=persist_error_on_failure,
             cancelled_message=cancelled_message,
@@ -1909,11 +1937,17 @@ async def _chat_with_agent_impl(
                         **kwargs,
                     )
                     consume_started = True
+                    goal_checkpoint_target = _GoalCheckpointTarget(
+                        prepared_run.active_goal_id,
+                        prepared_run.active_goal_version,
+                    )
                     await _consume_detached_chat_stream(
                         event_generator=_serialized_chat_run(
                             tenant_id=current_user.tenant_name,
                             conversation_id=conversation_id,
                             event_generator=event_generator,
+                            request_context=prepared_run.request_context,
+                            goal_checkpoint_target=goal_checkpoint_target,
                         ),
                         relay=relay,
                         conversation_id=conversation_id,
@@ -1926,6 +1960,7 @@ async def _chat_with_agent_impl(
                         schedule_memory=prepared_run.schedule_memory,
                         active_goal_id=prepared_run.active_goal_id,
                         active_goal_version=prepared_run.active_goal_version,
+                        active_goal_target=goal_checkpoint_target,
                     )
                 except BaseException as exc:
                     if consume_started:
@@ -2082,6 +2117,10 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
             )
 
+        goal_checkpoint_target = _GoalCheckpointTarget(
+            prepared_run.active_goal_id,
+            prepared_run.active_goal_version,
+        )
         return await _execute_prepared_run(
             lifecycle=lifecycle,
             conversation_id=conversation_id,
@@ -2095,6 +2134,8 @@ async def _chat_with_agent_impl(
                 tenant_id=current_user.tenant_name,
                 conversation_id=conversation_id,
                 event_generator=event_generator,
+                request_context=prepared_run.request_context,
+                goal_checkpoint_target=goal_checkpoint_target,
             ),
             schedule_memory=prepared_run.schedule_memory,
             persist_error_on_failure=True,
@@ -2103,6 +2144,7 @@ async def _chat_with_agent_impl(
             detached_description=f"detached chat execution {conversation_id}",
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
+            goal_checkpoint_target=goal_checkpoint_target,
         )
 
     except asyncio.CancelledError:

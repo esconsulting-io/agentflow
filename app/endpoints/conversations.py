@@ -78,6 +78,7 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
     GOAL_METADATA_ACTIVE_STATUS_KEY,
@@ -113,7 +114,10 @@ from framework.services.goal_service import (
     GoalService,
     GoalServiceError,
 )
-from framework.services.goal_start_follow_up import create_goal_start_follow_up_run, run_goal_start_follow_up
+from framework.services.goal_start_follow_up import (
+    create_and_enqueue_goal_start_follow_up,
+    record_goal_start_follow_up_failure,
+)
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
@@ -137,7 +141,6 @@ STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
-GOAL_FEATURE_TENANT_ALLOWLIST = frozenset({"syncly"})
 
 
 def _strip_string(value: Any) -> Any:
@@ -2156,8 +2159,10 @@ async def _run_conversation_goal_action(
 
 
 def _require_goal_feature_tenant(current_user: Auth0User) -> None:
-    if current_user.tenant_name not in GOAL_FEATURE_TENANT_ALLOWLIST:
-        raise HTTPException(status_code=403, detail="Goals are not enabled for this tenant.")
+    try:
+        require_goal_feature_enabled(current_user.tenant_name)
+    except GoalFeatureDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.post("/{conversation_id}/goal", response_model=GoalOverviewResponse, status_code=201)
@@ -2198,20 +2203,25 @@ async def start_conversation_goal(
         on_error=_log_title_generation_error(conversation_id),
     )
 
-    goal_start_run = await create_goal_start_follow_up_run(
-        snapshot=snapshot,
-        user_id=current_user.auth0_user_id,
-        agent_id=conversation.agent_id,
-    )
-
-    fire_and_forget(
-        run_goal_start_follow_up(
+    try:
+        await create_and_enqueue_goal_start_follow_up(
+            snapshot=snapshot,
+            user_id=current_user.auth0_user_id,
+            agent_id=conversation.agent_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - goal already exists; surface the failed automation in goal state.
+        logger.error(
+            "Failed to enqueue goal start follow-up",
+            event="goal_start_follow_up_enqueue_failed",
+            data={"conversation_id": conversation_id, "goal_id": snapshot.goal.id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        failure_snapshot = await record_goal_start_follow_up_failure(
             snapshot,
-            conversation_run_id=goal_start_run.id,
-            root_call_id=goal_start_run.root_call_id,
-        ),
-        description=f"goal start follow-up for conversation {conversation_id}",
-    )
+            {"error_type": type(exc).__name__, "error_message": str(exc)},
+        )
+        if failure_snapshot is not None:
+            snapshot = failure_snapshot
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
@@ -2271,6 +2281,34 @@ async def resume_conversation_goal(
         current_user=current_user,
         payload=payload,
         action=GoalService.resume_conversation_goal,
+    )
+
+
+@router.post("/{conversation_id}/goal/reopen", response_model=GoalOverviewResponse)
+async def reopen_conversation_goal(
+    payload: GoalActionRequest | None = Body(default=None),
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Reopen the latest terminal goal and make it active goal context again."""
+
+    async def _reopen_action(
+        action_conversation_id: str,
+        *,
+        user_id: str,
+        status_message: str | None = None,
+    ) -> GoalSnapshot:
+        return await GoalService.reopen_conversation_goal(
+            action_conversation_id,
+            triggered_by_id=user_id,
+            status_message=status_message or "Reopened by user.",
+        )
+
+    return await _run_conversation_goal_action(
+        conversation_id=conversation_id,
+        current_user=current_user,
+        payload=payload,
+        action=_reopen_action,
     )
 
 

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from config.settings import GOAL_CONTINUATION_STALE_AFTER_SECONDS, GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
@@ -270,14 +271,77 @@ def _continuation_payload(
     call_id: str,
     metadata: dict[str, Any],
     expected_event: dict[str, Any] | None = None,
+    expected_fire_at: datetime | None = None,
+    health_check_at: datetime | None = None,
 ) -> GoalContinuationCreate:
     return GoalContinuationCreate(
         goal_id=goal_id,
         summary=purpose,
+        wait_kind=primitive,
+        expected_fire_at=expected_fire_at,
+        health_check_at=health_check_at,
         expected_event=expected_event or {},
         idempotency_key=_idempotency_key(primitive=primitive, goal_id=goal_id, call_id=call_id),
         metadata=metadata,
     )
+
+
+def _now_utc_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _datetime_from_rfc3339(value: str) -> datetime:
+    parse_value = f"{value[:-1]}+00:00" if value.endswith("Z") else value
+    return datetime.fromisoformat(parse_value).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _fire_at_for_wait_config(config: dict[str, Any]) -> datetime | None:
+    wait_type = config.get("waitType")
+    if wait_type == "timer":
+        return _now_utc_naive() + timedelta(
+            milliseconds=_duration_ms(
+                config["durationValue"],
+                config["durationUnit"],
+                field_name="duration",
+                tool_name="wait",
+            )
+        )
+    if wait_type == "date":
+        return _datetime_from_rfc3339(config["targetDate"])
+    if config.get("hasTimeout") is True:
+        return _now_utc_naive() + timedelta(
+            milliseconds=_duration_ms(
+                config["timeoutValue"],
+                config["timeoutUnit"],
+                field_name="timeout",
+                tool_name="wait",
+            )
+        )
+    return None
+
+
+def _expected_fire_at_for_primitive(
+    primitive: GoalWorkflowPrimitiveType,
+    config: dict[str, Any],
+) -> datetime | None:
+    if primitive == "delay":
+        return _now_utc_naive() + timedelta(milliseconds=int(config["durationMs"]))
+    if primitive == "wait_until":
+        return _fire_at_for_wait_config(config)
+    if primitive == "wait_for_any":
+        candidates = [
+            value
+            for value in (_fire_at_for_wait_config(branch) for branch in config.get("branches", []))
+            if value is not None
+        ]
+        return min(candidates) if candidates else None
+    return None
+
+
+def _health_check_at(expected_fire_at: datetime | None) -> datetime:
+    if expected_fire_at is not None:
+        return expected_fire_at + timedelta(seconds=GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS)
+    return _now_utc_naive() + timedelta(seconds=GOAL_CONTINUATION_STALE_AFTER_SECONDS)
 
 
 def _tool_response(result: Any, *, primitive: GoalWorkflowPrimitiveType) -> dict[str, Any]:
@@ -364,6 +428,8 @@ async def _request_primitive(
     metadata: dict[str, Any] | None,
     expected_event: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    expected_fire_at = _expected_fire_at_for_primitive(primitive, config)
+    health_check_at = _health_check_at(expected_fire_at)
     metadata_payload = _base_metadata(
         metadata,
         primitive=primitive,
@@ -372,6 +438,9 @@ async def _request_primitive(
         object_id=object_id,
         tool_name=tool_name,
     )
+    if expected_fire_at is not None:
+        metadata_payload["expectedFireAt"] = expected_fire_at.isoformat()
+    metadata_payload["healthCheckAt"] = health_check_at.isoformat()
     payload = _continuation_payload(
         goal_id=snapshot.goal.id,
         primitive=primitive,
@@ -379,6 +448,8 @@ async def _request_primitive(
         call_id=call_id,
         metadata=metadata_payload,
         expected_event=expected_event,
+        expected_fire_at=expected_fire_at,
+        health_check_at=health_check_at,
     )
     result = await request_goal_workflow_primitive(
         payload,

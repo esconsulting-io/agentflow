@@ -468,6 +468,7 @@ def test_derive_run_status_ignores_child_end_error_when_root_completes() -> None
 
 @pytest.mark.asyncio
 async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypatch) -> None:
+
     finalized: dict[str, Any] = {}
     released: dict[str, Any] = {}
     scheduled: dict[str, Any] = {}
@@ -554,6 +555,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         "status": "completed",
         "goal_id": "goal_1",
         "expected_goal_version": 2,
+        "user_id": "auth0|u",
     }
     assert started_spans == [
         (
@@ -580,6 +582,92 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert annotated_spans[-1]["output_data"] == {"final_status": "completed"}
     assert annotated_spans[-1]["tags"] == {"root_call_id": "root", "final_status": "completed"}
     assert closed_spans == [True]
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_checkpoints_captured_active_goal(monkeypatch) -> None:
+    checkpointed: dict[str, Any] = {}
+
+    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
+        checkpointed.update(kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "start_llmobs_span",
+        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
+    )
+
+    await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        active_goal_id="goal_old",
+        active_goal_version=2,
+        finish_run_func=AsyncMock(return_value=None),
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+    )
+
+    assert checkpointed == {
+        "conversation_id": "conv_123",
+        "root_call_id": "root",
+        "status": "completed",
+        "goal_id": "goal_old",
+        "expected_goal_version": 2,
+        "user_id": "auth0|u",
+    }
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch) -> None:
+    checkpointed: dict[str, Any] = {}
+    active_goal_target = SimpleNamespace(goal_id="goal_new", goal_version=7)
+
+    async def checkpoint_active_goal_after_run(**kwargs: Any) -> None:
+        checkpointed.update(kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "start_llmobs_span",
+        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
+    )
+
+    await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(Event(EventType.END, call_id="root", content={"result": "ok"})),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        active_goal_id="goal_old",
+        active_goal_version=2,
+        active_goal_target=active_goal_target,
+        finish_run_func=AsyncMock(return_value=None),
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        checkpoint_active_goal_after_run_func=checkpoint_active_goal_after_run,
+    )
+
+    assert checkpointed == {
+        "conversation_id": "conv_123",
+        "root_call_id": "root",
+        "status": "completed",
+        "goal_id": "goal_new",
+        "expected_goal_version": 7,
+        "user_id": "auth0|u",
+    }
 
 
 @pytest.mark.asyncio

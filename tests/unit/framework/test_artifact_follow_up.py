@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts import follow_up as artifact_follow_up
 from framework.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
@@ -19,8 +18,11 @@ from framework.artifacts.follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
+from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
+from framework.services.goal_follow_up_context import GoalFollowUpContext
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -34,11 +36,20 @@ def _snapshot(status: str = "in_progress", version: int = 2) -> GoalSnapshot:
             objective="Pick a plan",
             status=status,
             version=version,
+            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_123", "goal_version": version}},
             created_by_user_id="auth0|user_1",
             created_at=now,
             updated_at=now,
         ),
         criteria=[],
+    )
+
+
+def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
+    request_context = RuntimeContext()
+    return GoalFollowUpContext(
+        snapshot=snapshot,
+        request_context=request_context,
     )
 
 
@@ -221,12 +232,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         ) as runner_mock,
         patch(
             "framework.artifacts.follow_up._goal_follow_up_context",
-            new=AsyncMock(
-                return_value=artifact_follow_up._GoalFollowUpContext(
-                    snapshot=snapshot,
-                    run_kwargs={"request_context": object()},
-                )
-            ),
+            new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
             "framework.artifacts.follow_up._checkpoint_goal_after_artifact_follow_up",
@@ -297,16 +303,11 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
         ),
         patch(
             "framework.artifacts.follow_up._goal_follow_up_context",
-            new=AsyncMock(
-                return_value=artifact_follow_up._GoalFollowUpContext(
-                    snapshot=snapshot,
-                    run_kwargs={"request_context": object()},
-                )
-            ),
+            new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run",
-            new=AsyncMock(return_value=checkpoint_snapshot),
+            "framework.artifacts.follow_up.checkpoint_active_goal_after_completed_run_result",
+            new=AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", checkpoint_snapshot)),
         ) as checkpoint_mock,
         patch(
             "framework.artifacts.follow_up.run_goal_progress_follow_up",
@@ -385,12 +386,7 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
         ),
         patch(
             "framework.artifacts.follow_up._goal_follow_up_context",
-            new=AsyncMock(
-                return_value=artifact_follow_up._GoalFollowUpContext(
-                    snapshot=snapshot,
-                    run_kwargs={"request_context": object()},
-                )
-            ),
+            new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
             "framework.artifacts.follow_up.GoalService.record_checkpoint",
@@ -431,12 +427,7 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
         ),
         patch(
             "framework.artifacts.follow_up._goal_follow_up_context",
-            new=AsyncMock(
-                return_value=artifact_follow_up._GoalFollowUpContext(
-                    snapshot=snapshot,
-                    run_kwargs={"request_context": object()},
-                )
-            ),
+            new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
             "framework.artifacts.follow_up.GoalService.record_checkpoint",

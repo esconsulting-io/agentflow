@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import importlib
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -46,12 +47,35 @@ async def test_sleep_schedules_simple_non_goal_pause():
 
 async def test_sleep_rejects_active_goal_pause_before_scheduling():
     create_wakeup = AsyncMock()
-    get_active_goal = AsyncMock(return_value=object())
+    get_active_goal = AsyncMock(return_value=SimpleNamespace(goal=SimpleNamespace(status="in_progress")))
 
     with (
         patch.object(sleep_module.GoalService, "get_active_goal", new=get_active_goal),
         patch.object(sleep_module, "create_scheduled_wakeup", new=create_wakeup),
         pytest.raises(ToolError, match="Active goals must use delay, wait_until, or wait_for_any") as exc_info,
+    ):
+        await sleep_module.sleep(
+            60,
+            note="Follow up later.",
+            conversation_id="conv_1",
+            call_id="call_1",
+        )
+
+    assert exc_info.value.tool_name == "sleep"
+    assert exc_info.value.is_retryable is False
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    get_active_goal.assert_awaited_once_with("conv_1")
+    create_wakeup.assert_not_awaited()
+
+
+async def test_sleep_fails_closed_when_goal_state_cannot_be_verified():
+    create_wakeup = AsyncMock()
+    get_active_goal = AsyncMock(side_effect=RuntimeError("database unavailable"))
+
+    with (
+        patch.object(sleep_module.GoalService, "get_active_goal", new=get_active_goal),
+        patch.object(sleep_module, "create_scheduled_wakeup", new=create_wakeup),
+        pytest.raises(ToolError, match="could not verify whether this conversation has an active goal") as exc_info,
     ):
         await sleep_module.sleep(
             60,

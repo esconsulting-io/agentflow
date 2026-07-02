@@ -60,8 +60,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # equivalents under /api/v1/slack/tenants/{tenant_id}/*, plus the tenant-admin
 # Slack control-plane routes. When you intentionally add or remove a non-doc
 # route, bump this count to match. Runtime-scoped configuration adds the scoped
-# admin control-plane routes and runtime auth exchange endpoint.
-EXPECTED_NON_DOC_ROUTE_COUNT = 380
+# admin control-plane routes and runtime auth exchange endpoint; goal runtime
+# hardening adds continuation request and batch-control metadata endpoints.
+EXPECTED_NON_DOC_ROUTE_COUNT = 382
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

@@ -20,12 +20,15 @@ StrictNonNegativeInt: TypeAlias = Annotated[int, Field(strict=True, ge=0)]
 GoalRunStatus: TypeAlias = Literal["in_progress", "waiting", "blocked", "paused", "completed", "cancelled"]
 GoalCriterionStatus: TypeAlias = Literal["pending", "in_progress", "satisfied", "failed", "skipped"]
 GoalContinuationStatus: TypeAlias = Literal["active", "completed", "cancelled", "failed"]
+GoalContinuationWaitKind: TypeAlias = Literal["delay", "wait_until", "wait_for_any"]
 GoalEventType: TypeAlias = Literal[
     "created",
     "checkpointed",
     "paused",
     "resumed",
+    "reopened",
     "archived",
+    "criteria_updated",
     "continuation_started",
     "continuation_closed",
     "continuation_requested",
@@ -51,6 +54,7 @@ GOAL_ACTOR_TYPE_VALUES = get_args(GoalActorType)
 GOAL_ATTENTION_MARKER_KIND_VALUES = get_args(GoalAttentionMarkerKind)
 GOAL_CHECKPOINT_OUTCOME_VALUES = get_args(GoalCheckpointOutcome)
 GOAL_CONTINUATION_STATUS_VALUES = get_args(GoalContinuationStatus)
+GOAL_CONTINUATION_WAIT_KIND_VALUES = get_args(GoalContinuationWaitKind)
 GOAL_CRITERION_STATUS_VALUES = get_args(GoalCriterionStatus)
 GOAL_EVENT_TYPE_VALUES = get_args(GoalEventType)
 GOAL_ACTIVE_CONTINUATION_STATUS_VALUES = ("active",)
@@ -322,8 +326,11 @@ class GoalContinuationCreate(_StrictGoalModel):
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
     workflow_id: str | None = Field(default=None, max_length=255)
     workflow_run_id: str | None = Field(default=None, max_length=255)
+    wait_kind: GoalContinuationWaitKind | None = None
+    expected_fire_at: datetime | None = None
+    health_check_at: datetime | None = None
     expected_event: JsonObject = Field(default_factory=dict)
-    idempotency_key: str | None = Field(default=None, max_length=255)
+    idempotency_key: str = Field(min_length=1, max_length=255)
     metadata: JsonObject = Field(default_factory=dict)
 
     @field_validator("goal_id")
@@ -336,10 +343,15 @@ class GoalContinuationCreate(_StrictGoalModel):
     def _validate_summary(cls, value: str) -> str:
         return _validate_canonical_string(value, "continuation.summary", max_chars=SUMMARY_MAX_CHARS)
 
-    @field_validator("workflow_id", "workflow_run_id", "idempotency_key")
+    @field_validator("workflow_id", "workflow_run_id")
     @classmethod
     def _validate_optional_ids(cls, value: str | None, info) -> str | None:
         return _validate_optional_canonical_string(value, info.field_name, max_chars=255)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _validate_idempotency_key(cls, value: str) -> str:
+        return _validate_canonical_string(value, "idempotency_key", max_chars=255)
 
 
 class GoalRunData(_StrictGoalModel):
@@ -408,6 +420,9 @@ class GoalContinuationData(_StrictGoalModel):
     summary: str
     workflow_id: str | None = None
     workflow_run_id: str | None = None
+    wait_kind: GoalContinuationWaitKind | None = None
+    expected_fire_at: datetime | None = None
+    health_check_at: datetime | None = None
     expected_event: JsonObject = Field(default_factory=dict)
     idempotency_key: str | None = None
     extra_metadata: JsonObject = Field(default_factory=dict)

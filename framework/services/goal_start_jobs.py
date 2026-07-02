@@ -1,0 +1,56 @@
+"""Durable background jobs for goal-start follow-up."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from framework.batch.job_store import JobMetadata, create_job
+from framework.database.connection import get_current_tenant
+from framework.logging.enhanced_logger import get_logger
+
+GOAL_START_FOLLOW_UP_OPERATION = "goal_start_follow_up"
+logger = get_logger()
+
+
+def goal_start_follow_up_job_id(goal_id: str) -> str:
+    return f"goal_start_{goal_id}"
+
+
+async def enqueue_goal_start_follow_up(
+    *,
+    goal_id: str,
+    conversation_id: str,
+    conversation_run_id: str,
+    root_call_id: str,
+    user_id: str,
+) -> str:
+    job_id = goal_start_follow_up_job_id(goal_id)
+    request_payload: dict[str, Any] = {
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": conversation_id,
+        "goal_id": goal_id,
+        "conversation_run_id": conversation_run_id,
+        "root_call_id": root_call_id,
+    }
+    metadata = JobMetadata(
+        operation=GOAL_START_FOLLOW_UP_OPERATION,
+        config=request_payload,
+        tenant_id=get_current_tenant(),
+        idempotency_key=f"{GOAL_START_FOLLOW_UP_OPERATION}:{goal_id}",
+    )
+    await create_job(job_id, user_id, [], metadata)
+    logger.info(
+        "Goal start follow-up job enqueued",
+        event="goal_start_follow_up_job_enqueued",
+        data={
+            "job_id": job_id,
+            "conversation_id": conversation_id,
+            "goal_id": goal_id,
+            "tenant_id": metadata.tenant_id,
+            "user_id": user_id,
+        },
+    )
+    return job_id
+
+
+__all__ = ["GOAL_START_FOLLOW_UP_OPERATION", "enqueue_goal_start_follow_up", "goal_start_follow_up_job_id"]

@@ -14,6 +14,8 @@ from pydantic import Field
 
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.models import GOAL_ACTIVE_STATUSES
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import create_scheduled_wakeup
 from framework.services.goal_service import GoalService
@@ -104,14 +106,21 @@ async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> d
 
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id")
     tool_call_id = _require_runtime_id(kwargs.get("call_id"), "call_id")
-    active_goal = await GoalService.get_active_goal(conversation_id)
-    if active_goal is not None:
+    request_context = kwargs.get("request_context")
+    if isinstance(request_context, RuntimeContext) and request_context.goal_mode_active:
+        _raise_goal_sleep_error()
+    try:
+        active_goal = await GoalService.get_active_goal(conversation_id)
+    except Exception as exc:  # noqa: BLE001 - fail closed so goal-mode waits cannot fall back to legacy sleep.
         raise ToolError(
-            "sleep is for simple non-goal pauses. Active goals must use delay, wait_until, or wait_for_any.",
+            "sleep could not verify whether this conversation has an active goal. "
+            "Use delay, wait_until, or wait_for_any for goal waits.",
             tool_name="sleep",
             is_retryable=False,
             error_type="VALIDATION_ERROR",
-        )
+        ) from exc
+    if active_goal is not None and active_goal.goal.status in GOAL_ACTIVE_STATUSES:
+        _raise_goal_sleep_error()
 
     wakeup_id = build_call_id("sleep")
     scheduled_for = datetime.now(timezone.utc) + timedelta(seconds=seconds)
@@ -142,3 +151,12 @@ async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> d
         "note": note,
         "wakeup_id": wakeup_id,
     }
+
+
+def _raise_goal_sleep_error() -> None:
+    raise ToolError(
+        "sleep is for simple non-goal pauses. Active goals must use delay, wait_until, or wait_for_any.",
+        tool_name="sleep",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )

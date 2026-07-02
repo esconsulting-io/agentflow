@@ -25,6 +25,7 @@ def _snapshot(status: str = "in_progress") -> GoalSnapshot:
             objective="Book a meeting with Sam",
             status=status,
             version=3,
+            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_1", "goal_version": 3}},
             created_by_user_id="auth0|user_1",
             created_at=now,
             updated_at=now,

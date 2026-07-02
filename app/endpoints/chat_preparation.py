@@ -39,7 +39,12 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
 from framework.goals.models import GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.goals.turn_context import (
+    ACTIVE_GOAL_REMINDER_BLOCK_NAME,
+    ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
+    GOAL_MODE_PROMPT_BLOCK_NAME,
+    add_goal_prompt_blocks,
+)
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
@@ -773,6 +778,33 @@ async def _add_active_goal_runtime_prompt_block(
         include_progress_reminder=include_progress_reminder,
     )
     return snapshot
+
+
+async def refresh_active_goal_runtime_prompt_block(
+    request_context: RuntimeContext,
+    *,
+    conversation_id: str,
+) -> GoalSnapshot | None:
+    """Reload active goal prompt state after acquiring the conversation serializer."""
+    _clear_goal_runtime_prompt_blocks(request_context)
+    return await _add_active_goal_runtime_prompt_block(
+        request_context,
+        conversation_id=conversation_id,
+    )
+
+
+def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
+    request_context.runtime_prompt_blocks.pop(ACTIVE_GOAL_RUNTIME_BLOCK_NAME, None)
+    goal_reminder_tags = {
+        f"<{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>",
+        f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>",
+    }
+    request_context.user_prompt_reminder_blocks = [
+        block
+        for block in request_context.user_prompt_reminder_blocks
+        if not any(block.strip().startswith(tag) for tag in goal_reminder_tags)
+    ]
+    request_context.goal_mode_active = False
 
 
 async def _mark_goal_reminder_if_due(*, snapshot: GoalSnapshot, conversation_id: str) -> bool:

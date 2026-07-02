@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -96,12 +96,16 @@ async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest
     assert payload.goal_id == "goal_1"
     assert payload.workflow_id is None
     assert payload.summary == "Pause until tomorrow morning"
+    assert payload.wait_kind == "delay"
+    assert payload.expected_fire_at is not None
+    assert payload.health_check_at is not None
+    assert payload.health_check_at == payload.expected_fire_at + timedelta(seconds=300)
     assert payload.idempotency_key.startswith("goal_runtime:delay:")
-    assert payload.metadata == {
-        "conversationId": "conv_1",
-        "primitive": "delay",
-        "reason": "calendar acceptance can arrive later",
-    }
+    assert payload.metadata["conversationId"] == "conv_1"
+    assert payload.metadata["primitive"] == "delay"
+    assert payload.metadata["reason"] == "calendar acceptance can arrive later"
+    assert payload.metadata["expectedFireAt"] == payload.expected_fire_at.isoformat()
+    assert payload.metadata["healthCheckAt"] == payload.health_check_at.isoformat()
     assert request_primitive.await_args.kwargs == {
         "primitive": "delay",
         "config": {"durationMs": 86_400_000},
@@ -150,6 +154,9 @@ async def test_wait_until_event_maps_semantic_fields(monkeypatch: pytest.MonkeyP
     )
 
     payload = request_primitive.await_args.args[0]
+    assert payload.wait_kind == "wait_until"
+    assert payload.expected_fire_at is None
+    assert payload.health_check_at is not None
     assert payload.expected_event == {"waitType": "event", "source": "calendar", "eventType": "event_updated"}
     assert payload.metadata["primitive"] == "wait_until"
     assert request_primitive.await_args.kwargs == {

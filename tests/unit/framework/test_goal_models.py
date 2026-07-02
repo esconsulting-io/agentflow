@@ -164,7 +164,12 @@ def test_goal_json_object_fields_reject_explicit_null() -> None:
         GoalCreate(conversation_id="conv_1", objective="Ship the thing", metadata=None)
 
     with pytest.raises(ValidationError, match="expected_event must be a JSON object"):
-        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply", expected_event=None)
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for reply",
+            expected_event=None,
+            idempotency_key="wait_reply_1",
+        )
 
 
 def test_goal_continuation_request_requires_idempotency_key() -> None:
@@ -192,15 +197,28 @@ def test_goal_continuation_create_requires_user_visible_summary() -> None:
     assert continuation.expected_event == {"event": "email_reply"}
 
 
+def test_goal_continuation_create_requires_idempotency_key() -> None:
+    with pytest.raises(ValidationError, match="idempotency_key"):
+        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply")
+
+    with pytest.raises(ValidationError, match="idempotency_key cannot include leading or trailing whitespace"):
+        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply", idempotency_key=" wait_1")
+
+
 def test_goal_continuation_create_rejects_noncanonical_values() -> None:
     with pytest.raises(ValidationError, match="goal_id cannot include leading or trailing whitespace"):
-        GoalContinuationCreate(goal_id=" goal_1", summary="Waiting for reply")
+        GoalContinuationCreate(goal_id=" goal_1", summary="Waiting for reply", idempotency_key="wait_1")
 
     with pytest.raises(ValidationError, match="continuation.summary cannot include leading or trailing whitespace"):
-        GoalContinuationCreate(goal_id="goal_1", summary=" Waiting for reply")
+        GoalContinuationCreate(goal_id="goal_1", summary=" Waiting for reply", idempotency_key="wait_1")
 
     with pytest.raises(ValidationError, match="expected_event must be a JSON object"):
-        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for reply", expected_event=["email_reply"])
+        GoalContinuationCreate(
+            goal_id="goal_1",
+            summary="Waiting for reply",
+            expected_event=["email_reply"],
+            idempotency_key="wait_1",
+        )
 
 
 def test_goal_continuation_data_versions_must_be_positive() -> None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +10,7 @@ import pytest
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.services import goal_checkpoint_controller
 from framework.services.goal_checkpoint_controller import (
+    GoalCheckpointRunResult,
     GoalControllerCriterionDecision,
     GoalControllerDecision,
     GoalControllerEvidenceDecision,
@@ -90,6 +90,9 @@ def test_decision_response_format_disallows_criterion_updates_without_criteria()
         "needs_reply",
         "needs_review",
     ]
+    evidence_schema = response_format["json_schema"]["schema"]["properties"]["evidence"]["items"]
+    assert evidence_schema["properties"]["source_id"]["minLength"] == 1
+    assert evidence_schema["properties"]["summary"]["minLength"] == 1
     assert "attention_marker_kind" in response_format["json_schema"]["schema"]["required"]
 
 
@@ -102,21 +105,7 @@ def test_controller_prompt_prioritizes_user_attention_and_durable_wait_evidence(
     assert "do not complete wait-related goals" in prompt
 
 
-async def test_checkpoint_after_run_best_effort_skips_without_goal_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    evaluator_called = False
-    scheduled: list[Any] = []
-
-    def _fire_and_forget(coro: Any, *, description: str, on_error: Any | None = None) -> object:
-        scheduled.append((coro, description, on_error))
-        return object()
-
-    async def _evaluator(*_args: object, **_kwargs: object) -> GoalControllerDecision:
-        nonlocal evaluator_called
-        evaluator_called = True
-        raise AssertionError("evaluator should not run without an active goal")
-
-    monkeypatch.setattr(goal_checkpoint_controller, "fire_and_forget", _fire_and_forget)
-
+async def test_checkpoint_after_run_best_effort_skips_without_goal_context() -> None:
     result = await checkpoint_active_goal_after_run_best_effort(
         conversation_id="conv_1",
         root_call_id="root_1",
@@ -124,8 +113,6 @@ async def test_checkpoint_after_run_best_effort_skips_without_goal_context(monke
     )
 
     assert result is None
-    assert scheduled == []
-    assert evaluator_called is False
 
 
 async def test_checkpoint_after_completed_run_records_evidence_backed_completion(
@@ -326,6 +313,57 @@ def test_decision_to_checkpoint_rejects_non_empty_noop() -> None:
         )
 
 
+def test_decision_to_checkpoint_rejects_invalid_evidence_source() -> None:
+    with pytest.raises(ValueError, match="evidence source"):
+        goal_checkpoint_controller._decision_to_checkpoint(
+            _snapshot(),
+            GoalControllerDecision(
+                should_checkpoint=True,
+                outcome="continue",
+                summary="Made progress.",
+                status_message="",
+                attention_marker_kind="none",
+                criterion_updates=[],
+                evidence=[
+                    GoalControllerEvidenceDecision(
+                        source_type="conversation_part",
+                        source_id="part_missing",
+                        summary="Unavailable source.",
+                    )
+                ],
+            ),
+            [GoalControllerEvidenceSource(source_type="conversation_part", id="part_agent", summary="assistant")],
+            root_call_id="root_1",
+            idempotency_key="idem_1",
+        )
+
+
+def test_decision_to_checkpoint_rejects_completion_grade_criterion_without_evidence() -> None:
+    with pytest.raises(ValueError, match="requires evidence"):
+        goal_checkpoint_controller._decision_to_checkpoint(
+            _snapshot(),
+            GoalControllerDecision(
+                should_checkpoint=True,
+                outcome="continue",
+                summary="Made progress.",
+                status_message="",
+                attention_marker_kind="none",
+                criterion_updates=[
+                    GoalControllerCriterionDecision(
+                        criterion_id="gcrit_1",
+                        status="satisfied",
+                        note="The criterion is done.",
+                        evidence=[],
+                    )
+                ],
+                evidence=[],
+            ),
+            [],
+            root_call_id="root_1",
+            idempotency_key="idem_1",
+        )
+
+
 def test_decision_to_checkpoint_does_not_keyword_block_missing_info_completion() -> None:
     snapshot = _snapshot().model_copy(
         update={
@@ -381,6 +419,10 @@ async def test_checkpoint_after_completed_run_skips_committed_controller_checkpo
         assert idempotency_key == goal_checkpoint_controller._idempotency_key("goal_1", "root_1")
         return True
 
+    async def _get_goal(goal_id: str) -> GoalSnapshot:
+        assert goal_id == "goal_1"
+        return _snapshot()
+
     async def _get_parts(*_args: object, **_kwargs: object) -> list[Any]:
         raise AssertionError("committed checkpoint should skip transcript loading")
 
@@ -397,6 +439,7 @@ async def test_checkpoint_after_completed_run_skips_committed_controller_checkpo
         "has_event_idempotency_key",
         staticmethod(_has_event_idempotency_key),
     )
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "get_goal", staticmethod(_get_goal))
     monkeypatch.setattr(
         goal_checkpoint_controller.ConversationService,
         "get_conversation_parts",
@@ -505,27 +548,10 @@ async def test_checkpoint_after_completed_run_skips_paused_goal_context(
 async def test_checkpoint_after_run_best_effort_only_schedules_for_completed_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[tuple[str, str]] = []
-    scheduled: list[Any] = []
+    from framework.services import goal_checkpoint_jobs
 
-    async def _checkpoint(
-        *,
-        conversation_id: str,
-        root_call_id: str,
-        goal_id: str,
-        expected_goal_version: int,
-    ) -> None:
-        assert goal_id == "goal_1"
-        assert expected_goal_version == 2
-        calls.append((conversation_id, root_call_id))
-        raise RuntimeError("projection failed")
-
-    def _fire_and_forget(coro: Any, *, description: str, on_error: Any | None = None) -> object:
-        scheduled.append((coro, description, on_error))
-        return object()
-
-    monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run", _checkpoint)
-    monkeypatch.setattr(goal_checkpoint_controller, "fire_and_forget", _fire_and_forget)
+    enqueue = AsyncMock(return_value="job_1")
+    monkeypatch.setattr(goal_checkpoint_jobs, "enqueue_goal_checkpoint_after_run", enqueue)
 
     await checkpoint_active_goal_after_run_best_effort(
         conversation_id="conv_1",
@@ -538,22 +564,23 @@ async def test_checkpoint_after_run_best_effort_only_schedules_for_completed_sta
         status="completed",
         goal_id="goal_1",
         expected_goal_version=2,
+        user_id="auth0|user_1",
     )
 
-    assert len(scheduled) == 1
-    coro, description, on_error = scheduled[0]
-    assert description == "goal checkpoint controller for conversation conv_1"
-    assert on_error is None
-    assert calls == []
-    await coro
-    assert calls == [("conv_1", "root_1")]
+    enqueue.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+        user_id="auth0|user_1",
+    )
 
 
 async def test_checkpoint_after_run_continues_in_progress_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot = _snapshot()
-    checkpoint = AsyncMock(return_value=snapshot)
+    checkpoint = AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", snapshot))
     continue_goal = AsyncMock()
-    monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_checkpoint_controller, "_continue_goal_after_checkpoint", continue_goal)
 
     await goal_checkpoint_controller._checkpoint_active_goal_after_run(
@@ -587,33 +614,18 @@ async def test_continue_goal_after_checkpoint_logs_missing_progress_snapshot(mon
     warning.assert_called_once()
 
 
-async def test_checkpoint_after_run_best_effort_times_out_slow_controller(
+async def test_checkpoint_after_run_best_effort_loads_goal_owner_when_user_id_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    started = asyncio.Event()
-    scheduled: list[Any] = []
+    from framework.services import goal_checkpoint_jobs
 
-    async def _checkpoint(
-        *,
-        conversation_id: str,
-        root_call_id: str,
-        goal_id: str,
-        expected_goal_version: int,
-    ) -> None:
-        assert conversation_id == "conv_1"
-        assert root_call_id == "root_1"
-        assert goal_id == "goal_1"
-        assert expected_goal_version == 2
-        started.set()
-        await asyncio.sleep(1)
-
-    def _fire_and_forget(coro: Any, *, description: str, on_error: Any | None = None) -> object:
-        scheduled.append(coro)
-        return object()
-
-    monkeypatch.setattr(goal_checkpoint_controller, "checkpoint_active_goal_after_completed_run", _checkpoint)
-    monkeypatch.setattr(goal_checkpoint_controller, "fire_and_forget", _fire_and_forget)
-    monkeypatch.setattr(goal_checkpoint_controller, "_CHECKPOINT_TIMEOUT_SECONDS", 0.001)
+    snapshot = _snapshot().model_copy(
+        update={"goal": _snapshot().goal.model_copy(update={"created_by_user_id": "auth0|owner"})}
+    )
+    get_goal = AsyncMock(return_value=snapshot)
+    enqueue = AsyncMock(return_value="job_1")
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "get_goal", get_goal)
+    monkeypatch.setattr(goal_checkpoint_jobs, "enqueue_goal_checkpoint_after_run", enqueue)
 
     await checkpoint_active_goal_after_run_best_effort(
         conversation_id="conv_1",
@@ -623,6 +635,32 @@ async def test_checkpoint_after_run_best_effort_times_out_slow_controller(
         expected_goal_version=2,
     )
 
-    assert len(scheduled) == 1
-    await scheduled[0]
-    assert started.is_set()
+    get_goal.assert_awaited_once_with("goal_1")
+    enqueue.assert_awaited_once_with(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+        user_id="auth0|owner",
+    )
+
+
+async def test_checkpoint_after_run_best_effort_swallows_schedule_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from framework.services import goal_checkpoint_jobs
+
+    enqueue = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    warning = Mock()
+    monkeypatch.setattr(goal_checkpoint_jobs, "enqueue_goal_checkpoint_after_run", enqueue)
+    monkeypatch.setattr(goal_checkpoint_controller.logger, "warning", warning)
+
+    await checkpoint_active_goal_after_run_best_effort(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        status="completed",
+        goal_id="goal_1",
+        expected_goal_version=2,
+        user_id="auth0|owner",
+    )
+
+    enqueue.assert_awaited_once()
+    warning.assert_called_once()

@@ -24,6 +24,7 @@ from framework.goals.models import (
     GoalContinuationData,
     GoalContinuationRequest,
     GoalContinuationStatus,
+    GoalContinuationWaitKind,
     GoalCreate,
     GoalCriterionDraft,
     GoalCriterionStatus,
@@ -199,6 +200,10 @@ class GoalOverviewContinuationResponse(BaseModel):
     goal_id: str
     status: GoalContinuationStatus
     summary: str
+    wait_kind: GoalContinuationWaitKind | None = None
+    expected_fire_at: str | None = None
+    health_check_at: str | None = None
+    source: str = "workflow"
     created_at: str
     updated_at: str
     completed_at: str | None = None
@@ -226,6 +231,8 @@ class GoalOverviewEventResponse(BaseModel):
     resolved_by_event_id: str | None = None
     resolved_at: str | None = None
     evidence: list[GoalOverviewEvidenceResponse] = Field(default_factory=list)
+    continuation_status: GoalContinuationStatus | None = None
+    continuation_reason: str | None = None
     created_at: str
 
 
@@ -340,6 +347,9 @@ def _continuation_response(continuation: GoalContinuationData) -> GoalOverviewCo
         goal_id=continuation.goal_id,
         status=continuation.status,
         summary=continuation.summary,
+        wait_kind=continuation.wait_kind,
+        expected_fire_at=_to_iso(continuation.expected_fire_at),
+        health_check_at=_to_iso(continuation.health_check_at),
         created_at=_to_iso(continuation.created_at) or "",
         updated_at=_to_iso(continuation.updated_at) or "",
         completed_at=_to_iso(continuation.completed_at),
@@ -385,6 +395,12 @@ def _event_response(
         resolved_by_event_id=resolved_by_event.id if resolved_by_event is not None else None,
         resolved_at=_to_iso(resolved_by_event.created_at) if resolved_by_event is not None else None,
         evidence=[_evidence_response(evidence) for evidence in event.evidence],
+        continuation_status=_payload_continuation_status(event.payload)
+        if event.event_type == "continuation_closed"
+        else None,
+        continuation_reason=_payload_string(event.payload, "reason")
+        if event.event_type in {"continuation_closed", "continuation_ignored"}
+        else None,
         created_at=_to_iso(event.created_at) or "",
     )
 
@@ -440,3 +456,12 @@ def _payload_outcome(payload: Mapping[str, object]) -> GoalCheckpointOutcome | N
     if value not in GOAL_CHECKPOINT_OUTCOMES:
         raise ValueError(f"goal event payload.outcome is invalid: {value}")
     return cast(GoalCheckpointOutcome, value)
+
+
+def _payload_continuation_status(payload: Mapping[str, object]) -> GoalContinuationStatus | None:
+    value = _payload_string(payload, "status")
+    if value is None:
+        return None
+    if value not in {"active", "completed", "cancelled", "failed"}:
+        raise ValueError(f"goal event payload.status is invalid: {value}")
+    return cast(GoalContinuationStatus, value)

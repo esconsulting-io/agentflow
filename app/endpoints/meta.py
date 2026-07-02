@@ -18,6 +18,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
     get_model_provider,
     get_model_spec,
@@ -37,6 +38,18 @@ router = APIRouter(tags=["meta"])
 def _is_hidden_sub_agent(agent: object) -> bool:
     """Return true for internal sub-agents that are not exposed by any parent."""
     return isinstance(agent, SubAgent) and not getattr(type(agent), "_parent_agent_names", [])
+
+
+@router.get(
+    "/features",
+    summary="Get product feature availability",
+)
+async def get_product_features(current_user: Auth0User = Depends(get_current_user)) -> dict:
+    return {
+        "goals": {
+            "enabled": is_goal_feature_enabled(current_user.tenant_name),
+        }
+    }
 
 
 @router.get(

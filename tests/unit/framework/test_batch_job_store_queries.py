@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,14 @@ class _MappingResult:
 
     def one(self) -> dict[str, Any]:
         return self._row
+
+
+class _RowsResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[Any]:
+        return self._rows
 
 
 class _RowcountResult:
@@ -125,6 +134,44 @@ async def test_recover_stale_batch_jobs_fails_self_managed_jobs_before_requeue(
     requeue_sql = str(session.calls[1]["stmt"])
     assert "metadata->'config'->>'managed_by' = :managed_by" in managed_sql
     assert "COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by" in requeue_sql
+    for operation in job_store.ASYNC_JOB_OPERATIONS:
+        assert operation in requeue_sql
     assert session.calls[0]["params"]["managed_by"] == job_store.SELF_MANAGED_JOB_MARKER
     assert session.calls[1]["params"]["managed_by"] == job_store.SELF_MANAGED_JOB_MARKER
     assert session.calls[0]["params"]["tenant_id"] == "tenant-a"
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stale_job = type(
+        "Row",
+        (),
+        {
+            "id": "goal_start_job",
+            "total_items": 0,
+            "metadata": {
+                "operation": "goal_start_follow_up",
+                "tenant_id": "tenant-a",
+                "config": {"conversation_id": "conv_1"},
+            },
+            "started_at": started_at,
+        },
+    )()
+    session = _FakeSession(
+        results=[
+            _RowsResult([stale_job]),
+            _EmptyResult(),
+            _RowcountResult(1),
+            _RowcountResult(0),
+        ]
+    )
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+
+    recovered = await job_store.recover_stale_async_jobs(tenant_id="tenant-a", stale_after_seconds=10)
+
+    assert recovered == 1
+    assert session.committed is True
+    reset_sql = str(session.calls[2]["stmt"])
+    assert "SET status = 'queued'" in reset_sql
+    assert session.calls[2]["params"]["job_id"] == "goal_start_job"

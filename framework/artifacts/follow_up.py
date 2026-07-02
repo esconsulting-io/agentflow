@@ -14,15 +14,12 @@ from typing import Any
 
 from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
-from framework.services.conversation_service import ConversationService
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run
+from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
+from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 
@@ -48,12 +45,6 @@ class ArtifactActionFollowUp:
     seed_part_id: str
     skipped: bool
     error: dict[str, Any] | None = None
-
-
-@dataclass(frozen=True)
-class _GoalFollowUpContext:
-    snapshot: GoalSnapshot
-    run_kwargs: dict[str, Any]
 
 
 def artifact_action_follow_up_part_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
@@ -250,7 +241,7 @@ async def trigger_artifact_action_follow_up(
                 "action_part_id": action_part_id,
             },
             run_on_duplicate_seed=True,
-            run_kwargs=goal_context.run_kwargs if goal_context else None,
+            run_kwargs={"request_context": goal_context.request_context} if goal_context else None,
         )
     except Exception as exc:  # noqa: BLE001 - artifact follow-up failures should be visible on active goals
         if goal_context is not None:
@@ -307,6 +298,8 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None or snapshot.goal.status not in {"in_progress", "waiting"}:
         return
+    if not _artifact_action_matches_waiting_goal(snapshot, action_part_id):
+        return
     try:
         updated_snapshot = await run_goal_progress_follow_up(
             snapshot,
@@ -332,27 +325,18 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
         )
 
 
-async def _goal_follow_up_context(conversation_id: str) -> _GoalFollowUpContext | None:
-    snapshot = await GoalService.get_active_goal(conversation_id)
-    if snapshot is None:
-        return None
+async def _goal_follow_up_context(conversation_id: str) -> GoalFollowUpContext | None:
+    return await load_goal_follow_up_context(conversation_id=conversation_id)
 
-    marker = await ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id))
-    continuations = await GoalService.list_continuations(snapshot.goal.id, limit=20)
-    request_context = RuntimeContext()
-    add_goal_prompt_blocks(
-        request_context,
-        snapshot=snapshot,
-        attention_marker=visible_goal_attention_marker(
-            marker,
-            conversation_id=conversation_id,
-            goal_id=snapshot.goal.id,
-            user_id=snapshot.goal.created_by_user_id,
-        ),
-        continuations=continuations,
-        include_progress_reminder=True,
-    )
-    return _GoalFollowUpContext(snapshot=snapshot, run_kwargs={"request_context": request_context})
+
+def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, action_part_id: str) -> bool:
+    waiting_on_artifact = snapshot.goal.extra_metadata.get("waiting_on_artifact")
+    if not isinstance(waiting_on_artifact, dict):
+        return False
+    artifact_id = waiting_on_artifact.get("artifact_id")
+    if not isinstance(artifact_id, str) or not artifact_id:
+        return False
+    return action_part_id.startswith(f"ctx_action_{artifact_id}_")
 
 
 async def _checkpoint_goal_after_artifact_follow_up(
@@ -361,22 +345,27 @@ async def _checkpoint_goal_after_artifact_follow_up(
     root_call_id: str,
     action_part_id: str,
 ) -> GoalSnapshot | None:
-    checkpoint = await checkpoint_active_goal_after_completed_run(
+    result = await checkpoint_active_goal_after_completed_run_result(
         conversation_id=snapshot.goal.conversation_id,
         root_call_id=root_call_id,
         goal_id=snapshot.goal.id,
         expected_goal_version=snapshot.goal.version,
     )
-    if checkpoint is None:
-        return await _record_goal_follow_up_failure_or_raise(
-            snapshot,
-            action_part_id=action_part_id,
-            error={
-                "error_type": "MissingGoalCheckpoint",
-                "error_message": "Artifact action follow-up did not checkpoint the goal.",
+    if not result.checkpointed:
+        logger.info(
+            "Artifact action follow-up produced no goal checkpoint",
+            event="artifact_action_goal_checkpoint_noop",
+            data={
+                "goal_id": snapshot.goal.id,
+                "conversation_id": snapshot.goal.conversation_id,
+                "action_part_id": action_part_id,
+                "outcome": result.outcome,
             },
-            failure_context="missing artifact action goal checkpoint",
         )
+        return result.snapshot or snapshot
+    checkpoint = result.snapshot
+    if checkpoint is None:
+        return snapshot
     if checkpoint.goal.status == "in_progress":
         return await run_goal_progress_follow_up(
             checkpoint,

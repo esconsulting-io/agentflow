@@ -33,6 +33,7 @@ from framework.batch.job_store import (
     mark_provider_batch_failed,
     mark_provider_batch_submitted,
     refresh_processing_lease,
+    retry_processing_job,
     save_results,
     update_provider_batch_metadata,
 )
@@ -1197,7 +1198,7 @@ async def process_async_job(
         return
 
     operation = require_non_empty_str(request_payload.get("operation"), "operation")
-    if operation == "goal_continuation_follow_up":
+    if operation in {"goal_continuation_follow_up", "goal_start_follow_up", "goal_checkpoint_after_run"}:
         _require_async_job_internal_auth_marker(request_payload)
     else:
         _require_async_job_internal_auth(request_payload)
@@ -1239,6 +1240,32 @@ async def process_async_job(
                 continuation_id=require_non_empty_str(request_payload.get("continuation_id"), "continuation_id"),
                 idempotency_key=require_non_empty_str(request_payload.get("idempotency_key"), "idempotency_key"),
                 user_id=resolved_user_id,
+            )
+            return
+        if operation == "goal_start_follow_up":
+            await process_goal_start_follow_up_job(
+                job_id=job_id,
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                conversation_run_id=require_non_empty_str(
+                    request_payload.get("conversation_run_id"),
+                    "conversation_run_id",
+                ),
+                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                user_id=resolved_user_id,
+            )
+            return
+        if operation == "goal_checkpoint_after_run":
+            expected_goal_version = request_payload.get("expected_goal_version")
+            if isinstance(expected_goal_version, bool) or not isinstance(expected_goal_version, int):
+                raise ValueError("expected_goal_version must be a positive integer")
+            if expected_goal_version <= 0:
+                raise ValueError("expected_goal_version must be a positive integer")
+            await process_goal_checkpoint_after_run_job(
+                job_id=job_id,
+                conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
+                root_call_id=require_non_empty_str(request_payload.get("root_call_id"), "root_call_id"),
+                goal_id=require_non_empty_str(request_payload.get("goal_id"), "goal_id"),
+                expected_goal_version=expected_goal_version,
             )
             return
 
@@ -1434,6 +1461,174 @@ async def process_goal_continuation_follow_up_job(
             await heartbeat_task
 
 
+async def process_goal_start_follow_up_job(
+    *,
+    job_id: str,
+    goal_id: str,
+    conversation_run_id: str,
+    root_call_id: str,
+    user_id: str,
+) -> None:
+    """Run a persisted goal-start follow-up from the async worker."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(f"mark_processing raised for goal start job {job_id}; cleaning up", exc_info=True)
+        return
+    if not started:
+        logger.info("Skipping goal start follow-up job because job is not queued", extra={"job_id": job_id})
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="goal-start", stop_event=heartbeat_stop),
+        name=f"goal_start_heartbeat_{job_id}",
+    )
+    try:
+        from framework.services.goal_service import GoalService
+        from framework.services.goal_start_follow_up import run_goal_start_follow_up
+
+        snapshot = await GoalService.get_goal(goal_id)
+        if snapshot is None:
+            raise ValueError(f"Goal {goal_id} not found for start follow-up")
+        if snapshot.goal.created_by_user_id is not None and snapshot.goal.created_by_user_id != user_id:
+            raise ValueError("Goal start follow-up job user does not match the goal owner")
+
+        handled_snapshot = await run_goal_start_follow_up(
+            snapshot,
+            conversation_run_id=conversation_run_id,
+            root_call_id=root_call_id,
+        )
+        result = {
+            "status": "completed",
+            "goal_id": goal_id,
+            "goal_status": handled_snapshot.goal.status if handled_snapshot is not None else snapshot.goal.status,
+        }
+        await save_results(job_id, _single_result(True, result))
+        await mark_completed(job_id)
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
+        logger.error(
+            "Goal start follow-up job failed",
+            event="goal_start_follow_up_job_failed",
+            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
+                ),
+            )
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
+async def process_goal_checkpoint_after_run_job(
+    *,
+    job_id: str,
+    conversation_id: str,
+    root_call_id: str,
+    goal_id: str,
+    expected_goal_version: int,
+) -> None:
+    """Run a persisted post-turn goal checkpoint."""
+    try:
+        started = await mark_processing(job_id)
+    except (TypeError, ValueError, RuntimeError):
+        logger.warning(f"mark_processing raised for goal checkpoint job {job_id}; cleaning up", exc_info=True)
+        return
+    if not started:
+        logger.info("Skipping goal checkpoint job because job is not queued", extra={"job_id": job_id})
+        return
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="goal-checkpoint", stop_event=heartbeat_stop),
+        name=f"goal_checkpoint_heartbeat_{job_id}",
+    )
+    try:
+        from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
+        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+
+        result = await checkpoint_active_goal_after_completed_run_result(
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            goal_id=goal_id,
+            expected_goal_version=expected_goal_version,
+        )
+        if result.checkpointed and result.snapshot is not None and result.snapshot.goal.status == "in_progress":
+            await run_goal_progress_follow_up(result.snapshot)
+        await save_results(
+            job_id,
+            _single_result(
+                True,
+                {
+                    "status": "completed",
+                    "goal_id": goal_id,
+                    "checkpoint_outcome": result.outcome,
+                    "goal_status": result.snapshot.goal.status if result.snapshot is not None else None,
+                },
+            ),
+        )
+        await mark_completed(job_id)
+    except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for retry/visibility.
+        from config.settings import GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS
+
+        if await retry_processing_job(job_id, str(exc), max_attempts=GOAL_CHECKPOINT_JOB_MAX_ATTEMPTS):
+            logger.warning(
+                "Goal checkpoint job failed and was requeued",
+                event="goal_checkpoint_after_run_job_requeued",
+                data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
+                exc_info=True,
+            )
+            return
+        with contextlib.suppress(Exception):
+            from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint
+            from framework.services.goal_service import GoalService
+
+            snapshot = await GoalService.get_goal(goal_id)
+            if snapshot is not None and snapshot.goal.status in GOAL_ACTIVE_STATUSES:
+                await GoalService.record_checkpoint(
+                    goal_id,
+                    GoalCheckpoint(
+                        expected_version=snapshot.goal.version,
+                        outcome="block",
+                        actor_type="system",
+                        actor_id="goal_checkpoint_after_run",
+                        summary="Goal checkpoint failed.",
+                        status_message=(
+                            "I could not update this goal automatically. Review the latest conversation and continue."
+                        ),
+                        idempotency_key=f"goal_checkpoint_after_run_failure:{job_id}:{snapshot.goal.version}",
+                        metadata={"error_type": type(exc).__name__, "root_call_id": root_call_id},
+                    ),
+                )
+        logger.error(
+            "Goal checkpoint job failed",
+            event="goal_checkpoint_after_run_job_failed",
+            data={"job_id": job_id, "goal_id": goal_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {"error_message": str(exc), "error_type": type(exc).__name__, "goal_id": goal_id},
+                ),
+            )
+        await mark_failed(job_id, str(exc))
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
 def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
     goal_owner_user_id = record.snapshot.goal.created_by_user_id
     if goal_owner_user_id is not None and goal_owner_user_id != user_id:
@@ -1583,6 +1778,27 @@ async def _trigger_agent_background_followup(
             "Do not dump raw JSON."
         )
 
+    goal_context = None
+    try:
+        from framework.services.goal_follow_up_context import load_goal_follow_up_context
+
+        goal_context = await load_goal_follow_up_context(conversation_id=conversation_id)
+    except Exception as exc:  # noqa: BLE001 - background follow-up should still report the async result.
+        logger.warning(
+            "Failed to load active goal context for background follow-up",
+            data={"job_id": job_id, "conversation_id": conversation_id, "error_type": type(exc).__name__},
+            exc_info=True,
+        )
+
+    run_kwargs: dict[str, Any] = {
+        "enable_planning": False,
+        "enable_reflection": False,
+    }
+    if goal_context is not None:
+        run_kwargs["request_context"] = goal_context.request_context
+    else:
+        run_kwargs["selected_tools"] = []
+
     follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,
         prompt=followup_prompt,
@@ -1591,11 +1807,7 @@ async def _trigger_agent_background_followup(
         trigger_display=trigger_display,
         call_id_prefix="agent_bg_followup",
         run_on_duplicate_seed=True,
-        run_kwargs={
-            "selected_tools": [],
-            "enable_planning": False,
-            "enable_reflection": False,
-        },
+        run_kwargs=run_kwargs,
     )
     if follow_up.failed:
         logger.error(
@@ -1609,6 +1821,23 @@ async def _trigger_agent_background_followup(
                 "error": follow_up.error,
             },
         )
+        return
+    if goal_context is not None and follow_up.root_call_id is not None:
+        from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
+        from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
+
+        checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+            conversation_id=conversation_id,
+            root_call_id=follow_up.root_call_id,
+            goal_id=goal_context.snapshot.goal.id,
+            expected_goal_version=goal_context.snapshot.goal.version,
+        )
+        if (
+            checkpoint_result.checkpointed
+            and checkpoint_result.snapshot is not None
+            and checkpoint_result.snapshot.goal.status == "in_progress"
+        ):
+            await run_goal_progress_follow_up(checkpoint_result.snapshot)
 
 
 def child_message_wake_seed_part_id(job_id: str, seq: int) -> str:
@@ -2821,6 +3050,8 @@ __all__ = [
     "poll_submitted_provider_batch_job",
     "process_async_job",
     "process_goal_continuation_follow_up_job",
+    "process_goal_start_follow_up_job",
+    "process_goal_checkpoint_after_run_job",
     "process_artifact_goal_follow_up_job",
     "process_sub_agent_job",
     "process_tool_job",

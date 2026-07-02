@@ -5,7 +5,13 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import JobMetadata, create_job, create_job_in_session
+from framework.batch.job_store import (
+    JobMetadata,
+    create_job,
+    create_job_in_session,
+    reset_failed_job_to_queued,
+    reset_failed_job_to_queued_in_session,
+)
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_service import GoalContinuationRequestRecord
@@ -15,7 +21,7 @@ logger = get_logger()
 
 
 def goal_continuation_follow_up_job_id(*, continuation_id: str, idempotency_key: str) -> str:
-    # batch_jobs.id is unique and create_job upserts, so retries for the same callback reuse one resume job.
+    # Replays reuse the deterministic job. A failed existing job is reset to queued by enqueue.
     digest = hashlib.sha256(f"{continuation_id}|{idempotency_key}".encode()).hexdigest()
     return f"goal_continuation_{digest[:32]}"
 
@@ -50,20 +56,35 @@ async def enqueue_goal_continuation_follow_up(
         idempotency_key=f"{GOAL_CONTINUATION_FOLLOW_UP_OPERATION}:{record.continuation_id}:{record.idempotency_key}",
     )
     if session is not None:
-        await create_job_in_session(
+        existing = await create_job_in_session(
             session,
             job_id=job_id,
             user_id=user_id,
             items=items,
             metadata=metadata,
         )
+        if existing is not None and existing.get("status") == "failed":
+            await reset_failed_job_to_queued_in_session(
+                session,
+                job_id=job_id,
+                user_id=user_id,
+                items=items,
+                metadata=metadata,
+            )
     else:
-        await create_job(
+        existing = await create_job(
             job_id=job_id,
             user_id=user_id,
             items=items,
             metadata=metadata,
         )
+        if existing is not None and existing.get("status") == "failed":
+            await reset_failed_job_to_queued(
+                job_id=job_id,
+                user_id=user_id,
+                items=items,
+                metadata=metadata,
+            )
     logger.info(
         "Goal continuation follow-up job enqueued",
         event="goal_continuation_follow_up_job_enqueued",

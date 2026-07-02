@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
+from pydantic import ValidationError
 import pytest
 
 from framework.exceptions import ToolError
@@ -220,7 +221,7 @@ async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     close_continuation.assert_not_awaited()
 
 
-async def test_request_goal_workflow_primitive_keeps_continuation_retryable_when_api_start_is_ambiguous(
+async def test_request_goal_workflow_primitive_keeps_continuation_when_api_start_is_ambiguous(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     continuation = _continuation()
@@ -246,17 +247,94 @@ async def test_request_goal_workflow_primitive_keeps_continuation_retryable_when
     close_continuation.assert_not_awaited()
 
 
-async def test_request_goal_workflow_primitive_requires_idempotency_key() -> None:
-    with pytest.raises(ToolError, match="idempotency_key is required"):
+async def test_request_goal_workflow_primitive_closes_continuation_when_api_rejects_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    continuation = _continuation()
+    create_continuation = AsyncMock(return_value=continuation)
+    request_via_api = AsyncMock(
+        side_effect=ToolError(
+            "Goal workflow primitive entry failed: disabled",
+            tool_name="goal_runtime_primitive",
+            error_type="GOAL_WORKFLOW_PRIMITIVE_ENTRY_FAILED",
+        )
+    )
+    close_continuation = AsyncMock()
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "create_continuation", create_continuation)
+    monkeypatch.setattr(goal_workflow_primitives, "request_goal_workflow_primitive_via_api", request_via_api)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
+
+    with pytest.raises(ToolError, match="entry failed"):
         await request_goal_workflow_primitive(
-            GoalContinuationCreate(goal_id="goal_1", summary="Waiting for Justin to accept the meeting"),
+            GoalContinuationCreate(
+                goal_id="goal_1",
+                summary="Waiting for Justin to accept the meeting",
+                idempotency_key="goal_runtime:wait_until:abc",
+            ),
             primitive="wait_until",
             config=_event_wait_config(),
             user_id="auth0|user_1",
         )
 
+    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
 
-async def test_request_goal_workflow_primitive_keeps_continuation_active_when_checkpoint_fails_after_workflow_start(
+
+async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    continuation = _continuation()
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "create_continuation",
+        AsyncMock(return_value=continuation),
+    )
+    monkeypatch.setattr(
+        goal_workflow_primitives,
+        "request_goal_workflow_primitive_via_api",
+        AsyncMock(
+            return_value={
+                "entered": True,
+                "reason": "entry_success",
+                "instanceUuid": "inst_1",
+                "journeyUuid": "journey_1",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        goal_workflow_primitives.GoalService,
+        "record_continuation_workflow_link",
+        AsyncMock(side_effect=GoalServiceError("database unavailable")),
+    )
+    cancel_workflow = AsyncMock()
+    close_continuation = AsyncMock()
+    monkeypatch.setattr(goal_workflow_primitives, "cancel_goal_workflow_instance", cancel_workflow)
+    monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
+
+    with pytest.raises(GoalServiceError, match="database unavailable"):
+        await request_goal_workflow_primitive(
+            GoalContinuationCreate(
+                goal_id="goal_1",
+                summary="Waiting for Justin to accept the meeting",
+                idempotency_key="goal_runtime:wait_until:abc",
+            ),
+            primitive="wait_until",
+            config=_event_wait_config(),
+            user_id="auth0|user_1",
+        )
+
+    cancel_workflow.assert_awaited_once_with(
+        workflow_run_id="inst_1",
+        reason="AgentFlow could not persist the goal continuation workflow link.",
+    )
+    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
+
+
+async def test_request_goal_workflow_primitive_requires_idempotency_key() -> None:
+    with pytest.raises(ValidationError, match="idempotency_key"):
+        GoalContinuationCreate(goal_id="goal_1", summary="Waiting for Justin to accept the meeting")
+
+
+async def test_request_goal_workflow_primitive_keeps_continuation_when_checkpoint_fails_after_workflow_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     continuation = _continuation()
@@ -287,7 +365,9 @@ async def test_request_goal_workflow_primitive_keeps_continuation_active_when_ch
         AsyncMock(side_effect=GoalServiceError("stale goal version")),
     )
     close_continuation = AsyncMock()
+    cancel_workflow = AsyncMock()
     monkeypatch.setattr(goal_workflow_primitives.GoalService, "close_continuation", close_continuation)
+    monkeypatch.setattr(goal_workflow_primitives, "cancel_goal_workflow_instance", cancel_workflow)
 
     with pytest.raises(GoalServiceError, match="stale goal version"):
         await request_goal_workflow_primitive(
@@ -302,3 +382,4 @@ async def test_request_goal_workflow_primitive_keeps_continuation_active_when_ch
         )
 
     close_continuation.assert_not_awaited()
+    cancel_workflow.assert_not_awaited()

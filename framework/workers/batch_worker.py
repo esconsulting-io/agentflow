@@ -14,6 +14,7 @@ import asyncio
 from collections.abc import Awaitable
 import json
 import os
+import time
 from typing import Any
 
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -39,12 +40,14 @@ from framework.batch.processor import (
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
+from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.workers.base import PollingWorker, TenantWorker
 
 logger = get_logger()
 _metrics = MetricsClient.get()
 DEFAULT_MAX_BACKGROUND_TASKS = 20
 DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 2.0
+DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS = 60.0
 CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS = 10.0
 _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderBatchError, TimeoutError)
 _ARTIFACT_GOAL_OPERATIONS = frozenset(
@@ -122,6 +125,11 @@ class BatchJobWorker(PollingWorker):
         self._max_background_tasks = _positive_int_env(
             "BATCH_WORKER_MAX_BACKGROUND_TASKS", DEFAULT_MAX_BACKGROUND_TASKS
         )
+        self._goal_reconcile_interval_seconds = _positive_float_env(
+            "GOAL_CONTINUATION_RECONCILE_INTERVAL_SECONDS",
+            DEFAULT_GOAL_RECONCILE_INTERVAL_SECONDS,
+        )
+        self._next_goal_reconcile_at = 0.0
 
     def _reap_finished_tasks(self) -> None:
         finished = [jid for jid, t in self._async_job_tasks.items() if t.done()]
@@ -231,6 +239,26 @@ class BatchJobWorker(PollingWorker):
                     "Recovered stale async batch jobs",
                     extra={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
                 )
+            if time.monotonic() >= self._next_goal_reconcile_at:
+                self._next_goal_reconcile_at = time.monotonic() + self._goal_reconcile_interval_seconds
+                try:
+                    reconciled = await reconcile_stale_goal_continuations()
+                    if reconciled.closed:
+                        logger.warning(
+                            "Reconciled stale goal continuations",
+                            extra={
+                                "tenant": self.tenant,
+                                "scanned": reconciled.scanned,
+                                "closed": reconciled.closed,
+                                "checkpointed": reconciled.checkpointed,
+                            },
+                        )
+                except Exception as exc:  # noqa: BLE001 - reconciliation must not stop batch dispatch.
+                    logger.error(
+                        "Stale goal continuation reconciliation failed",
+                        exc_info=True,
+                        extra={"tenant": self.tenant, "error": str(exc)},
+                    )
 
             submitted_jobs = await get_submitted_provider_jobs(tenant_id=self.tenant, include_request_payload=False)
             for job in submitted_jobs:
@@ -314,7 +342,13 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
-            elif operation in {"sub_agent_async", "tool_async", "goal_continuation_follow_up"}:
+            elif operation in {
+                "sub_agent_async",
+                "tool_async",
+                "goal_continuation_follow_up",
+                "goal_start_follow_up",
+                "goal_checkpoint_after_run",
+            }:
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return
                 if not self._has_background_capacity():

@@ -6,9 +6,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
+from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_progress_follow_up import (
     goal_progress_follow_up_call_id,
     goal_progress_follow_up_part_id,
@@ -64,6 +68,29 @@ def _snapshot(
     )
 
 
+def _checkpoint_result(snapshot: GoalSnapshot, outcome: str = "checkpointed") -> GoalCheckpointRunResult:
+    return GoalCheckpointRunResult(outcome, snapshot)
+
+
+def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
+    request_context = RuntimeContext()
+    add_goal_prompt_blocks(request_context, snapshot=snapshot)
+    return GoalFollowUpContext(
+        snapshot=snapshot,
+        request_context=request_context,
+    )
+
+
+def _stub_follow_up_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    *snapshots: GoalSnapshot,
+) -> AsyncMock:
+    load_context = AsyncMock(side_effect=[_follow_up_context(snapshot) for snapshot in snapshots])
+    monkeypatch.setattr(module, "load_goal_follow_up_context", load_context)
+    return load_context
+
+
 def test_goal_progress_follow_up_ids_include_optional_reason_key() -> None:
     default_call_id = goal_progress_follow_up_call_id("goal_1", 2)
     first_action_call_id = goal_progress_follow_up_call_id(
@@ -102,13 +129,14 @@ async def test_run_goal_progress_follow_up_runs_one_step_and_checkpoints(monkeyp
             root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
         )
     )
-    checkpoint = AsyncMock(return_value=terminal_snapshot)
+    checkpoint = AsyncMock(return_value=_checkpoint_result(terminal_snapshot))
     monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_run_by_root_call_id", get_run)
     monkeypatch.setattr(goal_progress_follow_up.ConversationService, "get_conversation", get_conversation)
     monkeypatch.setattr(goal_progress_follow_up, "start_conversation_run", start_run)
     monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
     result = await run_goal_progress_follow_up(snapshot)
 
@@ -150,7 +178,6 @@ def test_goal_progress_follow_up_prompt_includes_tactful_wait_guidance() -> None
     prompt = goal_progress_follow_up_prompt(_snapshot())
 
     assert "tactful timing" in prompt
-    assert "second related outbound touch immediately" in prompt
     assert "durable workflow-backed wait or delay" in prompt
     assert "sleep" not in prompt
 
@@ -181,9 +208,10 @@ async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
             root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
         )
     )
-    checkpoint = AsyncMock(return_value=terminal_snapshot)
+    checkpoint = AsyncMock(return_value=_checkpoint_result(terminal_snapshot))
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
     result = await run_goal_progress_follow_up(snapshot, allow_waiting_start=True)
 
@@ -239,9 +267,10 @@ async def test_run_goal_progress_follow_up_passes_reason_key_metadata(
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
     monkeypatch.setattr(
         goal_progress_follow_up,
-        "checkpoint_active_goal_after_completed_run",
-        AsyncMock(return_value=terminal_snapshot),
+        "checkpoint_active_goal_after_completed_run_result",
+        AsyncMock(return_value=_checkpoint_result(terminal_snapshot)),
     )
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
     result = await run_goal_progress_follow_up(snapshot, reason_key=reason_key)
 
@@ -256,14 +285,14 @@ async def test_run_goal_progress_follow_up_passes_reason_key_metadata(
     }
 
 
-async def test_run_goal_progress_follow_up_blocks_when_checkpoint_does_not_advance(
+async def test_run_goal_progress_follow_up_blocks_when_checkpoint_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_progress_follow_up
 
     snapshot = _snapshot()
     stalled_snapshot = _snapshot(version=3)
-    blocked_snapshot = _snapshot(status="blocked", version=4)
+    blocked_snapshot = _snapshot(status="blocked", version=3)
     monkeypatch.setattr(
         goal_progress_follow_up.ConversationService,
         "get_run_by_root_call_id",
@@ -283,11 +312,12 @@ async def test_run_goal_progress_follow_up_blocks_when_checkpoint_does_not_advan
             root_call_id=goal_progress_follow_up_call_id("goal_1", 2),
         )
     )
-    checkpoint = AsyncMock(return_value=stalled_snapshot)
+    checkpoint = AsyncMock(return_value=_checkpoint_result(stalled_snapshot, outcome="noop"))
     record_checkpoint = AsyncMock(return_value=blocked_snapshot)
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
     result = await run_goal_progress_follow_up(snapshot)
 
@@ -296,10 +326,10 @@ async def test_run_goal_progress_follow_up_blocks_when_checkpoint_does_not_advan
     record_checkpoint.assert_awaited_once()
     goal_id, blocked_checkpoint = record_checkpoint.await_args.args
     assert goal_id == "goal_1"
-    assert blocked_checkpoint.expected_version == stalled_snapshot.goal.version
+    assert blocked_checkpoint.expected_version == snapshot.goal.version
     assert blocked_checkpoint.outcome == "block"
-    assert blocked_checkpoint.summary == "Automatic goal progress did not make a detectable goal-state update."
-    assert "couldn't detect progress" in blocked_checkpoint.status_message
+    assert blocked_checkpoint.metadata["error"]["error_type"] == "MissingGoalCheckpoint"
+    assert blocked_checkpoint.metadata["error"]["checkpoint_outcome"] == "noop"
 
 
 async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fails(
@@ -317,6 +347,7 @@ async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fai
     monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot)
 
     result = await run_goal_progress_follow_up(snapshot)
 
@@ -332,7 +363,7 @@ async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fai
     warning.assert_called_once()
 
 
-async def test_run_goal_progress_follow_up_records_step_limit_after_bounded_progress(
+async def test_run_goal_progress_follow_up_blocks_after_step_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from framework.services import goal_progress_follow_up
@@ -357,15 +388,16 @@ async def test_run_goal_progress_follow_up_records_step_limit_after_bounded_prog
             ),
         ]
     )
-    checkpoint = AsyncMock(side_effect=[step_one, step_two])
+    checkpoint = AsyncMock(side_effect=[_checkpoint_result(step_one), _checkpoint_result(step_two)])
     record_checkpoint = AsyncMock(return_value=blocked_snapshot)
     warning = Mock()
     monkeypatch.setattr(goal_progress_follow_up, "_create_progress_run", create_progress_run)
     monkeypatch.setattr(goal_progress_follow_up, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_progress_follow_up, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run", checkpoint)
+    monkeypatch.setattr(goal_progress_follow_up, "checkpoint_active_goal_after_completed_run_result", checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.GoalService, "record_checkpoint", record_checkpoint)
     monkeypatch.setattr(goal_progress_follow_up.logger, "warning", warning)
+    _stub_follow_up_contexts(monkeypatch, goal_progress_follow_up, snapshot, step_one)
 
     result = await run_goal_progress_follow_up(snapshot, max_steps=2)
 
@@ -377,8 +409,8 @@ async def test_run_goal_progress_follow_up_records_step_limit_after_bounded_prog
     assert goal_id == "goal_1"
     assert blocked_checkpoint.expected_version == step_two.goal.version
     assert blocked_checkpoint.outcome == "block"
-    assert blocked_checkpoint.summary == "Automatic goal progress reached the step limit."
-    assert "step limit" in blocked_checkpoint.status_message
+    assert blocked_checkpoint.summary == "Automatic goal progress reached its step limit."
+    assert blocked_checkpoint.metadata == {"max_steps": 2}
     warning.assert_called_once_with(
         "Goal reached max automatic progress steps without completion",
         data={"goal_id": "goal_1", "conversation_id": "conv_1", "max_steps": 2},
@@ -391,5 +423,4 @@ def test_goal_progress_follow_up_prompt_lists_open_criteria_only() -> None:
     assert "Continue working on the active goal." in prompt
     assert "Provide the final summary" in prompt
     assert "Draft checklist" not in prompt
-    assert "For explicit wait-related objectives or criteria" in prompt
     assert "without violating the rules above" in prompt

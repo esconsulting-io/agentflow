@@ -19,11 +19,24 @@ from framework.logging.enhanced_logger import get_logger
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
-ASYNC_JOB_OPERATIONS = {"sub_agent_async", "tool_async", "goal_continuation_follow_up"}
+ASYNC_JOB_OPERATIONS = {
+    "sub_agent_async",
+    "tool_async",
+    "goal_continuation_follow_up",
+    "goal_start_follow_up",
+    "goal_checkpoint_after_run",
+}
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
+
+
+def _sql_string_set(values: Iterable[str]) -> str:
+    return "(" + ", ".join(f"'{value}'" for value in sorted(values)) + ")"
+
+
+_ASYNC_JOB_OPERATIONS_SQL = _sql_string_set(ASYNC_JOB_OPERATIONS)
 
 
 def _chunked(items: list[Any], size: int) -> Iterable[list[Any]]:
@@ -300,6 +313,97 @@ async def create_job_in_session(
     return None
 
 
+async def reset_failed_job_to_queued_in_session(
+    session: Any,
+    *,
+    job_id: str,
+    user_id: str | None,
+    items: Iterable[dict[str, Any]],
+    metadata: JobMetadata,
+) -> bool:
+    """Reset a deterministic failed job so replaying the same external event retries it."""
+    item_list = list(items)
+    metadata_json = json.dumps(json.loads(metadata.to_json()))
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET created_by_user_id = :user_id,
+                status = 'queued',
+                total_items = :total,
+                processed_items = 0,
+                metadata = CAST(:metadata AS jsonb),
+                started_at = NULL,
+                completed_at = NULL,
+                error = NULL
+            WHERE id = :job_id
+              AND status = 'failed'
+            RETURNING id
+            """
+        ),
+        {
+            "job_id": job_id,
+            "user_id": user_id,
+            "total": len(item_list),
+            "metadata": metadata_json,
+        },
+    )
+    if result.first() is None:
+        return False
+
+    await session.execute(sa.text("DELETE FROM batch_job_items WHERE job_id = :job_id"), {"job_id": job_id})
+    item_insert = sa.text(
+        """
+        INSERT INTO batch_job_items (
+            job_id,
+            item_index,
+            item_data,
+            status
+        ) VALUES (
+            :job_id,
+            :index,
+            :data,
+            'pending'
+        )
+        """
+    )
+    for chunk_start, item_chunk in enumerate(_chunked(item_list, JOB_ITEM_WRITE_CHUNK_SIZE)):
+        item_params = [
+            {
+                "job_id": job_id,
+                "index": chunk_start * JOB_ITEM_WRITE_CHUNK_SIZE + offset,
+                "data": json.dumps(item),
+            }
+            for offset, item in enumerate(item_chunk)
+        ]
+        await session.execute(item_insert, item_params)
+    return True
+
+
+async def reset_failed_job_to_queued(
+    *,
+    job_id: str,
+    user_id: str | None,
+    items: Iterable[dict[str, Any]],
+    metadata: JobMetadata,
+) -> bool:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        try:
+            reset = await reset_failed_job_to_queued_in_session(
+                session,
+                job_id=job_id,
+                user_id=user_id,
+                items=items,
+                metadata=metadata,
+            )
+            await session.commit()
+            return reset
+        except Exception:
+            await session.rollback()
+            raise
+
+
 def parse_metadata_dict(metadata: Any) -> dict[str, Any] | None:
     """Coerce a stored job-metadata column into a dict, or None if absent.
 
@@ -564,6 +668,38 @@ async def mark_failed(job_id: str, error: str) -> bool:
                 """
             ),
             {"job_id": job_id, "error": error, "now": datetime.now(timezone.utc)},
+        )
+        await session.commit()
+        return (result.rowcount or 0) > 0
+
+
+async def retry_processing_job(job_id: str, error: str, *, max_attempts: int) -> bool:
+    """Move a processing job back to queued when it still has retry budget."""
+    if max_attempts <= 1:
+        return False
+    db = await get_database()
+    now = datetime.now(timezone.utc)
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                UPDATE batch_jobs
+                SET status = 'queued',
+                    started_at = NULL,
+                    completed_at = NULL,
+                    error = :error,
+                    metadata = jsonb_set(
+                        COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at',
+                        '{failed_attempts}',
+                        to_jsonb(COALESCE((metadata->>'failed_attempts')::int, 0) + 1),
+                        true
+                    ) || jsonb_build_object('last_retry_at', CAST(:retry_at AS text))
+                WHERE id = :job_id
+                  AND status = 'processing'
+                  AND COALESCE((metadata->>'failed_attempts')::int, 0) + 1 < :max_attempts
+                """
+            ),
+            {"job_id": job_id, "error": error, "max_attempts": max_attempts, "retry_at": now.isoformat()},
         )
         await session.commit()
         return (result.rowcount or 0) > 0
@@ -1224,11 +1360,7 @@ async def recover_stale_batch_jobs(
                   AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
                   AND (
                       metadata->>'operation' IS NULL
-                      OR metadata->>'operation' NOT IN (
-                          'tool_async',
-                          'sub_agent_async',
-                          'goal_continuation_follow_up'
-                      )
+                      OR metadata->>'operation' NOT IN {_ASYNC_JOB_OPERATIONS_SQL}
                   )
                   AND COALESCE(metadata->'config'->>'managed_by', '') <> :managed_by
                   {tenant_clause}
@@ -1316,7 +1448,7 @@ async def recover_stale_async_jobs(
                 )
                 item_statuses = [str(item_row.status) for item_row in item_rows.fetchall()]
                 if not item_statuses:
-                    continue
+                    item_statuses = ["pending"]
 
                 if all(status == "completed" for status in item_statuses):
                     status = "completed"
@@ -1610,6 +1742,8 @@ __all__ = [
     "mark_provider_batch_submitted",
     "mark_cancelled",
     "save_results",
+    "reset_failed_job_to_queued",
+    "reset_failed_job_to_queued_in_session",
     "get_status",
     "get_results",
     "get_job",

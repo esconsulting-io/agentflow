@@ -6,15 +6,14 @@ import hashlib
 from typing import Any
 
 from framework.database.base import ConversationRunData
-from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks, goal_action_instruction_lines
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
-from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run
+from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
+from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalCheckpoint, GoalService
 
@@ -23,7 +22,7 @@ logger = get_logger()
 _TRIGGER_TYPE = "goal_started"
 _TRIGGER_DISPLAY = "Goal started"
 _CALL_ID_PREFIX = "goal_start"
-_FAILURE_ACTOR_ID = "goal_start_follow_up"
+_FAILURE_TRIGGER_ID = "goal_start_follow_up"
 _FAILURE_STATUS_MESSAGE = (
     "I couldn't start working on this goal automatically. Send a message in the conversation to continue."
 )
@@ -56,6 +55,30 @@ async def create_goal_start_follow_up_run(
     return run
 
 
+async def create_and_enqueue_goal_start_follow_up(
+    *,
+    snapshot: GoalSnapshot,
+    user_id: str | None,
+    agent_id: str,
+) -> ConversationRunData:
+    """Create the hidden start run and enqueue the worker job that consumes it."""
+    from framework.services.goal_start_jobs import enqueue_goal_start_follow_up
+
+    run = await create_goal_start_follow_up_run(
+        snapshot=snapshot,
+        user_id=user_id,
+        agent_id=agent_id,
+    )
+    await enqueue_goal_start_follow_up(
+        goal_id=snapshot.goal.id,
+        conversation_id=snapshot.goal.conversation_id,
+        conversation_run_id=run.id,
+        root_call_id=run.root_call_id,
+        user_id=user_id,
+    )
+    return run
+
+
 async def run_goal_start_follow_up(
     snapshot: GoalSnapshot,
     *,
@@ -64,13 +87,18 @@ async def run_goal_start_follow_up(
 ) -> GoalSnapshot | None:
     """Run the root agent from a hidden seed after a goal is created."""
     root_call_id = root_call_id or goal_start_follow_up_call_id(snapshot.goal.id)
-    request_context = RuntimeContext()
-    add_goal_prompt_blocks(request_context, snapshot=snapshot)
+    context = await load_goal_follow_up_context(
+        conversation_id=snapshot.goal.conversation_id,
+        goal_id=snapshot.goal.id,
+    )
+    if context is None:
+        await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
+        return None
 
     try:
         follow_up = await trigger_agent_follow_up(
-            conversation_id=snapshot.goal.conversation_id,
-            prompt=goal_start_follow_up_prompt(snapshot),
+            conversation_id=context.snapshot.goal.conversation_id,
+            prompt=goal_start_follow_up_prompt(context.snapshot),
             seed_part_id=goal_start_follow_up_part_id(snapshot.goal.id),
             trigger_type=_TRIGGER_TYPE,
             trigger_display=_TRIGGER_DISPLAY,
@@ -78,7 +106,7 @@ async def run_goal_start_follow_up(
             root_call_id=root_call_id,
             extra_metadata={"goal_id": snapshot.goal.id},
             run_on_duplicate_seed=True,
-            run_kwargs={"request_context": request_context},
+            run_kwargs={"request_context": context.request_context},
             conversation_run_id=conversation_run_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
@@ -120,13 +148,14 @@ async def run_goal_start_follow_up(
             error,
         )
     await finish_conversation_run_best_effort(run_id=conversation_run_id, status="completed")
-    checkpoint = await checkpoint_active_goal_after_completed_run(
-        conversation_id=snapshot.goal.conversation_id,
+    checkpoint_result = await checkpoint_active_goal_after_completed_run_result(
+        conversation_id=context.snapshot.goal.conversation_id,
         root_call_id=follow_up.root_call_id,
-        goal_id=snapshot.goal.id,
-        expected_goal_version=snapshot.goal.version,
+        goal_id=context.snapshot.goal.id,
+        expected_goal_version=context.snapshot.goal.version,
     )
-    if checkpoint is not None and checkpoint.goal.status == "in_progress":
+    checkpoint = checkpoint_result.snapshot
+    if checkpoint_result.checkpointed and checkpoint is not None and checkpoint.goal.status == "in_progress":
         return await run_goal_progress_follow_up(checkpoint)
     return checkpoint
 
@@ -158,9 +187,6 @@ def goal_start_follow_up_prompt(snapshot: GoalSnapshot) -> str:
             "Acceptance criteria:",
             *criteria_lines,
             "",
-            "Goal-mode rules:",
-            *[f"- {line}" for line in goal_action_instruction_lines()],
-            "",
             "Reply with the first concrete progress update, result, question, or next action for this goal.",
         ]
     )
@@ -174,7 +200,7 @@ async def _record_follow_up_failure(snapshot: GoalSnapshot, error: dict[str, Any
                 expected_version=snapshot.goal.version,
                 outcome="block",
                 actor_type="system",
-                actor_id=_FAILURE_ACTOR_ID,
+                actor_id=_FAILURE_TRIGGER_ID,
                 summary="Goal start follow-up failed.",
                 status_message=_FAILURE_STATUS_MESSAGE,
                 idempotency_key=f"goal_start_failure:{snapshot.goal.id}",
@@ -189,6 +215,13 @@ async def _record_follow_up_failure(snapshot: GoalSnapshot, error: dict[str, Any
         return None
 
 
+async def record_goal_start_follow_up_failure(
+    snapshot: GoalSnapshot,
+    error: dict[str, Any] | None,
+) -> GoalSnapshot | None:
+    return await _record_follow_up_failure(snapshot, error)
+
+
 def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
     return {
         "error_type": redact_text(type(exc).__name__, max_chars=256),
@@ -197,9 +230,11 @@ def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
 
 
 __all__ = [
+    "create_and_enqueue_goal_start_follow_up",
     "create_goal_start_follow_up_run",
     "goal_start_follow_up_call_id",
     "goal_start_follow_up_part_id",
     "goal_start_follow_up_prompt",
+    "record_goal_start_follow_up_failure",
     "run_goal_start_follow_up",
 ]
