@@ -159,7 +159,7 @@ async def upload_attachment(
     Upload and process file attachment for agent conversation.
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .xls, .xlsx, .json, .html, .jpg, .png, .webp
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
@@ -454,7 +454,7 @@ async def upload_universal_attachment(
     Upload and process file attachment universally (not tied to specific agent).
 
     The file will be parsed and prepared for inclusion in chat context.
-    Supported file types: .txt, .md, .pdf, .csv, .docx, .xlsx, .json, .html, .jpg, .png, .webp
+    Supported file types: .txt, .md, .pdf, .csv, .docx, .xls, .xlsx, .json, .html, .jpg, .png, .webp
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
 

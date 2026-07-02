@@ -192,6 +192,24 @@ async def test_upload_universal_attachment_without_conversation_id(
     assert universal_attachments_harness["verify_calls"] == []
 
 
+async def test_upload_universal_attachment_accepts_xls(api_client: AsyncClient, universal_attachments_harness):
+    universal_attachments_harness["ingest_result"]["metadata"].update(
+        {
+            "original_name": "legacy.xls",
+            "file_type": ".xls",
+        }
+    )
+
+    response = await api_client.post(
+        "/api/v1/attachments",
+        files={"file": ("legacy.xls", b"legacy workbook", "application/vnd.ms-excel")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["file_type"] == ".xls"
+    assert universal_attachments_harness["ingest_calls"][0]["original_filename"] == "legacy.xls"
+
+
 async def test_upload_universal_attachment_validates_known_conversation(
     api_client: AsyncClient, universal_attachments_harness
 ):

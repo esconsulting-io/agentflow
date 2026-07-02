@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.attachments.parsers import PARSER_REGISTRY, HTMLParser, JSONParser, TextParser, get_parser
+from framework.attachments.parsers import PARSER_REGISTRY, ExcelParser, HTMLParser, JSONParser, TextParser, get_parser
 from framework.models.enums import FileType
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -24,6 +24,11 @@ def test_md_routes_to_text_parser() -> None:
 
 def test_html_routes_to_html_parser() -> None:
     assert isinstance(PARSER_REGISTRY[FileType.HTML], HTMLParser)
+
+
+def test_xls_routes_to_excel_parser() -> None:
+    assert isinstance(PARSER_REGISTRY[FileType.XLS], ExcelParser)
+    assert isinstance(PARSER_REGISTRY[FileType.XLSX], ExcelParser)
 
 
 @pytest.mark.asyncio
@@ -193,6 +198,8 @@ async def test_json_parser_handles_missing_file(tmp_path) -> None:
 def test_filetype_enum_includes_html_and_md() -> None:
     assert FileType.is_supported(".html")
     assert FileType.is_supported(".md")
+    assert FileType.is_supported(".xls")
     extensions = FileType.get_supported_extensions()
     assert ".html" in extensions
     assert ".md" in extensions
+    assert ".xls" in extensions

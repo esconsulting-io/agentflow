@@ -384,6 +384,7 @@ PARSER_REGISTRY: dict[FileType, FileParser] = {
     FileType.PDF: PDFParser(),
     FileType.CSV: CSVParser(),
     FileType.DOCX: DocxParser(),
+    FileType.XLS: ExcelParser(),
     FileType.XLSX: ExcelParser(),
     FileType.JSON: JSONParser(),
     FileType.HTML: HTMLParser(),

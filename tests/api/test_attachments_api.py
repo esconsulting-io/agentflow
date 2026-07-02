@@ -198,6 +198,25 @@ async def test_upload_attachment_success(api_client: AsyncClient, attachments_ha
     assert call["uploaded_by_user_id"] == "auth0|attachments-test-user"
 
 
+async def test_upload_attachment_accepts_xls(api_client: AsyncClient, attachments_harness):
+    attachments_harness["ingest_result"]["metadata"].update(
+        {
+            "original_name": "legacy.xls",
+            "file_type": ".xls",
+        }
+    )
+
+    response = await api_client.post(
+        f"/api/v1/agents/{AGENT_ID}/attachments",
+        files={"file": ("legacy.xls", b"legacy workbook", "application/vnd.ms-excel")},
+        data={"conversation_id": "convo-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["file_type"] == ".xls"
+    assert attachments_harness["ingest_calls"][0]["original_filename"] == "legacy.xls"
+
+
 async def test_upload_attachment_rejects_padded_conversation_id(api_client: AsyncClient, attachments_harness):
     response = await api_client.post(
         f"/api/v1/agents/{AGENT_ID}/attachments",
