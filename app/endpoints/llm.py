@@ -2,8 +2,9 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 import json
+import logging
 import time
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeAlias, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -43,6 +44,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, ExecutionContext
+from framework.observability.metrics import safe_histogram, safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.personalization import validate_verbosity
 from framework.services import ServiceRegistry
@@ -87,6 +89,12 @@ internal_router = APIRouter(
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
+LLMChatSource: TypeAlias = Literal["welcome_intro"]
+LLMChatOutcome: TypeAlias = Literal["success", "failure"]
+_LLM_CHAT_SOURCE_UNSPECIFIED = "unspecified"
+_LLM_CHAT_COMPLETED_METRIC = "llm.chat.completed"
+_LLM_CHAT_DURATION_METRIC = "llm.chat.duration_ms"
+_LLM_CHAT_HANDLER_DURATION_METRIC = "llm.chat.handler_total_ms"
 
 
 class ChatContentPart(BaseModel):
@@ -198,6 +206,61 @@ def _utility_usage_context(agent_id: str | None) -> LLMUsageContext:
     return LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
 
 
+def _llm_chat_source_tag(source: LLMChatSource | None) -> str:
+    return source or _LLM_CHAT_SOURCE_UNSPECIFIED
+
+
+def _llm_chat_observability_tags(
+    *,
+    source: LLMChatSource | None,
+    model: str,
+    outcome: LLMChatOutcome,
+) -> list[str]:
+    return [f"source:{_llm_chat_source_tag(source)}", f"model:{model}", "stream:false", f"outcome:{outcome}"]
+
+
+def _emit_llm_chat_completion_observability(
+    *,
+    source: LLMChatSource | None,
+    model: str,
+    agent_id: str | None,
+    tenant_id: str,
+    llm_ms: float,
+    total_ms: float,
+    usage: dict[str, Any] | None,
+    has_content: bool,
+    outcome: LLMChatOutcome,
+    error: BaseException | None = None,
+) -> None:
+    tags = _llm_chat_observability_tags(source=source, model=model, outcome=outcome)
+    safe_increment(_LLM_CHAT_COMPLETED_METRIC, tags=tags)
+    safe_histogram(_LLM_CHAT_DURATION_METRIC, llm_ms, tags=tags)
+    safe_histogram(_LLM_CHAT_HANDLER_DURATION_METRIC, total_ms, tags=tags)
+    data = {
+        "source": _llm_chat_source_tag(source),
+        "model": model,
+        "agent_id": agent_id,
+        "tenant_id": tenant_id,
+        "stream": False,
+        "outcome": outcome,
+        "llm_ms": round(llm_ms, 1),
+        "handler_total_ms": round(total_ms, 1),
+        "prompt_tokens": usage.get("prompt_tokens") if usage else None,
+        "completion_tokens": usage.get("completion_tokens") if usage else None,
+        "total_tokens": usage.get("total_tokens") if usage else None,
+        "has_content": has_content,
+        "error": str(error) if error else None,
+        "error_type": type(error).__name__ if error else None,
+    }
+    try:
+        logger.info("LLM chat request completed", event="llm.chat.completed", data=data)
+    except Exception as exc:  # noqa: BLE001 - observability logging must not affect the request path
+        logging.getLogger(__name__).warning(
+            "Failed to emit llm.chat.completed observability log: %s",
+            exc,
+        )
+
+
 class LLMChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -205,6 +268,8 @@ class LLMChatRequest(BaseModel):
 
     # Agent whose chat surface issued this request; recorded on the usage row.
     agent_id: str | None = None
+    # Bounded caller source for request-specific observability.
+    source: LLMChatSource | None = None
 
     # Core generation params
     model: str | None = Field(default=None, description="Model id (provider/model). Defaults to config.")
@@ -317,9 +382,23 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 context=usage_context,
             )
         except _LLM_ENDPOINT_ERRORS as e:
+            llm_ms = (time.perf_counter() - llm_start) * 1000.0
+            total_ms = (time.perf_counter() - handler_start) * 1000.0
             logger.warning(
                 "LLM chat request failed",
                 data={"agent_id": agent_id, "error": str(e), "error_type": type(e).__name__},
+            )
+            _emit_llm_chat_completion_observability(
+                source=request.source,
+                model=model,
+                agent_id=agent_id,
+                tenant_id=tenant_id,
+                llm_ms=llm_ms,
+                total_ms=total_ms,
+                usage=None,
+                has_content=False,
+                outcome="failure",
+                error=e,
             )
             raise HTTPException(
                 status_code=500,
@@ -336,6 +415,17 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 "total_tokens": result.usage.total_tokens,
             }
         total_ms = (time.perf_counter() - handler_start) * 1000.0
+        _emit_llm_chat_completion_observability(
+            source=request.source,
+            model=model,
+            agent_id=agent_id,
+            tenant_id=tenant_id,
+            llm_ms=llm_ms,
+            total_ms=total_ms,
+            usage=usage,
+            has_content=bool(content),
+            outcome="success",
+        )
 
         # Build standardized response
         response_data = {

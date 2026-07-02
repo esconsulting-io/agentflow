@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.llm import ChatMessage
+from app.endpoints.llm import ChatMessage, LLMChatRequest
 
 
 @pytest.mark.parametrize(
@@ -76,3 +76,26 @@ def test_chat_message_accepts_provider_valid_shapes(payload: dict[str, object]) 
 def test_chat_message_rejects_provider_invalid_shapes(payload: dict[str, object], expected_message: str) -> None:
     with pytest.raises(ValidationError, match=expected_message):
         ChatMessage.model_validate(payload)
+
+
+def test_llm_chat_request_accepts_known_observability_source() -> None:
+    request = LLMChatRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": False,
+            "source": "welcome_intro",
+        }
+    )
+
+    assert request.source == "welcome_intro"
+
+
+def test_llm_chat_request_rejects_unknown_observability_source() -> None:
+    with pytest.raises(ValidationError, match="Input should be 'welcome_intro'"):
+        LLMChatRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hello"}],
+                "stream": False,
+                "source": "chat_input",
+            }
+        )

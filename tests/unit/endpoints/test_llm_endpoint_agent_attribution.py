@@ -236,6 +236,119 @@ async def test_agent_id_is_optional(
     assert _resolve_usage_agent_id(ctx) is None
 
 
+async def test_chat_source_emits_welcome_intro_observability(
+    llm_service: _RecordingLLMService,
+    monkeypatch,
+):
+    increment_calls: list[tuple[str, list[str] | None]] = []
+    histogram_calls: list[tuple[str, float, list[str] | None]] = []
+    info_logs: list[tuple[str, str | None, dict[str, Any] | None]] = []
+
+    monkeypatch.setattr(
+        llm_endpoint,
+        "safe_increment",
+        lambda metric, tags=None: increment_calls.append((metric, tags)),
+    )
+    monkeypatch.setattr(
+        llm_endpoint,
+        "safe_histogram",
+        lambda metric, value, tags=None: histogram_calls.append((metric, value, tags)),
+    )
+    monkeypatch.setattr(
+        llm_endpoint.logger,
+        "info",
+        lambda message, event=None, data=None: info_logs.append((message, event, data)),
+    )
+
+    async with _client() as client:
+        response = await client.post(
+            "/llm/chat",
+            json={
+                **CHAT_PAYLOAD,
+                "model": "gpt-test",
+                "source": "welcome_intro",
+                "agent_id": AGENT_ID,
+            },
+        )
+
+    assert response.status_code == 200
+    expected_tags = ["source:welcome_intro", "model:gpt-test", "stream:false", "outcome:success"]
+    assert increment_calls == [("llm.chat.completed", expected_tags)]
+    assert [call[0] for call in histogram_calls] == [
+        "llm.chat.duration_ms",
+        "llm.chat.handler_total_ms",
+    ]
+    assert [call[2] for call in histogram_calls] == [expected_tags, expected_tags]
+    assert len(info_logs) == 1
+    message, event, data = info_logs[0]
+    assert message == "LLM chat request completed"
+    assert event == "llm.chat.completed"
+    assert data is not None
+    assert data["source"] == "welcome_intro"
+    assert data["model"] == "gpt-test"
+    assert data["agent_id"] == AGENT_ID
+    assert data["tenant_id"] == "test-tenant"
+    assert data["stream"] is False
+    assert data["outcome"] == "success"
+
+
+async def test_chat_failure_emits_welcome_intro_observability(
+    failing_llm_service: _RecordingLLMService,
+    monkeypatch,
+):
+    increment_calls: list[tuple[str, list[str] | None]] = []
+    histogram_calls: list[tuple[str, float, list[str] | None]] = []
+    info_logs: list[tuple[str, str | None, dict[str, Any] | None]] = []
+
+    monkeypatch.setattr(
+        llm_endpoint,
+        "safe_increment",
+        lambda metric, tags=None: increment_calls.append((metric, tags)),
+    )
+    monkeypatch.setattr(
+        llm_endpoint,
+        "safe_histogram",
+        lambda metric, value, tags=None: histogram_calls.append((metric, value, tags)),
+    )
+    monkeypatch.setattr(
+        llm_endpoint.logger,
+        "info",
+        lambda message, event=None, data=None: info_logs.append((message, event, data)),
+    )
+
+    async with _client() as client:
+        response = await client.post(
+            "/llm/chat",
+            json={
+                **CHAT_PAYLOAD,
+                "model": "gpt-test",
+                "source": "welcome_intro",
+                "agent_id": AGENT_ID,
+            },
+        )
+
+    assert response.status_code == 500
+    expected_tags = ["source:welcome_intro", "model:gpt-test", "stream:false", "outcome:failure"]
+    assert increment_calls == [("llm.chat.completed", expected_tags)]
+    assert [call[0] for call in histogram_calls] == [
+        "llm.chat.duration_ms",
+        "llm.chat.handler_total_ms",
+    ]
+    assert [call[2] for call in histogram_calls] == [expected_tags, expected_tags]
+    assert len(info_logs) == 1
+    message, event, data = info_logs[0]
+    assert message == "LLM chat request completed"
+    assert event == "llm.chat.completed"
+    assert data is not None
+    assert data["source"] == "welcome_intro"
+    assert data["model"] == "gpt-test"
+    assert data["agent_id"] == AGENT_ID
+    assert data["tenant_id"] == "test-tenant"
+    assert data["stream"] is False
+    assert data["outcome"] == "failure"
+    assert data["error_type"] == "TimeoutError"
+
+
 @pytest.mark.parametrize(("path", "payload"), ENDPOINT_PAYLOADS)
 async def test_unknown_contract_fields_are_rejected_with_422(
     path: str,
