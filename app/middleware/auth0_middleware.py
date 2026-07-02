@@ -958,6 +958,19 @@ def _selected_scope_from_headers(request: Request) -> Any | None:
         ) from exc
 
 
+def _configured_tenant_mapping_provider_id() -> str:
+    import config.settings as config_settings
+    from framework.plugins.registry import DEFAULT_PROVIDER_ID
+
+    return config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER.strip() or DEFAULT_PROVIDER_ID
+
+
+def _tenant_override_mapping_enabled(provider_id: str) -> bool:
+    from framework.plugins.registry import DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID
+
+    return provider_id not in {DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID}
+
+
 async def _resolve_verified_user_tenant_override(
     *,
     request: Request | None,
@@ -971,6 +984,10 @@ async def _resolve_verified_user_tenant_override(
     """Resolve a provider-verified tenant override for scoped admin UI calls."""
     requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
     if request is None or requested_tenant is None or requested_tenant == base_tenant_name:
+        return base_tenant_name, None
+
+    configured_provider_id = _configured_tenant_mapping_provider_id()
+    if not _tenant_override_mapping_enabled(configured_provider_id):
         return base_tenant_name, None
 
     try:
@@ -988,11 +1005,9 @@ async def _resolve_verified_user_tenant_override(
             detail="Tenant override requires selected scope headers.",
         )
 
-    import config.settings as config_settings
     from framework.plugins.contracts import AuthPrincipal
-    from framework.plugins.registry import DEFAULT_PROVIDER_ID, PluginProviderNotFoundError, plugin_registry
+    from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
-    configured_provider_id = config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER.strip() or DEFAULT_PROVIDER_ID
     if selected_scope.provider != configured_provider_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
