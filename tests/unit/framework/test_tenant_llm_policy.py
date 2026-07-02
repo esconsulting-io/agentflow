@@ -363,6 +363,7 @@ def test_openrouter_byo_model_options_include_curated_chat_models() -> None:
     models = get_supported_byo_model_ids("openrouter")
 
     assert "openrouter/openai/gpt-5.4-nano" in models
+    assert "openai/chat-latest" not in models
     assert "openai/text-embedding-3-small" not in models
 
 

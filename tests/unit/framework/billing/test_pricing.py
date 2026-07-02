@@ -128,16 +128,14 @@ def test_gpt_55_pro_long_context_pricing_threshold():
     assert result["pricing_basis"]["rate_tier"] == "long_context"
 
 
-def test_chat_latest_uses_gpt_55_instant_pricing():
-    result = compute_cost(
-        model_name="openai/chat-latest",
-        input_tokens=1_000,
-        output_tokens=1_000,
-        cached_tokens=1_000,
-    )
-    assert result["input_cost_usd"] == pytest.approx(0.005, abs=1e-10)
-    assert result["output_cost_usd"] == pytest.approx(0.03, abs=1e-10)
-    assert result["cached_cost_usd"] == pytest.approx(0.0005, abs=1e-10)
+def test_chat_latest_is_not_priced():
+    with pytest.raises(KeyError, match="No pricing for model"):
+        compute_cost(
+            model_name="openai/chat-latest",
+            input_tokens=1_000,
+            output_tokens=1_000,
+            cached_tokens=1_000,
+        )
 
 
 def test_gpt_54_long_context_pricing_threshold():
@@ -319,16 +317,6 @@ def test_pricing_basis_records_default_service_tier_for_auditability():
     assert result["pricing_basis"]["service_tier"] == "default"
     assert result["pricing_basis"]["service_tier_pricing"] == "standard"
     assert result["pricing_basis"]["rate_tier"] == "standard"
-
-
-def test_chat_latest_priority_requires_published_priority_pricing():
-    with pytest.raises(KeyError, match="No published OpenAI 'priority' pricing"):
-        compute_cost(
-            model_name="openai/chat-latest",
-            input_tokens=1_000_000,
-            output_tokens=1_000_000,
-            service_tier="priority",
-        )
 
 
 def test_openai_priority_requires_catalog_pricing():

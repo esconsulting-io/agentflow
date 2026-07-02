@@ -444,7 +444,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     agent = Agent(
         name="TestAgent",
         llm_service=fake_llm,
-        llm_config={"model": "openai/chat-latest", "temperature": 0},
+        llm_config={"model": "openai/gpt-5.5", "temperature": 0},
         max_conversation_messages=4,
         keep_messages=2,
         max_turns=1,

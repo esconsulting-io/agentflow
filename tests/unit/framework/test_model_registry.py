@@ -50,18 +50,18 @@ def test_gpt_55_is_registered_with_current_limits_and_pricing() -> None:
 def test_gpt_55_current_api_variants_are_registered_with_exact_ids() -> None:
     supported = get_supported_model_ids()
 
-    assert "openai/chat-latest" in supported
     assert "openai/gpt-5.5" in supported
     assert "openai/gpt-5.5-pro" in supported
+    assert "openai/chat-latest" not in supported
+    assert "chat-latest" not in supported
     assert "openai/gpt-5.5-instant" not in supported
     assert "openai/gpt-5.5-thinking" not in supported
-
-    instant = get_model_spec("openai/chat-latest")
-    assert instant is not None
-    assert instant.name == "GPT-5.5 Instant"
-    assert instant.context_window == 400_000
-    assert instant.max_tokens == 128_000
-    assert instant.released_at == "2026-05-05"
+    assert get_model_spec("openai/chat-latest") is None
+    assert get_model_spec("chat-latest") is None
+    assert get_canonical_model_id("openai/chat-latest") is None
+    assert get_canonical_model_id("chat-latest") is None
+    with pytest.raises(ValueError, match="Unsupported model"):
+        normalize_supported_model_id("openai/chat-latest")
 
     pro = get_model_spec("openai/gpt-5.5-pro")
     assert pro is not None

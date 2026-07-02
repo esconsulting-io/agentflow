@@ -114,7 +114,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
     from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "openai/chat-latest"
+    svc.default_model = "openai/gpt-5.5"
     svc.request_timeout = 60
     svc.enable_cost_tracking = True
 
@@ -128,7 +128,7 @@ async def test_create_response_blocks_unpriced_service_tier_before_provider_call
     ):
         await svc.create_response(
             messages=[{"role": "user", "content": "hello"}],
-            model="openai/chat-latest",
+            model="openai/gpt-5.5",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",

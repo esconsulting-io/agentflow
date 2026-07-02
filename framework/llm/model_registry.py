@@ -103,20 +103,6 @@ _PROVIDER_ALIASES = {"gemini": "google"}
 # Bare-name aliases (e.g. "gpt-5") are derived automatically below.
 _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
     # === OpenAI GPT-5.5 / GPT-5.4 Series ===
-    "openai/chat-latest": ModelSpec(
-        "GPT-5.5 Instant",
-        400000,
-        "openai",
-        "OpenAI's latest Instant model exposed through the chat-latest API alias",
-        cost_per_1k_tokens={"input": 0.005, "output": 0.03, "cached": 0.0005, "cache_write": 0.005},
-        max_tokens=128000,
-        default_temperature=1.0,
-        min_temperature=1.0,
-        max_temperature=1.0,
-        supports_vision=True,
-        supports_json_schema_response_format=True,
-        released_at="2026-05-05",
-    ),
     "openai/gpt-5.5": ModelSpec(
         "GPT-5.5 Thinking",
         1050000,

@@ -272,6 +272,7 @@ async def test_models_exposes_openrouter(client_with_stub_registry):
 
     assert response.status_code == 200
     assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in response.json())
+    assert not any(item["id"] == "openai/chat-latest" for item in response.json())
 
 
 @pytest.mark.asyncio
