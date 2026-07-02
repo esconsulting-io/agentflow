@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from config.settings import KB_PROCESSING_STALE_THRESHOLD_SECONDS
+from config.settings import KB_PROCESSING_STALE_THRESHOLD_SECONDS, LLM_REQUEST_SNAPSHOT_RETENTION_DAYS
 from framework.database.connection import get_async_session
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -38,6 +38,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "account_news_refresh", "schedule": "0 7 * * *", "timezone": "UTC"},
     {"job_type": "recommendation_generation", "schedule": "0 8 * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
+    {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
 )
 
 
@@ -230,8 +231,66 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
     return {"reaped": reaped, "results": results}
 
 
+def _resolve_snapshot_retention_days(config: dict[str, Any]) -> int:
+    """Resolve the LLM request-snapshot retention window (days) from job config.
+
+    Honors a configured ``retention_days`` whenever it is a positive int; falls
+    back to ``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS`` only when the key is genuinely
+    unset. A non-positive or non-int value is invalid config, so reject it.
+    """
+    retention_days = config.get("retention_days")
+    if retention_days is None:
+        return LLM_REQUEST_SNAPSHOT_RETENTION_DAYS
+    if not isinstance(retention_days, int) or isinstance(retention_days, bool) or retention_days <= 0:
+        raise ValueError(f"retention_days must be a positive integer, got {retention_days!r}")
+    return retention_days
+
+
+async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Delete request snapshots past the retention window, then sweep orphan blobs.
+
+    Snapshots age out first; a blob is content-addressed and shared across many
+    snapshots, so it is removed only once no surviving snapshot references its
+    hash (as either ``system_hash`` or ``tools_hash``).
+    """
+    retention_days = _resolve_snapshot_retention_days(config)
+    logger.info(f"Running llm_request_snapshot_reaper for tenant {tenant_id} (retention {retention_days}d)")
+
+    try:
+        # Keep snapshot pruning and orphan-blob sweeping in one transaction:
+        # a worker crash before commit rolls both DELETEs back for the next run.
+        async with get_async_session() as session, session.begin():
+            snapshots_result = await session.execute(
+                text("DELETE FROM llm_request_snapshots WHERE created_at < now() - (:days * interval '1 day')"),
+                {"days": retention_days},
+            )
+            blobs_result = await session.execute(
+                text(
+                    "DELETE FROM llm_request_blobs b "
+                    "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
+                    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
+                )
+            )
+    except Exception as exc:
+        logger.error(
+            f"llm_request_snapshot_reaper failed for tenant {tenant_id}: {exc}",
+            event="llm_request_snapshot_reaper.failed",
+            data={"tenant_id": tenant_id, "retention_days": retention_days, "error": str(exc)},
+        )
+        raise
+
+    deleted_snapshots = snapshots_result.rowcount or 0
+    deleted_blobs = blobs_result.rowcount or 0
+    logger.info(
+        f"llm_request_snapshot_reaper deleted {deleted_snapshots} snapshot(s) and "
+        f"{deleted_blobs} orphan blob(s) for tenant {tenant_id}"
+    )
+    return {"deleted_snapshots": deleted_snapshots, "deleted_blobs": deleted_blobs}
+
+
 def register_all_handlers() -> None:
     register_job_handler("account_summary_refresh", handle_account_summary_refresh)
     register_job_handler("account_news_refresh", handle_account_news_refresh)
     register_job_handler("recommendation_generation", handle_recommendation_generation)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
+    register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)

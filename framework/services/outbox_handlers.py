@@ -46,6 +46,7 @@ handles transient faults.
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -126,6 +127,7 @@ HANDLER_COMPLETE_EXECUTION_PART = "complete_execution_part"
 HANDLER_RECORD_AGENT_TEXT_SEGMENT = "record_text_segment"
 HANDLER_RECORD_AGENT_REASONING_SEGMENT = "record_reasoning_segment"
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
+HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
 
@@ -445,6 +447,109 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
     )
 
 
+_LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS: tuple[str, ...] = (
+    "usage_event_key",
+    "system_hash",
+    "messages_hash",
+    "system_blob_b64",
+    "system_byte_size",
+)
+
+
+def _missing_llm_request_snapshot_fields(payload: dict[str, Any], fields: tuple[str, ...]) -> list[str]:
+    return [field for field in fields if field not in payload or payload[field] is None or payload[field] == ""]
+
+
+async def _upsert_request_blob(session: Any, *, blob_hash_hex: str, blob_b64: str, byte_size: Any) -> None:
+    """Content-addressed blob upsert. ``hash`` is the SHA-256 of the uncompressed
+    content; ``content`` is the gzip-compressed bytes; ``byte_size`` is the
+    uncompressed logical size. Idempotent via ``ON CONFLICT (hash) DO NOTHING``
+    so prompt-prefix/tool blobs shared across a conversation are stored once."""
+    if type(byte_size) is not int or byte_size < 0:
+        raise ValueError(f"record_llm_request_snapshot blob byte_size must be a non-negative int, got {byte_size!r}")
+    await session.execute(
+        sa.text(
+            "INSERT INTO llm_request_blobs (hash, content, byte_size) "
+            "VALUES (:hash, :content, :byte_size) ON CONFLICT (hash) DO NOTHING"
+        ),
+        {
+            "hash": bytes.fromhex(blob_hash_hex),
+            "content": base64.b64decode(blob_b64),
+            "byte_size": byte_size,
+        },
+    )
+
+
+async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any | None = None) -> None:
+    """Upsert the prompt-prefix + tool blobs and write one ``llm_request_snapshots`` row.
+
+    The writer (``framework.services.llm_request_snapshot_service``) enqueues one
+    event per LLM call carrying hex hashes, the gzip+base64 prefix/tool blobs,
+    and the request ``params``. Required fields raise ``KeyError`` on absence
+    (no silent defaults for data we need); the snapshot row is idempotent via
+    ``ON CONFLICT (usage_event_key) DO NOTHING`` so a handler retry collapses to
+    a no-op. ``tools_hash`` is NULL-able — calls without tools omit it.
+    """
+    missing = _missing_llm_request_snapshot_fields(payload, _LLM_REQUEST_SNAPSHOT_REQUIRED_FIELDS)
+    if missing:
+        raise KeyError(f"record_llm_request_snapshot payload missing required fields: {sorted(missing)}")
+
+    params = _outbox_json_object(payload.get("params"), "params")
+    created_at = _outbox_datetime(payload.get("created_at"), "created_at")
+    tools_hash_hex = payload.get("tools_hash")
+
+    async def _apply(active_session: Any) -> None:
+        await _upsert_request_blob(
+            active_session,
+            blob_hash_hex=payload["system_hash"],
+            blob_b64=payload["system_blob_b64"],
+            byte_size=payload["system_byte_size"],
+        )
+        if tools_hash_hex is not None:
+            if not tools_hash_hex:
+                raise KeyError("record_llm_request_snapshot payload has blank tools_hash")
+            missing_tools = _missing_llm_request_snapshot_fields(payload, ("tools_blob_b64", "tools_byte_size"))
+            if missing_tools:
+                raise KeyError(
+                    f"record_llm_request_snapshot payload missing required tool fields: {sorted(missing_tools)}"
+                )
+            await _upsert_request_blob(
+                active_session,
+                blob_hash_hex=tools_hash_hex,
+                blob_b64=payload["tools_blob_b64"],
+                byte_size=payload["tools_byte_size"],
+            )
+
+        snapshot_params: dict[str, Any] = {
+            "usage_event_key": payload["usage_event_key"],
+            "call_id": payload.get("call_id"),
+            "system_hash": bytes.fromhex(payload["system_hash"]),
+            "tools_hash": bytes.fromhex(tools_hash_hex) if tools_hash_hex is not None else None,
+            "messages_hash": bytes.fromhex(payload["messages_hash"]),
+            "params": json.dumps(params),
+        }
+        columns = ["usage_event_key", "call_id", "system_hash", "tools_hash", "messages_hash", "params"]
+        if created_at is not None:
+            snapshot_params["created_at"] = created_at
+            columns.append("created_at")
+        values_sql = ", ".join(f"CAST(:{col} AS jsonb)" if col == "params" else f":{col}" for col in columns)
+        await active_session.execute(
+            sa.text(
+                f"INSERT INTO llm_request_snapshots ({', '.join(columns)}) VALUES ({values_sql}) "
+                "ON CONFLICT (usage_event_key) DO NOTHING"
+            ),
+            snapshot_params,
+        )
+
+    if session is not None:
+        await _apply(session)
+    else:
+        db = await get_database()
+        async with db.async_session_factory() as own_session:
+            await _apply(own_session)
+            await own_session.commit()
+
+
 async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
     from framework.artifacts.follow_up import enqueue_artifact_action_follow_up_job
 
@@ -502,6 +607,7 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_RECORD_AGENT_TEXT_SEGMENT, _record_agent_text_segment)
     register_outbox_handler(HANDLER_RECORD_AGENT_REASONING_SEGMENT, _record_agent_reasoning_segment)
     register_outbox_handler(HANDLER_RECORD_LLM_USAGE, _record_llm_usage)
+    register_outbox_handler(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot)
     register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
 
@@ -518,6 +624,7 @@ __all__ = [
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_RECORD_LLM_USAGE",
+    "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
     "HANDLER_RECORD_AGENT_REASONING_SEGMENT",
     "HANDLER_RECORD_AGENT_TEXT_SEGMENT",
     "register_default_outbox_handlers",

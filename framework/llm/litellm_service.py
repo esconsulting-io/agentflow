@@ -133,6 +133,7 @@ from framework.observability.tracing import start_span
 from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
+from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
 from framework.services.outbox_service import enqueue_outbox
 from framework.services.tenant_llm_service import (
@@ -3918,6 +3919,7 @@ class LiteLLMService:
         stream_error_type: str | None,
         stream_start: float,
         first_token_time: float | None,
+        usage_event_key: str | None = None,
     ) -> _StreamAccountingResult:
         usage_cost_span = _start_diagnostic_span(
             response_metadata,
@@ -4012,6 +4014,7 @@ class LiteLLMService:
                 total_cost_usd=float(total_cost or 0.0),
                 pricing_version=pricing_version,
                 pricing_basis=pricing_basis,
+                usage_event_key=usage_event_key,
                 duration_ms=int((time.perf_counter() - stream_start) * 1000),
                 success=completed,
                 error_type=stream_error_type,
@@ -4207,6 +4210,7 @@ class LiteLLMService:
         expected_tool_names: set[str] | None = None,
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
         model_use_case: str = "chat",
+        usage_event_key: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -4580,6 +4584,7 @@ class LiteLLMService:
                 stream_error_type=stream_error_type,
                 stream_start=stream_start,
                 first_token_time=first_token_time,
+                usage_event_key=usage_event_key,
             )
 
             try:
@@ -4681,6 +4686,11 @@ class LiteLLMService:
             tenant_id = get_tenant_id()
         if response_metadata is None:
             response_metadata = {}
+
+        # Resolve the usage-event idempotency key once, here, so the usage event
+        # and the request snapshot share it (and join) across the stream,
+        # non-stream, and error paths below.
+        usage_event_key = usage_event_key or f"llm_usage_{uuid.uuid4().hex}"
 
         # Resolve + price BEFORE reserving capacity. If the BYO policy remaps
         # to an unpriced model (or `resolve_tenant_model` raises), we'd
@@ -5010,6 +5020,37 @@ class LiteLLMService:
             f"timeout={effective_request_timeout:g}s"
         )
 
+        # Durable request-input snapshot, enqueued off the critical path (the
+        # provider call is already committed past preflight here). Shares
+        # ``usage_event_key`` / ``call_id`` with the usage event recorded after
+        # the response. Captures the assembled message array as the agent built
+        # it (``messages``) plus the tool schema — the reconstructable input —
+        # rather than transport decorations (cache tags) added downstream.
+        fire_and_forget(
+            record_llm_request_snapshot(
+                tenant_id=tenant_id,
+                context=context,
+                usage_event_key=usage_event_key,
+                messages=messages,
+                tools=tools,
+                params={
+                    "model": target_model,
+                    "stream": stream,
+                    "temperature": litellm_params.get("temperature"),
+                    "max_tokens": litellm_params.get("max_tokens"),
+                    "top_p": litellm_params.get("top_p"),
+                    "frequency_penalty": litellm_params.get("frequency_penalty"),
+                    "presence_penalty": litellm_params.get("presence_penalty"),
+                    "reasoning_effort": sent_reasoning_effort,
+                    "tool_choice": litellm_params.get("tool_choice"),
+                    "service_tier": effective_service_tier,
+                    "model_use_case": model_use_case,
+                    "response_format": litellm_params.get("response_format"),
+                },
+            ),
+            description="llm_request_snapshot.capture",
+        )
+
         _llm_span_tags = {
             "llm.model": target_model,
             "llm.stream": str(stream),
@@ -5147,6 +5188,7 @@ class LiteLLMService:
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
                                 model_use_case=model_use_case,
+                                usage_event_key=usage_event_key,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
@@ -5184,6 +5226,7 @@ class LiteLLMService:
                     output_tokens=0,
                     cached_tokens=0,
                     cache_write_tokens=0,
+                    usage_event_key=usage_event_key,
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=False,
                     error_type=type(e).__name__,
@@ -5486,6 +5529,7 @@ class LiteLLMService:
                         output_tokens=0,
                         cached_tokens=0,
                         cache_write_tokens=0,
+                        usage_event_key=usage_event_key,
                         duration_ms=int((time.perf_counter() - request_start) * 1000),
                         success=False,
                         error_type=type(e).__name__,
@@ -6462,6 +6506,12 @@ class LiteLLMService:
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         _install_shared_http_client_for_request(response_metadata)
 
+        # Native Responses API path only (non-chaining providers returned above via
+        # create_chat_completion, which owns its own key). Resolve the usage-event
+        # idempotency key once here so the usage event and the request snapshot
+        # share it across the stream / non-stream / error paths below.
+        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
+
         previous_response_id = response_metadata.get("previous_response_id")
 
         with _diagnostic_span(
@@ -6679,6 +6729,41 @@ class LiteLLMService:
         request_start = time.perf_counter()
         reasoning_param = params.get("reasoning")
         sent_reasoning_effort = params.get("reasoning_effort")
+
+        # Durable request-input snapshot, off the critical path. Captures the
+        # assembled chat-format ``messages`` / ``tools`` the agent built — the
+        # same reconstructable input the chat path captures — not the Responses
+        # ``input`` items the provider ultimately receives. The system content and
+        # tool schema are byte-identical to what create_response converts and
+        # sends (instructions + responses-format tools); a chained call whose wire
+        # input is trimmed to the pending turn is expected to reconstruct cleanly
+        # here because ``messages`` still carries the full history. Shares
+        # ``usage_event_key`` / ``call_id`` with the usage event below.
+        fire_and_forget(
+            record_llm_request_snapshot(
+                tenant_id=tenant_id,
+                context=context,
+                usage_event_key=usage_event_key,
+                messages=messages,
+                tools=tools,
+                params={
+                    "api": "responses",
+                    "model": target_model,
+                    "stream": stream,
+                    "temperature": params.get("temperature"),
+                    "max_tokens": max_tokens,
+                    "top_p": params.get("top_p"),
+                    "reasoning_effort": sent_reasoning_effort,
+                    "tool_choice": params.get("tool_choice"),
+                    "service_tier": effective_service_tier,
+                    "model_use_case": model_use_case,
+                    "response_format": response_format,
+                    "uses_previous_response_id": bool(previous_response_id),
+                },
+            ),
+            description="llm_request_snapshot.capture",
+        )
+
         _set_diagnostic_fields(
             response_metadata,
             _OPEN_MODEL_STREAM_DIAGNOSTIC,
@@ -6857,6 +6942,7 @@ class LiteLLMService:
                         total_cost_usd=float(total_cost or 0.0),
                         pricing_version=pricing_version,
                         pricing_basis=pricing_basis,
+                        usage_event_key=usage_event_key,
                         duration_ms=int(request_duration * 1000),
                         success=True,
                         metadata={
@@ -6961,6 +7047,7 @@ class LiteLLMService:
                             output_tokens=0,
                             cached_tokens=0,
                             cache_write_tokens=0,
+                            usage_event_key=usage_event_key,
                             duration_ms=int((time.perf_counter() - request_start) * 1000),
                             success=False,
                             error_type=type(e).__name__,
@@ -6985,6 +7072,7 @@ class LiteLLMService:
                         output_tokens=0,
                         cached_tokens=0,
                         cache_write_tokens=0,
+                        usage_event_key=usage_event_key,
                         duration_ms=int((time.perf_counter() - request_start) * 1000),
                         success=False,
                         error_type=type(e).__name__,
@@ -7104,6 +7192,7 @@ class LiteLLMService:
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
                             model_use_case=model_use_case,
+                            usage_event_key=usage_event_key,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
@@ -7143,6 +7232,7 @@ class LiteLLMService:
                     output_tokens=0,
                     cached_tokens=0,
                     cache_write_tokens=0,
+                    usage_event_key=usage_event_key,
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=False,
                     error_type=type(e).__name__,
@@ -7170,6 +7260,7 @@ class LiteLLMService:
                 output_tokens=0,
                 cached_tokens=0,
                 cache_write_tokens=0,
+                usage_event_key=usage_event_key,
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
                 error_type=type(e).__name__,

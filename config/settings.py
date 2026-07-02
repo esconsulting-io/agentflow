@@ -260,6 +260,33 @@ MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH
 # Refresh credentials that expire within this lead time on each scan.
 MCP_TOKEN_REFRESH_LEAD_SECONDS = _positive_int_env("MCP_TOKEN_REFRESH_LEAD_SECONDS", "600")
 
+# ============ LLM REQUEST SNAPSHOTS ============
+# Durable capture of the assembled request input (system/developer prefix,
+# serialized tool schema, and a hash of the agent-built message array) for every
+# LLM call, enqueued via the same outbox path as the usage event. Default ON; set
+# to false to disable capture entirely. ``SAMPLE_RATE`` (0..1) keeps a random
+# fraction of calls when full capture is too costly — 1.0 captures every call.
+LLM_REQUEST_SNAPSHOT_ENABLED = os.getenv("LLM_REQUEST_SNAPSHOT_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+
+def _unit_fraction_env(name: str, default: str) -> float:
+    """Read a float in the inclusive ``[0.0, 1.0]`` range, failing fast on bad values."""
+    value = float(os.getenv(name, default))
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be a float in [0.0, 1.0]")
+    return value
+
+
+LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMPLE_RATE", "1.0")
+# The llm_request_snapshot_reaper scheduled job deletes snapshot rows older than
+# this, then sweeps any blob no longer referenced by a surviving snapshot.
+LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
+
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
 # Website KB ingestion runs as an in-process FastAPI BackgroundTasks job; a
 # worker restart mid-crawl strands a KB at processing_status "queued"/"processing"
