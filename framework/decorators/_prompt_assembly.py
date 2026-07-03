@@ -14,6 +14,8 @@ def build_system_prompt_from_decorator(
     """Resolve the system prompt for an agent decorator.
 
     Priority: system_prompt > role/blocks assembly > None (runtime fallback).
+    When role is provided without an explicit block list, the agent's default
+    prompt blocks are used and the role block is inserted only if absent.
     """
     if system_prompt is not None:
         return system_prompt
@@ -23,12 +25,20 @@ def build_system_prompt_from_decorator(
 
     from framework.prompts import build_prompt
     from framework.prompts.agent_blocks import get_agent_blocks
+    from framework.prompts.configuration import validate_prompt_block_ids
 
-    resolved_blocks = blocks if blocks is not None else get_agent_blocks(agent_name)
-    if role is not None and "role" not in resolved_blocks:
-        raise ValueError("role= requires the 'role' block to be included in blocks=")
+    resolved_blocks = validate_prompt_block_ids(
+        list(blocks) if blocks is not None else list(get_agent_blocks(agent_name)),
+        field_name="blocks",
+    )
+    if role is not None:
+        if blocks is None:
+            if "role" not in resolved_blocks:
+                resolved_blocks.insert(0, "role")
+        elif "role" not in resolved_blocks:
+            raise ValueError("role= requires the 'role' block to be included in blocks=")
 
-    overrides = dict(block_overrides or {})
+    overrides = dict(block_overrides) if block_overrides is not None else {}
     if role is not None:
         overrides["role"] = {"content": role}
 

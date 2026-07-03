@@ -471,7 +471,6 @@ async def test_service_resolves_database_per_tenant_call(monkeypatch, _isolate_s
     monkeypatch.setattr(settings_service_module, "get_database", _get_database)
 
     svc = SettingsService()
-    await svc.initialize()
 
     tenant_a_settings = await svc.get_settings("user-1")
     tenant_ctx["current"] = "tenant-b"

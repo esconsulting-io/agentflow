@@ -72,11 +72,11 @@ class RuntimeContext:
         self.set_context_snapshots(self.context_snapshots)
         self.set_context_blocks_injected(self.context_blocks_injected)
         self.set_prepared_runtime_prompt_block_names(self.prepared_runtime_prompt_block_names)
-        self.user_prompt_prefix_blocks = _clean_string_list(
+        self.user_prompt_prefix_blocks = _exact_string_list_or_empty(
             self.user_prompt_prefix_blocks,
             "user_prompt_prefix_blocks",
         )
-        self.user_prompt_reminder_blocks = _clean_string_list(
+        self.user_prompt_reminder_blocks = _exact_string_list_or_empty(
             self.user_prompt_reminder_blocks,
             "user_prompt_reminder_blocks",
         )
@@ -159,22 +159,34 @@ class RuntimeContext:
             block_name = _runtime_prompt_block_name(key)
             if not isinstance(value, str):
                 raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{key}' must be a string")
-            stripped = value.strip()
-            if stripped:
-                runtime_blocks[block_name] = stripped
+            if not value:
+                raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{key}' cannot be empty")
+            if value != value.strip():
+                raise ValueError(
+                    f"Runtime context field 'runtime_prompt_blocks.{key}' cannot include surrounding whitespace"
+                )
+            runtime_blocks[block_name] = value
         self.runtime_prompt_blocks = runtime_blocks
 
     def add_runtime_prompt_block(self, name: str, content: str) -> None:
         block_name = _runtime_prompt_block_name(name)
         if not isinstance(content, str):
             raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{name}' must be a string")
-        stripped = content.strip()
-        if stripped:
-            self.runtime_prompt_blocks[block_name] = stripped
+        if not content:
+            raise ValueError(f"Runtime context field 'runtime_prompt_blocks.{name}' cannot be empty")
+        if content != content.strip():
+            raise ValueError(
+                f"Runtime context field 'runtime_prompt_blocks.{name}' cannot include surrounding whitespace"
+            )
+        self.runtime_prompt_blocks[block_name] = content
 
     def add_user_prompt_blocks(self, *, prefixes: list[str] | None = None, reminders: list[str] | None = None) -> None:
-        self.user_prompt_prefix_blocks.extend(_clean_string_list(prefixes, "user_prompt_prefix_blocks"))
-        self.user_prompt_reminder_blocks.extend(_clean_string_list(reminders, "user_prompt_reminder_blocks"))
+        self.user_prompt_prefix_blocks.extend(
+            _exact_string_list_or_empty(prefixes, "user_prompt_prefix_blocks", allow_none=True)
+        )
+        self.user_prompt_reminder_blocks.extend(
+            _exact_string_list_or_empty(reminders, "user_prompt_reminder_blocks", allow_none=True)
+        )
 
     def set_prompt_block_overrides(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> None:
         self.prompt_block_overrides = _nested_mapping_copy(overrides, "prompt_block_overrides")
@@ -193,11 +205,12 @@ class RuntimeContext:
         self.context_snapshots = _snapshot_mapping(snapshots, "context_snapshots")
 
     def set_context_blocks_injected(self, block_names: list[str]) -> None:
-        self.context_blocks_injected = _clean_string_list(block_names, "context_blocks_injected")
+        self.context_blocks_injected = _exact_string_list_or_empty(block_names, "context_blocks_injected")
 
     def set_prepared_runtime_prompt_block_names(self, block_names: list[str]) -> None:
-        self.prepared_runtime_prompt_block_names = list(
-            dict.fromkeys(_clean_string_list(block_names, "prepared_runtime_prompt_block_names"))
+        self.prepared_runtime_prompt_block_names = _unique_exact_string_list_or_empty(
+            block_names,
+            "prepared_runtime_prompt_block_names",
         )
 
     def strip_prepared_prompt_state(self) -> None:
@@ -241,7 +254,7 @@ def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:
 
 
 def _exclude_prompt_blocks_by_opening_tag(blocks: list[str], opening_tags: set[str]) -> list[str]:
-    return [block for block in blocks if not any(block.strip().startswith(tag) for tag in opening_tags)]
+    return [block for block in blocks if not any(block.startswith(tag) for tag in opening_tags)]
 
 
 def _optional_string(value: Any, field_name: str) -> str | None:
@@ -398,19 +411,36 @@ def _string_dict(value: Any, field_name: str) -> dict[str, str] | None:
     return strings
 
 
-def _clean_string_list(values: list[Any] | None, field_name: str) -> list[str]:
-    if values is None:
+def _exact_string_list_or_empty(
+    values: Any,
+    field_name: str,
+    *,
+    allow_none: bool = False,
+) -> list[str]:
+    if values is None and allow_none:
         return []
     if not isinstance(values, list):
         raise ValueError(f"Runtime context field '{field_name}' must be a list")
-    cleaned: list[str] = []
+    names: list[str] = []
     for index, value in enumerate(values):
         if not isinstance(value, str):
             raise ValueError(f"Runtime context field '{field_name}[{index}]' must be a string")
-        stripped = value.strip()
-        if stripped:
-            cleaned.append(stripped)
-    return cleaned
+        if not value:
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot be empty")
+        if value != value.strip():
+            raise ValueError(f"Runtime context field '{field_name}[{index}]' cannot include surrounding whitespace")
+        names.append(value)
+    return names
+
+
+def _unique_exact_string_list_or_empty(values: Any, field_name: str) -> list[str]:
+    names = _exact_string_list_or_empty(values, field_name)
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            raise ValueError(f"Runtime context field '{field_name}' contains duplicate value {name!r}")
+        seen.add(name)
+    return names
 
 
 def _exact_string_list(values: Any, field_name: str) -> list[str]:

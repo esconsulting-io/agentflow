@@ -71,9 +71,9 @@ def sub_agent(
         if not issubclass(cls, SubAgent):
             raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
 
-        from framework.content_layout import normalize_agents
+        from framework.content_layout import validate_agent_names
 
-        parent_names = normalize_agents(parents)
+        parent_names = validate_agent_names(parents, field_name="parents", allow_single=True)
 
         try:
             valid_input_model = input_model is None or issubclass(input_model, BaseModel)
@@ -107,7 +107,10 @@ def sub_agent(
             enable_reflection=enable_reflection,
             custom_instructions=custom_instructions,
             additional_context_for_prompt=additional_context_for_prompt,
-            llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
+            llm_config=normalize_llm_config(
+                llm_config if llm_config is not None else {},
+                defaults=DEFAULT_TOOL_LLM_CONFIG,
+            ),
             max_reflection_attempts=max_reflection_attempts,
             voice=voice,
             style=style,

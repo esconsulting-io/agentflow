@@ -1,54 +1,64 @@
 """
-Shared normalization helpers for prompt configuration payloads.
+Shared validation helpers for prompt configuration payloads.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from framework.prompts.errors import PromptBlockContractError
+
 CUSTOM_INSTRUCTIONS_BLOCK_ID = "custom_instructions"
 
 
-def normalize_prompt_block_ids(
+def validate_prompt_block_ids(
     value: Any,
     *,
-    allowed_block_ids: set[str] | None = None,
+    field_name: str = "prompt block IDs",
 ) -> list[str]:
     if not isinstance(value, list):
-        return []
+        raise PromptBlockContractError(f"{field_name} must be a list")
 
-    normalized: list[str] = []
+    validated: list[str] = []
     seen: set[str] = set()
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        block_id = item.strip()
-        if not block_id or block_id in seen:
-            continue
-        if allowed_block_ids is not None and block_id not in allowed_block_ids:
-            continue
-        normalized.append(block_id)
+    for index, block_id in enumerate(value):
+        if not isinstance(block_id, str):
+            raise PromptBlockContractError(f"{field_name} at index {index} must be a string")
+        if not block_id:
+            raise PromptBlockContractError(f"{field_name} at index {index} cannot be blank")
+        if block_id != block_id.strip():
+            raise PromptBlockContractError(
+                f"{field_name} at index {index} cannot contain leading or trailing whitespace"
+            )
+        if block_id in seen:
+            raise PromptBlockContractError(f"duplicate {field_name} value {block_id!r}")
+        validated.append(block_id)
         seen.add(block_id)
-    return normalized
+    return validated
 
 
-def normalize_prompt_custom_instructions(value: Any) -> str | None:
-    if not isinstance(value, str):
+def validate_prompt_custom_instructions(value: Any) -> str | None:
+    if value is None:
         return None
-    cleaned = value.strip()
-    return cleaned or None
+    if not isinstance(value, str):
+        raise PromptBlockContractError("custom_instructions must be a string")
+    if not value:
+        raise PromptBlockContractError("custom_instructions cannot be blank")
+    if value != value.strip():
+        raise PromptBlockContractError("custom_instructions cannot contain leading or trailing whitespace")
+    return value
 
 
 def static_block_ids_with_custom_instructions(
     static_block_ids: Any,
     custom_instructions: Any,
 ) -> list[str]:
-    """Normalize static block IDs and sync the virtual custom-instructions block."""
+    """Validate static block IDs and sync the virtual custom-instructions block."""
     block_ids = [
         block_id
-        for block_id in normalize_prompt_block_ids(static_block_ids)
+        for block_id in validate_prompt_block_ids(static_block_ids, field_name="static_block_ids")
         if block_id != CUSTOM_INSTRUCTIONS_BLOCK_ID
     ]
-    if normalize_prompt_custom_instructions(custom_instructions) is not None:
+    if validate_prompt_custom_instructions(custom_instructions) is not None:
         block_ids.append(CUSTOM_INSTRUCTIONS_BLOCK_ID)
     return block_ids

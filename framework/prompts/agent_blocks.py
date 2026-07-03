@@ -14,7 +14,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
     prompt_block_enabled,
@@ -32,10 +31,11 @@ _UNORDERED_SORT_KEY: int = 10_000
 def get_agent_blocks(agent_name: str) -> list[str]:
     """Return the ordered list of static block names for ``agent_name``.
 
-    Blocks are included when their targeting matches the agent (empty ``agents``
-    list means all agents, or the name must be in the list). Sync-renderer-only
-    blocks (``datetime``, ``custom``, ``examples``) are excluded — they are
-    called on demand by PromptBuilder rather than auto-injected.
+    Blocks are included when their targeting matches the agent (omitted
+    targeting means all agents, or the name must be in the target set).
+    Sync-renderer-only blocks (``datetime``, ``custom``, ``examples``) are
+    excluded — they are called on demand by PromptBuilder rather than
+    auto-injected.
 
     Blocks are sorted by ``(order, name)``. The ``name`` tiebreaker makes the
     render sequence deterministic purely from registry state — it does not
@@ -68,20 +68,6 @@ def get_agent_blocks_with_overrides(
     )
     registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
     return [reg.name for reg, _override in registrations]
-
-
-def filter_agent_static_block_ids(
-    agent_name: str,
-    static_block_ids: list[str],
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-) -> list[str]:
-    """Keep only static block IDs currently available to ``agent_name``."""
-    if not prompt_block_overrides:
-        return static_block_ids
-
-    allowed_block_ids = set(get_agent_blocks_with_overrides(agent_name, prompt_block_overrides))
-    allowed_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
-    return [block_id for block_id in static_block_ids if block_id in allowed_block_ids]
 
 
 def get_agent_static_content_overrides(
@@ -121,7 +107,6 @@ def list_agents() -> list[str]:
 
 
 __all__ = [
-    "filter_agent_static_block_ids",
     "get_agent_blocks",
     "get_agent_blocks_with_overrides",
     "get_agent_static_content_overrides",

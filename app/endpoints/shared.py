@@ -7,7 +7,16 @@ import re
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
@@ -43,8 +52,15 @@ from framework.database.base import (
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import validate_style, validate_verbosity, validate_voice
-from framework.prompts.block_registry import normalize_prompt_mode, normalize_prompt_tags, validate_prompt_block_name
-from framework.prompts.configuration import normalize_prompt_custom_instructions
+from framework.prompts.block_registry import (
+    default_prompt_block_message,
+    default_prompt_block_mode,
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_mode,
+    validate_prompt_tags,
+)
+from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.artifact_service import ArtifactService
@@ -907,7 +923,7 @@ class InlinePromptBlock(BaseModel):
     @field_validator("tags")
     @classmethod
     def validate_tags(cls, value: list[str]) -> list[str]:
-        return normalize_prompt_tags(value)
+        return validate_prompt_tags(value)
 
     @field_validator("body")
     @classmethod
@@ -921,8 +937,9 @@ class InlinePromptBlock(BaseModel):
         if self.scope is None:
             self.scope = "turn"
         if self.message is None:
-            self.message = "user" if self.scope == "turn" else "system"
-        self.mode = normalize_prompt_mode(self.mode, default="real_time" if self.scope == "turn" else "cached")
+            self.message = default_prompt_block_message(self.scope)
+        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
+        self.mode = validate_prompt_mode(self.mode, default=default_prompt_block_mode(self.scope))
         return self
 
 
@@ -1651,26 +1668,13 @@ class PromptConfigurationRequest(BaseModel):
 
     @field_validator("static_block_ids", "dynamic_block_ids", mode="before")
     @classmethod
-    def validate_block_ids(cls, value: Any) -> list[str]:
-        if not isinstance(value, list):
-            raise ValueError("block IDs must be a list")
-        seen: set[str] = set()
-        for index, block_id in enumerate(value):
-            if not isinstance(block_id, str):
-                raise ValueError(f"block ID at index {index} must be a string")
-            if not block_id:
-                raise ValueError(f"block ID at index {index} cannot be blank")
-            if block_id != block_id.strip():
-                raise ValueError(f"block ID at index {index} cannot contain leading or trailing whitespace")
-            if block_id in seen:
-                raise ValueError(f"duplicate block ID {block_id!r}")
-            seen.add(block_id)
-        return value
+    def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
+        return validate_prompt_block_ids(value, field_name=info.field_name)
 
     @field_validator("custom_instructions")
     @classmethod
-    def normalize_custom_instructions(cls, value: str | None) -> str | None:
-        return normalize_prompt_custom_instructions(value)
+    def validate_custom_instructions(cls, value: str | None) -> str | None:
+        return validate_prompt_custom_instructions(value)
 
 
 class PromptConfigurationResponse(BaseModel):
@@ -1681,6 +1685,11 @@ class PromptConfigurationResponse(BaseModel):
     dynamic_block_ids: list[str]
     custom_instructions: str | None = None
     last_updated: str | None = None
+
+    @field_validator("static_block_ids", "dynamic_block_ids", mode="before")
+    @classmethod
+    def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
+        return validate_prompt_block_ids(value, field_name=info.field_name)
 
 
 class SystemPromptPreviewRequest(BaseModel):

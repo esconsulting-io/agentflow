@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 import json as _json
 from typing import Any
 
-from framework.content_layout import normalize_agents
+from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.logging.enhanced_logger import get_logger
 
@@ -87,7 +87,7 @@ def system_kb(
     id: str,
     name: str,
     description: str,
-    agents: str | list[str] | None,
+    agents: list[str] | None,
     is_public: bool = True,
     source_path: str | None = None,
     tags: list[str] | None = None,
@@ -101,7 +101,7 @@ def system_kb(
         id: Stable UUID for this KB.
         name: Human-readable KB name (unique).
         description: What this KB contains.
-        agents: Agent name(s) to assign this KB to via ``agent_knowledge_bases``.
+        agents: Exact agent names to assign this KB to via ``agent_knowledge_bases``.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
             auto-ingestion on first boot. If set and the KB has zero
@@ -113,7 +113,7 @@ def system_kb(
     """
     merged_config = {
         **_DEFAULT_CONFIG,
-        "tags": tags or [],
+        "tags": _validate_system_kb_tags(tags),
         "icon": icon,
         "icon_color": icon_color,
         **config_overrides,
@@ -123,7 +123,7 @@ def system_kb(
         id=id,
         name=name,
         description=description,
-        agents=tuple(normalize_agents(agents)),
+        agents=tuple(validate_agent_names(agents)),
         is_public=is_public,
         source_path=source_path,
         config=merged_config,
@@ -142,6 +142,27 @@ def system_kb(
         raise ValueError(f"Duplicate system_kb id {id!r} for {name!r}; already used by {duplicate_id!r}.")
 
     SYSTEM_KB_SPECS[name] = candidate
+
+
+def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise TypeError("system_kb tags must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, tag in enumerate(tags):
+        if not isinstance(tag, str):
+            raise TypeError(f"system_kb tags[{index}] must be a string")
+        if not tag:
+            raise ValueError(f"system_kb tags[{index}] cannot be blank")
+        if tag != tag.strip():
+            raise ValueError(f"system_kb tags[{index}] cannot contain leading or trailing whitespace")
+        if tag in seen:
+            raise ValueError(f"system_kb tags contains duplicate value {tag!r}")
+        seen.add(tag)
+        validated.append(tag)
+    return validated
 
 
 # ---------------------------------------------------------------------------

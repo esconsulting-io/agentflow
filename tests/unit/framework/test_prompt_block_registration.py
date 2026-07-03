@@ -49,6 +49,13 @@ class TestPromptBlockMetadataDefaults:
         with pytest.raises(ValueError, match="Invalid prompt block mode"):
             PromptBlockRegistration(name="turn_context", mode="realtime")  # type: ignore[arg-type]
 
+        with pytest.raises(ValueError, match="Invalid prompt block mode"):
+            PromptBlockRegistration(name="turn_context", mode=" real_time ")  # type: ignore[arg-type]
+
+    def test_turn_scope_rejects_system_message(self):
+        with pytest.raises(ValueError, match="message must be 'user' when scope is 'turn'"):
+            PromptBlockRegistration(name="turn_context", scope="turn", message="system")
+
     def test_invalid_name_raises(self):
         with pytest.raises(ValueError, match="Invalid prompt block name"):
             PromptBlockRegistration(name="Bad-Name")

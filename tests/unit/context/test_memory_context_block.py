@@ -154,6 +154,13 @@ async def test_scope_key_changes_with_agent_id():
     assert key_y != key_no_agent
 
 
+async def test_user_memory_registration_targets_all_agents_by_default():
+    reg = prompt_block_registry.get_block("user_memory")
+
+    assert reg is not None
+    assert reg.agents == []
+
+
 async def test_memory_policy_can_skip_agent_core_when_agent_active():
     set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
     set_memory_policy({"include_user_core": True, "include_agent_core": False})

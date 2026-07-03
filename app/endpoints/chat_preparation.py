@@ -53,19 +53,21 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
+    PromptBlockRowsLoadError,
     build_registered_prompt_blocks,
     filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
 )
+from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_blocks import (
-    add_system_blocks_to_request_context,
-    add_user_blocks_to_request_context,
+    add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
-    route_configured_registered_prompt_blocks,
+    merge_prompt_block_groups,
     route_prompt_blocks,
+    route_registered_prompt_blocks,
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.services import agent_chat_runtime
@@ -181,6 +183,15 @@ async def _with_timeout_tracked(coro, timeout_sec: float, default, label: str) -
         return _GatherOutcome(default, True)
 
 
+async def _with_required_timeout(coro, timeout_sec: float, label: str):
+    """Run a required pre-LLM dependency with a timeout."""
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout_sec)
+    except asyncio.TimeoutError as exc:
+        logger.warning(f"Required pre-LLM task '{label}' timed out after {timeout_sec:.1f}s")
+        raise HTTPException(status_code=504, detail=f"Required preparation step timed out: {label}") from exc
+
+
 async def _cancel_and_drain_tasks(tasks: list[asyncio.Task[Any]]) -> None:
     """Cancel started tasks and observe their results before the caller exits."""
     if not tasks:
@@ -267,7 +278,9 @@ async def _build_prompt_block_sources_for_agent(
             (None, fallback_db_prompt_blocks),
             label,
         )
-    except Exception as exc:  # noqa: BLE001 - prompt blocks are non-critical pre-LLM context
+    except (PromptBlockRowsLoadError, PromptBlockContractError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - non-contract block build failures can degrade with a model warning
         logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
         return None, fallback_db_prompt_blocks
 
@@ -446,11 +459,13 @@ def _build_persisted_turn_input(
     rebuilds can show the model the same user-turn context. Controller-owned
     state, such as active goals, stays out of replay and is reloaded fresh.
     """
-    prefixes = list(runtime_prompt_groups.sorted_user_prefixes())
-    reminders = list(runtime_prompt_groups.sorted_user_reminders())
-    if registered_prompt_groups is not None:
-        prefixes.extend(registered_prompt_groups.sorted_user_prefixes())
-        reminders.extend(registered_prompt_groups.sorted_user_reminders())
+    merged_prompt_groups = (
+        merge_prompt_block_groups(runtime_prompt_groups, registered_prompt_groups)
+        if registered_prompt_groups is not None
+        else runtime_prompt_groups
+    )
+    prefixes = list(merged_prompt_groups.sorted_user_prefixes())
+    reminders = list(merged_prompt_groups.sorted_user_reminders())
     if reminder_blocks:
         reminders.extend(reminder_blocks)
     replay_content = build_user_turn_input_with_runtime_context(
@@ -503,7 +518,6 @@ ContextLoadingWarningCode = Literal[
     "search_failed",
     "search_timeout",
     "prompt_blocks_degraded",
-    "prompt_config_degraded",
 ]
 
 
@@ -1220,33 +1234,31 @@ async def _prepare_agent_chat_run(
     recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
-        _with_timeout_tracked(
+        _with_required_timeout(
             load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-            [],
             timeout_label("prompt_block_rows"),
         ),
     )
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
-        _with_timeout_tracked(
+        _with_required_timeout(
             _load_prompt_configs(current_user.auth0_user_id),
             _GATHER_TIMEOUT_PROMPT_CONFIGS,
-            {},
             "prompt_configs",
         ),
     )
 
     async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:
-        prompt_configs_outcome, all_db_prompt_blocks_outcome = await asyncio.gather(
+        loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
         return await _build_prompt_block_sources_for_agent(
             agent,
-            prompt_configs=prompt_configs_outcome.value,
+            prompt_configs=loaded_prompt_configs,
             preload_only=False,
             label=timeout_label("prompt_blocks"),
-            db_prompt_blocks=all_db_prompt_blocks_outcome.value,
+            db_prompt_blocks=loaded_db_prompt_blocks,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())
@@ -1263,15 +1275,12 @@ async def _prepare_agent_chat_run(
         context_resolution,
         kb_search,
         user_profile,
-        prompt_configs_outcome,
-        all_db_prompt_blocks_outcome,
+        prompt_configs,
+        all_db_prompt_blocks,
         prompt_block_sources,
     ) = gathered[: len(fixed_tasks)]
     archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_matches = conversation_recall_task.result() if conversation_recall_task is not None else None
-    prompt_configs = prompt_configs_outcome.value
-    all_db_prompt_blocks = all_db_prompt_blocks_outcome.value
-    prompt_config = _prompt_config_for_agent(prompt_configs, agent)
 
     (
         conversation_history,
@@ -1289,20 +1298,12 @@ async def _prepare_agent_chat_run(
     # load that feeds it — as silent system-prompt degradation worth warning
     # the model about, so it doesn't answer as if its full instructions loaded.
     context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
-    if context_blocks_snapshot is None or all_db_prompt_blocks_outcome.degraded:
+    if context_blocks_snapshot is None:
         context_loading_warnings.append(
             ContextLoadingWarning(
                 source="system_prompt",
                 code="prompt_blocks_degraded",
                 message="Part of the agent's configured system prompt could not be loaded for this turn.",
-            )
-        )
-    if prompt_configs_outcome.degraded:
-        context_loading_warnings.append(
-            ContextLoadingWarning(
-                source="system_prompt",
-                code="prompt_config_degraded",
-                message="The agent's prompt configuration could not be loaded for this turn.",
             )
         )
     context_snapshot_map = build_context_snapshot_map(
@@ -1387,18 +1388,14 @@ async def _prepare_agent_chat_run(
             await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
         )
     runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
-    registered_prompt_groups = route_configured_registered_prompt_blocks(
+    registered_prompt_groups = route_registered_prompt_blocks(
         context_blocks_snapshot,
         agent_name=agent.name,
-        prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
         prompt_block_overrides=prompt_block_overrides,
     )
-    add_system_blocks_to_request_context(request_context, runtime_prompt_groups.sorted_system())
-    add_user_blocks_to_request_context(
-        request_context,
-        prefixes=runtime_prompt_groups.sorted_user_prefixes(),
-        reminders=[*runtime_prompt_groups.sorted_user_reminders(), *memory_reminder_blocks],
-    )
+    if memory_reminder_blocks:
+        runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")
+    add_prompt_block_groups_to_request_context(request_context, runtime_prompt_groups)
     active_goal_snapshot = None
     if _conversation_has_active_goal_projection(conversation):
         step_start = time.perf_counter()
@@ -1412,7 +1409,6 @@ async def _prepare_agent_chat_run(
         request_context=request_context,
         runtime_prompt_groups=runtime_prompt_groups,
         registered_prompt_groups=registered_prompt_groups,
-        reminder_blocks=memory_reminder_blocks,
     )
     # Snapshot for the _prepare_request_context cache.
     # None = timed out / failed (mixin skips rebuild); {} = no blocks configured.

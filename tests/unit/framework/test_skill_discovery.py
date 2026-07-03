@@ -361,6 +361,48 @@ def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_
     )
 
 
+@pytest.mark.parametrize(
+    ("frontmatter_agents", "expected_substring"),
+    [
+        ("agents: MainAgent", "must be a list"),
+        ("agents: [' MainAgent']", "leading or trailing whitespace"),
+        ("agents: [MainAgent, MainAgent]", "Duplicate agent 'MainAgent'"),
+    ],
+)
+def test_invalid_skill_agents_are_rejected(
+    monkeypatch, tmp_path: Path, frontmatter_agents: str, expected_substring: str
+):
+    _write_skill_with_frontmatter(
+        tmp_path,
+        "bad-agents-skill",
+        f"description: Bad agents.\n{frontmatter_agents}",
+    )
+
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+    assert load_skill_defaults(root=tmp_path) == []
+    assert any(expected_substring in m for m in warnings), (
+        f"Expected a warning containing {expected_substring!r}; got: {warnings}"
+    )
+
+
+def test_padded_skill_description_is_rejected(monkeypatch, tmp_path: Path):
+    _write_skill_with_frontmatter(
+        tmp_path,
+        "padded-description-skill",
+        "description: ' Padded description '\ntags: []",
+    )
+
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+    assert load_skill_defaults(root=tmp_path) == []
+    assert any("description' cannot contain surrounding whitespace" in m for m in warnings)
+
+
 class TestTagsField:
     """Tags are an opt-in list of kebab-case labels for filter / grouping."""
 
@@ -396,29 +438,33 @@ class TestTagsField:
         [skill] = load_skill_defaults(root=tmp_path)
         assert skill.tags == ["email", "drafting", "agent-playbook"]
 
-    def test_duplicate_tags_collapse(self, tmp_path: Path):
+    def test_duplicate_tags_reject_skill(self, monkeypatch, tmp_path: Path):
         _write_skill_with_frontmatter(
             tmp_path,
             "dup-tags-skill",
             "description: Dup tags.\ntags:\n  - email\n  - email\n  - drafting",
         )
 
+        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        [skill] = load_skill_defaults(root=tmp_path)
-        assert skill.tags == ["email", "drafting"]
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any("Duplicate tag 'email'" in m for m in warnings)
 
-    def test_whitespace_is_stripped(self, tmp_path: Path):
+    def test_whitespace_tags_reject_skill(self, monkeypatch, tmp_path: Path):
         _write_skill_with_frontmatter(
             tmp_path,
             "whitespace-tags-skill",
             "description: Whitespace.\ntags:\n  - '  email  '\n  - 'drafting'",
         )
 
+        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        [skill] = load_skill_defaults(root=tmp_path)
-        assert skill.tags == ["email", "drafting"]
+        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+        assert load_skill_defaults(root=tmp_path) == []
+        assert any("cannot contain surrounding whitespace" in m for m in warnings)
 
     @pytest.mark.parametrize(
         ("frontmatter_tags", "expected_substring"),
@@ -464,7 +510,7 @@ class TestTagsField:
         )
 
     def test_too_many_tags_rejected(self, monkeypatch, tmp_path: Path):
-        from framework.skills.defaults import MAX_TAGS_PER_SKILL
+        from framework.skills.validation import MAX_TAGS_PER_SKILL
 
         too_many = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1))
         _write_skill_with_frontmatter(
@@ -478,25 +524,10 @@ class TestTagsField:
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         assert load_skill_defaults(root=tmp_path) == []
-        assert any(f"exceeds {MAX_TAGS_PER_SKILL} entries" in m for m in warnings)
-
-    def test_tag_cap_applies_to_unique_set_not_raw_input(self, tmp_path: Path):
-        """Duplicate-tag payloads at the boundary must load — the cap is on
-        the effective tag set ``_normalize_tags`` produces, not the raw list."""
-        from framework.skills.defaults import MAX_TAGS_PER_SKILL, load_skill_defaults
-
-        unique_lines = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL))
-        _write_skill_with_frontmatter(
-            tmp_path,
-            "boundary-tags-skill",
-            f"description: Boundary tags.\ntags:\n{unique_lines}\n  - tag-0",
-        )
-
-        [skill] = load_skill_defaults(root=tmp_path)
-        assert skill.tags == [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)]
+        assert any(f"At most {MAX_TAGS_PER_SKILL} tags allowed" in m for m in warnings)
 
     def test_too_long_tag_rejected(self, monkeypatch, tmp_path: Path):
-        from framework.skills.defaults import MAX_TAG_LENGTH
+        from framework.skills.validation import MAX_TAG_LENGTH
 
         long_tag = "a" * (MAX_TAG_LENGTH + 1)
         _write_skill_with_frontmatter(

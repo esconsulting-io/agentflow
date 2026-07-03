@@ -322,22 +322,26 @@ async def _sync_tenant_tools(db: Any) -> int:
 
 
 async def _sync_prompt_defaults(db: Any) -> int:
-    """Seed code-defined default block lists into missing tenant prompt defaults.
+    """Converge code-defined default block lists into tenant prompt defaults.
 
     For each system agent, inserts the tenant-default prompt_config row
-    (``user_id IS NULL``) only when one does not already exist. Existing
-    tenant defaults are owned by tenant provisioning/admin flows and must not
-    be overwritten by AgentFlow bootstrap. Per-user overrides
-    (``user_id`` non-null) are untouched.
+    (``user_id IS NULL``) when missing, and updates existing tenant-default
+    rows when code ships new default blocks. Per-user overrides (``user_id``
+    non-null) are untouched.
     """
-    from framework.prompts.agent_blocks import get_agent_blocks
+    from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
+    from framework.prompts.db_blocks import prompt_block_data_to_dict, registered_prompt_block_overrides
     from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 
     agent_names = list(AgentFactory.list_implementations().keys())
     if not agent_names:
         return 0
 
-    seeded = 0
+    prompt_block_overrides = registered_prompt_block_overrides(
+        [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks()]
+    )
+
+    synced = 0
     async with db.async_session_factory() as session:
         rows = await session.execute(
             text(
@@ -358,18 +362,28 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
                     "CAST(:static_block_ids AS jsonb), CAST(:dynamic_block_ids AS jsonb), "
                     "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO NOTHING"
+                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
+                    "static_block_ids = EXCLUDED.static_block_ids, "
+                    "dynamic_block_ids = EXCLUDED.dynamic_block_ids, "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE prompt_configs.static_block_ids IS DISTINCT FROM EXCLUDED.static_block_ids "
+                    "OR prompt_configs.dynamic_block_ids IS DISTINCT FROM EXCLUDED.dynamic_block_ids"
                 ),
                 {
                     "agent_id": agent_id,
-                    "static_block_ids": json.dumps(get_agent_blocks(agent_name)),
-                    "dynamic_block_ids": json.dumps(get_default_dynamic_block_ids(agent_name)),
+                    "static_block_ids": json.dumps(get_agent_blocks_with_overrides(agent_name, prompt_block_overrides)),
+                    "dynamic_block_ids": json.dumps(
+                        get_default_dynamic_block_ids(
+                            agent_name,
+                            prompt_block_overrides=prompt_block_overrides,
+                        )
+                    ),
                 },
             )
-            seeded += result.rowcount or 0
+            synced += result.rowcount or 0
 
         await session.commit()
-    return seeded
+    return synced
 
 
 async def _seed_scheduled_jobs(db: Any) -> int:

@@ -7,6 +7,8 @@ from the personalization contextvar set at request time.
 
 from __future__ import annotations
 
+from html import escape
+
 from config.settings import MAIN_AGENT_NAME
 from framework.personalization import (
     normalize_style,
@@ -60,16 +62,10 @@ async def render() -> str:
             [
                 (
                     "The user provided the following information about themselves. "
-                    "This profile is shown in all conversations, but is usually not relevant."
-                ),
-                (
-                    "Before answering, silently decide if the request is directly related / related / "
-                    "tangentially related / not related to the profile. Only reference the profile when "
-                    "directly related."
+                    "Use it only when the request is directly related."
                 ),
                 "",
-                "About user:",
-                f"```{about_user}```",
+                f"<about_user>{escape(about_user)}</about_user>",
             ]
         )
 
@@ -89,7 +85,9 @@ async def render() -> str:
         lines.extend(preference_lines)
 
         if custom_instructions:
-            lines.extend(["Custom instructions:", f"```{custom_instructions}```"])
+            lines.extend(
+                ["Custom instructions:", f"<custom_instructions>{escape(custom_instructions)}</custom_instructions>"]
+            )
 
     lines.append("</personalization>")
     return "\n".join(lines).strip()

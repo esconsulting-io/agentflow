@@ -209,9 +209,9 @@ async def test_fetch_user_profile_uses_cache_after_success(
     [
         {"title": "old-shape"},
         {"present": True, "title": "old-shape"},
-        {"present": False, "legacy_extra": "stale"},
+        {"present": False, "unexpected_extra": "stale"},
         {"present": True, "is_manager": False, "title": ["Director"]},
-        {"present": True, "is_manager": False, "legacy_extra": "stale"},
+        {"present": True, "is_manager": False, "unexpected_extra": "stale"},
     ],
 )
 async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
@@ -314,7 +314,7 @@ def test_build_request_context_rejects_whitespace_repaired_sub_agent_model():
 
 
 def test_runtime_context_helpers_centralize_private_prompt_state():
-    context = RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+    context = RuntimeContext(runtime_prompt_blocks={"page": "<page>x</page>"})
     context.replace_runtime_prompt_blocks(context.runtime_prompt_blocks)
 
     context.add_user_prompt_blocks(prefixes=["<prefix>a</prefix>"], reminders=["<reminder>b</reminder>"])
@@ -436,12 +436,18 @@ def test_runtime_context_from_payload_rejects_malformed_nested_values():
 
 
 def test_runtime_context_constructor_enforces_same_contract():
-    context = RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+    context = RuntimeContext(runtime_prompt_blocks={"page": "<page>x</page>"})
 
     assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
 
     with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*string"):
         RuntimeContext(runtime_prompt_blocks={"page": 123})  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*surrounding whitespace"):
+        RuntimeContext(runtime_prompt_blocks={"page": "  <page>x</page>  "})
+
+    with pytest.raises(ValueError, match="runtime_prompt_blocks.page.*cannot be empty"):
+        RuntimeContext(runtime_prompt_blocks={"page": ""})
 
 
 def test_runtime_context_rejects_blank_runtime_prompt_block_names():

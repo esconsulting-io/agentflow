@@ -1,11 +1,4 @@
 ---
-agents:
-- MainAgent
-- MeetingsAgent
-- EmailsAgent
-- RecordsAgent
-- TasksAgent
-- ResearchAgent
 category: capabilities
 description: XML syntax for entity mentions in responses
 ---

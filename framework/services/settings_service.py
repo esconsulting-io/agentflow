@@ -139,15 +139,6 @@ class SettingsService:
             raise RuntimeError(f"SettingsService.{operation} requires an active tenant context")
         return tenant
 
-    async def initialize(self):
-        """Initialize the service.
-
-        Kept for backwards compatibility with callers that await service
-        startup. Tenant databases are resolved per call so the singleton never
-        pins the first tenant that touched it.
-        """
-        return None
-
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
 
@@ -231,7 +222,7 @@ class SettingsService:
         # Cache invalidation runs after the DB + settings-cache write so a
         # failure here can't masquerade as a database error. Best-effort:
         # the next read will repopulate from the source of truth. The
-        # only realistic failure is ``_normalize_cache_context_value``
+        # only realistic failure is ``_validate_cache_context_value``
         # raising ``ValueError`` on a bad tenant/user id.
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)

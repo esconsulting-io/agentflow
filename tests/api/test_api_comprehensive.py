@@ -994,7 +994,7 @@ class ComprehensiveAPITests:
                 "dynamic_block_ids": available_dynamic_blocks,
                 "custom_instructions": "Test configuration saved via API",
             }
-            result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/prompts/config", json=config_payload)
+            result = self.client.put(f"/api/v1/agent/{self.test_agent_id}/prompts/config", json=config_payload)
             print_result(result)
             self.record_result(result)
 
@@ -1040,7 +1040,7 @@ class ComprehensiveAPITests:
                     "dynamic_block_ids": available_dynamic_blocks[:1],
                     "custom_instructions": "Sub-agent test configuration",
                 }
-                result = self.client.post(
+                result = self.client.put(
                     f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/prompts/config",
                     json=subagent_config,
                 )

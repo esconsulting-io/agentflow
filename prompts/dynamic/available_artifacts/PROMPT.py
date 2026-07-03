@@ -40,7 +40,6 @@ def _render_xml(specs: Sequence[Artifact]) -> str:
 
 @prompt_block(
     name="available_artifacts",
-    agents=[],
     category="capabilities",
     scope_key=make_scope_key(get_artifacts),
     configurable=True,

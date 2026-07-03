@@ -1,11 +1,4 @@
 ---
-agents:
-- MainAgent
-- MeetingsAgent
-- EmailsAgent
-- RecordsAgent
-- TasksAgent
-- ResearchAgent
 category: core
 description: 'Core execution protocol: task completion and validation'
 ---

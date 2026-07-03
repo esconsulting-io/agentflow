@@ -93,7 +93,6 @@ def _render_xml(
 
 @prompt_block(
     name="available_wiki",
-    agents=[],
     category="capabilities",
     configurable=True,
     ttl=300,

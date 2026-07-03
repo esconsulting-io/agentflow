@@ -59,6 +59,64 @@ def test_numeric_prefix_is_stripped_from_block_name(tmp_path: Path):
     assert result.static == ["soul"]
 
 
+def test_duplicate_numeric_prefix_is_rejected(tmp_path: Path):
+    alpha_folder = _write_static_prompt_md(
+        tmp_path,
+        "10-alpha",
+        "agents: [MainAgent]\ndescription: alpha\ncategory: core",
+    ).parent
+    beta_folder = _write_static_prompt_md(
+        tmp_path,
+        "10-beta",
+        "agents: [MainAgent]\ndescription: beta\ncategory: core",
+    ).parent
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+
+    assert result.static == ["alpha"]
+    duplicate_error = next(
+        message for message in result.errors.values() if "Duplicate prompt folder order prefix 10" in message
+    )
+    assert str(alpha_folder) in duplicate_error
+    assert str(beta_folder) in duplicate_error
+
+
+def test_prompt_block_agents_preserve_exact_names():
+    from framework.prompts.block_registry import prompt_block_registry, static_block
+
+    static_block(
+        "targeted_block",
+        "Group body.",
+        agents=["MainAgent", "ModelCouncilAgent"],
+        category="context",
+    )
+
+    registration = prompt_block_registry.get_block("targeted_block")
+    assert registration is not None
+    assert registration.agents == ["MainAgent", "ModelCouncilAgent"]
+
+
+def test_prompt_block_agent_aliases_are_rejected():
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match="agent alias 'all_sub_agents' is not supported"):
+        static_block(
+            "alias_block",
+            "Group body.",
+            agents=["all_sub_agents"],
+            category="context",
+        )
+
+
+def test_empty_prompt_block_agents_list_is_rejected():
+    from framework.prompts.block_registry import static_block
+
+    with pytest.raises(ValueError, match="agents=\\[\\]"):
+        static_block("ambiguous_agents", "Body.", agents=[], category="context")
+
+
 def test_agent_singular_alias_is_rejected(tmp_path: Path):
     # ``agent:`` (singular) used to be an accepted alias. Plural ``agents:``
     # is now the only supported form; a singular key is flagged as an
@@ -81,6 +139,33 @@ def test_unknown_field_is_rejected(tmp_path: Path):
     result = discover_prompts(tmp_path)
     assert "bad_field" not in result.static
     assert any("Unexpected frontmatter fields" in msg for msg in result.errors.values())
+
+
+@pytest.mark.parametrize(
+    ("frontmatter", "expected"),
+    [
+        ("agents: [MainAgent]\ndescription:\ncategory: context", "``description`` frontmatter field must be a string"),
+        ("agents: [MainAgent]\ndescription: ' padded '\ncategory: context", "cannot contain leading or trailing"),
+        (
+            "agents: [MainAgent]\ndescription: ''\ncategory: context",
+            "``description`` frontmatter field cannot be blank",
+        ),
+        ("agents: [MainAgent]\ndescription: x\ncategory: ''", "``category`` frontmatter field cannot be blank"),
+        ("agents: [MainAgent]\ndescription: x\ncategory: [context]", "``category`` frontmatter field must be a string"),
+        (
+            "agents: [MainAgent]\ndescription: x\ncategory: context\norder: '10'",
+            "``order`` frontmatter field must be an integer",
+        ),
+    ],
+)
+def test_malformed_static_frontmatter_is_rejected(tmp_path: Path, frontmatter: str, expected: str):
+    _write_static_prompt_md(tmp_path, "bad_frontmatter", frontmatter)
+
+    from framework.prompts.discovery import discover_prompts
+
+    result = discover_prompts(tmp_path)
+    assert result.static == []
+    assert any(expected in msg for msg in result.errors.values())
 
 
 def test_non_raising_discovery_logs_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

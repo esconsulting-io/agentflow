@@ -35,7 +35,7 @@ Do not include raw IDs, UUIDs, record IDs, or internal keys in your narrative te
 
 **Syntax:**
 
-Tables: `<table data='[{"col":"val"}]' />` — single quotes, self-closing
+Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` — single quotes, self-closing
 Never use raw HTML `<table>...</table>` or markdown pipe tables in chat responses.
 Charts — all values are **comma-separated inline data** (not column names):
 - `<line_chart title="Revenue by Quarter" x="Q1,Q2,Q3,Q4" y="120,185,210,240" />`
@@ -98,7 +98,7 @@ The runtime injects generated context and events that appear as user-role messag
 
 Current-turn context uses `<system_context>` for resolved references, retrieval results, attachments, datetime, page context, selection context, and other request-scoped material.
 
-Durable conversation events use `<system_event>` for artifact summaries, artifact actions, history compaction notes, and conversation summaries.
+Durable conversation events use a `<system_events>` envelope with named inner blocks for artifact summaries, artifact actions, history compaction notes, and conversation summaries.
 
 1. After you render an artifact, a summary event describes what was shown.
    The user sees the full interactive artifact; you receive a compact summary.
@@ -114,6 +114,6 @@ Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
 - For deep analysis beyond what the summary provides: call `get_cached_result` with the `artifact_id` from the summary.
-- Do not emit `<system_context>`, `<system_event>`, `<artifact_summary>`, or `<artifact_action>` tags.
+- Do not emit `<system_context>`, `<system_events>`, `<artifact_summary>`, or `<artifact_action>` tags.
   These are runtime-provided only.
 </ui>

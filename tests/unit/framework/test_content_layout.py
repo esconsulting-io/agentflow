@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.content_layout import normalize_agents, split_order_prefix
+from framework.content_layout import split_order_prefix, validate_agent_names
 
 
 class TestSplitOrderPrefix:
@@ -25,44 +25,50 @@ class TestSplitOrderPrefix:
         assert split_order_prefix("10soul") == ("10soul", None)
 
 
-class TestNormalizeAgents:
+class TestValidateAgentNames:
     def test_none_returns_empty_list(self):
-        assert normalize_agents(None) == []
+        assert validate_agent_names(None) == []
 
-    def test_empty_string_returns_empty_list(self):
-        assert normalize_agents("") == []
+    def test_empty_string_rejected(self):
+        with pytest.raises(ValueError, match="cannot be blank"):
+            validate_agent_names("", allow_single=True)
 
-    def test_single_string_returns_single_element_list(self):
-        assert normalize_agents("MainAgent") == ["MainAgent"]
+    def test_single_string_requires_opt_in(self):
+        with pytest.raises(TypeError, match="must be list"):
+            validate_agent_names("MainAgent")
 
-    def test_whitespace_stripped_from_single_string(self):
-        assert normalize_agents("  MainAgent  ") == ["MainAgent"]
+    def test_single_string_returns_single_element_list_when_allowed(self):
+        assert validate_agent_names("MainAgent", allow_single=True) == ["MainAgent"]
+
+    def test_whitespace_single_string_rejected(self):
+        with pytest.raises(ValueError, match="cannot contain leading or trailing whitespace"):
+            validate_agent_names("  MainAgent  ", allow_single=True)
 
     def test_list_is_returned_as_list(self):
-        assert normalize_agents(["MainAgent", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
+        assert validate_agent_names(["MainAgent", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
 
-    def test_duplicates_are_removed_preserving_first_occurrence(self):
-        assert normalize_agents(["MainAgent", "MainAgent", "RecordsAgent", "MainAgent"]) == [
-            "MainAgent",
-            "RecordsAgent",
-        ]
+    def test_duplicates_are_rejected(self):
+        with pytest.raises(ValueError, match="duplicate agent name 'MainAgent'"):
+            validate_agent_names(["MainAgent", "MainAgent", "RecordsAgent"])
 
-    def test_whitespace_stripped_from_list_elements(self):
-        assert normalize_agents([" MainAgent ", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
+    def test_whitespace_list_elements_rejected(self):
+        with pytest.raises(ValueError, match="agents\\[0\\] cannot contain leading or trailing whitespace"):
+            validate_agent_names([" MainAgent ", "RecordsAgent"])
 
-    def test_empty_strings_dropped_from_list(self):
-        assert normalize_agents(["MainAgent", "", "  ", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
+    def test_empty_strings_rejected(self):
+        with pytest.raises(ValueError, match="agents\\[1\\] cannot be blank"):
+            validate_agent_names(["MainAgent", "", "RecordsAgent"])
 
     def test_non_string_list_elements_raise(self):
-        with pytest.raises(TypeError, match="agent list entries must be strings; item 1 has type int"):
-            normalize_agents(["MainAgent", 42, None, "RecordsAgent"])
+        with pytest.raises(TypeError, match="agents list entries must be strings; item 1 has type int"):
+            validate_agent_names(["MainAgent", 42, None, "RecordsAgent"])
 
     def test_invalid_type_raises(self):
-        with pytest.raises(TypeError, match="agent must be str | list"):
-            normalize_agents(42)
+        with pytest.raises(TypeError, match="agents must be str | list"):
+            validate_agent_names(42)
 
     def test_dict_raises(self):
         # YAML like ``agents: {key: value}`` decodes to a dict — reject it
         # instead of silently treating the keys as agent names.
-        with pytest.raises(TypeError, match="agent must be str | list"):
-            normalize_agents({"MainAgent": True})
+        with pytest.raises(TypeError, match="agents must be str | list"):
+            validate_agent_names({"MainAgent": True})

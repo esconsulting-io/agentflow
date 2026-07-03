@@ -1,12 +1,14 @@
 ---
 agents:
-- MeetingsAgent
+- DefaultSubAgent
 - EmailsAgent
-- RecordsAgent
-- TasksAgent
-- ResearchAgent
+- MeetingsAgent
 - ModelCouncilAgent
+- RecordsAgent
+- ResearchAgent
+- SlackAgent
 - SnowflakeAgent
+- TasksAgent
 category: capabilities
 description: Delegation semantics and output syntax for sub-agents
 ---
@@ -22,16 +24,11 @@ For normal blocking delegation, go straight to the first needed tool call. Do no
 
 **Preserve IDs.** Always include real IDs from tool results (UUIDs, record IDs, email IDs). The parent needs them to build clickable UI; without them users can't drill in.
 
-**Cache-Ref Handoff.** For retrieval-only list/search/table requests, stop after the domain tool returns a cached result. Your response is agent-to-agent evidence, not user-facing prose. If the tool returned a `cache_id` and summary, use this exact shape and nothing else:
-
-`<cache_handoff tool="TOOL_NAME" cache_id="CACHE_ID" />`
-`<cache_summary>{TOOL_PROVIDED_SUMMARY_JSON}</cache_summary>`
-
-Copy the tool-provided summary object; do not reformat it into bullets, headings, rankings, or a user-ready answer. Include page/cursor metadata and concrete caveats only inside the summary JSON when the tool provided them. Do not call `get_cached_result` just to turn cached rows into prose, and do not copy rows or long records into your reply. The parent can use the `cache_id` to hydrate the complete cached data when final synthesis needs it. If the delegated task requires domain analysis that is not already in the tool summary (filter, compare, verify completeness, choose candidates), call `get_cached_result` yourself, do that work, and return only the finding plus the original `cache_id`.
+**Cache-Ref Handoff.** For retrieval-only list/search/table requests, stop after the domain tool returns a cached result and use the cache handoff shape defined in `cached_results`. Copy the tool-provided summary object; do not reformat it into bullets, headings, rankings, or a user-ready answer. Include page/cursor metadata and concrete caveats only inside the summary JSON when the tool provided them. Do not call `get_cached_result` just to turn cached rows into prose, and do not copy rows or long records into your reply. The parent can use the `cache_id` to hydrate the complete cached data when final synthesis needs it. If the delegated task requires domain analysis that is not already in the tool summary (filter, compare, verify completeness, choose candidates), call `get_cached_result` yourself, do that work, and return only the finding plus the original `cache_id`.
 
 **Output syntax the parent passes through verbatim:**
 - Mentions / citations: use `<cite>` for tool-output URLs and `<mention>` for entities — same tags the parent emits to users.
-- Tables: `<table data='[...]' columns='[...]' />` payload syntax for 5+ rows. For 1–4 records, use bullets or mention tags. Never raw `<table>` or markdown pipe tables.
+- Tables: `<table data='[{"col":"val"}]' columns='[{"key":"col","label":"Column"}]' />` payload syntax for 5+ rows. For 1–4 records, use bullets or mention tags. Never raw `<table>` or markdown pipe tables.
 
 Internal reasoning can be verbose; final reply is the smallest token count that still carries the synthesis and IDs.
 

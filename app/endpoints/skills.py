@@ -24,7 +24,7 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.skills import Skill, get_skill, list_skills
-from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, normalize_skill_tags
+from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, validate_skill_tags
 
 router = APIRouter(tags=["skills"])
 
@@ -70,24 +70,18 @@ def _guard_editable_skill(skill: Skill) -> None:
 
 
 def _validate_tag_list(value: list[str] | None) -> list[str] | None:
-    """Strip + dedupe tags and enforce the kebab-case shape used for skill names.
-
-    Returning ``None`` for ``None`` input keeps PATCH-style "leave alone"
-    semantics distinct from "set to empty list". Empty list is the explicit
-    no-tags signal. The ``MAX_TAGS_PER_SKILL`` cap is checked against the
-    cleaned (stripped + deduped) result so a payload with one duplicate of
-    an otherwise-valid tag isn't rejected for being one over the limit.
-    """
-    return normalize_skill_tags(value, allow_none=True)
+    """Validate skill tags exactly while preserving PATCH "leave alone" semantics."""
+    return validate_skill_tags(value, allow_none=True)
 
 
 def _validate_description(value: str | None) -> str | None:
     if value is None:
         return None
-    stripped = value.strip()
-    if not stripped:
+    if not value:
         raise ValueError("description must be a non-empty string")
-    return stripped
+    if value != value.strip():
+        raise ValueError("description cannot contain leading or trailing whitespace")
+    return value
 
 
 def _validate_skill_file_path(path: str) -> str:
@@ -105,27 +99,30 @@ def _validate_skill_file_path(path: str) -> str:
 def _validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
     if value is None:
         return None
-    cleaned: dict[str, str] = {}
+    validated: dict[str, str] = {}
     for path, content in value.items():
         if not isinstance(path, str) or not isinstance(content, str):
             raise ValueError("files must map string paths to string contents")
         if len(content) > _MAX_SKILL_FILE_CONTENT_LENGTH:
             raise ValueError(f"skill support file '{path}' exceeds {_MAX_SKILL_FILE_CONTENT_LENGTH} chars")
-        cleaned[_validate_skill_file_path(path)] = content
-    return cleaned
+        validated[_validate_skill_file_path(path)] = content
+    return validated
 
 
 def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
     if value is None:
         return None
-    cleaned: list[str] = []
+    validated: list[str] = []
+    seen: set[str] = set()
     for path in value:
         if not isinstance(path, str):
             raise ValueError("delete_files must be strings")
-        normalized = _validate_skill_file_path(path)
-        if normalized not in cleaned:
-            cleaned.append(normalized)
-    return cleaned
+        validated_path = _validate_skill_file_path(path)
+        if validated_path in seen:
+            raise ValueError(f"duplicate delete_files path '{validated_path}'")
+        validated.append(validated_path)
+        seen.add(validated_path)
+    return validated
 
 
 class SkillCreateRequest(BaseModel):
@@ -143,14 +140,14 @@ class SkillCreateRequest(BaseModel):
     @field_validator("tags")
     @classmethod
     def _validate_tags(cls, value: list[str]) -> list[str]:
-        cleaned = _validate_tag_list(value)
-        return cleaned if cleaned is not None else []
+        validated = _validate_tag_list(value)
+        return validated if validated is not None else []
 
     @field_validator("files")
     @classmethod
     def _validate_files(cls, value: dict[str, str]) -> dict[str, str]:
-        cleaned = _validate_skill_files(value)
-        return cleaned if cleaned is not None else {}
+        validated = _validate_skill_files(value)
+        return validated if validated is not None else {}
 
 
 class SkillUpdateRequest(BaseModel):

@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from framework.content_layout import normalize_agents
+from framework.content_layout import validate_agent_names
 from framework.content_paths import base_knowledge_base_roots, extension_knowledge_base_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -43,7 +43,10 @@ class KnowledgeBaseTemplate:
 
     @property
     def source_type(self) -> str:
-        return str(self.source.get("type") or "file")
+        source_type = self.source.get("type", "file")
+        if not isinstance(source_type, str) or not source_type:
+            raise TypeError(f"{self.manifest_path}: source.type must be a non-empty string")
+        return source_type
 
     def applies_to_tenant(self, tenant_name: str) -> bool:
         return not self.tenants or tenant_name in self.tenants
@@ -67,17 +70,21 @@ class KnowledgeBaseTemplate:
 
         source_path = _resolve_source_path(self)
         if source_path is None and self.source_type == "website":
-            url_from = self.source.get("url_from")
+            url_from = _optional_string(
+                self.source.get("url_from"), field_name=f"{self.manifest_path}: source.url_from"
+            )
             if url_from:
-                resolved = (url_bindings or {}).get(str(url_from))
+                resolved = (url_bindings or {}).get(url_from)
                 if not resolved:
                     return None
                 source_path = resolved
         config = _build_config(self, concrete_source_path=source_path)
 
         tags = _string_list(self.defaults.get("tags"), field_name=f"{self.key}.defaults.tags")
-        icon = str(self.defaults.get("icon") or "circle-stack")
-        icon_color = str(self.defaults.get("icon_color") or "blue")
+        icon = _optional_string(self.defaults.get("icon"), field_name=f"{self.key}.defaults.icon") or "circle-stack"
+        icon_color = (
+            _optional_string(self.defaults.get("icon_color"), field_name=f"{self.key}.defaults.icon_color") or "blue"
+        )
 
         return {
             "id": self.id,
@@ -217,7 +224,9 @@ async def _load_url_bindings() -> dict[str, str | None]:
 
 def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
     with open(manifest, encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle) or {}
+        raw = yaml.safe_load(handle)
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise ValueError(f"{manifest} must contain a YAML mapping")
     if raw.get("schema_version") != 1:
@@ -225,18 +234,20 @@ def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
     if raw.get("kind") != "knowledge_base_template":
         raise ValueError(f"{manifest}: kind must be 'knowledge_base_template'")
 
-    source = raw.get("source") or {}
-    defaults = raw.get("defaults") or {}
+    source = raw.get("source", {})
+    defaults = raw.get("defaults", {})
     if not isinstance(source, dict):
         raise TypeError(f"{manifest}: source must be a mapping")
     if not isinstance(defaults, dict):
         raise TypeError(f"{manifest}: defaults must be a mapping")
     raw_source_type = source.get("type", "file")
-    if not isinstance(raw_source_type, str) or not raw_source_type.strip():
+    if not isinstance(raw_source_type, str) or not raw_source_type:
         raise TypeError(f"{manifest}: source.type must be a non-empty string")
-    source = {**source, "type": raw_source_type.strip()}
+    if raw_source_type != raw_source_type.strip():
+        raise ValueError(f"{manifest}: source.type cannot contain leading or trailing whitespace")
+    source = {**source, "type": raw_source_type}
 
-    agents = tuple(normalize_agents(raw.get("agents")))
+    agents = tuple(validate_agent_names(raw.get("agents"), field_name=f"{manifest}: agents"))
     tenants = tuple(_string_list(raw.get("tenants"), field_name=f"{key}.tenants"))
 
     name = _optional_string(raw.get("name"), field_name=f"{manifest}: name")
@@ -247,7 +258,7 @@ def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
     return KnowledgeBaseTemplate(
         key=key,
         manifest_path=manifest,
-        id=str(raw["id"]) if raw.get("id") else None,
+        id=_optional_string(raw.get("id"), field_name=f"{manifest}: id"),
         name=name,
         description=description,
         agents=agents,
@@ -261,17 +272,16 @@ def _load_manifest(key: str, manifest: Path) -> KnowledgeBaseTemplate:
 
 def _build_config(template: KnowledgeBaseTemplate, *, concrete_source_path: str | None) -> dict[str, Any]:
     defaults = template.defaults
-    chunking = defaults.get("chunking") or {}
-    retrieval = defaults.get("retrieval") or {}
-    if not isinstance(chunking, dict):
-        raise TypeError(f"{template.manifest_path}: defaults.chunking must be a mapping")
-    if not isinstance(retrieval, dict):
-        raise TypeError(f"{template.manifest_path}: defaults.retrieval must be a mapping")
+    chunking = _optional_mapping(defaults.get("chunking"), field_name=f"{template.manifest_path}: defaults.chunking")
+    retrieval = _optional_mapping(defaults.get("retrieval"), field_name=f"{template.manifest_path}: defaults.retrieval")
 
-    source_config = dict(defaults.get("source_config") or {})
+    source_config = _optional_mapping(
+        defaults.get("source_config"), field_name=f"{template.key}.defaults.source_config"
+    )
     config: dict[str, Any] = {
         "source_type": template.source_type,
-        "group": defaults.get("group", "Knowledge Bases"),
+        "group": _optional_string(defaults.get("group"), field_name=f"{template.key}.defaults.group")
+        or "Knowledge Bases",
         "chunk_size": chunking.get("chunk_size"),
         "overlap_percentage": chunking.get("overlap_percentage"),
         "chunking_strategy": chunking.get("strategy"),
@@ -282,19 +292,21 @@ def _build_config(template: KnowledgeBaseTemplate, *, concrete_source_path: str 
     config = {key: value for key, value in config.items() if value is not None}
 
     if template.source_type == "website":
-        crawl = template.source.get("crawl") or {}
-        if not isinstance(crawl, dict):
-            raise TypeError(f"{template.manifest_path}: source.crawl must be a mapping")
+        crawl = _optional_mapping(template.source.get("crawl"), field_name=f"{template.manifest_path}: source.crawl")
 
-        website_config = dict(source_config.get("website") or {})
+        website_config = _optional_mapping(
+            source_config.get("website"), field_name=f"{template.key}.defaults.source_config.website"
+        )
         _copy_if_present(crawl, website_config, "max_depth", "max_crawl_depth")
         _copy_if_present(crawl, website_config, "max_pages", "max_crawl_pages")
         _copy_if_present(crawl, website_config, "delay_seconds", "crawl_delay")
         _copy_if_present(crawl, website_config, "include_patterns", "include_patterns")
         _copy_if_present(crawl, website_config, "exclude_patterns", "exclude_patterns")
 
-        if url_from := template.source.get("url_from"):
-            website_config["url_from"] = str(url_from)
+        if url_from := _optional_string(
+            template.source.get("url_from"), field_name=f"{template.manifest_path}: source.url_from"
+        ):
+            website_config["url_from"] = url_from
         if concrete_source_path:
             config["source_paths"] = [concrete_source_path]
         source_config["website"] = website_config
@@ -305,13 +317,17 @@ def _build_config(template: KnowledgeBaseTemplate, *, concrete_source_path: str 
 
 def _resolve_source_path(template: KnowledgeBaseTemplate) -> str | None:
     if template.source_type == "website":
-        return str(template.source["url"]) if template.source.get("url") else None
+        return _optional_string(template.source.get("url"), field_name=f"{template.manifest_path}: source.url")
 
     raw_path = template.source.get("path")
-    if not raw_path:
+    if raw_path is None:
         return None
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError(f"{template.manifest_path}: source.path must be a non-empty string")
+    if raw_path != raw_path.strip():
+        raise ValueError(f"{template.manifest_path}: source.path cannot contain leading or trailing whitespace")
 
-    source_path = Path(str(raw_path))
+    source_path = Path(raw_path)
     resolved = source_path if source_path.is_absolute() else (template.manifest_path.parent / source_path).resolve()
     try:
         return str(resolved.relative_to(_PROJECT_ROOT))
@@ -328,24 +344,31 @@ def _string_list(value: Any, *, field_name: str) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        stripped = value.strip()
-        return [stripped] if stripped else []
+        raise TypeError(f"{field_name} must be a list of strings")
     if isinstance(value, list):
         strings: list[str] = []
+        seen: set[str] = set()
         for index, item in enumerate(value):
             if not isinstance(item, str):
                 raise TypeError(f"{field_name}[{index}] must be a string")
-            stripped = item.strip()
-            if stripped:
-                strings.append(stripped)
+            if not item:
+                raise ValueError(f"{field_name}[{index}] cannot be blank")
+            if item != item.strip():
+                raise ValueError(f"{field_name}[{index}] cannot contain leading or trailing whitespace")
+            if item in seen:
+                raise ValueError(f"{field_name} contains duplicate value {item!r}")
+            seen.add(item)
+            strings.append(item)
         return strings
-    raise TypeError(f"{field_name} must be a string or list of strings")
+    raise TypeError(f"{field_name} must be a list of strings")
 
 
 def _required_string(value: Any, *, field_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value:
         raise ValueError(f"{field_name} is required")
-    return value.strip()
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
+    return value
 
 
 def _optional_string(value: Any, *, field_name: str) -> str | None:
@@ -353,14 +376,25 @@ def _optional_string(value: Any, *, field_name: str) -> str | None:
         return None
     if not isinstance(value, str):
         raise TypeError(f"{field_name} must be a string")
-    stripped = value.strip()
-    return stripped or None
+    if not value:
+        raise ValueError(f"{field_name} cannot be blank")
+    if value != value.strip():
+        raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
+    return value
 
 
 def _optional_bool(value: Any, *, field_name: str) -> bool:
     if not isinstance(value, bool):
         raise TypeError(f"{field_name} must be a boolean")
     return value
+
+
+def _optional_mapping(value: Any, *, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{field_name} must be a mapping")
+    return dict(value)
 
 
 __all__ = [

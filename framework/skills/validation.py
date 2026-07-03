@@ -12,28 +12,34 @@ SKILL_NAME_PATTERN_TEXT = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 SKILL_NAME_PATTERN = re.compile(SKILL_NAME_PATTERN_TEXT)
 
 
-def normalize_skill_tags(value: list[str] | None, *, allow_none: bool = False) -> list[str] | None:
+def validate_skill_tags(value: object, *, allow_none: bool = False) -> list[str] | None:
     if value is None:
         if allow_none:
             return None
         return []
 
-    cleaned: list[str] = []
+    if not isinstance(value, list):
+        raise ValueError("Field 'tags' must be a list")
+
+    validated: list[str] = []
+    seen: set[str] = set()
     for tag in value:
         if not isinstance(tag, str):
-            raise ValueError("tags must be strings")
-        stripped = tag.strip()
-        if not stripped:
-            continue
-        if len(stripped) > MAX_TAG_LENGTH:
-            raise ValueError(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
-        if not SKILL_NAME_PATTERN.match(stripped):
+            raise ValueError("Field 'tags' must contain only non-empty strings")
+        if not tag:
+            raise ValueError("Field 'tags' must contain only non-empty strings")
+        if tag != tag.strip():
+            raise ValueError(f"Tag '{tag}' cannot contain surrounding whitespace")
+        if len(tag) > MAX_TAG_LENGTH:
+            raise ValueError(f"Tag '{tag}' exceeds {MAX_TAG_LENGTH} chars")
+        if not SKILL_NAME_PATTERN.match(tag):
             raise ValueError(
-                f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens "
-                f"(matches {SKILL_NAME_PATTERN_TEXT})"
+                f"Tag '{tag}' must be lowercase alphanumeric with single hyphens (matches {SKILL_NAME_PATTERN_TEXT})"
             )
-        if stripped not in cleaned:
-            cleaned.append(stripped)
-    if len(cleaned) > MAX_TAGS_PER_SKILL:
-        raise ValueError(f"At most {MAX_TAGS_PER_SKILL} tags allowed (got {len(cleaned)})")
-    return cleaned
+        if tag in seen:
+            raise ValueError(f"Duplicate tag '{tag}'")
+        validated.append(tag)
+        seen.add(tag)
+    if len(validated) > MAX_TAGS_PER_SKILL:
+        raise ValueError(f"At most {MAX_TAGS_PER_SKILL} tags allowed (got {len(validated)})")
+    return validated

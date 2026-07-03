@@ -11,16 +11,16 @@ Core API (re-exported here):
 
 Everything else should be imported from its specific submodule:
     framework.prompts.block_registry — block registration, @prompt_block
-    framework.prompts.blocks — block constants (ROLE, COMMUNICATION, etc.)
-    framework.prompts.configuration — input normalization
+    framework.prompts.blocks — filesystem discovery bootstrap
+    framework.prompts.configuration — input validation
     framework.prompts.context_aggregation — LLM input building with context tags
     framework.prompts.formatters — document/file formatting
     framework.prompts.templates — planning/reflection templates
     framework.prompts.utils — text utilities
 """
 
-# Import blocks module for its registration side effects — all static/sync blocks
-# are registered in the global PromptBlockRegistry when blocks/__init__.py loads.
+# Import blocks module for its registration side effects. It discovers prompt
+# content files and imports artifact prompt registrations before callers render.
 # Core API — the things most callers need
 from framework.prompts.agent_blocks import get_agent_blocks, list_agents
 from framework.prompts.block_registry import PromptContext

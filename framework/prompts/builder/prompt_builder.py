@@ -22,7 +22,6 @@ import litellm
 from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.agent_blocks import (
-    filter_agent_static_block_ids,
     get_agent_blocks,
     get_agent_static_content_overrides,
     list_agents,
@@ -31,12 +30,13 @@ from framework.prompts.block_registry import PromptBlockRegistration, prompt_blo
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import (
     CUSTOM_INSTRUCTIONS_BLOCK_ID,
-    normalize_prompt_block_ids,
     static_block_ids_with_custom_instructions,
+    validate_prompt_block_ids,
 )
 from framework.prompts.metadata_overrides import (
     PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS,
     prompt_block_registrations_with_overrides,
+    validate_prompt_block_overrides,
 )
 from framework.prompts.models import PromptBlock, PromptResult
 from framework.prompts.runtime_blocks import get_configurable_dynamic_block_ids, get_default_dynamic_block_ids
@@ -66,7 +66,7 @@ def build_prompt(
     if blocks is not None:
         builder.set_enabled_blocks(
             static_block_ids_with_custom_instructions(blocks, custom_instructions),
-            allow_missing_known_blocks=True,
+            load_missing_known_blocks=True,
         )
     builder.set_custom_instructions(custom_instructions)
 
@@ -163,7 +163,7 @@ def list_available_blocks(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[PromptBlock]:
     """List all available configurable blocks with metadata."""
-    overrides = prompt_block_overrides or {}
+    overrides = validate_prompt_block_overrides(prompt_block_overrides)
     blocks: list[PromptBlock] = []
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
@@ -209,15 +209,23 @@ def build_prompt_preview(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a prompt preview for the frontend."""
-    builder = PromptBuilder(agent_name)
-    selected_static_block_ids = filter_agent_static_block_ids(
+    overrides = validate_prompt_block_overrides(prompt_block_overrides)
+    validation = validate_prompt_configuration(
         agent_name,
-        static_block_ids_with_custom_instructions(static_block_ids, custom_instructions),
-        prompt_block_overrides,
+        {
+            "static_block_ids": static_block_ids,
+            "dynamic_block_ids": [],
+            "prompt_block_overrides": overrides,
+        },
     )
-    builder.set_enabled_blocks(selected_static_block_ids, allow_missing_known_blocks=bool(prompt_block_overrides))
-    if prompt_block_overrides:
-        builder.set_block_contents(get_agent_static_content_overrides(agent_name, prompt_block_overrides))
+    if not validation["valid"]:
+        raise ValueError(f"Invalid prompt preview configuration: {validation['errors']}")
+
+    builder = PromptBuilder(agent_name)
+    selected_static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instructions)
+    builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=bool(overrides))
+    if overrides:
+        builder.set_block_contents(get_agent_static_content_overrides(agent_name, overrides))
 
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
@@ -258,8 +266,17 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     if agent_name not in list_agents() and agent_name != "default":
         warnings.append(f"Agent '{agent_name}' not in registry")
 
-    static_block_ids = normalize_prompt_block_ids(blocks_config.get("static_block_ids", []))
-    dynamic_block_ids = normalize_prompt_block_ids(blocks_config.get("dynamic_block_ids", []))
+    try:
+        static_block_ids = validate_prompt_block_ids(
+            blocks_config.get("static_block_ids", []), field_name="static_block_ids"
+        )
+        dynamic_block_ids = validate_prompt_block_ids(
+            blocks_config.get("dynamic_block_ids", []),
+            field_name="dynamic_block_ids",
+        )
+    except ValueError as exc:
+        errors.append(str(exc))
+        return {"valid": False, "errors": errors, "warnings": warnings}
     prompt_block_overrides = blocks_config.get("prompt_block_overrides")
     effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None
     allowed_static_block_ids = {
@@ -378,7 +395,7 @@ class PromptBuilder:
         self,
         enabled_block_ids: list[str],
         *,
-        allow_missing_known_blocks: bool = False,
+        load_missing_known_blocks: bool = False,
     ) -> "PromptBuilder":
         """Mark the listed static prompt blocks enabled and the rest disabled.
 
@@ -390,10 +407,14 @@ class PromptBuilder:
         warm across tenants that happen to persist their selection in
         different orders.
         """
-        if allow_missing_known_blocks:
+        if load_missing_known_blocks:
             self._ensure_known_blocks(enabled_block_ids)
         allowed_block_ids = set(self.blocks) | {CUSTOM_INSTRUCTIONS_BLOCK_ID}
-        selected = set(normalize_prompt_block_ids(enabled_block_ids, allowed_block_ids=allowed_block_ids))
+        requested = validate_prompt_block_ids(enabled_block_ids, field_name="static_block_ids")
+        ignored = [block_id for block_id in requested if block_id not in allowed_block_ids]
+        if ignored:
+            raise ValueError(f"Unknown static prompt block ids for agent {self.agent_name!r}: {ignored}")
+        selected = {block_id for block_id in requested if block_id in allowed_block_ids}
         self._include_custom_instructions = CUSTOM_INSTRUCTIONS_BLOCK_ID in selected
         for block_id, block in self.blocks.items():
             block.enabled = block_id in selected
@@ -407,7 +428,7 @@ class PromptBuilder:
         of the order they appeared in ``enabled_block_ids``.
         """
         added = False
-        for block_id in normalize_prompt_block_ids(enabled_block_ids):
+        for block_id in validate_prompt_block_ids(enabled_block_ids, field_name="static_block_ids"):
             if block_id in self.blocks:
                 continue
             reg = prompt_block_registry.get_block(block_id)

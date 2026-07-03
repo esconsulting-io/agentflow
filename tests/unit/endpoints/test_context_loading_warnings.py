@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from app.endpoints import chat_preparation as exec_mod
+from framework.prompts.errors import PromptBlockContractError
 
 pytestmark = pytest.mark.unit
 
@@ -93,22 +94,15 @@ def test_kb_timeout_warning_reaches_model_block_and_client_payload():
 
 
 def test_system_prompt_degradation_warnings_render():
-    """Prompt-block and prompt-config degradation get distinct machine-readable codes."""
+    """Prompt-block degradation reaches the model and client payload."""
     blocks_warning = exec_mod.ContextLoadingWarning(
         source="system_prompt",
         code="prompt_blocks_degraded",
         message="Part of the agent's configured system prompt could not be loaded for this turn.",
     )
-    config_warning = exec_mod.ContextLoadingWarning(
-        source="system_prompt",
-        code="prompt_config_degraded",
-        message="The agent's prompt configuration could not be loaded for this turn.",
-    )
-    block = exec_mod._context_loading_warning_block([blocks_warning, config_warning])
+    block = exec_mod._context_loading_warning_block([blocks_warning])
     assert "system_prompt (prompt_blocks_degraded)" in block
-    assert "system_prompt (prompt_config_degraded)" in block
     assert blocks_warning.as_payload()["code"] == "prompt_blocks_degraded"
-    assert config_warning.as_payload()["code"] == "prompt_config_degraded"
 
 
 @pytest.mark.asyncio
@@ -140,3 +134,55 @@ async def test_with_timeout_tracked_propagates_non_timeout_failures():
 
     with pytest.raises(RuntimeError, match="load failed"):
         await exec_mod._with_timeout_tracked(_raise(), 1.0, {}, "raise")
+
+
+@pytest.mark.asyncio
+async def test_with_required_timeout_raises_http_504():
+    async def _slow():
+        import asyncio
+
+        await asyncio.sleep(1)
+
+    with pytest.raises(exec_mod.HTTPException) as exc_info:
+        await exec_mod._with_required_timeout(_slow(), 0.01, "prompt_configs")
+
+    assert exc_info.value.status_code == 504
+    assert "prompt_configs" in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_prompt_block_contract_error_does_not_degrade(monkeypatch):
+    async def _raise_contract_error(*_args, **_kwargs):
+        raise PromptBlockContractError("dynamic_block_ids must be a list")
+
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _raise_contract_error)
+
+    agent = SimpleNamespace(name="PromptAgent", _db_agent_id="agent-db-id")
+    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
+        await exec_mod._build_prompt_block_sources_for_agent(
+            agent,
+            prompt_configs={"agent-db-id": {"dynamic_block_ids": None}},
+            preload_only=False,
+            label="prompt_blocks",
+            db_prompt_blocks=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_prompt_block_builder_value_error_degrades(monkeypatch):
+    async def _raise_builder_error(*_args, **_kwargs):
+        raise ValueError("builder failed")
+
+    monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _raise_builder_error)
+
+    agent = SimpleNamespace(name="PromptAgent", _db_agent_id="agent-db-id")
+    snapshot, rows = await exec_mod._build_prompt_block_sources_for_agent(
+        agent,
+        prompt_configs={"agent-db-id": {"dynamic_block_ids": ["tenant_context"]}},
+        preload_only=False,
+        label="prompt_blocks",
+        db_prompt_blocks=[],
+    )
+
+    assert snapshot is None
+    assert rows == []

@@ -29,23 +29,24 @@ from framework.personalization import (
 )
 from framework.prompts import PromptBuilder, build_prompt
 from framework.prompts.agent_blocks import (
-    filter_agent_static_block_ids,
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
-from framework.prompts.configuration import static_block_ids_with_custom_instructions
+from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID, static_block_ids_with_custom_instructions
 from framework.prompts.db_blocks import (
+    PromptBlockRowsLoadError,
     filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
 )
+from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
-    add_registered_prompt_block_groups_to_request_context,
+    add_prompt_block_groups_to_request_context,
     compose_user_content_with_runtime_context,
     configured_dynamic_block_names,
-    route_configured_registered_prompt_blocks,
+    route_registered_prompt_blocks,
 )
 from framework.utils.datetime_utils import format_datetime_block
 
@@ -53,12 +54,14 @@ logger = get_logger()
 
 _SNAPSHOT_MISSING = object()
 _SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
+_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 
 
 def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
+    if prompt_block_overrides is None:
+        return False
     return any(
-        isinstance(override, dict) and override.get("type") == "static"
-        for override in (prompt_block_overrides or {}).values()
+        isinstance(override, dict) and override.get("type") == "static" for override in prompt_block_overrides.values()
     )
 
 
@@ -106,8 +109,19 @@ class PromptMixin:
         elif isinstance(self.config.custom_instructions, str):
             custom_instruction_text = self.config.custom_instructions
         static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instruction_text)
-        static_block_ids = filter_agent_static_block_ids(self.name, static_block_ids, prompt_block_overrides)
         static_overrides = get_agent_static_content_overrides(self.name, prompt_block_overrides)
+        allowed_static_block_ids = set(get_agent_blocks_with_overrides(self.name, prompt_block_overrides))
+        allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
+        unavailable_static_block_ids = [
+            block_id for block_id in static_block_ids if block_id not in allowed_static_block_ids
+        ]
+        if unavailable_static_block_ids:
+            logger.warning(
+                "Configured static prompt blocks are unavailable; using default prompt",
+                event="prompt_blocks.static_selection_unavailable",
+                data={"agent_name": self.name, "block_names": unavailable_static_block_ids},
+            )
+            return None
 
         # Cache only on fields that affect the static base prompt; dynamic
         # block selections are rendered separately per request.
@@ -132,7 +146,7 @@ class PromptMixin:
         try:
             builder = PromptBuilder(self.name)
             if prompt_block_overrides:
-                builder.set_enabled_blocks(static_block_ids, allow_missing_known_blocks=True)
+                builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
             else:
                 builder.set_enabled_blocks(static_block_ids)
             if static_overrides:
@@ -256,9 +270,9 @@ class PromptMixin:
 
         overrides = request_context.agent_response_preferences if request_context is not None else {}
 
-        voice = normalize_voice((overrides or {}).get("voice", self.config.voice))
-        style = normalize_style((overrides or {}).get("style", self.config.style))
-        verbosity = normalize_verbosity((overrides or {}).get("verbosity", self.config.verbosity))
+        voice = normalize_voice(overrides.get("voice", self.config.voice))
+        style = normalize_style(overrides.get("style", self.config.style))
+        verbosity = normalize_verbosity(overrides.get("verbosity", self.config.verbosity))
         preference_lines = response_preference_lines(
             voice=voice,
             style=style,
@@ -386,33 +400,48 @@ class PromptMixin:
                         context.add_custom_metric("sub_agent_prompt_block_build_timeout", True)
                         registry_blocks = {}
                         all_snapshots[snapshot_key] = None
+                        if request_context is not None:
+                            request_context.set_context_snapshots(all_snapshots)
                     else:
                         all_snapshots[snapshot_key] = registry_blocks
+                        if request_context is not None:
+                            request_context.set_context_snapshots(all_snapshots)
                 else:
-                    registry_blocks = await build_blocks_coro
-                    all_snapshots[snapshot_key] = registry_blocks
+                    try:
+                        registry_blocks = await asyncio.wait_for(
+                            build_blocks_coro,
+                            timeout=_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS,
+                        )
+                    except asyncio.TimeoutError:
+                        logger.warning(
+                            f"Prompt block registry timed out for root agent '{self.name}' after "
+                            f"{_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS:.1f}s"
+                        )
+                        context.add_custom_metric("root_agent_prompt_block_build_timeout", True)
+                        context.add_custom_metric("prompt_block_registry_failed", True)
+                        registry_blocks = {}
+                        all_snapshots[snapshot_key] = None
+                    else:
+                        all_snapshots[snapshot_key] = registry_blocks
+                    if request_context is not None:
+                        request_context.set_context_snapshots(all_snapshots)
 
-            routed_blocks = route_configured_registered_prompt_blocks(
+            if session_block_names is not None:
+                allowed_dynamic_block_names = set(session_block_names)
+                registry_blocks = {
+                    name: content for name, content in registry_blocks.items() if name in allowed_dynamic_block_names
+                }
+            routed_blocks = route_registered_prompt_blocks(
                 registry_blocks,
                 agent_name=self.name,
-                prompt_config=prompt_config,
                 prompt_block_overrides=agent_prompt_block_overrides,
             )
             ctx.replace_runtime_prompt_blocks(blocks)
-            previous_runtime_block_names = set(ctx.runtime_prompt_blocks)
-            add_registered_prompt_block_groups_to_request_context(ctx, routed_blocks)
+            prepared_runtime_prompt_block_names = add_prompt_block_groups_to_request_context(ctx, routed_blocks)
             blocks = ctx.runtime_prompt_blocks
-            routed_entries = (
-                *routed_blocks.system_blocks,
-                *routed_blocks.user_prefix_blocks,
-                *routed_blocks.user_reminder_blocks,
-            )
-            prepared_runtime_prompt_block_names = [
-                block_name
-                for _order, block_name, _content in sorted(routed_entries)
-                if block_name not in previous_runtime_block_names or block_name not in blocks
-            ]
-        except (ValueError, TypeError, RuntimeError, KeyError) as exc:
+        except (PromptBlockRowsLoadError, PromptBlockContractError):
+            raise
+        except (TypeError, RuntimeError, KeyError) as exc:
             logger.warning(f"Prompt block registry failed for agent '{self.name}': {exc}")
             # Surface degradation in execution metrics so dashboards catch
             # silent context loss instead of masking it behind warm-path latency.

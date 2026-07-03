@@ -25,7 +25,8 @@ from agents.meetings_agent import MeetingsAgent
 # Framework imports
 from framework.agents.agent import Agent
 from framework.logging.enhanced_logger import get_logger
-from framework.models.executable import ExecutionContext
+from framework.models.executable import EventType, ExecutionContext
+from framework.tools.clean_validation import validate_pydantic_arguments_preserving_explicit_nulls
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_tool
 
@@ -66,8 +67,8 @@ class TestMeetingsAgentSimple:
             root_call_id=None,
             stream=True,
             verbose=True,
-            conversation_id=build_call_id("test"),
-            message_id=build_call_id("test"),
+            conversation_id=None,
+            message_id=None,
             conversation_history=[],
         )
 
@@ -78,7 +79,7 @@ class TestMeetingsAgentSimple:
 
         # Basic properties
         assert meetings_agent.name == "MeetingsAgent"
-        assert "meetings" in meetings_agent.description.lower()
+        assert "meeting" in meetings_agent.description.lower()
         assert meetings_agent.icon == "google_calendar"
 
         # Configuration verification
@@ -107,9 +108,8 @@ class TestMeetingsAgentSimple:
         assert "calendar" in system_prompt.lower()
         assert "attendee" in system_prompt.lower()
 
-        # Should include role/instructions from simplified prompt
+        # Should include the delegated role wrapper from the modular prompt.
         assert "role" in system_prompt.lower()
-        assert "instructions" in system_prompt.lower()
 
         # Test prompt efficiency
         prompt_length = len(system_prompt)
@@ -158,7 +158,7 @@ class TestMeetingsAgentSimple:
         print("✅ Tool manager functionality verified even without loaded tools")
 
     @pytest.mark.asyncio
-    async def test_main_agent_integration(self, main_agent, _meetings_agent):
+    async def test_main_agent_integration(self, main_agent, meetings_agent):
         """Test MeetingsAgent integration with main agent."""
 
         sub_agents = main_agent.list_sub_agents()
@@ -180,36 +180,26 @@ class TestMeetingsAgentSimple:
     @pytest.mark.asyncio
     async def test_additional_context_passthrough(self, meetings_agent):
         """Ensure removed additional_context is rejected for sub-agent calls."""
-        from framework.models.executable import ExecutionContext
-        from framework.utils.kwargs_utils import build_call_id
 
-        context = ExecutionContext(
-            call_id=build_call_id("test"),
-            parent_call_id=None,
-            root_call_id=None,
-            stream=False,
-            verbose=False,
-            conversation_id=build_call_id("test"),
-            message_id=build_call_id("test"),
-            conversation_history=[],
-        )
-
-        # Simulate tool-call JSON input with removed additional_context string
-        input_payload = '{"message":"What meetings do I have today?","additional_context":"timezone=America/New_York"}'
+        input_payload = {
+            "message": "What meetings do I have today?",
+            "additional_context": "timezone=America/New_York",
+        }
         with pytest.raises(ValueError):
-            async for _event in meetings_agent._do(input_payload, context):
-                pass
+            validate_pydantic_arguments_preserving_explicit_nulls(meetings_agent.args_schema, input_payload)
 
     # Test 6: Error Handling
     @pytest.mark.asyncio
     async def test_error_handling(self, meetings_agent, execution_context):
         """Test error handling scenarios."""
 
-        # Test calling non-existent tool
-        with pytest.raises((ValueError, RuntimeError)):
-            events = []
-            async for event in execute_agent_tool(meetings_agent, "non_existent_tool", {}, execution_context):
-                events.append(event)
+        events = []
+        async for event in execute_agent_tool(meetings_agent, "non_existent_tool", {}, execution_context):
+            events.append(event)
+
+        assert len(events) == 1
+        assert events[0].type == EventType.ERROR
+        assert events[0].content["error_message"] == "Unknown tool or sub-agent: non_existent_tool"
 
         # Test invalid agent creation (should not raise during creation)
         try:
@@ -258,12 +248,11 @@ class TestMeetingsAgentSimple:
         assert config.enable_planning is False, "Planning should be disabled for direct operations"
         assert config.enable_reflection is False, "Reflection should be disabled for direct operations"
 
-        # Verify custom instructions exist
-        assert config.custom_instructions is not None
-        assert len(config.custom_instructions) > 0
+        assert config.system_prompt is not None
+        assert len(config.system_prompt) > 0
 
         # Should contain meetings-specific guidance
-        instructions = config.custom_instructions
+        instructions = config.system_prompt
         assert any(keyword in instructions.lower() for keyword in ["meeting", "calendar", "attendee", "agenda"])
 
         print("✅ Agent configuration verified: optimized for meetings operations")

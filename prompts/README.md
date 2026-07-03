@@ -12,8 +12,8 @@ block, and assembles them into the agent's system + per-turn messages.
    - Dynamic: `prompts/dynamic/<your_block_name>/`
    - Copy `prompts/static/_template/` or `prompts/dynamic/_template/` to start.
 3. **Write the block:**
-   - Static — `PROMPT.md`: YAML frontmatter (`agents`, `category`, `description`)
-     followed by the body the LLM should see.
+   - Static — `PROMPT.md`: YAML frontmatter (`category`, `description`, and
+     optional exact `agents`) followed by the body the LLM should see.
    - Dynamic — `PROMPT.py`: an async `render()` decorated with
      `@prompt_block(...)` that returns a `str` (or raises `PromptBlockEmpty`).
 4. **Restart the server** so discovery picks up the new folder. The block
@@ -58,7 +58,7 @@ copy-starters live alongside real blocks without registering.
 | Parameter | Type | Default | What it controls |
 |---|---|---|---|
 | `name` | `str \| None` | folder name | Canonical identifier; XML wrap tag. |
-| `agents` | `list[str] \| None` | `None` (all) | Which agents this block targets. List form only. |
+| `agents` | `list[str] \| None` | `None` (all) | Exact agent names this block targets. List form only; omit for all agents. |
 | `ttl` | `int \| None` | 300 | Per-block cache lifetime, seconds. |
 | `category` | `"core" \| "capabilities" \| "context"` | `"context"` | Surface bucket in the prompt-config UI. |
 | `order` | `int \| None` | folder prefix | Render position. Smaller = earlier. |
@@ -70,12 +70,19 @@ copy-starters live alongside real blocks without registering.
 | `no_cache` | `bool` | `False` | Bypass the per-block cache entirely. Mutually exclusive with `scope_key`. |
 | `scope_key` | `() -> str` | `None` | Cache key suffix for blocks whose output varies with a request-scoped contextvar. |
 | `configurable` | `bool` | `False` | Surface in the prompt-config UI so admins can toggle per agent. |
+| `cache_scope` | `"user" \| "tenant"` | `"user"` | Whether cached output is user-specific or shared for the tenant. |
+| `agent_cache_scope` | `"agent" \| "shared"` | `"agent"` | Whether cached output is agent-specific or shared across agents. |
 
 `message`, `mode`, and `scope` move together — set `scope` and the other two
 auto-derive sensibly. Override only when you need a non-default combination.
 
 `static_block(name, content, *, agents=..., category=..., order=..., description=...)`
 takes the same `agents`, `category`, `order`, `description` parameters.
+
+Do not pass `agents=[]`; it is rejected because it reads as "no agents." Omit
+`agents` for all-agent blocks. Use an explicit list only for blocks that are
+intentionally scoped to exact agent names. Do not copy the full current roster
+to mean "all agents"; that creates drift when the roster changes.
 
 ## Numeric prefix rubric (static blocks)
 
@@ -205,6 +212,10 @@ These checks run at server startup, before any tenant work begins:
 - **Name collision** — two blocks registering under the same name from
   different source files raise. Re-imports of the same file are idempotent.
 - **Single-string `agents=`** — both `@prompt_block` and `static_block` reject
-  the legacy single-string form. Use `agents=["MainAgent"]`, not
+  single-string targets. Use `agents=["MainAgent"]`, not
   `agents="MainAgent"`. YAML frontmatter likewise requires a list:
   `agents: [MainAgent]` or `agents:\n  - MainAgent`.
+- **Unsupported agent aliases** — `root_agent`, `all_sub_agents`, and `all_agents`
+  are rejected. Omit `agents` for all agents or list exact agent names.
+- **Empty `agents=[]`** — prompt blocks reject empty lists. Omit `agents` for
+  all-agent targeting, or list the exact agent names that should receive the block.

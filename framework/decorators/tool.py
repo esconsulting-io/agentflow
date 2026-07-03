@@ -469,20 +469,20 @@ def tool(
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
 
-        # Process approval configuration. ``@tool(agent=...)`` with None means
-        # "register globally"; normalize_agents returns [] for None, which we
-        # coerce back to None so the registry knows to skip agent-scoping.
+        # Process approval configuration. ``@tool(agent=...)`` with None or []
+        # means "register globally"; exact agent names are preserved.
         approval_config = _process_approval_config(require_approval, func_name)
         retry_kwargs = _process_retry_config(retry_config, func_name)
+        validated_tags = _validate_tool_tags(tags, tool_name=func_name)
         tool_extra_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
         declared_client_dependencies = set_client_dependencies(func, client_dependencies or ())
         declared_integration_dependencies = normalize_tool_integration_dependencies(
             integration_dependencies,
             owner_label=f"Tool {func_name!r}",
         )
-        from framework.content_layout import normalize_agents
+        from framework.content_layout import validate_agent_names
 
-        target_agents = normalize_agents(agent) or None
+        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True) or None
 
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)
@@ -552,7 +552,7 @@ def tool(
                 label=label,
                 description=func_description,
                 func=func,
-                tags=tags or [],
+                tags=validated_tags,
                 group=group,
                 icon=icon,
                 icon_type=icon_type,
@@ -644,6 +644,27 @@ def _process_approval_config(require_approval: ApprovalConfigInput, tool_name: s
         timeout_seconds=300,  # 5 minutes default
         escalate_on_timeout=False,
     )
+
+
+def _validate_tool_tags(tags: list[str] | None, *, tool_name: str) -> list[str]:
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise TypeError(f"Tool {tool_name!r} tags must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, tag in enumerate(tags):
+        if not isinstance(tag, str):
+            raise TypeError(f"Tool {tool_name!r} tags[{index}] must be a string")
+        if not tag:
+            raise ValueError(f"Tool {tool_name!r} tags[{index}] cannot be blank")
+        if tag != tag.strip():
+            raise ValueError(f"Tool {tool_name!r} tags[{index}] cannot contain leading or trailing whitespace")
+        if tag in seen:
+            raise ValueError(f"Tool {tool_name!r} tags contains duplicate value {tag!r}")
+        seen.add(tag)
+        validated.append(tag)
+    return validated
 
 
 def _process_retry_config(retry_config: Any | None, tool_name: str) -> dict[str, Any]:

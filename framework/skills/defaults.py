@@ -30,16 +30,13 @@ import unicodedata
 import uuid
 
 from framework.content_frontmatter import parse_frontmatter
-from framework.content_layout import normalize_agents, split_order_prefix
+from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
     MAX_SKILL_NAME_LENGTH,
-    MAX_TAG_LENGTH,
-    MAX_TAGS_PER_SKILL,
-    SKILL_NAME_PATTERN,
-    normalize_skill_tags,
+    validate_skill_tags,
 )
 
 logger = get_logger()
@@ -191,10 +188,10 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
     if errors:
         raise ValueError("; ".join(errors))
 
-    description = str(metadata["description"]).strip()
-    default_agents = normalize_agents(metadata.get("agents"))
-    tags = _normalize_tags(metadata.get("tags"))
-    enabled_env = _normalize_enabled_env(metadata.get("enabled_env"))
+    description = str(metadata["description"])
+    default_agents = _validate_default_agents(metadata.get("agents"))
+    tags = validate_skill_tags(metadata.get("tags"))
+    enabled_env = _validated_enabled_env(metadata.get("enabled_env"))
 
     files: dict[str, str] = {}
     for path in sorted(skill_dir.rglob("*")):
@@ -271,40 +268,24 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
         errors.append(f"Skill folder '{folder_name}' contains invalid characters")
 
     description = metadata.get("description")
-    if not isinstance(description, str) or not description.strip():
+    if not isinstance(description, str) or not description:
         errors.append("Field 'description' must be a non-empty string")
+    elif description != description.strip():
+        errors.append("Field 'description' cannot contain surrounding whitespace")
     elif len(description) > MAX_DESCRIPTION_LENGTH:
         errors.append(f"Description exceeds {MAX_DESCRIPTION_LENGTH} chars ({len(description)})")
 
     agents = metadata.get("agents")
-    if agents is not None and not isinstance(agents, str | list):
-        errors.append("Field 'agents' must be a string or list of strings")
-    elif isinstance(agents, list) and not all(isinstance(a, str) and a.strip() for a in agents):
-        errors.append("Field 'agents' must contain only non-empty strings")
+    try:
+        _validate_default_agents(agents)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     tags = metadata.get("tags")
-    if tags is not None:
-        if not isinstance(tags, list):
-            errors.append("Field 'tags' must be a list of strings")
-        elif not all(isinstance(t, str) and t.strip() for t in tags):
-            errors.append("Field 'tags' must contain only non-empty strings")
-        else:
-            for tag in tags:
-                stripped = tag.strip()
-                if len(stripped) > MAX_TAG_LENGTH:
-                    errors.append(f"Tag '{stripped}' exceeds {MAX_TAG_LENGTH} chars")
-                if not SKILL_NAME_PATTERN.match(stripped):
-                    errors.append(
-                        f"Tag '{stripped}' must be lowercase alphanumeric with single hyphens "
-                        f"(matches {SKILL_NAME_PATTERN.pattern})"
-                    )
-            # Count unique-after-strip so a payload with one duplicate of an
-            # otherwise-valid tag isn't rejected for being one over the cap —
-            # the cap reflects the *effective* tag set, which is what
-            # ``_normalize_tags`` will hand to the loader.
-            unique_stripped = {t.strip() for t in tags}
-            if len(unique_stripped) > MAX_TAGS_PER_SKILL:
-                errors.append(f"Field 'tags' exceeds {MAX_TAGS_PER_SKILL} entries ({len(unique_stripped)})")
+    try:
+        validate_skill_tags(tags)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     enabled_env = metadata.get("enabled_env")
     if enabled_env is not None:
@@ -321,16 +302,26 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
     return errors
 
 
-def _normalize_tags(raw: object) -> list[str]:
-    """Strip + dedupe tags from validated frontmatter input.
+def _validate_default_agents(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("Field 'agents' must be a list of strings")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for index, agent in enumerate(raw):
+        if not isinstance(agent, str) or not agent:
+            raise ValueError("Field 'agents' must contain only non-empty strings")
+        if agent != agent.strip():
+            raise ValueError(f"Agent at index {index} cannot contain leading or trailing whitespace")
+        if agent in seen:
+            raise ValueError(f"Duplicate agent '{agent}'")
+        validated.append(agent)
+        seen.add(agent)
+    return validated
 
-    Only invoked after ``_validate`` accepts the metadata, so this just
-    collapses whitespace and duplicates while preserving declaration order.
-    """
-    return normalize_skill_tags(raw if isinstance(raw, list) else None) or []
 
-
-def _normalize_enabled_env(raw: object) -> str | None:
+def _validated_enabled_env(raw: object) -> str | None:
     return raw if isinstance(raw, str) else None
 
 

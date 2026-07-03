@@ -12,7 +12,7 @@ import pytest
 from app.endpoints import skills as skills_endpoint
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
 from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
-from framework.skills.defaults import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
+from framework.skills.validation import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
 
 pytestmark = [pytest.mark.unit]
 
@@ -58,9 +58,19 @@ def test_skill_create_rejects_whitespace_only_description() -> None:
         SkillCreateRequest(name="my-skill", description="   ")
 
 
+def test_skill_create_rejects_padded_description() -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description=" ok ")
+
+
 def test_skill_update_rejects_whitespace_only_description() -> None:
     with pytest.raises(ValidationError):
         SkillUpdateRequest(description="   ")
+
+
+def test_skill_update_rejects_padded_description() -> None:
+    with pytest.raises(ValidationError):
+        SkillUpdateRequest(description="new description ")
 
 
 def test_skill_body_size_is_bounded() -> None:
@@ -122,11 +132,11 @@ def test_skill_tags_default_to_empty_list() -> None:
     assert body.tags == []
 
 
-def test_skill_tags_accept_kebab_case_and_dedupe() -> None:
+def test_skill_tags_accept_kebab_case() -> None:
     body = SkillCreateRequest(
         name="my-skill",
         description="ok",
-        tags=["email", "drafting", "email", " agent-playbook "],
+        tags=["email", "drafting", "agent-playbook"],
     )
     assert body.tags == ["email", "drafting", "agent-playbook"]
 
@@ -140,6 +150,7 @@ def test_skill_tags_accept_kebab_case_and_dedupe() -> None:
         "trailing-",  # trailing hyphen
         "double--hyphen",  # consecutive hyphens
         "has space",  # whitespace inside
+        " agent-playbook ",  # surrounding whitespace
         "dot.tag",  # punctuation
     ],
 )
@@ -154,13 +165,9 @@ def test_skill_tags_reject_too_many() -> None:
         SkillCreateRequest(name="my-skill", description="ok", tags=too_many)
 
 
-def test_skill_tags_cap_applies_to_cleaned_set_not_raw_input() -> None:
-    """Duplicates and blanks must be stripped before checking ``MAX_TAGS_PER_SKILL``
-    so a payload with one repeated tag isn't rejected for being one over the cap."""
-    raw = [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)] + ["tag-0"]
-    body = SkillCreateRequest(name="my-skill", description="ok", tags=raw)
-    assert len(body.tags) == MAX_TAGS_PER_SKILL
-    assert body.tags == [f"tag-{i}" for i in range(MAX_TAGS_PER_SKILL)]
+def test_skill_tags_reject_duplicates() -> None:
+    with pytest.raises(ValidationError):
+        SkillCreateRequest(name="my-skill", description="ok", tags=["email", "email"])
 
 
 def test_skill_tags_reject_too_long() -> None:
@@ -184,9 +191,9 @@ def test_skill_update_tags_validate_same_as_create() -> None:
         SkillUpdateRequest(tags=["Bad-Case"])
 
 
-def test_skill_update_delete_files_dedupes_valid_paths() -> None:
-    body = SkillUpdateRequest(delete_files=["references/old.md", "references/old.md"])
-    assert body.delete_files == ["references/old.md"]
+def test_skill_update_delete_files_rejects_duplicate_paths() -> None:
+    with pytest.raises(ValidationError):
+        SkillUpdateRequest(delete_files=["references/old.md", "references/old.md"])
 
 
 def test_skill_update_rejects_same_file_upsert_and_delete() -> None:

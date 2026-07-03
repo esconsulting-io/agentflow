@@ -196,6 +196,122 @@ source:
         scan_kb_template_root(root)
 
 
+@pytest.mark.parametrize(
+    ("body", "error_type", "expected"),
+    [
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: Bad manifest
+tenants: syncly
+source:
+  type: file
+""",
+            TypeError,
+            "bad_types.tenants must be a list of strings",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: Bad manifest
+tenants: [' syncly']
+source:
+  type: file
+""",
+            ValueError,
+            r"bad_types\.tenants\[0\] cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: ' Bad Types'
+description: Bad manifest
+source:
+  type: file
+""",
+            ValueError,
+            "name cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: ' Bad manifest'
+source:
+  type: file
+""",
+            ValueError,
+            "description cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: Bad manifest
+source:
+  type: ' file '
+""",
+            ValueError,
+            "source.type cannot contain leading or trailing whitespace",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: Bad manifest
+defaults:
+  tags: seed
+source:
+  type: file
+""",
+            TypeError,
+            "bad_types.defaults.tags must be a list of strings",
+        ),
+        (
+            """
+schema_version: 1
+kind: knowledge_base_template
+id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+name: Bad Types
+description: Bad manifest
+defaults:
+  tags: [seed, seed]
+source:
+  type: file
+""",
+            ValueError,
+            "bad_types.defaults.tags contains duplicate value 'seed'",
+        ),
+    ],
+)
+def test_kb_template_rejects_repaired_manifest_values(
+    tmp_path: Path, body: str, error_type: type[Exception], expected: str
+) -> None:
+    root = tmp_path / "knowledge_bases"
+    template_dir = root / "bad_types"
+    template_dir.mkdir(parents=True)
+    (template_dir / "KB.yaml").write_text(body, encoding="utf-8")
+
+    with pytest.raises(error_type, match=expected):
+        templates = scan_kb_template_root(root)
+        for template in templates:
+            template.to_system_kb_kwargs("syncly")
+
+
 def test_load_kb_templates_skips_invalid_entries_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from framework.knowledge import kb_templates
 

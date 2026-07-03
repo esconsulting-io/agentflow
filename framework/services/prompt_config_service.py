@@ -11,9 +11,9 @@ from typing import Any
 from framework.database.base import PromptConfigData
 from framework.database.connection import get_current_tenant, get_database
 from framework.prompts.configuration import (
-    normalize_prompt_block_ids,
-    normalize_prompt_custom_instructions,
     static_block_ids_with_custom_instructions,
+    validate_prompt_block_ids,
+    validate_prompt_custom_instructions,
 )
 from framework.utils.shared_cache import SharedCache
 
@@ -33,15 +33,10 @@ _PROMPT_CONFIG_CACHE_KEYS = {
 
 
 def _cache_block_ids_valid(block_ids: Any) -> bool:
-    if not isinstance(block_ids, list):
+    try:
+        validate_prompt_block_ids(block_ids)
+    except ValueError:
         return False
-    seen: set[str] = set()
-    for block_id in block_ids:
-        if not isinstance(block_id, str) or not block_id or block_id.strip() != block_id:
-            return False
-        if block_id in seen:
-            return False
-        seen.add(block_id)
     return True
 
 
@@ -127,15 +122,13 @@ class PromptConfigService:
         custom_instructions: str | None,
     ) -> PromptConfigData:
         db = await get_database()
-        normalized_custom_instructions = normalize_prompt_custom_instructions(custom_instructions)
+        validated_custom_instructions = validate_prompt_custom_instructions(custom_instructions)
         persisted = await db.upsert_prompt_config(
             agent_id=agent_id,
             user_id=user_id,
-            static_block_ids=static_block_ids_with_custom_instructions(
-                static_block_ids, normalized_custom_instructions
-            ),
-            dynamic_block_ids=normalize_prompt_block_ids(dynamic_block_ids),
-            custom_instructions=normalized_custom_instructions,
+            static_block_ids=static_block_ids_with_custom_instructions(static_block_ids, validated_custom_instructions),
+            dynamic_block_ids=validate_prompt_block_ids(dynamic_block_ids, field_name="dynamic_block_ids"),
+            custom_instructions=validated_custom_instructions,
             created_by_user_id=user_id,
         )
         await self._invalidate_user_cache(user_id)
@@ -158,7 +151,7 @@ class PromptConfigService:
                 config.static_block_ids,
                 config.custom_instructions,
             ),
-            "dynamic_block_ids": list(config.dynamic_block_ids),
+            "dynamic_block_ids": validate_prompt_block_ids(config.dynamic_block_ids, field_name="dynamic_block_ids"),
             "custom_instructions": config.custom_instructions,
             "last_updated": config.updated_at.isoformat(),
         }

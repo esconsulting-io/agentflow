@@ -84,14 +84,9 @@ lives in its own folder under `prompts/` at the repo root (see
 - `user_memory/`, `personalization/` -- Stored profile + preferences
 - `artifact_catalog/` -- Available artifact ref tags
 
-**Sync renderers** (internal helpers in `framework/prompts/blocks/`, called on demand by `PromptBuilder`):
-- `datetime` -- Current datetime
-- `examples` -- Few-shot examples
-- `custom` -- Agent-config-injected custom context
-
 ### 2.3 Prompt Block Assignments
 
-Targeting is declared per-block via `agents:` in frontmatter (for `.md`) or `agent=[...]` in the `@prompt_block` decorator (for `.py`). Empty list means "all agents." `get_agent_blocks(name)` in `framework/prompts/agent_blocks.py` computes each agent's block list from the registry — no centralized `AGENT_BLOCKS` dict to keep in sync.
+Targeting is declared per-block via `agents:` in frontmatter (for `.md`) or `agents=[...]` in the `@prompt_block` decorator (for `.py`). Omit `agents` for all-agent blocks; list exact agent names for targeted blocks. `get_agent_blocks(name)` in `framework/prompts/agent_blocks.py` computes each agent's block list from the registry — no centralized `AGENT_BLOCKS` dict to keep in sync.
 
 Adding, removing, or reordering blocks for an agent is a one-folder edit.
 

@@ -86,6 +86,35 @@ class TestToolDecorator:
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
 
+    def test_tool_tags_preserve_exact_values(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="tagged_test_tool", tags=["crm", "records"])
+        async def tagged_function() -> str:
+            return "ok"
+
+        assert tagged_function.get().tags == ["crm", "records"]
+
+    @pytest.mark.parametrize(
+        ("tags", "error_type", "expected"),
+        [
+            ("crm", TypeError, "tags must be a list"),
+            (["crm", "crm"], ValueError, "duplicate value 'crm'"),
+            ([" crm"], ValueError, "cannot contain leading or trailing whitespace"),
+            ([""], ValueError, "cannot be blank"),
+        ],
+    )
+    def test_tool_tags_reject_repaired_values(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+        tags: object,
+        error_type: type[Exception],
+        expected: str,
+    ):
+        with pytest.raises(error_type, match=expected):
+
+            @tool(name="bad_tagged_test_tool", tags=tags)  # type: ignore[arg-type]
+            async def tagged_function() -> str:
+                return "ok"
+
     def test_depends_on_client_metadata_with_tool_first_order(self, isolated_service_registry):  # noqa: ARG002
         """@depends_on_client should mark a decorated Tool when stacked outside @tool."""
 

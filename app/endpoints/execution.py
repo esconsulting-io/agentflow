@@ -21,7 +21,7 @@ from app.endpoints.chat_preparation import (
     _cancel_and_drain_tasks,
     _load_child_sub_agents,
     _prepare_agent_chat_run,
-    _with_timeout,
+    _with_required_timeout,
     refresh_active_goal_runtime_prompt_block,
 )
 from app.endpoints.conversations import _generate_title_background
@@ -1471,10 +1471,9 @@ async def preload_context(
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    all_db_prompt_blocks = await _with_timeout(
+    all_db_prompt_blocks = await _with_required_timeout(
         load_db_prompt_blocks(None, include_disabled=True),
         _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-        [],
         "preload_context_prompt_block_rows",
     )
     root_task = asyncio.create_task(

@@ -19,12 +19,14 @@ The split routes ``page`` to the per-turn runtime context layer
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
+from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
@@ -154,6 +156,25 @@ def test_session_context_block_keeps_non_reminder_runtime_blocks():
     assert "personalization" in result
 
 
+def test_sub_agent_session_context_keeps_user_memory_block():
+    host = _MixinHost()
+    host.name = "ResearchAgent"
+    host.role = ExecutionType.SUB_AGENT
+    request_context = RuntimeContext(
+        runtime_prompt_blocks={
+            "user_memory": "<user_memory>\n- User prefers concise answers.\n</user_memory>",
+            "page": "<page_context>dashboard</page_context>",
+        }
+    )
+
+    result = host._build_session_context_block(request_context)
+
+    assert result is not None
+    assert "<user_memory>" in result
+    assert "User prefers concise answers." in result
+    assert "page_context" not in result
+
+
 async def _stub_builder() -> str:
     return ""
 
@@ -214,6 +235,44 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         "automatic_context": "<automatic>always included</automatic>",
     }
     assert set(prepared.prepared_runtime_prompt_block_names) == {"selected_context", "automatic_context"}
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_rejects_malformed_prompt_config():
+    host = _MixinHost()
+    request_context = RuntimeContext(prompt_configs={"agent-db-id": {"dynamic_block_ids": None}})
+
+    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
+        await host._prepare_request_context(
+            request_context,
+            ExecutionContext(call_id="call-1"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatch):
+    async def _slow_build_blocks(*_args, **_kwargs):
+        await asyncio.sleep(1)
+        return {"slow_context": "<slow_context>late</slow_context>"}
+
+    monkeypatch.setattr(prompt_mixin_module, "_ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+
+    host = _MixinHost()
+    host.name = MAIN_AGENT_NAME
+    host._db_agent_id = "agent-db-id"
+    execution_context = ExecutionContext(call_id="call-1")
+    request_context = RuntimeContext(
+        prompt_configs={"agent-db-id": {"static_block_ids": ["role"], "dynamic_block_ids": ["available_skills"]}}
+    )
+
+    prepared = await host._prepare_request_context(request_context, execution_context)
+
+    assert prepared.runtime_prompt_blocks == {}
+    assert prepared.context_snapshots["agent-db-id"] is None
+    assert request_context.context_snapshots["agent-db-id"] is None
+    assert execution_context.get_custom_metrics()["root_agent_prompt_block_build_timeout"] is True
+    assert execution_context.get_custom_metrics()["prompt_block_registry_failed"] is True
 
 
 @pytest.mark.asyncio
@@ -451,6 +510,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
                 {
                     "name": "retargeted_context",
                     "type": "dynamic",
+                    "body": None,
                     "enabled": True,
                     "agents": ["PromptAgent"],
                     "message": "user",

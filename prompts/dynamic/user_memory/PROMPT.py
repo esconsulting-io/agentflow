@@ -15,7 +15,9 @@ def _scope_key() -> str:
     return f"{get_user_id() or '-'}:{get_agent_id() or '-'}:uc={include_user_core}:ac={include_agent_core}"
 
 
-@prompt_block(name="user_memory", agents=[], ttl=600, scope_key=_scope_key)
+# Core user/agent memory is explicitly available to every agent; agent-scoped
+# cache keys keep rendered contents isolated.
+@prompt_block(name="user_memory", ttl=600, scope_key=_scope_key)
 async def render() -> str:
     from framework.memory.memory_service import CORE_MEMORY_PROMPT_MAX_CHARS, format_memory_contents, list_core_memories
 

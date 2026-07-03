@@ -53,7 +53,7 @@ class _StubBuilder:
         self.block_overrides: dict[str, str] = {}
         _StubBuilder.instances.append(self)
 
-    def set_enabled_blocks(self, blocks: list[str], *, allow_missing_known_blocks: bool = False) -> None:
+    def set_enabled_blocks(self, blocks: list[str], *, load_missing_known_blocks: bool = False) -> None:
         self.enabled_blocks = list(blocks)
 
     def set_custom_instructions(self, text: str) -> None:
@@ -73,7 +73,17 @@ class _StubBuilder:
 @pytest.fixture(autouse=True)
 def _reset_stub_builder() -> Iterator[None]:
     _StubBuilder.instances = []
-    with patch("framework.agents._prompt_mixin.PromptBuilder", _StubBuilder):
+
+    def _allowed_static_blocks(_agent_name: str, overrides: dict[str, Any] | None = None) -> list[str]:
+        blocks = ["a", "b", "communication", "fresh-config", "role"]
+        if isinstance(overrides, dict) and overrides.get("role", {}).get("enabled") is False:
+            return [block for block in blocks if block != "role"]
+        return blocks
+
+    with (
+        patch("framework.agents._prompt_mixin.PromptBuilder", _StubBuilder),
+        patch("framework.agents._prompt_mixin.get_agent_blocks_with_overrides", _allowed_static_blocks),
+    ):
         yield
     _StubBuilder.instances = []
 
@@ -198,25 +208,25 @@ def test_custom_instructions_difference_creates_separate_cache_entry():
 
 def test_static_content_override_is_part_of_cache_key():
     host = _MixinHost()
-    cfg = _config(["role"])
+    cfg = _config(["communication"])
 
     first = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role A"}},
+        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication A"}},
     )
     second = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"role": {"type": "static", "content": "Tenant role B"}},
+        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication B"}},
     )
 
     assert first != second
     assert len(_StubBuilder.instances) == 2
-    assert _StubBuilder.instances[0].block_overrides == {"role": "Tenant role A"}
-    assert _StubBuilder.instances[1].block_overrides == {"role": "Tenant role B"}
+    assert _StubBuilder.instances[0].block_overrides == {"communication": "Tenant communication A"}
+    assert _StubBuilder.instances[1].block_overrides == {"communication": "Tenant communication B"}
     assert len(host._configured_prompt_cache) == 2
 
 
-def test_configured_system_prompt_filters_disabled_static_override():
+def test_configured_system_prompt_rejects_disabled_static_override():
     host = _MixinHost(name="MainAgent")
 
     rendered = host._build_configured_system_prompt(
@@ -224,11 +234,9 @@ def test_configured_system_prompt_filters_disabled_static_override():
         prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
     )
 
-    assert rendered is not None
-    assert len(_StubBuilder.instances) == 1
-    assert _StubBuilder.instances[0].enabled_blocks == ["soul", "constitution"]
-    assert _StubBuilder.instances[0].block_overrides == {}
-    assert _cache_key(["soul", "constitution"]) in host._configured_prompt_cache
+    assert rendered is None
+    assert _StubBuilder.instances == []
+    assert host._configured_prompt_cache == {}
 
 
 def test_default_system_prompt_uses_static_content_override():
@@ -237,23 +245,23 @@ def test_default_system_prompt_uses_static_content_override():
 
     def _build_prompt(**kwargs: Any) -> SimpleNamespace:
         captured.update(kwargs)
-        return SimpleNamespace(prompt=kwargs["block_overrides"]["role"]["content"])
+        return SimpleNamespace(prompt=kwargs["block_overrides"]["communication"]["content"])
 
     with (
         patch(
             "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
-            lambda _agent_name, _overrides: ["soul", "role", "constitution"],
+            lambda _agent_name, _overrides: ["soul", "communication", "constitution"],
         ),
         patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
     ):
         rendered = host._build_default_system_prompt_with_overrides(
-            {"role": {"type": "static", "content": "Tenant role override."}}
+            {"communication": {"type": "static", "content": "Tenant communication override."}}
         )
 
-    assert rendered == "Tenant role override."
+    assert rendered == "Tenant communication override."
     assert captured["agent_name"] == "TestAgent"
-    assert captured["blocks"] == ["soul", "role", "constitution"]
-    assert captured["block_overrides"] == {"role": {"content": "Tenant role override."}}
+    assert captured["blocks"] == ["soul", "communication", "constitution"]
+    assert captured["block_overrides"] == {"communication": {"content": "Tenant communication override."}}
 
 
 def test_default_system_prompt_filters_disabled_static_override():

@@ -190,6 +190,12 @@ the prompt:
 message (cached via `@cached_property system_prompt` so LiteLLM
 prompt caching stays effective) and a second system message for
 per-request additions (datetime, personalization, request context).
+The MainAgent-only `personalization` block renders escaped XML-style
+sections (`<personalization>`, `<about_user>`, and
+`<custom_instructions>`) so user profile/preferences remain clearly
+scoped data instead of markdown-fence text. Sub-agents do not consume
+that settings block; they use their own agent response-preference
+defaults and delegated-call overrides.
 
 ## 5. Tool dispatch and approval
 

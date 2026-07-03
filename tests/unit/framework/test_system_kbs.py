@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kbs
+from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, SystemKBSpec, sync_system_kbs, system_kb
 
 
 class _Result:
@@ -46,6 +46,41 @@ class _DB:
 
     def async_session_factory(self) -> _Session:
         return self.session
+
+
+@pytest.mark.parametrize(
+    ("tags", "error_type", "expected"),
+    [
+        ("sales", TypeError, "tags must be a list"),
+        (["sales", "sales"], ValueError, "duplicate value 'sales'"),
+        ([" sales"], ValueError, "cannot contain leading or trailing whitespace"),
+        ([""], ValueError, "cannot be blank"),
+    ],
+)
+def test_system_kb_rejects_repaired_tags(tags: object, error_type: type[Exception], expected: str) -> None:
+    with pytest.raises(error_type, match=expected):
+        system_kb(
+            id="11111111-2222-3333-4444-555555555555",
+            name="Invalid Tags",
+            description="Invalid tags",
+            agents=["MainAgent"],
+            tags=tags,  # type: ignore[arg-type]
+        )
+
+
+def test_system_kb_preserves_exact_tags() -> None:
+    try:
+        system_kb(
+            id="11111111-2222-3333-4444-555555555555",
+            name="Exact Tags",
+            description="Exact tags",
+            agents=["MainAgent"],
+            tags=["sales", "playbook"],
+        )
+
+        assert SYSTEM_KB_SPECS["Exact Tags"].config["tags"] == ["sales", "playbook"]
+    finally:
+        SYSTEM_KB_SPECS.pop("Exact Tags", None)
 
 
 @pytest.mark.asyncio

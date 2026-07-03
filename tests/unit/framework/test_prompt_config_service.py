@@ -137,7 +137,7 @@ async def test_list_effective_prompt_configs_uses_shared_cache(fake_prompt_confi
                 "dynamic_block_ids": ["crm_context"],
                 "custom_instructions": None,
                 "last_updated": "2026-06-29T12:00:00+00:00",
-                "legacy_extra": True,
+                "unexpected_extra": True,
             }
         },
         {
@@ -172,6 +172,22 @@ async def test_list_effective_prompt_configs_treats_malformed_cache_payload_as_m
     assert configs["default-agent"]["static_block_ids"] == ["role"]
     assert fake_prompt_config_db.default_list_calls == 1
     assert fake_prompt_config_db.user_list_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_list_effective_prompt_configs_rejects_malformed_persisted_dynamic_ids(
+    fake_prompt_config_db: _FakePromptConfigDB,
+) -> None:
+    service = PromptConfigService()
+    fake_prompt_config_db.default_configs["default-agent"] = _config(
+        agent_id="default-agent",
+        user_id=None,
+        static_block_ids=["role"],
+        dynamic_block_ids=["crm_context", "crm_context"],
+    )
+
+    with pytest.raises(ValueError, match="duplicate dynamic_block_ids value 'crm_context'"):
+        await service.list_effective_prompt_configs(user_id="user-a")
 
 
 @pytest.mark.asyncio

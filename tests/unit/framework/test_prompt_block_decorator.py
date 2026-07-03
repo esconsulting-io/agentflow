@@ -39,6 +39,30 @@ def test_decorator_infers_name_from_function_when_missing():
     assert reg.agents == ["MainAgent"]
 
 
+def test_omitted_agents_target_every_agent_block_lookup():
+    from framework.prompts.agent_blocks import get_agent_blocks
+    from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
+    from framework.prompts.metadata_overrides import prompt_block_targets_agent
+
+    static_block("shared_static_block", "Shared static.", order=1)
+
+    @prompt_block(name="shared_dynamic_block")
+    async def render() -> str:
+        return "Shared dynamic."
+
+    static_reg = prompt_block_registry.get_block("shared_static_block")
+    dynamic_reg = prompt_block_registry.get_block("shared_dynamic_block")
+
+    assert static_reg is not None
+    assert dynamic_reg is not None
+    assert static_reg.agents == []
+    assert dynamic_reg.agents == []
+    assert prompt_block_targets_agent(static_reg, "MainAgent", None) is True
+    assert prompt_block_targets_agent(dynamic_reg, "RecordsAgent", None) is True
+    assert "shared_static_block" in get_agent_blocks("MainAgent")
+    assert "shared_static_block" in get_agent_blocks("RecordsAgent")
+
+
 def test_decorator_rejects_empty_name():
     from framework.prompts.block_registry import prompt_block
 
@@ -59,15 +83,11 @@ def test_decorator_accepts_none_name_as_infer_from_function():
     assert prompt_block_registry.get_block("inferred_none_block") is not None
 
 
-def test_name_is_trimmed():
-    from framework.prompts.block_registry import prompt_block, prompt_block_registry
+def test_decorator_rejects_padded_name():
+    from framework.prompts.block_registry import prompt_block
 
-    @prompt_block(name="  padded_block  ", agents=None)
-    async def render() -> str:
-        return ""
-
-    assert prompt_block_registry.get_block("padded_block") is not None
-    assert prompt_block_registry.get_block("  padded_block  ") is None
+    with pytest.raises(ValueError, match="cannot contain leading or trailing whitespace"):
+        prompt_block(name="  padded_block  ", agents=None)
 
 
 def test_decorator_rejects_sync_builder():
@@ -128,7 +148,7 @@ def test_decorator_preserves_agent_cache_scope():
 def test_prompt_block_rejects_string_agents_form():
     from framework.prompts.block_registry import prompt_block
 
-    with pytest.raises(TypeError, match="must be list"):
+    with pytest.raises(ValueError, match="must be list"):
 
         @prompt_block(name="string_agents_block", agents="MainAgent")  # type: ignore[arg-type]
         async def render() -> str:
@@ -138,5 +158,5 @@ def test_prompt_block_rejects_string_agents_form():
 def test_static_block_rejects_string_agents_form():
     from framework.prompts.block_registry import static_block
 
-    with pytest.raises(TypeError, match="must be list"):
+    with pytest.raises(ValueError, match="must be list"):
         static_block("string_static_block", "body", agents="MainAgent")  # type: ignore[arg-type]
