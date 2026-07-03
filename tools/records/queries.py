@@ -313,36 +313,50 @@ query EntityUploads($input: EntityUploadsInput!) {
 }
 """
 
-CUSTOM_OBJECT_SCHEMA_FIELDS = """
-  uuid
-  name
-  slug
-  hidden
-  uploadType
-  parentSchema
-  settings
+CUSTOM_OBJECT_SCHEMAS_QUERY = """
+query EntitySchemas($input: EntitySchemasInput!) {
+  entitySchemas(input: $input) {
+    uuid
+    name
+    slug
+    hidden
+    uploadType
+    parentSchema
+    settings
+    childSchemas {
+      uuid
+      name
+      slug
+      hidden
+      uploadType
+      parentSchema
+      settings
+    }
+  }
+}
 """
 
-CUSTOM_OBJECT_SCHEMAS_QUERY = f"""
-query EntitySchemas($input: EntitySchemasInput!) {{
-  entitySchemas(input: $input) {{
-{CUSTOM_OBJECT_SCHEMA_FIELDS}
-    childSchemas {{
-{CUSTOM_OBJECT_SCHEMA_FIELDS}
-    }}
-  }}
-}}
-"""
-
-CUSTOM_OBJECT_SCHEMA_QUERY = f"""
-query EntitySchema($uuid: ID!) {{
-  entitySchema(uuid: $uuid) {{
-{CUSTOM_OBJECT_SCHEMA_FIELDS}
-    childSchemas {{
-{CUSTOM_OBJECT_SCHEMA_FIELDS}
-    }}
-  }}
-}}
+CUSTOM_OBJECT_SCHEMA_QUERY = """
+query EntitySchema($uuid: ID!) {
+  entitySchema(uuid: $uuid) {
+    uuid
+    name
+    slug
+    hidden
+    uploadType
+    parentSchema
+    settings
+    childSchemas {
+      uuid
+      name
+      slug
+      hidden
+      uploadType
+      parentSchema
+      settings
+    }
+  }
+}
 """
 
 SEARCH_QUERY_BY_OBJECT = {

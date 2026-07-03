@@ -98,59 +98,6 @@ SlackUserLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_USER_LIMIT)]
 SlackHistoryLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_HISTORY_LIMIT)]
 SlackSearchLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_SEARCH_LIMIT)]
 SlackFileIdList = Annotated[list[SlackFileId], Field(min_length=1, max_length=MAX_SLACK_FILE_IDS)]
-SlackIntegrationUuid = Annotated[
-    str,
-    Field(
-        min_length=1,
-        max_length=MAX_SLACK_NOTE_UUID_CHARS,
-        description=(
-            "Syncly Slack integration UUID returned by Slack lookup tools. "
-            "Pass it when targeting a specific Slack workspace."
-        ),
-    ),
-]
-
-
-def _optional_integration_uuid(value: Any, *, tool_name: str) -> str | None:
-    return optional_structured_text(
-        value,
-        field_name="integration_uuid",
-        tool_name=tool_name,
-        max_chars=MAX_SLACK_NOTE_UUID_CHARS,
-    )
-
-
-def _workspace_fields_from_response(value: dict[str, Any]) -> dict[str, Any]:
-    return prune_empty(
-        {
-            "integration_uuid": value.get("integrationUuid"),
-            "team_id": value.get("teamId"),
-            "workspace_name": value.get("workspaceName"),
-            "workspace_domain": value.get("workspaceDomain"),
-        }
-    )
-
-
-def _workspace_fields_from_compact(value: dict[str, Any]) -> dict[str, Any]:
-    return prune_empty(
-        {
-            "integration_uuid": value.get("integration_uuid"),
-            "team_id": value.get("team_id"),
-            "workspace_name": value.get("workspace_name"),
-            "workspace_domain": value.get("workspace_domain"),
-        }
-    )
-
-
-def _workspace_fields_from_file_results(
-    file_results: list[dict[str, Any]],
-    fallback_integration_uuid: str | None,
-) -> dict[str, Any]:
-    if file_results:
-        workspace_fields = _workspace_fields_from_compact(file_results[0])
-        if workspace_fields:
-            return workspace_fields
-    return prune_empty({"integration_uuid": fallback_integration_uuid})
 
 
 def _slack_api_error(value: Any) -> str:
@@ -186,7 +133,6 @@ async def _execute_slack_graphql(
     description=(
         "List Slack destinations with compact output. Returns channels and group DMs by default. "
         "Set include_direct_messages=true to also include 1:1 DMs. "
-        "Results include integration_uuid; pass it to Slack actions when targeting that workspace. "
         "For person-name requests, use find_slack_users + send_slack_message (with user id)."
     ),
     tags=["slack", "channels", "list", "graphql"],
@@ -199,7 +145,6 @@ async def list_slack_channels(
     include_group_direct_messages: bool = True,
     query: SlackQuery | None = None,
     limit: SlackChannelLimit = 50,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> list[dict[str, Any]]:
     """
     List Slack destinations the user is a member of.
@@ -209,7 +154,6 @@ async def list_slack_channels(
         include_group_direct_messages: Include group DMs in results.
         query: Filter channels by name.
         limit: Max channels to return. Must be a positive integer, max 200.
-        integration_uuid: Optional Slack workspace integration UUID to search within one workspace.
     """
     tool_name = "list_slack_channels"
     limit = validate_int_range(
@@ -225,14 +169,10 @@ async def list_slack_channels(
         tool_name=tool_name,
         max_chars=MAX_SLACK_QUERY_CHARS,
     )
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
-
     variables = {
         # Group DMs are part of Slack direct-message conversation families.
         "includeDirectMessages": include_direct_messages or include_group_direct_messages
     }
-    if integration_uuid_value:
-        variables["integrationUuid"] = integration_uuid_value
 
     data = await _execute_slack_graphql(
         "SlackConversations",
@@ -263,7 +203,6 @@ async def list_slack_channels(
 
         compact_channel = {
             "id": channel_id,
-            **_workspace_fields_from_response(raw_channel),
             "name": channel_name,
             "conversation_type": conversation_type,
             "dm_user_id": raw_channel.get("dm_user_id"),
@@ -276,10 +215,6 @@ async def list_slack_channels(
                 compact_channel["id"],
                 compact_channel["name"],
                 compact_channel["conversation_type"],
-                str(compact_channel.get("integration_uuid") or ""),
-                str(compact_channel.get("team_id") or ""),
-                str(compact_channel.get("workspace_name") or ""),
-                str(compact_channel.get("workspace_domain") or ""),
                 str(compact_channel.get("dm_user_id") or ""),
             ]
             if not any(query_filter_lower in str(value).lower() for value in searchable_values):
@@ -309,7 +244,6 @@ async def list_slack_channels(
     label="Find Slack Users",
     description=(
         "Find Slack users by display name, real name, username, or email and return exact user IDs. "
-        "Results include integration_uuid; pass it to Slack actions when targeting that workspace. "
         "Use this before sending a DM when the user provides a person's name."
     ),
     tags=["slack", "users", "lookup", "graphql"],
@@ -342,7 +276,6 @@ async def find_slack_users(
         "query": query,
         "limit": limit,
     }
-
     data = await _execute_slack_graphql(
         "SlackUsers",
         SLACK_USERS_QUERY,
@@ -359,7 +292,6 @@ async def find_slack_users(
         compact_users.append(
             {
                 "id": user_id,
-                **_workspace_fields_from_response(user),
                 "display_name": user.get("display_name"),
                 "real_name": user.get("real_name"),
                 "name": user.get("name"),
@@ -390,7 +322,6 @@ async def get_slack_channel_history(
     cursor: SlackCursor | None = None,
     oldest: SlackTimestamp | None = None,
     latest: SlackTimestamp | None = None,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Get recent message history for a Slack channel or conversation.
@@ -403,7 +334,6 @@ async def get_slack_channel_history(
         cursor: Pagination cursor from a previous response's next_cursor.
         oldest: Only return messages after this Slack ts (epoch format, e.g. "1234567890.123456").
         latest: Only return messages before this Slack ts (epoch format, e.g. "1234567890.123456").
-        integration_uuid: Optional Slack workspace integration UUID returned by list_slack_channels.
     """
     tool_name = "get_slack_channel_history"
     limit = validate_int_range(
@@ -429,10 +359,6 @@ async def get_slack_channel_history(
         variables["oldest"] = oldest
     if latest:
         variables["latest"] = latest
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
-    if integration_uuid_value:
-        variables["integrationUuid"] = integration_uuid_value
-
     data = await _execute_slack_graphql(
         "SlackChannelHistory",
         SLACK_CHANNEL_HISTORY_QUERY,
@@ -450,7 +376,6 @@ async def get_slack_channel_history(
     )
     return {
         "conversation_id": response_conversation_id,
-        **_workspace_fields_from_response(history),
         "thread_ts": history.get("thread_ts"),
         "messages": compact_slack_messages(messages, field_name="slackChannelHistory.messages", tool_name=tool_name),
         "has_more": bool(history.get("has_more", False)),
@@ -478,7 +403,6 @@ async def get_slack_thread_replies(
     cursor: SlackCursor | None = None,
     oldest: SlackTimestamp | None = None,
     latest: SlackTimestamp | None = None,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Get replies for a Slack thread.
@@ -491,7 +415,6 @@ async def get_slack_thread_replies(
         cursor: Pagination cursor from a previous response's next_cursor.
         oldest: Only return replies after this Slack ts (epoch format, e.g. "1234567890.123456").
         latest: Only return replies before this Slack ts (epoch format, e.g. "1234567890.123456").
-        integration_uuid: Optional Slack workspace integration UUID returned by list_slack_channels.
     """
     tool_name = "get_slack_thread_replies"
     thread_ts = validate_slack_ts(thread_ts, field_name="thread_ts", tool_name=tool_name)
@@ -519,10 +442,6 @@ async def get_slack_thread_replies(
         variables["oldest"] = oldest
     if latest:
         variables["latest"] = latest
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
-    if integration_uuid_value:
-        variables["integrationUuid"] = integration_uuid_value
-
     data = await _execute_slack_graphql(
         "SlackThreadReplies",
         SLACK_THREAD_REPLIES_QUERY,
@@ -540,7 +459,6 @@ async def get_slack_thread_replies(
     )
     return {
         "conversation_id": response_conversation_id,
-        **_workspace_fields_from_response(replies),
         "thread_ts": replies.get("thread_ts", thread_ts),
         "messages": compact_slack_messages(messages, field_name="slackThreadReplies.messages", tool_name=tool_name),
         "has_more": bool(replies.get("has_more", False)),
@@ -567,7 +485,6 @@ async def post_meeting_notes_to_slack(
     note_uuid: SlackNoteUuid,
     conversation_id: SlackConversationId,
     body: SlackMessageText | None = None,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Post meeting notes to a Slack channel.
@@ -577,7 +494,6 @@ async def post_meeting_notes_to_slack(
         conversation_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
             to look up the id from a channel name.
         body: Custom body text. If omitted, uses note content.
-        integration_uuid: Optional Slack workspace integration UUID returned by list_slack_channels.
     """
     tool_name = "post_meeting_notes_to_slack"
     note_uuid = require_structured_text(
@@ -594,9 +510,6 @@ async def post_meeting_notes_to_slack(
     }
     if body is not None:
         payload["body"] = body
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
-    if integration_uuid_value:
-        payload["integrationUuid"] = integration_uuid_value
     variables = {"input": payload}
 
     data = await _execute_slack_graphql(
@@ -611,7 +524,6 @@ async def post_meeting_notes_to_slack(
         "note_uuid": note_uuid,
         "note": result.get("note"),
         "conversation_id": conversation_id,
-        "integration_uuid": integration_uuid_value,
     }
 
 
@@ -621,7 +533,6 @@ async def _send_slack_message_via_graphql(
     text: str,
     thread_ts: str | None,
     scheduled_at: str | None,
-    integration_uuid: str | None,
     tool_name: str,
 ) -> dict[str, Any]:
     variables: dict[str, Any] = {
@@ -634,8 +545,6 @@ async def _send_slack_message_via_graphql(
         variables["input"]["thread_ts"] = thread_ts
     if scheduled_at:
         variables["input"]["scheduledAt"] = scheduled_at
-    if integration_uuid:
-        variables["input"]["integrationUuid"] = integration_uuid
 
     data = await _execute_slack_graphql(
         "SendSlackMessage",
@@ -661,7 +570,6 @@ async def _send_slack_message_via_graphql(
         "success": True,
         "ts": sent_ts,
         "conversation_id": conversation_id,
-        **_workspace_fields_from_response(result),
         "user": result.get("user"),
         "text": text,
         "scheduled": bool(result.get("scheduled")),
@@ -693,7 +601,6 @@ async def _send_slack_message_via_graphql(
         "For messages: provide conversation_id + text. "
         "For file uploads: set action='upload_files' and provide file_ids from prior tool results. "
         "For reactions: provide conversation_id + reaction_emoji + message_ts (text is ignored). "
-        "Pass integration_uuid from list_slack_channels when the user has multiple Slack workspaces. "
         "For 1:1 DMs by person-name, use find_slack_users + send_slack_dm instead."
     ),
     tags=["slack", "message", "send", "reaction", "file", "graphql"],
@@ -711,7 +618,6 @@ async def send_slack_message(
     reaction_emoji: SlackReactionName | None = None,
     message_ts: SlackTimestamp | None = None,
     action: SlackSendAction = "message",
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Send a message, upload files, or add a reaction in Slack.
@@ -727,7 +633,6 @@ async def send_slack_message(
         reaction_emoji: Emoji name without colons (e.g. "thumbsup") to react to a message. Requires message_ts.
         message_ts: Timestamp of the message to react to. Required when reaction_emoji is set.
         action: Operation mode. Use "message" for text messages, "upload_files" for files, or "reaction" for emoji.
-        integration_uuid: Optional Slack workspace integration UUID returned by list_slack_channels.
     """
     tool_name = "send_slack_message"
     text_value = optional_text(
@@ -752,7 +657,6 @@ async def send_slack_message(
         max_chars=MAX_SLACK_SCHEDULED_AT_CHARS,
     )
     action_value = action
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
     if action_value not in ("message", "upload_files", "reaction"):
         raise ToolError("action must be one of: message, upload_files, reaction", tool_name=tool_name)
 
@@ -776,7 +680,6 @@ async def send_slack_message(
             channel=conversation_id,
             emoji=reaction_value,
             message_ts=message_ts_value,
-            integration_uuid=integration_uuid_value,
             tool_name=tool_name,
         )
 
@@ -812,7 +715,6 @@ async def send_slack_message(
             file_ids=file_values,
             thread_ts=thread_value,
             initial_comment=text_value if has_text else None,
-            integration_uuid=integration_uuid_value,
             tool_name=tool_name,
         )
 
@@ -821,7 +723,6 @@ async def send_slack_message(
         return {
             "success": True,
             "conversation_id": conversation_id,
-            **_workspace_fields_from_file_results(file_results, integration_uuid_value),
             "text": text_value if has_text else None,
             "files": file_results,
         }
@@ -831,7 +732,6 @@ async def send_slack_message(
         return {
             "success": True,
             "conversation_id": conversation_id,
-            **_workspace_fields_from_file_results(file_results, integration_uuid_value),
             "files": file_results,
         }
 
@@ -844,7 +744,6 @@ async def send_slack_message(
         text=text_value,
         thread_ts=thread_value,
         scheduled_at=scheduled_at_value,
-        integration_uuid=integration_uuid_value,
         tool_name=tool_name,
     )
 
@@ -857,7 +756,6 @@ async def send_slack_message(
     description=(
         "Send a 1:1 direct message to a Slack user by user ID. "
         "Use find_slack_users first to resolve a person's name to their user id. "
-        "Pass the integration_uuid returned by find_slack_users when targeting a specific workspace. "
         "For posting to channels or replying in threads, use send_slack_message with a conversation_id."
     ),
     tags=["slack", "message", "send", "dm", "graphql"],
@@ -870,7 +768,6 @@ async def send_slack_dm(
     user_id: SlackUserId,
     text: SlackMessageText,
     scheduled_at: SlackScheduledAt | None = None,
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Send a 1:1 direct message to a Slack user.
@@ -879,7 +776,6 @@ async def send_slack_dm(
         user_id: Slack user ID (U.../W...). Use find_slack_users to look up the id.
         text: Message content. Supports Slack mrkdwn formatting.
         scheduled_at: ISO 8601 datetime for future delivery (e.g. "2026-02-13T14:00:00Z").
-        integration_uuid: Optional Slack workspace integration UUID returned by find_slack_users.
     """
     tool_name = "send_slack_dm"
     text_value = require_text(
@@ -897,7 +793,6 @@ async def send_slack_dm(
     scheduled_at_value = (
         validate_scheduled_at(scheduled_at_text, tool_name=tool_name) if scheduled_at_text is not None else None
     )
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
     # Slack's chat.postMessage accepts a user id (U.../W...) as the channel; the
     # server opens or reuses the 1:1 DM transparently. We pipe through the same
     # mutation as send_slack_message but with the user id in place of a
@@ -907,7 +802,6 @@ async def send_slack_dm(
         text=text_value,
         thread_ts=None,
         scheduled_at=scheduled_at_value,
-        integration_uuid=integration_uuid_value,
         tool_name=tool_name,
     )
 
@@ -917,7 +811,6 @@ async def _add_slack_reaction(
     channel: str,
     emoji: str,
     message_ts: str,
-    integration_uuid: str | None,
     tool_name: str,
 ) -> dict[str, Any]:
     """Add a reaction emoji to a Slack message."""
@@ -928,8 +821,6 @@ async def _add_slack_reaction(
             "timestamp": message_ts,
         }
     }
-    if integration_uuid:
-        variables["input"]["integrationUuid"] = integration_uuid
     data = await _execute_slack_graphql(
         "SlackAddReaction",
         SLACK_ADD_REACTION_MUTATION,
@@ -944,7 +835,6 @@ async def _add_slack_reaction(
     return {
         "success": True,
         "conversation_id": channel,
-        **_workspace_fields_from_response(result),
         "reaction": emoji,
         "message_ts": message_ts,
     }
@@ -956,7 +846,6 @@ async def _upload_slack_files(
     file_ids: list[str],
     thread_ts: str | None,
     initial_comment: str | None,
-    integration_uuid: str | None,
     tool_name: str,
 ) -> list[dict[str, Any]]:
     """Resolve file IDs and upload them to a Slack channel."""
@@ -974,8 +863,6 @@ async def _upload_slack_files(
                 "contentType": attachment["contentType"],
             }
         }
-        if integration_uuid:
-            variables["input"]["integrationUuid"] = integration_uuid
         if thread_ts:
             variables["input"]["threadTs"] = thread_ts
         # Attach the comment to the first file only.
@@ -1003,7 +890,6 @@ async def _upload_slack_files(
             prune_empty(
                 {
                     "file_id": file_info.get("id"),
-                    **_workspace_fields_from_response(result),
                     "name": file_info.get("name", attachment["name"]),
                     "permalink": file_info.get("permalink"),
                 }
@@ -1020,7 +906,6 @@ async def _upload_slack_files(
     description=(
         "Search across all Slack channels for messages matching a query. "
         "Returns matching messages with channel info and permalinks. "
-        "Pass integration_uuid to search within one Slack workspace. "
         "Use this for cross-channel keyword searches (e.g. 'what did the customer say about pricing'). "
         "For browsing a specific channel's recent history, use get_slack_channel_history instead."
     ),
@@ -1035,7 +920,6 @@ async def search_slack_messages(
     cursor: SlackCursor | None = None,
     sort: Literal["timestamp", "score"] = "timestamp",
     sort_dir: Literal["desc", "asc"] = "desc",
-    integration_uuid: SlackIntegrationUuid | None = None,
 ) -> dict[str, Any]:
     """
     Search Slack messages across all channels the user has access to.
@@ -1046,7 +930,6 @@ async def search_slack_messages(
         cursor: Pagination cursor from a previous response's next_cursor.
         sort: Sort field — "timestamp" (default) or "score" (relevance).
         sort_dir: Sort direction — "desc" (newest first, default) or "asc".
-        integration_uuid: Optional Slack workspace integration UUID to search within one workspace.
     """
     tool_name = "search_slack_messages"
     query = require_text(query, field_name="query", tool_name=tool_name, max_chars=MAX_SLACK_QUERY_CHARS)
@@ -1064,7 +947,6 @@ async def search_slack_messages(
         raise ToolError("sort must be one of: timestamp, score", tool_name=tool_name)
     if sort_dir not in ("asc", "desc"):
         raise ToolError("sort_dir must be one of: asc, desc", tool_name=tool_name)
-    integration_uuid_value = _optional_integration_uuid(integration_uuid, tool_name=tool_name)
 
     variables: dict[str, Any] = {
         "query": query,
@@ -1074,8 +956,6 @@ async def search_slack_messages(
     }
     if cursor:
         variables["cursor"] = cursor
-    if integration_uuid_value:
-        variables["integrationUuid"] = integration_uuid_value
 
     data = await _execute_slack_graphql(
         "SlackSearchMessages",
@@ -1099,7 +979,6 @@ async def search_slack_messages(
                 "ts": msg.get("ts"),
                 "text": truncate_text(msg.get("text")),
                 "user": msg.get("user"),
-                **_workspace_fields_from_response(msg),
                 "channel_id": msg.get("channelId"),
                 "channel_name": msg.get("channelName"),
                 "permalink": msg.get("permalink"),

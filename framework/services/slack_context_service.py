@@ -68,17 +68,16 @@ def _log_direct_slack_context_skip(entry_type: str, entry_id: str, exc: BaseExce
     logger.warning(f"Skipping direct Slack {entry_type or 'entity'} context {entry_id}: {redact_text(str(exc))}")
 
 
-def _workspace_fields_from_payload(value: dict[str, Any]) -> dict[str, Any]:
-    return {
-        key: item
-        for key, item in {
-            "integration_uuid": value.get("integrationUuid") or value.get("integration_uuid"),
-            "team_id": value.get("teamId") or value.get("team_id"),
-            "workspace_name": value.get("workspaceName") or value.get("workspace_name"),
-            "workspace_domain": value.get("workspaceDomain") or value.get("workspace_domain"),
-        }.items()
-        if isinstance(item, str) and item
-    }
+def _workspace_metadata_fields(value: Any) -> dict[str, Any]:
+    # Slack mention metadata is canonical snake_case at this boundary.
+    if not isinstance(value, dict):
+        return {}
+    fields: dict[str, Any] = {}
+    for key in ("team_id", "workspace_name", "workspace_domain"):
+        metadata_value = value.get(key)
+        if isinstance(metadata_value, str) and metadata_value:
+            fields[key] = metadata_value
+    return fields
 
 
 async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
@@ -141,7 +140,6 @@ async def _fetch_channel_context(
                 "type": "channel",
                 "id": channel_id,
                 "name": name,
-                **_workspace_fields_from_payload(history),
                 "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
             }
 
@@ -160,7 +158,6 @@ async def _fetch_channel_context(
             "type": "channel",
             "id": channel_id,
             "name": name,
-            **_workspace_fields_from_payload(history),
             "content": "\n".join(lines),
         }
     except (ToolError, ValueError, TypeError, RuntimeError) as exc:
@@ -184,7 +181,7 @@ def _format_user_entity(user_id: str, name: str, profile: dict[str, Any]) -> dic
         "type": "user",
         "id": user_id,
         "name": name,
-        **_workspace_fields_from_payload(profile),
+        **_workspace_metadata_fields(profile),
         "content": "\n".join(lines),
     }
 
@@ -218,7 +215,7 @@ def _format_file_entity(
         "type": "file",
         "id": file_id,
         "name": str(title),
-        **_workspace_fields_from_payload(metadata),
+        **_workspace_metadata_fields(metadata),
         "content": "\n".join(lines),
     }
 
@@ -300,6 +297,7 @@ async def _direct_fetch_channel_context(
     bot_token: str,
     channel_id: str,
     name: str,
+    metadata: dict[str, Any],
     user_cache: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
     payload = await _direct_slack_api_get(
@@ -318,6 +316,7 @@ async def _direct_fetch_channel_context(
             "type": "channel",
             "id": channel_id,
             "name": name,
+            **_workspace_metadata_fields(metadata),
             "content": f"Slack channel #{_xml_text(name)} ({_xml_text(channel_id)}) — no recent messages.",
         }
 
@@ -347,6 +346,7 @@ async def _direct_fetch_channel_context(
         "type": "channel",
         "id": channel_id,
         "name": name,
+        **_workspace_metadata_fields(metadata),
         "content": "\n".join(lines),
     }
 
@@ -407,8 +407,11 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
             if not isinstance(entry, dict):
                 continue
             team_id = _entry_team_id(entry)
+            if not team_id:
+                continue
             bot_token = token_by_team.get(team_id)
-            if not bot_token:
+            user_cache = user_cache_by_team.get(team_id)
+            if not bot_token or user_cache is None:
                 continue
             entry_type = str(entry.get("ref_type") or "")
             entry_id = str(entry.get("ref_id") or "")
@@ -429,8 +432,9 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                     _log_direct_slack_context_skip(entry_type, entry_id, exc)
                     continue
                 if profile:
-                    user_cache_by_team[team_id][entry_id] = profile
-                    entities.append(_format_user_entity(entry_id, entry_name, profile))
+                    profile_with_metadata = {**metadata, **profile}
+                    user_cache[entry_id] = profile_with_metadata
+                    entities.append(_format_user_entity(entry_id, entry_name, profile_with_metadata))
                 else:
                     entities.append(
                         {
@@ -438,6 +442,7 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                             "type": "user",
                             "id": entry_id,
                             "name": entry_name,
+                            **_workspace_metadata_fields(metadata),
                             "content": f"Slack user {_xml_text(entry_name)} ({_xml_text(entry_id)}).",
                         }
                     )
@@ -472,7 +477,8 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
                     bot_token=bot_token,
                     channel_id=entry_id,
                     name=entry_name,
-                    user_cache=user_cache_by_team[team_id],
+                    metadata=metadata,
+                    user_cache=user_cache,
                 )
             except DIRECT_SLACK_CONTEXT_ERRORS as exc:
                 _log_direct_slack_context_skip(entry_type, entry_id, exc)
@@ -497,10 +503,7 @@ async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
         if not isinstance(users, list):
             raise TypeError("SlackUsers response is malformed")
 
-        matched = next(
-            (u for u in users if isinstance(u, dict) and u.get("id") == user_id),
-            None,
-        )
+        matched = next((u for u in users if isinstance(u, dict) and u.get("id") == user_id), None)
         if not matched:
             return {
                 "system": "slack",

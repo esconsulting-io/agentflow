@@ -2,10 +2,13 @@ import asyncio
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, patch
 
+from graphql import parse
+from graphql.language import FieldNode, OperationDefinitionNode
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.exceptions import ToolError
+from tools import _record_metadata
 from tools.records.field_mapping import (
     _field_options_from_mapping,
     _require_limit,
@@ -59,6 +62,28 @@ def patch_graphql(mock_execute: AsyncMock):
 def test_metric_drilldown_query_uses_current_email_identifier_contract():
     assert "emails {\n        emailId" in METRIC_DRILLDOWN_QUERY
     assert "emails {\n        id" not in METRIC_DRILLDOWN_QUERY
+
+
+def _top_level_field_selection(query: str, field_name: str) -> tuple[str, ...]:
+    document = parse(query)
+    for definition in document.definitions:
+        if not isinstance(definition, OperationDefinitionNode):
+            continue
+        for selection in definition.selection_set.selections:
+            if not isinstance(selection, FieldNode) or selection.name.value != field_name:
+                continue
+            if selection.selection_set is None:
+                return ()
+            return tuple(
+                child.name.value for child in selection.selection_set.selections if isinstance(child, FieldNode)
+            )
+    raise AssertionError(f"Query does not select top-level field {field_name!r}")
+
+
+def test_record_metadata_field_mapping_queries_stay_in_sync():
+    assert _top_level_field_selection(_record_metadata.GET_FIELD_MAPPINGS_QUERY, "getFieldMappings") == (
+        _top_level_field_selection(_record_metadata.GET_RECORD_METADATA_QUERY, "getFieldMappings")
+    )
 
 
 def _tool_required_fields(tool_func) -> set[str]:

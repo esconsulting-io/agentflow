@@ -1,5 +1,6 @@
-"""Text messaging tools backed by the Syncly GraphQL API."""
+"""Text messaging tool package.
 
-from tools.texting.text_tools import send_text_message
+No text-message tool is registered until the Syncly API exposes a matching GraphQL contract.
+"""
 
-__all__ = ["send_text_message"]
+__all__: list[str] = []

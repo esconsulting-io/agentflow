@@ -46,7 +46,16 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
         reply_to_email_id="email-1",
     )
 
-    assert result == {"success": True, "message_id": "sent-message-id"}
+    assert result == {
+        "success": True,
+        "message_id": "sent-message-id",
+        "action_handle": {
+            "kind": "email_message",
+            "origin": "agent",
+            "message_id": "sent-message-id",
+            "thread_id": "thread-1",
+        },
+    }
     assert captured["operation_name"] == "SendEmail"
     assert captured["variables"]["input"]["inReplyTo"] == "<rfc-message@example.com>"
     assert captured["variables"]["input"]["references"] == "<root@example.com> <rfc-message@example.com>"

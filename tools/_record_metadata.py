@@ -24,9 +24,9 @@ logger = get_logger()
 # warehouse table names (e.g. `"meetings"`) accept the wider `str` path.
 RecordObjectType = Literal["accounts", "opportunities", "contacts"]
 
-# Selection set returned by `getFieldMappings`. Shared between the two queries
-# below so a column added to one side cannot drift from the other.
-_FIELD_MAPPINGS_SELECTION = """
+GET_FIELD_MAPPINGS_QUERY = """
+query GetFieldMappings($targetTableName: String!) {
+  getFieldMappings(targetTableName: $targetTableName) {
     id
     viewType
     name
@@ -49,27 +49,44 @@ _FIELD_MAPPINGS_SELECTION = """
     metadata
     readonly
     aggregateChildren
+  }
+}
 """
 
-GET_FIELD_MAPPINGS_QUERY = f"""
-query GetFieldMappings($targetTableName: String!) {{
-  getFieldMappings(targetTableName: $targetTableName) {{
-{_FIELD_MAPPINGS_SELECTION}  }}
-}}
-"""
-
-GET_RECORD_METADATA_QUERY = f"""
-query GetRecordFields($targetTableName: String!, $objectType: String!) {{
-  getFieldMappings(targetTableName: $targetTableName) {{
-{_FIELD_MAPPINGS_SELECTION}  }}
-  getSynclyObjectDefinition(objectType: $objectType) {{
+GET_RECORD_METADATA_QUERY = """
+query GetRecordFields($targetTableName: String!, $objectType: String!) {
+  getFieldMappings(targetTableName: $targetTableName) {
+    id
+    viewType
+    name
+    label
+    category
+    objectType
+    type
+    targetTableName
+    fieldStorage
+    sourceSystem
+    sourceFieldPath
+    crmApiFieldName
+    snowflakeColumnName
+    mysqlColumnName
+    isActive
+    systemLocked
+    options
+    permissions
+    sourceMetadata
+    metadata
+    readonly
+    aggregateChildren
+  }
+  getSynclyObjectDefinition(objectType: $objectType) {
     name
     label
     type
     mysqlColumnName
     snowflakeColumnName
-  }}
-}}
+  }
+}
 """
 
 RecordMetadata = tuple[list[dict[str, Any]], list[dict[str, Any]]]
@@ -139,7 +156,11 @@ async def load_field_mappings(
     return field_mappings
 
 
-async def _fetch_record_metadata(object_type: RecordObjectType | str, *, tool_name: str) -> RecordMetadata:
+async def _fetch_record_metadata(
+    object_type: RecordObjectType | str,
+    *,
+    tool_name: str,
+) -> RecordMetadata:
     response = await execute_graphql(
         "GetRecordFields",
         GET_RECORD_METADATA_QUERY,

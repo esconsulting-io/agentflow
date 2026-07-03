@@ -1,5 +1,7 @@
 import base64
 
+from graphql import parse
+from graphql.language import FieldNode, OperationDefinitionNode
 import pytest
 
 from framework.exceptions import ToolError
@@ -20,6 +22,21 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
         if isinstance(branch, dict) and branch.get("type") == schema_type:
             return branch
     raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
+
+
+def _selection_fields(query: str, field_name: str) -> tuple[str, ...]:
+    document = parse(query)
+    for definition in document.definitions:
+        if not isinstance(definition, OperationDefinitionNode):
+            continue
+        for selection in definition.selection_set.selections:
+            if isinstance(selection, FieldNode) and selection.name.value == field_name:
+                if selection.selection_set is None:
+                    raise AssertionError(f"{field_name} has no selection set")
+                return tuple(
+                    nested.name.value for nested in selection.selection_set.selections if isinstance(nested, FieldNode)
+                )
+    raise AssertionError(f"{field_name} not found in GraphQL document")
 
 
 def test_email_tool_schemas_advertise_bounds_and_patterns():
@@ -46,6 +63,10 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     assert attachment_schema["properties"]["max_chars"]["minimum"] == 1
     assert attachment_schema["properties"]["max_chars"]["maximum"] == emails_tools.MAX_EMAIL_ATTACHMENT_TEXT_CHARS
     assert "allow_db_only_when_not_found" not in _schema_for(emails_tools.manage_email)["properties"]
+
+
+def test_send_email_mutation_matches_api_response_contract():
+    assert _selection_fields(emails_tools.SEND_EMAIL_MUTATION, "sendEmail") == ("success", "message_id", "message")
 
 
 def test_email_results_use_email_id_as_the_single_email_identifier():
@@ -320,16 +341,8 @@ async def test_email_threads_sends_account_only_graphql_variables(monkeypatch):
 
     assert captured["operation_name"] == "SearchSynclyEmails"
     assert captured["kwargs"]["tool_name"] == "email_threads"
-    # (offset + limit) * 5 = 30, well under the MAX_EMAIL_THREAD_SCAN cap. The
-    # newest-first sort ensures the bounded scan window covers the most recent
-    # threads for high-volume accounts instead of an arbitrary server order.
-    assert captured["variables"] == {
-        "input": {
-            "limit": 30,
-            "accountId": "account-1",
-            "sorting": {"field": "messageTimestamp", "order": "desc"},
-        }
-    }
+    # (offset + limit) * 5 = 30, well under the MAX_EMAIL_THREAD_SCAN cap.
+    assert captured["variables"] == {"input": {"limit": 30, "accountId": "account-1"}}
 
 
 @pytest.mark.asyncio
@@ -379,7 +392,19 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
         attachments=["file-1"],
     )
 
-    assert result == {"success": True, "message_id": "msg-1"}
+    assert result == {
+        "success": True,
+        "message_id": "msg-1",
+        "action_handle": {
+            "kind": "email_message",
+            "origin": "agent",
+            "message_id": "msg-1",
+        },
+    }
+    assert "provider_message_id" not in result
+    assert "thread_id" not in result
+    assert "provider" not in result["action_handle"]
+    assert "thread_id" not in result["action_handle"]
     assert captured["file_ids"] == ["file-1"]
     assert captured["attachment_tool_name"] == "send_email"
     assert captured["operation_name"] == "SendEmail"
@@ -389,87 +414,6 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     assert captured["variables"]["input"]["body"] == " Body "
     assert captured["variables"]["input"]["cc"] == "A@Example.com, team@example.com"
     assert "bcc" not in captured["variables"]["input"]
-
-
-@pytest.mark.asyncio
-async def test_send_email_returns_workflow_action_handle(monkeypatch):
-    async def fake_resolve_file_attachments(file_ids, *, tool_name):
-        assert file_ids == []
-        assert tool_name == "send_email"
-        return []
-
-    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        assert operation_name == "SendEmail"
-        assert "action_handle" in query
-        return {
-            "sendEmail": {
-                "success": True,
-                "message_id": "msg-1",
-                "provider_message_id": "provider-msg-1",
-                "thread_id": "thread-1",
-                "provider": "google",
-                "integration_uuid": "integration-1",
-                "action_handle": {
-                    "kind": "email_message",
-                    "origin": "deterministic",
-                    "provider": "google",
-                    "message_id": "msg-1",
-                    "thread_id": "thread-1",
-                },
-            }
-        }
-
-    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
-    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
-
-    result = await emails_tools.send_email(to="user@example.com", subject="Hi", body="Body")
-
-    assert result["message_id"] == "msg-1"
-    assert result["provider_message_id"] == "provider-msg-1"
-    assert result["thread_id"] == "thread-1"
-    assert result["provider"] == "google"
-    assert result["integration_uuid"] == "integration-1"
-    assert result["action_handle"] == {
-        "kind": "email_message",
-        "origin": "agent",
-        "provider": "google",
-        "message_id": "msg-1",
-        "thread_id": "thread-1",
-    }
-
-
-@pytest.mark.asyncio
-async def test_send_email_builds_action_handle_from_exact_response_fields(monkeypatch):
-    async def fake_resolve_file_attachments(file_ids, *, tool_name):
-        assert file_ids == []
-        assert tool_name == "send_email"
-        return []
-
-    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        assert operation_name == "SendEmail"
-        return {
-            "sendEmail": {
-                "success": True,
-                "message_id": "msg-1",
-                "provider_message_id": "provider-msg-1",
-                "thread_id": "thread-1",
-                "provider": "google",
-            }
-        }
-
-    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
-    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
-
-    result = await emails_tools.send_email(to="user@example.com", subject="Hi", body="Body")
-
-    assert result["action_handle"] == {
-        "kind": "email_message",
-        "origin": "agent",
-        "provider": "google",
-        "message_id": "msg-1",
-        "provider_message_id": "provider-msg-1",
-        "thread_id": "thread-1",
-    }
 
 
 @pytest.mark.asyncio
@@ -511,7 +455,16 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
         reply_to_email_id="email-1",
     )
 
-    assert result == {"success": True, "message_id": "sent-message-id"}
+    assert result == {
+        "success": True,
+        "message_id": "sent-message-id",
+        "action_handle": {
+            "kind": "email_message",
+            "origin": "agent",
+            "message_id": "sent-message-id",
+            "thread_id": "thread-1",
+        },
+    }
     assert captured["operation_name"] == "SendEmail"
     assert captured["variables"]["input"]["inReplyTo"] == "<rfc-message@example.com>"
     assert captured["variables"]["input"]["references"] == "<root@example.com> <rfc-message@example.com>"
@@ -554,7 +507,16 @@ async def test_send_email_resolves_microsoft_reply_to_email_id_with_provider_id(
         reply_to_email_id="email-1",
     )
 
-    assert result == {"success": True, "message_id": "sent-message-id"}
+    assert result == {
+        "success": True,
+        "message_id": "sent-message-id",
+        "action_handle": {
+            "kind": "email_message",
+            "origin": "agent",
+            "message_id": "sent-message-id",
+            "thread_id": "thread-1",
+        },
+    }
     assert captured["operation_name"] == "SendEmail"
     assert captured["variables"]["input"]["inReplyTo"] == "provider-message-id"
     assert "references" not in captured["variables"]["input"]
@@ -669,20 +631,6 @@ async def test_send_email_rejects_invalid_recipients_and_attachment_count(monkey
         )
 
 
-@pytest.mark.asyncio
-async def test_get_thread_participants_rejects_repaired_identifiers(monkeypatch):
-    async def fake_execute_graphql(*args, **kwargs):
-        raise AssertionError("GraphQL should not be called for invalid participants input")
-
-    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
-
-    with pytest.raises(ToolError, match="thread_id cannot contain surrounding whitespace"):
-        await emails_tools.get_thread_participants(" thread-1 ")
-
-    with pytest.raises(ToolError, match="sender_email cannot contain surrounding whitespace"):
-        await emails_tools.get_thread_participants("thread-1", sender_email=" sender@example.com ")
-
-
 def test_html_to_plain_text_applies_explicit_length_cap():
     text = emails_tools.html_to_plain_text("<p>" + ("x" * 20) + "</p>", max_chars=5)
 
@@ -697,8 +645,6 @@ def test_html_to_plain_text_preserves_paragraph_structure():
 
 
 def test_html_to_plain_text_separates_adjacent_block_elements():
-    # List/div/table boundaries must stay separated, not concatenated into one
-    # token run (the regression when get_text() used the default "" separator).
     html = "<ul><li>First point</li><li>Second point</li></ul>"
     text = emails_tools.html_to_plain_text(html)
 
@@ -710,3 +656,17 @@ def test_html_to_plain_text_unlimited_when_max_chars_zero():
     text = emails_tools.html_to_plain_text(f"<p>{body}</p>", max_chars=0)
 
     assert text == body
+
+
+@pytest.mark.asyncio
+async def test_get_thread_participants_rejects_repaired_identifiers(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for invalid participants input")
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="thread_id cannot contain surrounding whitespace"):
+        await emails_tools.get_thread_participants(" thread-1 ")
+
+    with pytest.raises(ToolError, match="sender_email cannot contain surrounding whitespace"):
+        await emails_tools.get_thread_participants("thread-1", sender_email=" sender@example.com ")

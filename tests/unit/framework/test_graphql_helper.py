@@ -75,13 +75,21 @@ async def test_execute_graphql_passes_derived_idempotency_to_client(monkeypatch:
     monkeypatch.setattr(graphql_helper, "get_graphql_client", AsyncMock(return_value=client))
     monkeypatch.setattr(graphql_helper, "get_bearer_token", lambda: "token")
 
-    await execute_graphql("CreateTask", "mutation CreateTask { createTask { uuid } }", tool_name="task_tool")
-    await execute_graphql("Ping", "query Ping { ping }", tool_name="ping_tool", timeout=1.5, max_attempts=1)
+    await execute_graphql(
+        "CreateTask",
+        "mutation CreateTask { createTask { uuid } }",
+        tool_name="task_tool",
+        timeout=12.5,
+        max_attempts=1,
+    )
+    await execute_graphql("Ping", "query Ping { ping }", tool_name="ping_tool")
 
     assert client.execute.await_args_list[0].kwargs["idempotent"] is False
+    assert client.execute.await_args_list[0].kwargs["timeout"] == 12.5
+    assert client.execute.await_args_list[0].kwargs["max_attempts"] == 1
     assert client.execute.await_args_list[1].kwargs["idempotent"] is True
-    assert client.execute.await_args_list[1].kwargs["timeout"] == 1.5
-    assert client.execute.await_args_list[1].kwargs["max_attempts"] == 1
+    assert client.execute.await_args_list[1].kwargs["timeout"] == 30.0
+    assert client.execute.await_args_list[1].kwargs["max_attempts"] is None
 
 
 @pytest.mark.asyncio
@@ -95,9 +103,9 @@ async def test_execute_graphql_forwards_internal_auth_preference(monkeypatch: py
     monkeypatch.setattr(graphql_helper, "get_bearer_token", lambda: "token")
 
     await execute_graphql(
-        "SendTextMessage",
-        "mutation SendTextMessage { sendTextMessage { success } }",
-        tool_name="send_text_message",
+        "InternalMutation",
+        "mutation InternalMutation { internalMutation { ok } }",
+        tool_name="internal_tool",
         prefer_internal_auth=True,
     )
 

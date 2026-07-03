@@ -19,6 +19,7 @@ from pydantic import Field
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.decorators import tool
+from framework.email_graphql import SEND_EMAIL_MUTATION
 from framework.email_threading import email_references, email_rfc_message_id, reply_threading_from_email
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
@@ -143,22 +144,6 @@ query OpenEmailAttachment($attachmentId: ID!) {
 # GraphQL Mutations
 # ---------------------------------------------------------------------------
 
-SEND_EMAIL_MUTATION = """
-mutation SendEmail($input: SendEmailInput!) {
-  sendEmail(input: $input) {
-    success
-    message_id
-    provider_message_id
-    thread_id
-    threadId
-    provider
-    integration_uuid
-    action_handle
-    message
-  }
-}
-"""
-
 TOGGLE_EMAIL_STAR_MUTATION = """
 mutation ToggleEmailStar($input: ToggleEmailStarInput!) {
   toggleEmailStar(input: $input) {
@@ -228,12 +213,6 @@ def _validate_optional_id(value: Any, *, field_name: str, tool_name: str) -> str
         tool_name=tool_name,
         max_length=MAX_EMAIL_ID_CHARS,
     )
-
-
-def _exact_response_string(value: Any) -> str | None:
-    if isinstance(value, str) and value and value == value.strip():
-        return value
-    return None
 
 
 def _validate_email_address(value: Any, *, field_name: str, tool_name: str) -> str:
@@ -388,17 +367,19 @@ def html_to_plain_text(html: str, max_chars: int = _MAX_BODY_CHARS) -> str:
     """Convert an HTML email body to plain text for prompt/LLM inclusion.
 
     Inject newlines at ``<br>`` and paragraph boundaries before parsing so
-    paragraph structure survives, then extract with ``separator=" "`` so every
-    other block boundary (``<li>``, ``<div>``, ``<td>`` …) stays space-separated
-    rather than concatenated (``<li>a</li><li>b</li>`` → ``"a b"``, not ``"ab"``)
-    while inline runs like ``<p>Please <b>confirm</b> the meeting</p>`` are kept
-    on one line. Whitespace is then normalized: space runs collapse, spaces
-    around newlines are trimmed, and blank-line runs are capped at one.
+    email structure survives BeautifulSoup text extraction. Other block tags use
+    the parser's space separator, which keeps list/table items readable while
+    avoiding over-inserting newlines for every nested element. This preserves
+    common email paragraphs like ``<p>First</p><p>Second</p>`` as blank-line
+    separated text, keeps explicit line breaks inside signatures/lists, and
+    keeps inline runs like ``<p>Please <b>confirm</b> the meeting</p>`` on one
+    line. Whitespace is then normalized: space runs collapse, spaces around
+    newlines are trimmed, and blank-line runs are capped at one.
     ``max_chars=0`` disables the length cap.
     """
     text = re.sub(r"<br\s*/?>", "\n", html, flags=re.IGNORECASE)
     text = re.sub(r"</p>\s*<p[^>]*>", "\n\n", text, flags=re.IGNORECASE)
-    text = BeautifulSoup(text, "html.parser").get_text(separator=" ")
+    text = BeautifulSoup(text, "html.parser").get_text(separator=" ", strip=True)
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
@@ -944,7 +925,6 @@ async def email_threads(
     query_input: dict[str, Any] = {
         "limit": min((offset + limit) * 5, MAX_EMAIL_THREAD_SCAN),
         "accountId": account_id,
-        "sorting": {"field": "messageTimestamp", "order": "desc"},
     }
 
     response = await execute_graphql(
@@ -1232,40 +1212,21 @@ async def send_email(
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")
 
+    # Keep the GraphQL payload exact. The workflow handle uses only fields known at this boundary.
+    message_id = send_result.get("message_id")
     result: dict[str, Any] = {
         "success": True,
-        "message_id": send_result.get("message_id"),
+        "message_id": message_id,
     }
-    optional_fields = (
-        "provider_message_id",
-        "thread_id",
-        "threadId",
-        "provider",
-        "integration_uuid",
-    )
-    for field in optional_fields:
-        if send_result.get(field) is not None:
-            result[field] = send_result.get(field)
-
-    action_handle = send_result.get("action_handle")
-    if isinstance(action_handle, dict):
-        result["action_handle"] = {
-            **action_handle,
+    if isinstance(message_id, str) and message_id and message_id == message_id.strip():
+        action_handle: dict[str, Any] = {
+            "kind": "email_message",
             "origin": "agent",
+            "message_id": message_id,
         }
-    else:
-        handle_message_id = _exact_response_string(result.get("message_id"))
-        handle_thread_id = _exact_response_string(result.get("thread_id") or result.get("threadId"))
-        handle_provider = _exact_response_string(result.get("provider"))
-        if handle_message_id and handle_thread_id and handle_provider:
-            result["action_handle"] = {
-                "kind": "email_message",
-                "origin": "agent",
-                "provider": handle_provider,
-                "message_id": handle_message_id,
-                "provider_message_id": _exact_response_string(result.get("provider_message_id")) or handle_message_id,
-                "thread_id": handle_thread_id,
-            }
+        if thread_id:
+            action_handle["thread_id"] = thread_id
+        result["action_handle"] = action_handle
     return result
 
 

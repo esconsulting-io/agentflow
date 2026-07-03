@@ -719,14 +719,22 @@ def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, A
 
     handle = _compact_action_handle({**action_handle, "origin": origin})
     kind = handle.get("kind")
+    if kind == "email_message":
+        if not _is_exact_non_empty_str(handle.get("message_id")):
+            return None
+        if not _has_optional_exact_str(handle, "provider") or not _has_optional_exact_str(handle, "thread_id"):
+            return None
+        return _compact_action_handle(
+            {
+                "kind": kind,
+                "origin": origin,
+                "provider": handle.get("provider"),
+                "message_id": handle.get("message_id"),
+                "thread_id": handle.get("thread_id"),
+            }
+        )
     if not _is_exact_non_empty_str(handle.get("provider")):
         return None
-    if kind == "email_message":
-        if not _is_exact_non_empty_str(handle.get("message_id")) or not _is_exact_non_empty_str(
-            handle.get("thread_id")
-        ):
-            return None
-        return handle
     if kind == "slack_message":
         if not (
             _has_optional_exact_str(handle, "ts")
@@ -740,7 +748,19 @@ def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, A
             return None
         if has_message_ts and not isinstance(handle.get("thread_ts"), str):
             handle["thread_ts"] = handle["ts"]
-        return handle
+        return _compact_action_handle(
+            {
+                "kind": kind,
+                "origin": origin,
+                "provider": handle.get("provider"),
+                "conversation_id": handle.get("conversation_id"),
+                "ts": handle.get("ts"),
+                "thread_ts": handle.get("thread_ts"),
+                "scheduled": handle.get("scheduled"),
+                "scheduled_message_id": handle.get("scheduled_message_id"),
+                "scheduled_at": handle.get("scheduled_at"),
+            }
+        )
 
     return None
 

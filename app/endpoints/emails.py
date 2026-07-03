@@ -23,6 +23,7 @@ from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.shared import extract_graphql_result
 from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
+from framework.email_graphql import SEND_EMAIL_MUTATION
 from framework.email_threading import reply_threading_from_email
 from framework.logging.enhanced_logger import get_logger
 from framework.services.graphql_client import get_graphql_client
@@ -43,48 +44,54 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-def _build_fetch_emails_query(*, include_snippet: bool) -> str:
-    snippet_field = "\n      preview" if include_snippet else ""
-    return f"""
-query SearchSynclyEmails($input: SynclyEmailSearchInput!) {{
-  searchSynclyEmails(input: $input) {{
-    data {{
+FETCH_RELATED_EMAILS_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
       emailId
       messageId
-      subject{snippet_field}
+      subject
+      preview
       messageTimestamp
       direction
-      from {{
+      from {
         email
-      }}
-      to {{
+      }
+      to {
         email
-      }}
-    }}
-    pagination {{ total offset limit }}
-  }}
-}}
+      }
+    }
+    pagination { total offset limit }
+  }
+}
 """
 
-
-FETCH_RELATED_EMAILS_QUERY = _build_fetch_emails_query(include_snippet=True)
-FETCH_RELATED_EMAILS_TIMELINE_QUERY = _build_fetch_emails_query(include_snippet=False)
+FETCH_RELATED_EMAILS_TIMELINE_QUERY = """
+query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
+  searchSynclyEmails(input: $input) {
+    data {
+      emailId
+      messageId
+      subject
+      messageTimestamp
+      direction
+      from {
+        email
+      }
+      to {
+        email
+      }
+    }
+    pagination { total offset limit }
+  }
+}
+"""
 
 CREATE_EMAIL_DRAFT_MUTATION = """
 mutation CreateEmailDraft($input: CreateEmailDraftInput!) {
   createEmailDraft(input: $input) {
     success
     draft_id
-    message
-  }
-}
-"""
-
-SEND_EMAIL_MUTATION = """
-mutation SendEmail($input: SendEmailInput!) {
-  sendEmail(input: $input) {
-    success
-    message_id
     message
   }
 }

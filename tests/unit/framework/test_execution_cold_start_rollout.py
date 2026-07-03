@@ -116,7 +116,6 @@ def test_workflow_updated_context_uses_public_tool_result_events():
                     "action_handle": {
                         "kind": "email_message",
                         "origin": "agent",
-                        "provider": "google",
                         "message_id": "msg-1",
                         "thread_id": "thread-1",
                     },
@@ -144,13 +143,11 @@ def test_workflow_updated_context_uses_public_tool_result_events():
             "agent_send": {
                 "kind": "email_message",
                 "origin": "agent",
-                "provider": "google",
                 "message_id": "msg-1",
                 "thread_id": "thread-1",
                 "action": {
                     "kind": "email_message",
                     "origin": "agent",
-                    "provider": "google",
                     "message_id": "msg-1",
                     "thread_id": "thread-1",
                 },
@@ -158,7 +155,6 @@ def test_workflow_updated_context_uses_public_tool_result_events():
                     {
                         "kind": "email_message",
                         "origin": "agent",
-                        "provider": "google",
                         "message_id": "msg-1",
                         "thread_id": "thread-1",
                     }
@@ -191,7 +187,51 @@ def test_workflow_updated_context_requires_explicit_action_handle():
     assert updated_context == {}
 
 
-def test_workflow_updated_context_rejects_incomplete_action_handle():
+def test_workflow_updated_context_accepts_email_action_handle_without_thread_id():
+    from app.endpoints import execution as exec_mod
+
+    updated_context = exec_mod._workflow_updated_context_from_events(
+        events=[
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "email_message",
+                        "origin": "agent",
+                        "message_id": "msg-1",
+                    },
+                },
+            }
+        ],
+        origin_metadata={"node_key": "agent_send"},
+        assistant_payload={"assistant_message": "Sent."},
+    )
+
+    assert updated_context == {
+        "steps": {
+            "agent_send": {
+                "kind": "email_message",
+                "origin": "agent",
+                "message_id": "msg-1",
+                "action": {
+                    "kind": "email_message",
+                    "origin": "agent",
+                    "message_id": "msg-1",
+                },
+                "actions": [
+                    {
+                        "kind": "email_message",
+                        "origin": "agent",
+                        "message_id": "msg-1",
+                    }
+                ],
+                "assistant_message": "Sent.",
+            }
+        }
+    }
+
+
+def test_workflow_updated_context_preserves_optional_email_provider_and_strips_unknown_fields():
     from app.endpoints import execution as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
@@ -204,15 +244,25 @@ def test_workflow_updated_context_rejects_incomplete_action_handle():
                         "origin": "agent",
                         "provider": "google",
                         "message_id": "msg-1",
+                        "thread_id": "thread-1",
+                        "provider_message_id": "provider-msg-1",
                     },
                 },
             }
         ],
         origin_metadata={"node_key": "agent_send"},
-        assistant_payload={"assistant_message": "Sent."},
+        assistant_payload={},
     )
 
-    assert updated_context == {"steps": {"agent_send": {"output": "Sent."}}}
+    assert updated_context["steps"]["agent_send"]["actions"] == [
+        {
+            "kind": "email_message",
+            "origin": "agent",
+            "provider": "google",
+            "message_id": "msg-1",
+            "thread_id": "thread-1",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
@@ -221,16 +271,14 @@ def test_workflow_updated_context_rejects_incomplete_action_handle():
         {
             "kind": "email_message",
             "origin": "agent",
-            "provider": "google",
             "message_id": " msg-1 ",
             "thread_id": "thread-1",
         },
         {
             "kind": "email_message",
             "origin": "agent",
-            "provider": "",
             "message_id": "msg-1",
-            "thread_id": "thread-1",
+            "thread_id": " thread-1 ",
         },
         {
             "kind": "slack_message",
@@ -360,6 +408,75 @@ def test_workflow_updated_context_keeps_distinct_scheduled_slack_handles():
             "conversation_id": "C123",
             "scheduled": True,
             "scheduled_message_id": "Q456",
+        },
+    ]
+
+
+def test_workflow_updated_context_keeps_distinct_slack_messages_without_integration_uuid():
+    from app.endpoints import execution as exec_mod
+
+    updated_context = exec_mod._workflow_updated_context_from_events(
+        events=[
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.123456",
+                        "integration_uuid": "old-workspace-a",
+                    },
+                },
+            },
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.654321",
+                        "integration_uuid": "old-workspace-b",
+                    },
+                },
+            },
+            {
+                "type": "delta",
+                "content": {
+                    "action_handle": {
+                        "kind": "slack_message",
+                        "origin": "agent",
+                        "provider": "slack",
+                        "conversation_id": "C123",
+                        "ts": "1737678000.123456",
+                        "integration_uuid": "old-workspace-c",
+                    },
+                },
+            },
+        ],
+        origin_metadata={"node_key": "agent_send"},
+        assistant_payload={},
+    )
+
+    assert updated_context["steps"]["agent_send"]["actions"] == [
+        {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.123456",
+            "thread_ts": "1737678000.123456",
+        },
+        {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.654321",
+            "thread_ts": "1737678000.654321",
         },
     ]
 
