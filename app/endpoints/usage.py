@@ -28,19 +28,23 @@ tenant config service; spend is always derived from recorded usage rows.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
 import csv
 from datetime import datetime, timedelta, timezone
 import io
 import json
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
+from framework.database.base import DatabaseInterface
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_service import get_effective_monthly_budget
@@ -59,6 +63,9 @@ _RANGE_DAYS: dict[RangeLiteral, int] = {
     "30d": 30,
     "90d": 90,
 }
+_USAGE_METRICS_QUERY_CONCURRENCY = 4
+_UsageMetricQueryMode = Literal["one", "all"]
+_UsageMetricQuerySpec = tuple[str, sa.TextClause, dict[str, object], _UsageMetricQueryMode]
 
 _USAGE_ROWS_CTE = """
 WITH usage_rows AS (
@@ -90,6 +97,35 @@ WITH usage_rows AS (
 
 def _usage_query(select_sql: str) -> sa.TextClause:
     return sa.text(f"{_USAGE_ROWS_CTE}\n{select_sql}")
+
+
+async def _execute_usage_metric_query_batch(
+    db: DatabaseInterface,
+    specs: list[_UsageMetricQuerySpec],
+) -> dict[str, Any]:
+    semaphore = asyncio.Semaphore(_USAGE_METRICS_QUERY_CONCURRENCY)
+
+    async def _execute(
+        name: str,
+        statement: sa.TextClause,
+        query_params: dict[str, object],
+        mode: _UsageMetricQueryMode,
+    ) -> tuple[str, Any]:
+        try:
+            async with db.async_session_factory() as session, semaphore:
+                rows = (await session.execute(statement, query_params)).mappings()
+                return name, rows.one() if mode == "one" else rows.all()
+        except SQLAlchemyError as exc:
+            raise RuntimeError(f"Usage metric query {name!r} failed") from exc
+
+    tasks = [asyncio.create_task(_execute(*spec)) for spec in specs]
+    try:
+        return dict(await asyncio.gather(*tasks))
+    except Exception:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def _usage_rows_by_agent_select(extra_select: str, order_by: str) -> str:
@@ -614,7 +650,7 @@ def _safe_percent(numerator: int | float, denominator: int | float) -> float | N
     return float(numerator) / float(denominator) * 100.0
 
 
-def _optional_float(value: object) -> float | None:
+def _optional_float(value: Any) -> float | None:
     if value is None:
         return None
     return float(value)
@@ -665,7 +701,7 @@ def _event_filters(
     return " AND ".join(clauses), params
 
 
-def _usage_event_from_row(row: object) -> UsageEvent:
+def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
     data = dict(row)
     data["id"] = str(data["id"])
     data["created_at"] = _iso_z(data["created_at"]) or ""
@@ -1358,13 +1394,7 @@ async def get_usage_metrics(
     )
     latency_totals_sql = sa.text(
         f"""
-        WITH sub_agent_lookup AS (
-            SELECT DISTINCT call_id
-            FROM conversation_parts
-            WHERE part_type = 'sub_agent_request'
-              AND call_id IS NOT NULL
-        ),
-        main_agent_run_durations AS (
+        WITH main_agent_run_durations AS (
             SELECT {conversation_run_duration_ms} AS duration_ms
             FROM conversation_runs cr
             WHERE cr.started_at >= :history_since
@@ -1376,6 +1406,7 @@ async def get_usage_metrics(
                 {conversation_part_duration_ms} AS duration_ms
             FROM conversation_parts cp
             WHERE cp.started_at >= :history_since
+              AND cp.completed_at IS NOT NULL
               AND (
                   (
                       cp.part_type IN ('agent_reasoning', 'agent_text')
@@ -1383,10 +1414,16 @@ async def get_usage_metrics(
                   )
                   OR (
                       cp.part_type IN ('tool_request', 'sub_agent_request')
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM sub_agent_lookup sa_lookup
-                          WHERE sa_lookup.call_id = cp.parent_call_id
+                      AND (
+                          cp.parent_call_id IS NULL
+                          OR NOT EXISTS (
+                              SELECT 1
+                              FROM conversation_parts sa_lookup
+                              WHERE sa_lookup.part_type = 'sub_agent_request'
+                                AND sa_lookup.conversation_id = cp.conversation_id
+                                AND sa_lookup.call_id = cp.parent_call_id
+                                AND sa_lookup.call_id IS NOT NULL
+                          )
                       )
                   )
               )
@@ -1886,35 +1923,75 @@ async def get_usage_metrics(
     )
 
     db = await get_database()
-    async with db.async_session_factory() as session:
-        usage_totals_row = (await session.execute(usage_totals_sql, params)).mappings().one()
-        active_users_row = (await session.execute(active_users_sql, params)).mappings().one()
-        conversations_total_row = (await session.execute(conversations_total_sql, params)).mappings().one()
-        tool_totals_row = (await session.execute(tool_totals_sql, params)).mappings().one()
-        latency_totals_row = (await session.execute(latency_totals_sql, params)).mappings().one()
-        feedback_totals_row = (await session.execute(feedback_totals_sql, params)).mappings().one()
-        usage_by_day_rows = (await session.execute(usage_by_day_sql, params)).mappings().all()
-        conversations_by_day_rows = (await session.execute(conversations_by_day_sql, params)).mappings().all()
-        active_users_by_day_rows = (await session.execute(active_users_by_day_sql, params)).mappings().all()
-        tools_by_day_rows = (await session.execute(tools_by_day_sql, params)).mappings().all()
-        sub_agents_by_day_rows = (await session.execute(sub_agents_by_day_sql, params)).mappings().all()
-        feedback_by_day_rows = (await session.execute(feedback_by_day_sql, params)).mappings().all()
-        by_model_rows = (await session.execute(by_model_sql, params)).mappings().all()
-        by_tool_rows = (await session.execute(by_tool_sql, params)).mappings().all()
-        by_sub_agent_rows = (await session.execute(by_sub_agent_sql, params)).mappings().all()
-        usage_by_user_rows = (await session.execute(usage_by_user_sql, params)).mappings().all()
-        conversations_by_user_rows = (await session.execute(conversations_by_user_sql, params)).mappings().all()
-        tools_by_user_rows = (await session.execute(tools_by_user_sql, params)).mappings().all()
-        sub_agents_by_user_rows = (await session.execute(sub_agents_by_user_sql, params)).mappings().all()
-        feedback_by_user_rows = (await session.execute(feedback_by_user_sql, params)).mappings().all()
-        usage_by_agent_rows = (await session.execute(usage_by_agent_sql, params)).mappings().all()
-        conversations_by_agent_rows = (await session.execute(conversations_by_agent_sql, params)).mappings().all()
-        tools_by_agent_rows = (await session.execute(tools_by_agent_sql, params)).mappings().all()
-        sub_agents_by_agent_rows = (await session.execute(sub_agents_by_agent_sql, params)).mappings().all()
-        feedback_by_agent_rows = (await session.execute(feedback_by_agent_sql, params)).mappings().all()
-        usage_heatmap_rows = (await session.execute(usage_heatmap_sql, params)).mappings().all()
-        tool_heatmap_rows = (await session.execute(tool_heatmap_sql, params)).mappings().all()
-        sub_agent_heatmap_rows = (await session.execute(sub_agent_heatmap_sql, params)).mappings().all()
+    try:
+        metric_rows = await _execute_usage_metric_query_batch(
+            db,
+            [
+                ("usage_totals", usage_totals_sql, params, "one"),
+                ("active_users", active_users_sql, params, "one"),
+                ("conversations_total", conversations_total_sql, params, "one"),
+                ("tool_totals", tool_totals_sql, params, "one"),
+                ("latency_totals", latency_totals_sql, params, "one"),
+                ("feedback_totals", feedback_totals_sql, params, "one"),
+                ("usage_by_day", usage_by_day_sql, params, "all"),
+                ("conversations_by_day", conversations_by_day_sql, params, "all"),
+                ("active_users_by_day", active_users_by_day_sql, params, "all"),
+                ("tools_by_day", tools_by_day_sql, params, "all"),
+                ("sub_agents_by_day", sub_agents_by_day_sql, params, "all"),
+                ("feedback_by_day", feedback_by_day_sql, params, "all"),
+                ("by_model", by_model_sql, params, "all"),
+                ("by_tool", by_tool_sql, params, "all"),
+                ("by_sub_agent", by_sub_agent_sql, params, "all"),
+                ("usage_by_user", usage_by_user_sql, params, "all"),
+                ("conversations_by_user", conversations_by_user_sql, params, "all"),
+                ("tools_by_user", tools_by_user_sql, params, "all"),
+                ("sub_agents_by_user", sub_agents_by_user_sql, params, "all"),
+                ("feedback_by_user", feedback_by_user_sql, params, "all"),
+                ("usage_by_agent", usage_by_agent_sql, params, "all"),
+                ("conversations_by_agent", conversations_by_agent_sql, params, "all"),
+                ("tools_by_agent", tools_by_agent_sql, params, "all"),
+                ("sub_agents_by_agent", sub_agents_by_agent_sql, params, "all"),
+                ("feedback_by_agent", feedback_by_agent_sql, params, "all"),
+                ("usage_heatmap", usage_heatmap_sql, params, "all"),
+                ("tool_heatmap", tool_heatmap_sql, params, "all"),
+                ("sub_agent_heatmap", sub_agent_heatmap_sql, params, "all"),
+            ],
+        )
+    except RuntimeError as exc:
+        logger.error(
+            "Failed to load usage metrics",
+            event="usage_metrics_query_batch_failed",
+            data={"error": str(exc)},
+        )
+        raise HTTPException(status_code=500, detail="Failed to load usage metrics") from exc
+    usage_totals_row = metric_rows["usage_totals"]
+    active_users_row = metric_rows["active_users"]
+    conversations_total_row = metric_rows["conversations_total"]
+    tool_totals_row = metric_rows["tool_totals"]
+    latency_totals_row = metric_rows["latency_totals"]
+    feedback_totals_row = metric_rows["feedback_totals"]
+    usage_by_day_rows = metric_rows["usage_by_day"]
+    conversations_by_day_rows = metric_rows["conversations_by_day"]
+    active_users_by_day_rows = metric_rows["active_users_by_day"]
+    tools_by_day_rows = metric_rows["tools_by_day"]
+    sub_agents_by_day_rows = metric_rows["sub_agents_by_day"]
+    feedback_by_day_rows = metric_rows["feedback_by_day"]
+    by_model_rows = metric_rows["by_model"]
+    by_tool_rows = metric_rows["by_tool"]
+    by_sub_agent_rows = metric_rows["by_sub_agent"]
+    usage_by_user_rows = metric_rows["usage_by_user"]
+    conversations_by_user_rows = metric_rows["conversations_by_user"]
+    tools_by_user_rows = metric_rows["tools_by_user"]
+    sub_agents_by_user_rows = metric_rows["sub_agents_by_user"]
+    feedback_by_user_rows = metric_rows["feedback_by_user"]
+    usage_by_agent_rows = metric_rows["usage_by_agent"]
+    conversations_by_agent_rows = metric_rows["conversations_by_agent"]
+    tools_by_agent_rows = metric_rows["tools_by_agent"]
+    sub_agents_by_agent_rows = metric_rows["sub_agents_by_agent"]
+    feedback_by_agent_rows = metric_rows["feedback_by_agent"]
+    usage_heatmap_rows = metric_rows["usage_heatmap"]
+    tool_heatmap_rows = metric_rows["tool_heatmap"]
+    sub_agent_heatmap_rows = metric_rows["sub_agent_heatmap"]
 
     requests = int(usage_totals_row["requests"])
     failed_requests = int(usage_totals_row["failed_requests"])
