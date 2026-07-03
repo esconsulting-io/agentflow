@@ -58,6 +58,7 @@ from app.endpoints.shared import (
     _persist_error_assistant_message,
     _produced_artifacts_payload,
     _resolve_agent_db_id,
+    _workflow_updated_context_from_events,
     conflict_error,
     conversation_access_policy_to_grants,
     get_agent_by_id,
@@ -685,143 +686,6 @@ async def _resolve_or_create_conversation(
     return ConversationResolveResult(was_created=True, conversation=conv)
 
 
-def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | None) -> str | None:
-    if not isinstance(origin_metadata, dict):
-        return None
-    node_key = origin_metadata.get("node_key")
-    if not isinstance(node_key, str) or not node_key or node_key != node_key.strip():
-        return None
-    return node_key
-
-
-def _is_exact_non_empty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
-
-
-def _has_optional_exact_str(handle: dict[str, Any], key: str) -> bool:
-    return key not in handle or _is_exact_non_empty_str(handle.get(key))
-
-
-def _compact_action_handle(handle: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in handle.items() if value is not None}
-
-
-def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
-    action_handle = payload.get("action_handle")
-    if not isinstance(action_handle, dict):
-        return None
-
-    origin = action_handle.get("origin", "agent")
-    if origin is None:
-        origin = "agent"
-    if not _is_exact_non_empty_str(origin):
-        return None
-
-    handle = _compact_action_handle({**action_handle, "origin": origin})
-    kind = handle.get("kind")
-    if kind == "email_message":
-        if not _is_exact_non_empty_str(handle.get("message_id")):
-            return None
-        if not _has_optional_exact_str(handle, "provider") or not _has_optional_exact_str(handle, "thread_id"):
-            return None
-        return _compact_action_handle(
-            {
-                "kind": kind,
-                "origin": origin,
-                "provider": handle.get("provider"),
-                "message_id": handle.get("message_id"),
-                "thread_id": handle.get("thread_id"),
-            }
-        )
-    if not _is_exact_non_empty_str(handle.get("provider")):
-        return None
-    if kind == "slack_message":
-        if not (
-            _has_optional_exact_str(handle, "ts")
-            and _has_optional_exact_str(handle, "thread_ts")
-            and _has_optional_exact_str(handle, "scheduled_message_id")
-        ):
-            return None
-        has_message_ts = "ts" in handle
-        has_scheduled_id = "scheduled_message_id" in handle
-        if not _is_exact_non_empty_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
-            return None
-        if has_message_ts and not isinstance(handle.get("thread_ts"), str):
-            handle["thread_ts"] = handle["ts"]
-        return _compact_action_handle(
-            {
-                "kind": kind,
-                "origin": origin,
-                "provider": handle.get("provider"),
-                "conversation_id": handle.get("conversation_id"),
-                "ts": handle.get("ts"),
-                "thread_ts": handle.get("thread_ts"),
-                "scheduled": handle.get("scheduled"),
-                "scheduled_message_id": handle.get("scheduled_message_id"),
-                "scheduled_at": handle.get("scheduled_at"),
-            }
-        )
-
-    return None
-
-
-def _workflow_action_handles_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    handles: list[dict[str, Any]] = []
-    seen: set[tuple[Any, ...]] = set()
-    for event in events:
-        payload = event.get("content")
-        if event.get("type") == "end" and isinstance(payload, dict):
-            payload = payload.get("result")
-        if not isinstance(payload, dict):
-            continue
-        handle = _workflow_action_handle_from_payload(payload)
-        if not handle:
-            continue
-        signature = (
-            handle.get("kind"),
-            handle.get("provider"),
-            handle.get("message_id"),
-            handle.get("thread_id"),
-            handle.get("conversation_id"),
-            handle.get("ts"),
-            handle.get("scheduled_message_id"),
-        )
-        if signature in seen:
-            continue
-        seen.add(signature)
-        handles.append(handle)
-    return handles
-
-
-def _workflow_updated_context_from_events(
-    *,
-    events: list[dict[str, Any]],
-    origin_metadata: dict[str, Any] | None,
-    assistant_payload: dict[str, Any],
-) -> dict[str, Any]:
-    node_key = _workflow_node_key_from_origin_metadata(origin_metadata)
-    if not node_key:
-        return {}
-
-    action_handles = _workflow_action_handles_from_events(events)
-    assistant_message = assistant_payload.get("assistant_message")
-    step_output: dict[str, Any] = {}
-
-    if action_handles:
-        step_output.update(action_handles[0])
-        step_output["action"] = action_handles[0]
-        step_output["actions"] = action_handles
-    if isinstance(assistant_message, str) and assistant_message:
-        if action_handles:
-            step_output["assistant_message"] = assistant_message
-        else:
-            step_output["output"] = assistant_message
-
-    if not step_output:
-        return {}
-    return {"steps": {node_key: step_output}}
-
-
 async def _chat_response_payload(
     *,
     events: list[dict[str, Any]],
@@ -843,6 +707,7 @@ async def _chat_response_payload(
         "message_id": message_id,
         "run_status": run_status,
         "error": error_info or None,
+        **agent_chat_runtime.terminal_error_response_flags(error_info),
         **assistant_payload,
         **artifacts_payload,
     }
@@ -1898,6 +1763,7 @@ async def _chat_with_agent_impl(
                         message_id=message_id,
                         is_new_conversation=is_new_conversation,
                         origin_type=origin_type,
+                        origin_metadata=origin_metadata,
                         root_call_id=runtime_call_id,
                     )
                     await artifact_types_task
@@ -2058,6 +1924,7 @@ async def _chat_with_agent_impl(
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
+                origin_metadata=origin_metadata,
                 root_call_id=lifecycle.runtime_call_id,
             )
         except HTTPException as exc:

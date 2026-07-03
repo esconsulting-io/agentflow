@@ -112,3 +112,45 @@ async def test_outbox_worker_registers_app_slack_turn_handler_before_polling(mon
 
     assert polled_tenants == ["tenant-a"]
     assert http_dispatcher._turn_handler_factory is not None
+
+
+@pytest.mark.asyncio
+async def test_scheduled_wake_worker_polls_each_tenant_with_worker_context(monkeypatch):
+    events: list[tuple[str, str]] = []
+
+    async def fake_sleep(_seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    class FakeScheduledWakeWorker:
+        poll_interval = 1
+
+        def __init__(self, tenant: str):
+            self.tenant = tenant
+
+        async def setup(self) -> None:
+            events.append(("setup", self.tenant))
+
+        async def poll(self) -> None:
+            events.append(("poll", self.tenant))
+
+        async def teardown(self) -> None:
+            events.append(("teardown", self.tenant))
+
+    monkeypatch.setattr(lifespan_module.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(lifespan_module, "_get_all_tenant_names", lambda: {"tenant-b", "tenant-a"})
+    monkeypatch.setattr(
+        "framework.workers.scheduled_wake_worker.ScheduledWakeWorker",
+        FakeScheduledWakeWorker,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifespan_module._run_scheduled_wake_worker()
+
+    assert events == [
+        ("setup", "tenant-a"),
+        ("poll", "tenant-a"),
+        ("teardown", "tenant-a"),
+        ("setup", "tenant-b"),
+        ("poll", "tenant-b"),
+        ("teardown", "tenant-b"),
+    ]

@@ -32,7 +32,12 @@ from config.settings import (
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.base import USER_VISIBLE_CHAT_ORIGIN_TYPES, AttachmentLinkingError, ConversationData
+from framework.database.base import (
+    USER_VISIBLE_CHAT_ORIGIN_TYPES,
+    WORKFLOW_CHAT_ORIGIN_TYPE,
+    AttachmentLinkingError,
+    ConversationData,
+)
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -73,7 +78,6 @@ from framework.prompts.system_context import conversation_summary_event
 from framework.services import agent_chat_runtime
 from framework.services.conversation_service import (
     SYSTEM_CHAT_ORIGIN_TYPE,
-    WORKFLOW_CHAT_ORIGIN_TYPE,
     ConversationService,
 )
 from framework.services.goal_service import GoalService
@@ -751,6 +755,17 @@ def _resolve_automated_turn(request: BaseAgentRequest, origin_type: str | None) 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
+def _resolve_simulated_workflow_turn(
+    origin_type: str | None,
+    origin_metadata: dict[str, Any] | None,
+) -> bool:
+    return (
+        origin_type == WORKFLOW_CHAT_ORIGIN_TYPE
+        and origin_metadata is not None
+        and origin_metadata.get("simulate") is True
+    )
+
+
 def _conversation_has_active_goal_projection(conversation: ConversationData) -> bool:
     metadata = getattr(conversation, "metadata", None)
     if not isinstance(metadata, dict):
@@ -1023,6 +1038,7 @@ async def _prepare_agent_chat_run(
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
+    origin_metadata: dict[str, Any] | None = None,
     root_call_id: str | None = None,
     gather_label: str = "chat",
     kb_failure_label: str = "Knowledge base search",
@@ -1288,7 +1304,9 @@ async def _prepare_agent_chat_run(
         conversation_origin_type,
     ) = conv_history_result  # type: ignore[misc]
     should_auto_title = _should_auto_title(conversation_origin_type)
-    schedule_memory = not _resolve_automated_turn(request, conversation_origin_type)
+    automated_turn = _resolve_automated_turn(request, conversation_origin_type)
+    simulated_workflow_turn = _resolve_simulated_workflow_turn(conversation_origin_type, origin_metadata)
+    schedule_memory = not automated_turn
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
     all_entities = context_resolution.entities
     kb_results = kb_search.results
@@ -1370,6 +1388,19 @@ async def _prepare_agent_chat_run(
     request_context.knowledge_bases = list(allowed_kb_ids) if allowed_kb_ids is not None else None
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
+    request_context.automated = automated_turn
+    request_context.simulate = simulated_workflow_turn
+    request_context.origin_type = conversation_origin_type
+    if simulated_workflow_turn:
+        request_context.add_user_prompt_blocks(
+            reminders=[
+                (
+                    "Workflow simulation mode is active. Do not send messages, create calendar events, publish "
+                    "automations, mutate external systems, or call approval-gated action tools; create draft "
+                    "artifacts or describe the intended action instead."
+                )
+            ]
+        )
     response_preference_overrides = {
         field: value
         for field in ("voice", "style", "verbosity")

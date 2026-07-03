@@ -38,6 +38,12 @@ from framework.exceptions import (
     ToolExecutionError,
     ToolValidationError,
 )
+from framework.execution.workflow_simulation import (
+    WORKFLOW_CHAT_ORIGIN_TYPE,
+    is_simulated_workflow_request_context,
+    is_workflow_simulation_safe,
+    simulated_workflow_side_effect_error,
+)
 from framework.llm.retry_manager import RetryManager
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
@@ -93,6 +99,48 @@ class _Sentinel:
 
 
 _UNSET = _Sentinel()
+
+
+def _is_automated_workflow_request_context(request_context: Any) -> bool:
+    return (
+        getattr(request_context, "automated", False) is True
+        and getattr(request_context, "origin_type", None) == WORKFLOW_CHAT_ORIGIN_TYPE
+    )
+
+
+def _automated_workflow_interaction_error(
+    *,
+    tool_name: str,
+    needs_approval: bool,
+    show_prompt_to_user: bool,
+    call_id: str | None,
+) -> ToolExecutionError:
+    if needs_approval:
+        message = (
+            f"Tool '{tool_name}' requires approval, but automated workflow runs cannot wait for user approval. "
+            "Configure an explicit workflow tool_approval_policies decision for this node."
+        )
+        error_type = "HEADLESS_APPROVAL_REQUIRED"
+    else:
+        message = (
+            f"Tool '{tool_name}' requires user interaction, "
+            "but automated workflow runs cannot wait for a user response."
+        )
+        error_type = "HEADLESS_USER_INTERACTION_REQUIRED"
+
+    return ToolExecutionError(
+        message=message,
+        tool_name=tool_name,
+        execution_id=call_id,
+        is_retryable=False,
+        error_type=error_type,
+        details={
+            "origin_type": WORKFLOW_CHAT_ORIGIN_TYPE,
+            "automated": True,
+            "requires_approval": needs_approval,
+            "show_prompt_to_user": show_prompt_to_user,
+        },
+    )
 
 
 FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
@@ -331,6 +379,7 @@ class Tool(Executable):
         auth: ToolAuth | None = None,
         supports_async: bool = False,
         runtime_visibility: ToolRuntimeVisibility = TOOL_RUNTIME_VISIBILITY_ALWAYS,
+        simulation_safe: bool = False,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
@@ -369,6 +418,7 @@ class Tool(Executable):
             show_prompt_to_user: Whether user-interaction prompt events from this tool
                 are promoted to users in the timeline.
             show_in_timeline: Whether this tool's container appears in the timeline.
+            simulation_safe: Whether the tool is side-effect-free and allowed in workflow simulations.
             **kwargs: Additional arguments passed to Executable
         """
         # Extract tool-specific kwargs before passing to parent
@@ -423,6 +473,7 @@ class Tool(Executable):
         self.show_in_timeline = show_in_timeline
         self.show_in_panel = show_in_panel
         self.evictable = evictable
+        self.simulation_safe = simulation_safe
         self.auth: ToolAuth | None = None
         self.supports_async = False
         self.configure_execution_policy(auth=auth, supports_async=supports_async)
@@ -831,12 +882,29 @@ class Tool(Executable):
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
+        override = kwargs.get("approval_config_override", _UNSET)
+        configured_config = self.approval_config if isinstance(override, _Sentinel) else override
+        configured_requires_approval = bool(configured_config and configured_config.enabled)
+        effective_config = self._effective_approval_config(override)
+        needs_approval = bool(effective_config and effective_config.enabled)
+        if is_simulated_workflow_request_context(request_context) and not is_workflow_simulation_safe(self):
+            raise simulated_workflow_side_effect_error(
+                executable_name=self.name,
+                call_id=call_id,
+                executable_kind="tool",
+                requires_approval=configured_requires_approval,
+            )
+        if _is_automated_workflow_request_context(request_context) and (needs_approval or self.show_prompt_to_user):
+            raise _automated_workflow_interaction_error(
+                tool_name=self.name,
+                needs_approval=needs_approval,
+                show_prompt_to_user=self.show_prompt_to_user,
+                call_id=call_id,
+            )
+
         # Create enhanced metadata if not provided
         if metadata is None:
             additional: dict[str, Any] = {}
-            override = kwargs.get("approval_config_override", _UNSET)
-            effective_config = self._effective_approval_config(override)
-            needs_approval = bool(effective_config and effective_config.enabled)
             if needs_approval:
                 additional["require_approval"] = True
             metadata = EventMetadata(

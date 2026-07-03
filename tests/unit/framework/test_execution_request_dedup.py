@@ -1420,6 +1420,11 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
         "get_conversation_part",
         AsyncMock(return_value=SimpleNamespace(conversation_id="conv-1")),
     )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
+    )
     failed_run = SimpleNamespace(
         status="failed",
         root_call_id="rc-1",
@@ -1451,6 +1456,105 @@ async def test_existing_chat_response_payload_terminal_and_running_shapes(monkey
 
 
 @pytest.mark.asyncio
+async def test_existing_chat_response_payload_replays_workflow_updated_context(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    monkeypatch.setattr(
+        shared_mod,
+        "_agent_text_response_payload",
+        AsyncMock(return_value={"assistant_message": "triage complete", "assistant_part_id": "part-9"}),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=SimpleNamespace(conversation_id="conv-1")),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata={"node_key": "n_3_agentflow_chat"})),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "list_runs",
+        AsyncMock(return_value=[SimpleNamespace(status="completed", root_call_id="rc-1", error_info=None)]),
+    )
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+
+    assert payload["updatedContext"] == {"steps": {"n_3_agentflow_chat": {"output": "triage complete"}}}
+
+
+@pytest.mark.asyncio
+async def test_chat_response_payload_surfaces_max_turns_truncation_flags(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    error_info = {
+        "error_type": "MaxTurnsExceeded",
+        "error_message": "Agent run reached its maximum turn budget before completing the requested work.",
+        "stop_reason": "max_turns",
+        "truncated": True,
+    }
+    monkeypatch.setattr(
+        exec_mod, "_agent_text_response_payload", AsyncMock(return_value={"assistant_message": "partial"})
+    )
+    monkeypatch.setattr(exec_mod, "_produced_artifacts_payload", AsyncMock(return_value={}))
+
+    payload = await exec_mod._chat_response_payload(
+        events=[],
+        conversation_id="conv-1",
+        message_id="msg-1",
+        root_call_id="root-1",
+        run_status="failed",
+        error_info=error_info,
+    )
+
+    assert payload["run_status"] == "failed"
+    assert payload["error"] == error_info
+    assert payload["stop_reason"] == "max_turns"
+    assert payload["truncated"] is True
+    assert payload["assistant_message"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_existing_chat_response_payload_replays_max_turns_truncation_flags(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    error_info = {
+        "error_type": "MaxTurnsExceeded",
+        "error_message": "Agent run reached its maximum turn budget before completing the requested work.",
+        "stop_reason": "max_turns",
+        "truncated": True,
+    }
+    monkeypatch.setattr(
+        shared_mod, "_agent_text_response_payload", AsyncMock(return_value={"assistant_message": "partial"})
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation_part",
+        AsyncMock(return_value=SimpleNamespace(conversation_id="conv-1")),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata=None)),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "list_runs",
+        AsyncMock(return_value=[SimpleNamespace(status="failed", root_call_id="root-1", error_info=error_info)]),
+    )
+
+    payload = await exec_mod._existing_chat_response_payload("conv-1", "msg-1")
+
+    assert payload["run_status"] == "failed"
+    assert payload["error"] == error_info
+    assert payload["stop_reason"] == "max_turns"
+    assert payload["truncated"] is True
+    assert payload["assistant_message"] == "partial"
+
+
+@pytest.mark.asyncio
 async def test_existing_chat_response_payload_no_run_row_within_grace_reports_running(monkeypatch):
     """A just-persisted user message whose run row has not appeared yet (the
     message is persisted before the run row) replays as running within the
@@ -1468,6 +1572,11 @@ async def test_existing_chat_response_payload_no_run_row_within_grace_reports_ru
         exec_mod.ConversationService,
         "get_conversation_part",
         AsyncMock(return_value=recent_part),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata={"node_key": "n_1_agentflow_chat"})),
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
 
@@ -1496,6 +1605,11 @@ async def test_existing_chat_response_payload_stale_partless_message_reports_unk
         exec_mod.ConversationService,
         "get_conversation_part",
         AsyncMock(return_value=stale_part),
+    )
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=SimpleNamespace(origin_metadata={"node_key": "n_1_agentflow_chat"})),
     )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
 

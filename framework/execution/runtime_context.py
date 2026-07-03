@@ -30,6 +30,9 @@ class RuntimeContext:
     skills: list[str] | None = None
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
+    automated: bool = False
+    simulate: bool = False
+    origin_type: str | None = None
     sub_agent_model: str | None = None
     sub_agent_reasoning_effort: str | None = None
     prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -62,6 +65,9 @@ class RuntimeContext:
         self.skills = _optional_exact_string_list(self.skills, "skills")
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
+        self.automated = _bool_or_default(self.automated, "automated", default=False)
+        self.simulate = _bool_or_default(self.simulate, "simulate", default=False)
+        self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
         self.sub_agent_reasoning_effort = _optional_string(
             self.sub_agent_reasoning_effort,
@@ -143,6 +149,11 @@ class RuntimeContext:
             _set_optional(payload, key, getattr(context, key))
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
+        if context.automated:
+            payload["automated"] = True
+        if context.simulate:
+            payload["simulate"] = True
+        _set_optional(payload, "origin_type", context.origin_type)
         for key in ("knowledge_bases", "skills", "artifacts", "tool_approval_policies"):
             value = getattr(context, key)
             if value is not None:

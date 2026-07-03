@@ -102,11 +102,12 @@ class ConversationInboxCountsData(TypedDict):
 
 SLACK_THREAD_ORIGIN_TYPE = "slack_thread"
 AGENT_LAB_ORIGIN_TYPE = "agent_lab"
+WORKFLOW_CHAT_ORIGIN_TYPE = "workflow_chat"
 CONVERSATION_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
         "embedded_chat",
-        "workflow_chat",
+        WORKFLOW_CHAT_ORIGIN_TYPE,
         "system_chat",
         "direct_tool_chat",
         "direct_sub_agent_chat",
@@ -133,7 +134,7 @@ USER_VISIBLE_CHAT_ORIGIN_TYPES = frozenset(
     {
         "user_chat",
         "embedded_chat",
-        "workflow_chat",
+        WORKFLOW_CHAT_ORIGIN_TYPE,
     }
 )
 

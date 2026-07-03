@@ -262,6 +262,30 @@ def root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] 
     }
 
 
+def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    if event_type_value(event) != EventType.REFINEMENT.value:
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    content = event_content(event)
+    if not isinstance(content, dict):
+        return None
+    if content.get("stop_reason") != "max_turns" or content.get("truncated") is not True:
+        return None
+    return {
+        "error_type": "MaxTurnsExceeded",
+        "error_message": "Agent run reached its maximum turn budget before completing the requested work.",
+        "stop_reason": "max_turns",
+        "truncated": True,
+        "max_turns": content.get("max_turns"),
+        "turns": content.get("turns"),
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
 def derive_run_status_from_events(
     events: list[dict[str, Any]],
     *,
@@ -275,7 +299,21 @@ def derive_run_status_from_events(
             return "failed", error_info
         if end_error_info := root_end_error_info(event, root_call_id):
             return "failed", end_error_info
+        if truncation_info := root_max_turns_truncation_info(event, root_call_id):
+            return "failed", truncation_info
     return "completed", None
+
+
+def terminal_error_response_flags(error_info: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(error_info, dict):
+        return {}
+    flags: dict[str, Any] = {}
+    if error_info.get("truncated") is True:
+        flags["truncated"] = True
+    stop_reason = error_info.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason:
+        flags["stop_reason"] = stop_reason
+    return flags
 
 
 async def start_conversation_run(
@@ -627,6 +665,9 @@ async def consume_agent_chat_stream(
                 final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
             elif end_error_info := root_end_error_info(event, root_call_id):
                 error_info = end_error_info
+                final_status = "failed"
+            elif truncation_info := root_max_turns_truncation_info(event, root_call_id):
+                error_info = truncation_info
                 final_status = "failed"
             if not sink_failed:
                 try:

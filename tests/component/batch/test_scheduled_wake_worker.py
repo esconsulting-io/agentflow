@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -92,6 +93,42 @@ async def test_scheduled_wake_worker_process_retry_on_error():
     assert mark_retry_kwargs["wakeup_id"] == "wake_retry"
     assert mark_retry_kwargs["error_message"] == "worker boom"
     assert mark_retry_kwargs["retry_at"].tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_scheduled_wake_worker_retries_timed_out_followup():
+    worker = ScheduledWakeWorker(tenant="tenant_a")
+    worker.process_timeout_seconds = 0.01
+    wakeup = _base_wakeup(wakeup_id="wake_timeout", attempts=1, max_attempts=3)
+
+    async def _slow_followup(**_kwargs):
+        await asyncio.sleep(1)
+
+    with (
+        patch(
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_followup",
+            new=AsyncMock(side_effect=_slow_followup),
+        ),
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_completed",
+            new=AsyncMock(),
+        ) as mark_completed_mock,
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_retry",
+            new=AsyncMock(return_value=True),
+        ) as mark_retry_mock,
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_failed",
+            new=AsyncMock(),
+        ) as mark_failed_mock,
+    ):
+        await worker._process_wakeup(wakeup)
+
+    mark_completed_mock.assert_not_awaited()
+    mark_failed_mock.assert_not_awaited()
+    mark_retry_kwargs = mark_retry_mock.await_args.kwargs
+    assert mark_retry_kwargs["wakeup_id"] == "wake_timeout"
+    assert mark_retry_kwargs["error_message"] == "Scheduled wake-up timed out after 0.01s"
 
 
 @pytest.mark.asyncio

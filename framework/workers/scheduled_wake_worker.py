@@ -8,6 +8,7 @@ Can be run as:
 from __future__ import annotations
 
 import argparse
+import asyncio
 from datetime import datetime, timedelta, timezone
 import os
 from typing import Any
@@ -73,6 +74,7 @@ class ScheduledWakeWorker(PollingWorker):
         self.poll_interval = _int_env("SCHEDULED_WAKE_POLL_INTERVAL_SECONDS", default=5, minimum=1)
         self.claim_limit = _int_env("SCHEDULED_WAKE_CLAIM_LIMIT", default=25, minimum=1)
         self.claim_lease_seconds = _int_env("SCHEDULED_WAKE_CLAIM_LEASE_SECONDS", default=900, minimum=30)
+        self.process_timeout_seconds = _int_env("SCHEDULED_WAKE_PROCESS_TIMEOUT_SECONDS", default=600, minimum=1)
         self.retry_base_seconds = _int_env("SCHEDULED_WAKE_RETRY_BASE_SECONDS", default=30, minimum=1)
         self.retry_max_seconds = _int_env("SCHEDULED_WAKE_RETRY_MAX_SECONDS", default=300, minimum=1)
 
@@ -147,15 +149,18 @@ class ScheduledWakeWorker(PollingWorker):
             elapsed = _format_duration(elapsed_seconds)
             prompt = f"[{elapsed} elapsed]\n{note}" if note else f"[{elapsed} elapsed]"
 
-            await _trigger_scheduled_sleep_followup(
-                job_id=wakeup_id,
-                conversation_id=conversation_id,
-                tool_call_id=tool_call_id,
-                scheduled_seconds=scheduled_seconds,
-                elapsed_seconds=elapsed_seconds,
-                note=note,
-                trigger_display=f"{elapsed} elapsed",
-                followup_prompt=prompt,
+            await asyncio.wait_for(
+                _trigger_scheduled_sleep_followup(
+                    job_id=wakeup_id,
+                    conversation_id=conversation_id,
+                    tool_call_id=tool_call_id,
+                    scheduled_seconds=scheduled_seconds,
+                    elapsed_seconds=elapsed_seconds,
+                    note=note,
+                    trigger_display=f"{elapsed} elapsed",
+                    followup_prompt=prompt,
+                ),
+                timeout=self.process_timeout_seconds,
             )
 
             completed = await mark_scheduled_wakeup_completed(wakeup_id)
@@ -172,7 +177,11 @@ class ScheduledWakeWorker(PollingWorker):
                 },
             )
         except Exception as exc:
-            error_message = str(exc)
+            error_message = (
+                f"Scheduled wake-up timed out after {self.process_timeout_seconds}s"
+                if isinstance(exc, TimeoutError)
+                else str(exc)
+            )
             if attempts >= max_attempts:
                 failed = await mark_scheduled_wakeup_failed(
                     wakeup_id=wakeup_id,

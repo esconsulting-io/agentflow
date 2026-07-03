@@ -64,6 +64,7 @@ from framework.prompts.block_registry import (
 from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.agent_chat_runtime import terminal_error_response_flags
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -1294,6 +1295,11 @@ class ToolCallRequest(BaseModel):
     conversation_id: str | None = None
     message_id: str | None = None
     idempotency_key: str | None = None
+    origin_type: str | None = None
+    origin_id: str | None = None
+    origin_metadata: dict[str, Any] | None = None
+    automated: bool | None = None
+    tool_approval_policies: ToolApprovalPoliciesRequest | None = None
     stream: bool = True
     mcp_use_user_credential: StrictBool = False
 
@@ -1308,6 +1314,28 @@ class ToolCallRequest(BaseModel):
     def validate_arguments(cls, v: dict[str, Any]):
         normalized = _validate_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
         return normalized or {}
+
+    @field_validator("origin_type", "origin_id")
+    @classmethod
+    def validate_optional_origin_strings(cls, v: str | None, info):
+        return _validate_origin_string(v, info.field_name)
+
+    @field_validator("origin_type")
+    @classmethod
+    def validate_origin_type(cls, v: str | None):
+        if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        return v
+
+    @field_validator("origin_metadata")
+    @classmethod
+    def validate_origin_metadata(cls, v: dict[str, Any] | None):
+        return _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
+
+    @field_validator("tool_approval_policies")
+    @classmethod
+    def validate_tool_approval_policy_size(cls, v: ToolApprovalPoliciesRequest | None):
+        return _validate_tool_approval_policy_size(v)
 
 
 class SubAgentCallRequest(BaseAgentRequest):
@@ -2035,12 +2063,152 @@ def _no_run_row_replay_status(existing_part: ConversationPartData) -> tuple[str,
     return "unknown", False
 
 
+def _workflow_node_key_from_origin_metadata(origin_metadata: dict[str, Any] | None) -> str | None:
+    if not isinstance(origin_metadata, dict):
+        return None
+    node_key = origin_metadata.get("node_key")
+    if not isinstance(node_key, str) or not node_key or node_key != node_key.strip():
+        return None
+    return node_key
+
+
+def _is_exact_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
+def _has_optional_exact_str(handle: dict[str, Any], key: str) -> bool:
+    return key not in handle or _is_exact_non_empty_str(handle.get(key))
+
+
+def _compact_action_handle(handle: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in handle.items() if value is not None}
+
+
+def _workflow_action_handle_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+    action_handle = payload.get("action_handle")
+    if not isinstance(action_handle, dict):
+        return None
+
+    origin = action_handle.get("origin", "agent")
+    if origin is None:
+        origin = "agent"
+    if not _is_exact_non_empty_str(origin):
+        return None
+
+    handle = _compact_action_handle({**action_handle, "origin": origin})
+    kind = handle.get("kind")
+    if kind == "email_message":
+        if not _is_exact_non_empty_str(handle.get("message_id")):
+            return None
+        if not _has_optional_exact_str(handle, "provider") or not _has_optional_exact_str(handle, "thread_id"):
+            return None
+        return _compact_action_handle(
+            {
+                "kind": kind,
+                "origin": origin,
+                "provider": handle.get("provider"),
+                "message_id": handle.get("message_id"),
+                "thread_id": handle.get("thread_id"),
+            }
+        )
+    if not _is_exact_non_empty_str(handle.get("provider")):
+        return None
+    if kind == "slack_message":
+        if not (
+            _has_optional_exact_str(handle, "ts")
+            and _has_optional_exact_str(handle, "thread_ts")
+            and _has_optional_exact_str(handle, "scheduled_message_id")
+        ):
+            return None
+        has_message_ts = "ts" in handle
+        has_scheduled_id = "scheduled_message_id" in handle
+        if not _is_exact_non_empty_str(handle.get("conversation_id")) or not (has_message_ts or has_scheduled_id):
+            return None
+        if has_message_ts and not isinstance(handle.get("thread_ts"), str):
+            handle["thread_ts"] = handle["ts"]
+        return _compact_action_handle(
+            {
+                "kind": kind,
+                "origin": origin,
+                "provider": handle.get("provider"),
+                "conversation_id": handle.get("conversation_id"),
+                "ts": handle.get("ts"),
+                "thread_ts": handle.get("thread_ts"),
+                "scheduled": handle.get("scheduled"),
+                "scheduled_message_id": handle.get("scheduled_message_id"),
+                "scheduled_at": handle.get("scheduled_at"),
+            }
+        )
+
+    return None
+
+
+def _workflow_action_handles_from_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    handles: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for event in events:
+        payload = event.get("content")
+        if event.get("type") == "end" and isinstance(payload, dict):
+            payload = payload.get("result")
+        if not isinstance(payload, dict):
+            continue
+        handle = _workflow_action_handle_from_payload(payload)
+        if not handle:
+            continue
+        signature = (
+            handle.get("kind"),
+            handle.get("provider"),
+            handle.get("message_id"),
+            handle.get("thread_id"),
+            handle.get("conversation_id"),
+            handle.get("ts"),
+            handle.get("scheduled_message_id"),
+        )
+        if signature in seen:
+            continue
+        seen.add(signature)
+        handles.append(handle)
+    return handles
+
+
+def _workflow_updated_context_from_events(
+    *,
+    events: list[dict[str, Any]],
+    origin_metadata: dict[str, Any] | None,
+    assistant_payload: dict[str, Any],
+) -> dict[str, Any]:
+    node_key = _workflow_node_key_from_origin_metadata(origin_metadata)
+    assistant_message = assistant_payload.get("assistant_message")
+    if not node_key:
+        return {}
+
+    action_handles = _workflow_action_handles_from_events(events)
+    step_output: dict[str, Any] = {}
+
+    if action_handles:
+        step_output.update(action_handles[0])
+        step_output["action"] = action_handles[0]
+        step_output["actions"] = action_handles
+    if isinstance(assistant_message, str) and assistant_message:
+        if action_handles:
+            step_output["assistant_message"] = assistant_message
+        else:
+            step_output["output"] = assistant_message
+
+    if not step_output:
+        return {}
+    return {"steps": {node_key: step_output}}
+
+
 async def _existing_chat_response_payload(conversation_id: str, message_id: str) -> dict[str, Any] | None:
     existing_part = await ConversationService.get_conversation_part(message_id)
     if existing_part is None or existing_part.conversation_id != conversation_id:
         return None
 
-    runs = await ConversationService.list_runs(conversation_id, message_id=message_id, limit=1)
+    conversation, runs = await asyncio.gather(
+        ConversationService.get_conversation(conversation_id),
+        ConversationService.list_runs(conversation_id, message_id=message_id, limit=1),
+    )
     run = runs[0] if runs else None
     if run is not None:
         run_status = run.status
@@ -2055,7 +2223,7 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         _agent_text_response_payload(conversation_id, root_call_id),
         _produced_artifacts_payload(conversation_id, root_call_id),
     )
-    return {
+    response = {
         "success": True,
         "events": [],
         "conversation_id": conversation_id,
@@ -2064,9 +2232,19 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         "in_progress": in_progress,
         "run_status": run_status,
         "error": error_info,
+        **terminal_error_response_flags(error_info),
         **assistant_payload,
         **artifacts_payload,
     }
+    if not in_progress:
+        updated_context = _workflow_updated_context_from_events(
+            events=[],
+            origin_metadata=getattr(conversation, "origin_metadata", None),
+            assistant_payload=assistant_payload,
+        )
+        if updated_context:
+            response["updatedContext"] = updated_context
+    return response
 
 
 def _existing_chat_stream_event(existing_response: dict[str, Any]) -> dict[str, Any]:

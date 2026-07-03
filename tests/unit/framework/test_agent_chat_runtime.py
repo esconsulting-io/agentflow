@@ -465,6 +465,45 @@ def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
     assert error_info["error_type"] == "ToolError"
 
 
+def test_derive_run_status_treats_root_max_turns_marker_as_failed_truncated() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": EventType.REFINEMENT.value,
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "content": {
+                    "status": "max_turns_exhausted",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": 3,
+                    "turns": 3,
+                },
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["error_type"] == "MaxTurnsExceeded"
+    assert error_info["stop_reason"] == "max_turns"
+    assert error_info["truncated"] is True
+    assert error_info["max_turns"] == 3
+
+
+def test_terminal_error_response_flags_exposes_terminal_markers_only() -> None:
+    assert agent_chat_runtime.terminal_error_response_flags(
+        {
+            "error_type": "MaxTurnsExceeded",
+            "truncated": True,
+            "stop_reason": "max_turns",
+        }
+    ) == {"truncated": True, "stop_reason": "max_turns"}
+    assert agent_chat_runtime.terminal_error_response_flags({"truncated": False}) == {}
+    assert agent_chat_runtime.terminal_error_response_flags(None) == {}
+
+
 def test_derive_run_status_does_not_treat_business_error_message_field_as_failure() -> None:
     status, error_info = agent_chat_runtime.derive_run_status_from_events(
         [
@@ -622,6 +661,59 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
     assert annotated_spans[-1]["output_data"] == {"final_status": "completed"}
     assert annotated_spans[-1]["tags"] == {"root_call_id": "root", "final_status": "completed"}
     assert closed_spans == [True]
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "start_llmobs_span",
+        lambda *_args, **_kwargs: SimpleNamespace(annotate=lambda **_kw: None, close=lambda: None),
+    )
+
+    marker = Event(
+        EventType.REFINEMENT,
+        call_id="root",
+        root_call_id="root",
+        content={
+            "status": "max_turns_exhausted",
+            "stop_reason": "max_turns",
+            "truncated": True,
+            "max_turns": 3,
+            "turns": 3,
+        },
+    )
+    sink = CollectingSink()
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(marker),
+        sink=sink,
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "failed"
+    assert result.error_info is not None
+    assert result.error_info["error_type"] == "MaxTurnsExceeded"
+    assert result.error_info["truncated"] is True
+    assert [event.type for event in sink.events] == [EventType.REFINEMENT]
+    assert finalized["status"] == "failed"
+    assert finalized["error_info"]["stop_reason"] == "max_turns"
 
 
 @pytest.mark.asyncio

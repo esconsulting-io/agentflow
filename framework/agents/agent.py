@@ -2665,6 +2665,27 @@ class Agent(PromptMixin, Executable):
                 raise OperationCancelled(context.call_id)
             async for event in self._run_forced_final_turn(context=context, run_state=run_state):
                 yield event
+            if ts.completed:
+                content = {
+                    "status": "max_turns_exhausted",
+                    "stop_reason": "max_turns",
+                    "truncated": True,
+                    "max_turns": run_state.turn_budget.effective_max_turns,
+                    "turns": ts.turn,
+                }
+                yield Event(
+                    type=EventType.REFINEMENT,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    content=content,
+                    metadata=EventMetadata(
+                        content_type="json",
+                        show_in_timeline=False,
+                        additional_data=content,
+                    ),
+                    seq=context.next_seq(),
+                )
 
     async def _has_unconsumed_injections(
         self,

@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from app.endpoints.chat_preparation import _resolve_simulated_workflow_turn
 from framework.context.tool_context import clear_context, set_full_context
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -391,6 +392,37 @@ def test_runtime_context_serializes_tool_approval_policies():
 
     assert payload["tool_approval_policies"] == {"never": ["send_slack_dm"]}
     assert restored.tool_approval_policies == {"never": ["send_slack_dm"]}
+
+
+def test_runtime_context_serializes_automated_origin_metadata():
+    context = RuntimeContext(automated=True, origin_type="workflow_chat")
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["automated"] is True
+    assert payload["origin_type"] == "workflow_chat"
+    assert restored.automated is True
+    assert restored.origin_type == "workflow_chat"
+
+
+def test_runtime_context_serializes_simulation_mode():
+    context = RuntimeContext(simulate=True, origin_type="workflow_chat")
+
+    payload = context.to_payload()
+    restored = RuntimeContext.from_payload(payload)
+
+    assert payload["simulate"] is True
+    assert payload["origin_type"] == "workflow_chat"
+    assert restored.simulate is True
+    assert restored.origin_type == "workflow_chat"
+
+
+def test_simulated_workflow_origin_metadata_requires_exact_true():
+    assert _resolve_simulated_workflow_turn("workflow_chat", {"simulate": True}) is True
+    assert _resolve_simulated_workflow_turn("workflow_chat", {"simulate": "true"}) is False
+    assert _resolve_simulated_workflow_turn("user_chat", {"simulate": True}) is False
+    assert _resolve_simulated_workflow_turn("workflow_chat", None) is False
 
 
 def test_runtime_context_from_payload_rejects_non_boolean_manager_flag():

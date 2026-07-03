@@ -8,7 +8,11 @@ import uuid
 from fastapi import Depends, Header, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.endpoints.chat_preparation import _prepare_agent_chat_run
+from app.endpoints.chat_preparation import (
+    _prepare_agent_chat_run,
+    _resolve_automated_turn,
+    _resolve_simulated_workflow_turn,
+)
 from app.endpoints.execution import (
     _acquire_request_lock_and_slot,
     _apply_direct_sub_agent_setting_defaults,
@@ -52,6 +56,7 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_skills,
 )
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.observability.tracing import tag_span
@@ -88,6 +93,25 @@ def _reject_direct_tool_non_blocking(request: ToolCallRequest) -> None:
             status_code=400,
             detail="Direct tool execution only supports blocking=true; omit blocking or set it to true.",
         )
+
+
+def _direct_tool_runtime_context(
+    request: ToolCallRequest,
+    *,
+    origin_type: str,
+    origin_metadata: dict[str, Any] | None,
+) -> RuntimeContext:
+    tool_approval_policies = request.tool_approval_policies
+    return RuntimeContext(
+        tool_approval_policies=(
+            tool_approval_policies.model_dump(exclude_none=True)
+            if hasattr(tool_approval_policies, "model_dump")
+            else tool_approval_policies
+        ),
+        automated=_resolve_automated_turn(request, origin_type),
+        simulate=_resolve_simulated_workflow_turn(origin_type, origin_metadata),
+        origin_type=origin_type,
+    )
 
 
 def _execution_output_data(result: Any) -> dict[str, Any] | None:
@@ -432,6 +456,11 @@ async def run_tool_directly(
                 "message_id": message_id,
                 "stream": request.stream,
                 "persist_trace_phases": persist_trace_phases,
+                "request_context": _direct_tool_runtime_context(
+                    request,
+                    origin_type=origin_type,
+                    origin_metadata=origin_metadata,
+                ),
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
