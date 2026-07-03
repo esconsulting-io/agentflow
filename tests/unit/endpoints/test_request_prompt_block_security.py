@@ -1,6 +1,15 @@
+import json
+
+from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import InlinePromptBlock, prompt_block_payloads_for_principal
+from app.endpoints.shared import (
+    PROMPT_BLOCK_BODY_MAX_CHARS,
+    PROMPT_BLOCK_TOTAL_MAX_BYTES,
+    BaseAgentRequest,
+    InlinePromptBlock,
+    prompt_block_payloads_for_principal,
+)
 from app.middleware.auth0_middleware import Auth0User
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -19,6 +28,16 @@ def _principal(
         token_scopes=scopes or [],
         raw_token=raw_token,
     )
+
+
+def _prompt_blocks_payload_size(request: BaseAgentRequest) -> int:
+    encoded = json.dumps(
+        [block.model_dump() for block in request.prompt_blocks or []],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return len(encoded.encode("utf-8"))
 
 
 async def test_unscoped_request_system_prompt_block_is_downgraded_to_user_context():
@@ -63,3 +82,50 @@ async def test_scoped_request_system_prompt_block_keeps_system_role():
 
     assert payloads[0]["message"] == "system"
     assert payloads[0]["scope"] == "conversation"
+
+
+async def test_request_prompt_blocks_accept_large_workflow_context():
+    body = "meeting transcript " * 3_000
+
+    request = BaseAgentRequest(
+        message="Run workflow agent.",
+        message_id="msg-large-context",
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="automation_context",
+                body=body,
+                message="user",
+                scope="turn",
+                mode="real_time",
+            )
+        ],
+    )
+
+    assert len(request.prompt_blocks[0].body) > 8_000
+    assert len(request.prompt_blocks[0].body) < PROMPT_BLOCK_BODY_MAX_CHARS
+    assert _prompt_blocks_payload_size(request) <= PROMPT_BLOCK_TOTAL_MAX_BYTES
+
+    with pytest.raises(ValidationError, match="String should have at most"):
+        InlinePromptBlock(name="automation_context", body="x" * (PROMPT_BLOCK_BODY_MAX_CHARS + 1))
+
+
+async def test_request_prompt_blocks_accept_max_sized_unicode_block():
+    body = "\U0001f642" * PROMPT_BLOCK_BODY_MAX_CHARS
+
+    request = BaseAgentRequest(
+        message="Run workflow agent.",
+        message_id="msg-large-unicode-context",
+        prompt_blocks=[
+            InlinePromptBlock(
+                name="automation_context",
+                body=body,
+                message="user",
+                scope="turn",
+                mode="real_time",
+            )
+        ],
+    )
+
+    assert request.prompt_blocks[0].body == body
+    assert _prompt_blocks_payload_size(request) <= PROMPT_BLOCK_TOTAL_MAX_BYTES
+    assert PROMPT_BLOCK_TOTAL_MAX_BYTES > PROMPT_BLOCK_BODY_MAX_CHARS * 4
