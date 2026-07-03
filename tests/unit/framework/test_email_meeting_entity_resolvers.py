@@ -1,6 +1,6 @@
 import pytest
 
-from framework.context.resolvers import emails, meetings
+from content_packs.syncly.entity_resolvers import emails, meetings
 from framework.exceptions import ToolError
 from framework.prompts.utils import xml_attr
 

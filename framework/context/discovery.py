@@ -59,6 +59,10 @@ def _scan_path(root: Path, result: ContextDiscoveryResult) -> None:
     for path in sorted(root.glob("*.py"), key=lambda p: p.name):
         if path.name.startswith("_"):
             continue
+        loaded_module = _loaded_module_for_path(path)
+        if loaded_module is not None:
+            result.loaded_modules.append(loaded_module)
+            continue
         module_name = _external_resolver_module_name(path)
         if module_name in sys.modules:
             result.loaded_modules.append(str(path))
@@ -81,12 +85,29 @@ def _external_resolver_module_name(path: Path) -> str:
     return f"_external_entity_resolvers.{digest}_{path.stem}"
 
 
+def _loaded_module_for_path(path: Path) -> str | None:
+    resolved = path.resolve()
+    for module_name, module in sys.modules.items():
+        origin = getattr(getattr(module, "__spec__", None), "origin", None) or getattr(module, "__file__", None)
+        if origin and Path(origin).resolve() == resolved:
+            return module_name
+    return None
+
+
 def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
     _scan_package("framework.context.resolvers", result)
-    from framework.content_paths import base_entity_resolver_roots, extension_entity_resolver_roots
+    from framework.content_paths import (
+        base_entity_resolver_roots,
+        bundled_syncly_entity_resolver_roots,
+        extension_entity_resolver_roots,
+    )
 
-    for root in [*base_entity_resolver_roots(), *extension_entity_resolver_roots()]:
+    for root in [
+        *base_entity_resolver_roots(),
+        *bundled_syncly_entity_resolver_roots(),
+        *extension_entity_resolver_roots(),
+    ]:
         _scan_path(root, result)
     return result

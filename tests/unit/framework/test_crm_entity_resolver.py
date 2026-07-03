@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from framework.context.resolvers import crm
+from content_packs.syncly.entity_resolvers import crm
 from framework.exceptions import ToolError
 
 pytestmark = pytest.mark.unit

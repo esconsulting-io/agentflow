@@ -51,6 +51,7 @@ from framework.database.base import (
 )
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
     default_prompt_block_message,
@@ -125,6 +126,9 @@ def conflict_error(
 REQUEST_ID_LIST_MAX_ITEMS = 50
 # Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
 SELECTED_TOOLS_MAX_ITEMS = 1000
+AGENT_MENTION_TYPE_KEYS_METADATA_KEY = "mention_type_keys"
+MENTION_TYPE_KEYS_MAX_ITEMS = 100
+MENTION_KEY_RE = re.compile(MENTION_KEY_PATTERN)
 CALL_ID_MAX_LENGTH = 200
 CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 CONTEXT_REFS_MAX_ITEMS = 25
@@ -242,6 +246,42 @@ def _validate_optional_id_list(
         seen.add(raw)
         validated.append(raw)
     return validated
+
+
+def validate_mention_type_keys(
+    value: list[str] | None,
+    field_name: str = AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
+) -> list[str] | None:
+    if value is None:
+        return None
+    if len(value) > MENTION_TYPE_KEYS_MAX_ITEMS:
+        raise ValueError(f"'{field_name}' cannot contain more than {MENTION_TYPE_KEYS_MAX_ITEMS} entries")
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            raise ValueError(f"'{field_name}' entries must be strings")
+        if not raw:
+            raise ValueError(f"'{field_name}' cannot contain empty values")
+        if raw != raw.strip():
+            raise ValueError(f"'{field_name}' entries cannot include leading or trailing whitespace")
+        if not MENTION_KEY_RE.fullmatch(raw):
+            raise ValueError(f"'{field_name}' entries must match {MENTION_KEY_PATTERN}")
+        if raw in seen:
+            raise ValueError(f"'{field_name}' contains duplicate value {raw!r}")
+        seen.add(raw)
+        validated.append(raw)
+    return validated
+
+
+def mention_type_keys_from_metadata(metadata: dict[str, Any] | None) -> list[str] | None:
+    value = (metadata or {}).get(AGENT_MENTION_TYPE_KEYS_METADATA_KEY)
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"agents.metadata.{AGENT_MENTION_TYPE_KEYS_METADATA_KEY} must be a list")
+    return validate_mention_type_keys(value, f"agents.metadata.{AGENT_MENTION_TYPE_KEYS_METADATA_KEY}")
 
 
 def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[str] | None:
@@ -1594,6 +1634,7 @@ class AgentConfigResponse(BaseModel):
     enable_reflection: bool
     max_reflection_attempts: int
     knowledge_bases: list[str] | None
+    mention_type_keys: list[str] | None = None
     tool_count: int
     sub_agent_count: int
 
@@ -1619,6 +1660,7 @@ class AgentConfigUpdate(BaseModel):
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None
+    mention_type_keys: list[str] | None = None
 
     @field_validator("voice")
     @classmethod
@@ -1634,6 +1676,11 @@ class AgentConfigUpdate(BaseModel):
     @classmethod
     def validate_verbosity_setting(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
+
+    @field_validator("mention_type_keys")
+    @classmethod
+    def validate_mention_type_key_selection(cls, value: list[str] | None) -> list[str] | None:
+        return validate_mention_type_keys(value)
 
     @field_validator("max_reflection_attempts")
     @classmethod

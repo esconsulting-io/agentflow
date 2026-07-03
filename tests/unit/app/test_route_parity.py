@@ -62,7 +62,8 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # route, bump this count to match. Runtime-scoped configuration adds the scoped
 # admin control-plane routes and runtime auth exchange endpoint; goal runtime
 # hardening adds continuation request and batch-control metadata endpoints.
-EXPECTED_NON_DOC_ROUTE_COUNT = 380
+# Mention manifests add the agent-scoped mention manifest route surface.
+EXPECTED_NON_DOC_ROUTE_COUNT = 381
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

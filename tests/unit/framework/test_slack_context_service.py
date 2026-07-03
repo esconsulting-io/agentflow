@@ -189,25 +189,25 @@ async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_user_directory_filters_by_integration_uuid_without_query_argument(monkeypatch):
+async def test_fetch_user_directory_uses_current_api_schema(monkeypatch):
     calls: list[dict[str, object]] = []
 
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+    async def fake_execute_graphql(op_name, query, variables=None, tool_name=None):
         assert op_name == "SlackUsers"
         assert tool_name == "slack_context_service"
+        assert "integrationUuid" not in query
+        assert "teamId" not in query
+        assert "workspaceName" not in query
+        assert "workspaceDomain" not in query
         calls.append(variables or {})
         return {
             "slackUsers": [
                 {
                     "id": "U123",
-                    "integrationUuid": "slack-int-a",
-                    "workspaceName": "Acme",
                     "display_name": "Dana Acme",
                 },
                 {
                     "id": "U456",
-                    "integrationUuid": "slack-int-b",
-                    "workspaceName": "Beta",
                     "display_name": "Dana Beta",
                 },
             ]
@@ -215,19 +215,22 @@ async def test_fetch_user_directory_filters_by_integration_uuid_without_query_ar
 
     monkeypatch.setattr(slack_context_service, "execute_graphql", fake_execute_graphql)
 
-    directory = await slack_context_service._fetch_user_directory("slack-int-a")
+    directory = await slack_context_service._fetch_user_directory()
 
     assert calls == [{"limit": slack_context_service.DIRECTORY_LIMIT}]
-    assert set(directory) == {"U123"}
-    assert directory["U123"]["integrationUuid"] == "slack-int-a"
+    assert set(directory) == {"U123", "U456"}
 
 
 @pytest.mark.asyncio
-async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeypatch):
+async def test_slack_context_graphql_fallback_uses_current_api_schema(monkeypatch):
     calls: list[tuple[str, dict]] = []
 
-    async def fake_execute_graphql(op_name, _query, variables=None, tool_name=None):
+    async def fake_execute_graphql(op_name, query, variables=None, tool_name=None):
         assert tool_name == "slack_context_service"
+        assert "integrationUuid" not in query
+        assert "teamId" not in query
+        assert "workspaceName" not in query
+        assert "workspaceDomain" not in query
         variables = variables or {}
         calls.append((op_name, variables))
         if op_name == "SlackUsers":
@@ -236,38 +239,20 @@ async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeyp
                 "slackUsers": [
                     {
                         "id": "U123",
-                        "integrationUuid": "slack-int-a",
-                        "teamId": "T123",
-                        "workspaceName": "Acme",
-                        "workspaceDomain": "acme",
                         "name": "dana",
-                        "display_name": "Dana Acme",
-                    },
-                    {
-                        "id": "U123",
-                        "integrationUuid": "slack-int-b",
-                        "teamId": "T456",
-                        "workspaceName": "Beta",
-                        "workspaceDomain": "beta",
-                        "name": "dana",
-                        "display_name": "Dana Beta",
+                        "display_name": "Dana",
                     },
                 ]
             }
         if op_name == "SlackChannelHistory":
-            assert variables["channel"] == "C123"
-            integration_uuid = variables.get("integrationUuid")
+            assert variables == {"channel": "C123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT}
             return {
                 "slackChannelHistory": {
                     "conversation_id": "C123",
-                    "integrationUuid": integration_uuid,
-                    "teamId": "T123" if integration_uuid == "slack-int-a" else "T456",
-                    "workspaceName": "Acme" if integration_uuid == "slack-int-a" else "Beta",
-                    "workspaceDomain": "acme" if integration_uuid == "slack-int-a" else "beta",
                     "messages": [
                         {
                             "ts": "1710000000.000000",
-                            "text": f"Message from {integration_uuid}",
+                            "text": "Still include this",
                             "user": "U123",
                         }
                     ],
@@ -296,13 +281,15 @@ async def test_slack_context_scopes_graphql_fallback_by_integration_uuid(monkeyp
         ]
     )
 
-    assert {entity["integration_uuid"] for entity in result} == {"slack-int-a", "slack-int-b"}
-    assert any("[Dana Acme]: Message from slack-int-a" in entity["content"] for entity in result)
-    assert any("[Dana Beta]: Message from slack-int-b" in entity["content"] for entity in result)
+    assert len(result) == 1
+    assert "integration_uuid" not in result[0]
+    assert "[Dana]: Still include this" in result[0]["content"]
     user_calls = [call for call in calls if call[0] == "SlackUsers"]
     assert all("integrationUuid" not in call[1] for call in user_calls)
     history_calls = [call for call in calls if call[0] == "SlackChannelHistory"]
-    assert {call[1]["integrationUuid"] for call in history_calls} == {"slack-int-a", "slack-int-b"}
+    assert history_calls == [
+        ("SlackChannelHistory", {"channel": "C123", "limit": slack_context_service.CONTEXT_HISTORY_LIMIT})
+    ]
 
 
 @pytest.mark.asyncio

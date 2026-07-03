@@ -3,14 +3,16 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field, ValidationError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.endpoints.request_context import set_request_tool_context
+from app.endpoints.shared import MessageResponse, _resolve_agent_db_id, get_agent_by_id, mention_type_keys_from_metadata
+from app.middleware.auth0_middleware import Auth0User, get_current_user, security
 from framework.database.connection import get_database
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
-from framework.mentions.models import MENTION_KEY_PATTERN, MentionDefinition
+from framework.mentions.models import MENTION_KEY_PATTERN, MentionDefinition, MentionSearchContext
 from framework.mentions.providers import MentionProviderError, get_provider, list_provider_metadata, search_mentions
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
@@ -35,6 +37,7 @@ class MentionTypeCreateRequest(BaseModel):
     source_config: dict[str, Any] = Field(default_factory=dict)
     display_config: dict[str, Any] = Field(default_factory=dict)
     drawer_config: dict[str, Any] = Field(default_factory=dict)
+    hover_config: dict[str, Any] = Field(default_factory=dict)
     enrichment_config: dict[str, Any] = Field(default_factory=dict)
     is_enabled: bool = True
 
@@ -49,6 +52,7 @@ class MentionTypeUpdateRequest(BaseModel):
     source_config: dict[str, Any] | None = None
     display_config: dict[str, Any] | None = None
     drawer_config: dict[str, Any] | None = None
+    hover_config: dict[str, Any] | None = None
     enrichment_config: dict[str, Any] | None = None
     is_enabled: bool | None = None
 
@@ -56,42 +60,42 @@ class MentionTypeUpdateRequest(BaseModel):
 def _validate_definition_payload(
     payload: MentionTypeCreateRequest | MentionTypeUpdateRequest,
     *,
-    existing_id: str = "",
-    existing_provider_key: str = "static",
+    existing_definition: MentionDefinition | None = None,
 ) -> None:
     if isinstance(payload, MentionTypeCreateRequest):
         data = {"id": "preview", **payload.model_dump()}
-    elif existing_id:
-        data = payload.model_dump(exclude_unset=True)
+    elif existing_definition is not None:
         data = {
-            "id": existing_id,
-            "key": "preview",
-            "label": "Preview",
-            "provider_key": existing_provider_key,
-            **data,
+            **existing_definition.model_dump(mode="python"),
+            **payload.model_dump(exclude_unset=True),
         }
     else:
-        data = payload.model_dump(exclude_unset=True)
-        data = {"id": "preview", **data}
-    MentionDefinition(**data)
-    provider_key = data.get("provider_key")
-    if provider_key:
-        try:
-            provider = get_provider(str(provider_key))
-        except MentionProviderError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        if not provider.custom_config_available:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Mention provider '{provider.key}' is not available for tenant-configured mention types yet.",
-            )
+        raise ValueError("existing_definition is required for mention type updates")
+    try:
+        candidate = MentionDefinition(**data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    try:
+        provider = get_provider(candidate.provider_key)
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not provider.custom_config_available:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mention provider '{provider.key}' is not available for tenant-configured mention types yet.",
+        )
+    try:
+        provider.validate_source_config(candidate.source_config)
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 async def _definition_response(db, id_or_key: str) -> dict[str, Any]:
     definition = await get_mention_type(db, id_or_key)
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
-    return mention_type_to_dict(definition)
+    return mention_type_to_dict(definition, include_source_config=False)
 
 
 def _guard_system_definition(definition: MentionDefinition) -> None:
@@ -99,11 +103,67 @@ def _guard_system_definition(definition: MentionDefinition) -> None:
         raise HTTPException(status_code=409, detail=f"Mention type '{definition.key}' is system-managed.")
 
 
+async def _guard_unreferenced_definition(db: Any, definition: MentionDefinition) -> None:
+    references = await db.list_agent_mention_type_references(definition.key)
+    if not references:
+        return
+    agent_names = [reference.get("name") or reference["id"] for reference in references]
+    visible_names = ", ".join(agent_names[:10])
+    if len(agent_names) > 10:
+        visible_names = f"{visible_names}, and {len(agent_names) - 10} more"
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"Mention type '{definition.key}' is assigned to agents: {visible_names}. "
+            "Remove it from those agents before deleting it."
+        ),
+    )
+
+
+def _agent_mention_type_keys(agent: Any) -> list[str] | None:
+    try:
+        return mention_type_keys_from_metadata(agent.config.metadata)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+async def _list_agent_mention_types(db: Any, agent: Any) -> list[MentionDefinition]:
+    definitions = await list_mention_types(db, enabled_only=False)
+    mention_type_keys = _agent_mention_type_keys(agent)
+    if mention_type_keys is None:
+        return [definition for definition in definitions if definition.is_enabled]
+
+    by_key = {definition.key: definition for definition in definitions}
+    missing_keys = [key for key in mention_type_keys if key not in by_key]
+    if missing_keys:
+        raise HTTPException(status_code=500, detail=f"Agent mention type keys not found: {', '.join(missing_keys)}")
+    return [by_key[key] for key in mention_type_keys if by_key[key].is_enabled]
+
+
+async def _search_definition_options(
+    definition: MentionDefinition,
+    *,
+    q: str,
+    limit: int,
+    current_user: Auth0User,
+    agent_id: str | None = None,
+) -> list[dict[str, Any]]:
+    try:
+        return await search_mentions(
+            definition,
+            query=q,
+            limit=limit,
+            context=MentionSearchContext(current_user=current_user, agent_id=agent_id),
+        )
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 @router.get("/mention-types", summary="List Mention Types", dependencies=[Depends(get_current_user)])
 async def get_mention_types(enabled_only: bool = Query(False)):
     db = await get_database()
     definitions = await list_mention_types(db, enabled_only=enabled_only)
-    return [mention_type_to_dict(definition) for definition in definitions]
+    return [mention_type_to_dict(definition, include_source_config=False) for definition in definitions]
 
 
 @router.get("/mention-types/providers", summary="List Mention Type Providers", dependencies=[Depends(get_current_user)])
@@ -135,6 +195,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: A
         source_config=request.source_config,
         display_config=request.display_config,
         drawer_config=request.drawer_config,
+        hover_config=request.hover_config,
         enrichment_config=request.enrichment_config,
         is_enabled=request.is_enabled,
         created_by_user_id=current_user.auth0_user_id,
@@ -155,7 +216,7 @@ async def update_mention_type(
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
     _guard_system_definition(definition)
-    _validate_definition_payload(request, existing_id=definition.id, existing_provider_key=definition.provider_key)
+    _validate_definition_payload(request, existing_definition=definition)
     row = await db.update_db_mention_type(
         definition.id,
         label=request.label,
@@ -167,6 +228,7 @@ async def update_mention_type(
         source_config=request.source_config,
         display_config=request.display_config,
         drawer_config=request.drawer_config,
+        hover_config=request.hover_config,
         enrichment_config=request.enrichment_config,
         is_enabled=request.is_enabled,
     )
@@ -184,6 +246,7 @@ async def delete_mention_type(id_or_key: str = Path(...), current_user: Auth0Use
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
     _guard_system_definition(definition)
+    await _guard_unreferenced_definition(db, definition)
     await db.delete_db_mention_type(definition.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Mention type '{definition.key}' deleted.")
@@ -195,15 +258,44 @@ async def search_mention_type_options(
     q: str = Query("", max_length=256),
     limit: int = Query(10, ge=1, le=50),
     current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     db = await get_database()
     definition = await get_mention_type(db, id_or_key)
     if definition is None or not definition.is_enabled:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
-    try:
-        return await search_mentions(definition, query=q, limit=limit)
-    except MentionProviderError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return await _search_definition_options(definition, q=q, limit=limit, current_user=current_user)
+
+
+@router.get("/agents/{id}/mentions/{id_or_key}/search", summary="Search Agent Mention Type Options")
+async def search_agent_mention_type_options(
+    id: str = Path(..., description="The agent ID"),
+    id_or_key: str = Path(...),
+    q: str = Query("", max_length=256),
+    limit: int = Query(10, ge=1, le=50),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+):
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    agent = await get_agent_by_id(id)
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    db = await get_database()
+    definition = await get_mention_type(db, id_or_key)
+    if definition is None or not definition.is_enabled:
+        raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
+
+    agent_definition_keys = {item.key for item in await _list_agent_mention_types(db, agent)}
+    if definition.key not in agent_definition_keys:
+        raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found for agent '{id}'.")
+
+    return await _search_definition_options(
+        definition,
+        q=q,
+        limit=limit,
+        current_user=current_user,
+        agent_id=agent_db_id,
+    )
 
 
 @router.get("/agents/{id}/mentions/manifest", summary="Get Agent Mention Manifest")
@@ -211,11 +303,11 @@ async def get_agent_mention_manifest(
     id: str = Path(..., description="The agent ID"),
     current_user: Auth0User = Depends(get_current_user),
 ):
-    await get_agent_by_id(id)
+    agent = await get_agent_by_id(id)
     db = await get_database()
-    definitions = await list_mention_types(db, enabled_only=True)
+    definitions = await _list_agent_mention_types(db, agent)
     return {
         "agent_id": id,
-        "mention_types": [mention_type_to_dict(definition) for definition in definitions],
+        "mention_types": [mention_type_to_dict(definition, include_source_config=False) for definition in definitions],
         "providers": list_provider_metadata(),
     }

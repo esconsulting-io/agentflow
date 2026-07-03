@@ -11,9 +11,14 @@ directory has the same shape as the framework's top-level layout:
       artifacts/<type>/ARTIFACT.py
       skills/<name>/SKILL.md
       knowledge_bases/<name>/KB.yaml
+      mentions/MENTIONS.py
 
 ``AGENTFLOW_EXTENSION_CONTENT_PATHS`` uses the same layout for additive
 content loaded after the effective base.
+
+The bundled Syncly compatibility pack is enabled by default and contributes
+Syncly-specific mention definitions and entity resolvers unless
+``AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED`` is explicitly false.
 
 This module is the single source of truth for converting the env-var settings
 into ``Path`` objects for each content kind.
@@ -24,13 +29,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from config.settings import AGENTFLOW_BASE_CONTENT_PATHS, AGENTFLOW_EXTENSION_CONTENT_PATHS
+from config.settings import (
+    AGENTFLOW_BASE_CONTENT_PATHS,
+    AGENTFLOW_EXTENSION_CONTENT_PATHS,
+    AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED,
+)
 
 _SUPPORTED_CONTENT_SUBDIRS = (
     "prompts",
     "artifacts",
     "skills",
     "knowledge_bases",
+    "mentions",
     "entity_resolvers",
     "context/resolvers",
 )
@@ -108,6 +118,14 @@ def _extension_dirs() -> list[Path]:
     return list(resolve_extension_content_roots().roots)
 
 
+def _bundled_syncly_content_dirs() -> list[Path]:
+    """Return bundled Syncly content roots when the compatibility pack is enabled."""
+    if not AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED:
+        return []
+    root = Path(__file__).resolve().parents[1] / "content_packs" / "syncly"
+    return [root] if root.is_dir() else []
+
+
 def validate_content_paths() -> list[str]:
     """Return author-facing warnings for configured extension content roots."""
     return list(resolve_extension_content_roots().warnings)
@@ -153,6 +171,21 @@ def extension_knowledge_base_roots() -> list[Path]:
     return [base / "knowledge_bases" for base in _extension_dirs() if (base / "knowledge_bases").is_dir()]
 
 
+def base_mention_roots() -> list[Path]:
+    """Return ``<base>/mentions`` for each configured base content root."""
+    return [base / "mentions" for base in _base_dirs() if (base / "mentions").is_dir()]
+
+
+def bundled_syncly_mention_roots() -> list[Path]:
+    """Return ``mentions`` roots from the bundled Syncly compatibility content pack."""
+    return [base / "mentions" for base in _bundled_syncly_content_dirs() if (base / "mentions").is_dir()]
+
+
+def extension_mention_roots() -> list[Path]:
+    """Return ``<base>/mentions`` for each configured extension content root."""
+    return [base / "mentions" for base in _extension_dirs() if (base / "mentions").is_dir()]
+
+
 def _entity_resolver_roots(base_dirs: list[Path]) -> list[Path]:
     """Return entity-resolver roots from configured content roots."""
     roots: list[Path] = []
@@ -168,6 +201,11 @@ def base_entity_resolver_roots() -> list[Path]:
     return _entity_resolver_roots(_base_dirs())
 
 
+def bundled_syncly_entity_resolver_roots() -> list[Path]:
+    """Return entity-resolver roots from the bundled Syncly compatibility content pack."""
+    return _entity_resolver_roots(_bundled_syncly_content_dirs())
+
+
 def extension_entity_resolver_roots() -> list[Path]:
     """Return entity-resolver roots from configured extension content roots."""
     return _entity_resolver_roots(_extension_dirs())
@@ -178,11 +216,15 @@ __all__ = [
     "base_artifact_roots",
     "base_entity_resolver_roots",
     "base_knowledge_base_roots",
+    "base_mention_roots",
     "base_prompt_roots",
     "base_skill_roots",
+    "bundled_syncly_entity_resolver_roots",
+    "bundled_syncly_mention_roots",
     "extension_artifact_roots",
     "extension_entity_resolver_roots",
     "extension_knowledge_base_roots",
+    "extension_mention_roots",
     "extension_prompt_roots",
     "extension_skill_roots",
     "resolve_base_content_roots",

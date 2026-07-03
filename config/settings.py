@@ -431,16 +431,28 @@ def _env_path_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
 
+def _env_bool(name: str, *, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value: true/false, 1/0, yes/no, or on/off.")
+
+
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_EXTENSION_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
+AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED = _env_bool("AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_RUNTIME_AUTH_PROVIDER = os.getenv("AGENTFLOW_RUNTIME_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_DIRECTORY_PROVIDER = os.getenv("AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "default").strip() or "default"
 AGENTFLOW_SCOPE_RESOLVER_PROVIDER = os.getenv("AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default").strip() or "default"
 AGENTFLOW_TENANT_MAPPING_PROVIDER = os.getenv("AGENTFLOW_TENANT_MAPPING_PROVIDER", "default").strip() or "default"
-_STRICT_DISCOVERY_RAW = os.getenv("AGENTFLOW_STRICT_DISCOVERY", "true").strip().lower()
-AGENTFLOW_STRICT_DISCOVERY = _STRICT_DISCOVERY_RAW not in {"0", "false", "no", "off"}
+AGENTFLOW_STRICT_DISCOVERY = _env_bool("AGENTFLOW_STRICT_DISCOVERY", default=True)
 
 
 logger = get_logger()
@@ -757,6 +769,7 @@ __all__ = [
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
+    "AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",
     "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER",

@@ -355,6 +355,22 @@ class Application:
                     f"{toolkit_discovery.failed_modules}"
                 )
 
+            from framework.mentions.defaults import load_mention_definitions
+
+            mention_discovery = load_mention_definitions(strict=AGENTFLOW_STRICT_DISCOVERY)
+            if mention_discovery.loaded_count:
+                logger.info(f"Loaded {mention_discovery.loaded_count} mention content modules")
+            if mention_discovery.failed_count:
+                if AGENTFLOW_STRICT_DISCOVERY:
+                    raise RuntimeError(
+                        f"Failed to load {mention_discovery.failed_count} mention content modules: "
+                        f"{mention_discovery.failed_modules}"
+                    )
+                logger.warning(
+                    f"Failed to load {mention_discovery.failed_count} mention content modules: "
+                    f"{mention_discovery.failed_modules}"
+                )
+
             # Discover context blocks and entity resolvers.
             from framework.context.discovery import import_context_modules
 

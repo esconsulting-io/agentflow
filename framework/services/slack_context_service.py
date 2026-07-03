@@ -26,13 +26,9 @@ from framework.utils.graphql_helper import execute_graphql
 logger = logging.getLogger(__name__)
 
 CHANNEL_HISTORY_QUERY = """
-query SlackChannelHistory($channel: String!, $limit: Int, $integrationUuid: ID) {
-  slackChannelHistory(channel: $channel, limit: $limit, integrationUuid: $integrationUuid) {
+query SlackChannelHistory($channel: String!, $limit: Int) {
+  slackChannelHistory(channel: $channel, limit: $limit) {
     conversation_id
-    integrationUuid
-    teamId
-    workspaceName
-    workspaceDomain
     messages {
       ts
       text
@@ -47,10 +43,6 @@ SLACK_USERS_QUERY = """
 query SlackUsers($query: String, $limit: Int) {
   slackUsers(query: $query, limit: $limit) {
     id
-    integrationUuid
-    teamId
-    workspaceName
-    workspaceDomain
     name
     display_name
     real_name
@@ -89,13 +81,7 @@ def _workspace_fields_from_payload(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _payload_matches_integration_uuid(value: dict[str, Any], integration_uuid: str | None) -> bool:
-    if not integration_uuid:
-        return True
-    return value.get("integrationUuid") == integration_uuid
-
-
-async def _fetch_user_directory(integration_uuid: str | None = None) -> dict[str, dict[str, Any]]:
+async def _fetch_user_directory() -> dict[str, dict[str, Any]]:
     """Fetch workspace user directory and return a {user_id: profile_dict} map."""
     try:
         variables: dict[str, Any] = {"limit": DIRECTORY_LIMIT}
@@ -112,8 +98,6 @@ async def _fetch_user_directory(integration_uuid: str | None = None) -> dict[str
         directory: dict[str, dict[str, Any]] = {}
         for u in users:
             if not isinstance(u, dict) or not u.get("id"):
-                continue
-            if not _payload_matches_integration_uuid(u, integration_uuid):
                 continue
             directory[u["id"]] = u
         return directory
@@ -134,13 +118,10 @@ async def _fetch_channel_context(
     channel_id: str,
     name: str,
     directory: dict[str, dict[str, Any]],
-    integration_uuid: str | None = None,
 ) -> dict[str, Any] | None:
     """Fetch recent history for a channel/DM and format as an entity payload."""
     try:
         variables: dict[str, Any] = {"channel": channel_id, "limit": CONTEXT_HISTORY_LIMIT}
-        if integration_uuid:
-            variables["integrationUuid"] = integration_uuid
         data = await execute_graphql(
             "SlackChannelHistory",
             CHANNEL_HISTORY_QUERY,
@@ -259,20 +240,6 @@ def _entry_team_id(entry: dict[str, Any]) -> str:
     value = metadata.get("team_id")
     if isinstance(value, str) and value and value == value.strip():
         return value
-    return ""
-
-
-def _entry_integration_uuid(entry: dict[str, Any]) -> str:
-    metadata = entry.get("metadata")
-    if isinstance(metadata, dict):
-        for key in ("integration_uuid", "integrationUuid"):
-            value = metadata.get(key)
-            if isinstance(value, str) and value and value == value.strip():
-                return value
-    for key in ("integration_uuid", "integrationUuid"):
-        value = entry.get(key)
-        if isinstance(value, str) and value and value == value.strip():
-            return value
     return ""
 
 
@@ -516,7 +483,7 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
     return entities
 
 
-async def _fetch_user_context(user_id: str, name: str, integration_uuid: str | None = None) -> dict[str, Any] | None:
+async def _fetch_user_context(user_id: str, name: str) -> dict[str, Any] | None:
     """Fetch user profile info and format as an entity payload."""
     try:
         variables: dict[str, Any] = {"query": name, "limit": 5}
@@ -531,13 +498,7 @@ async def _fetch_user_context(user_id: str, name: str, integration_uuid: str | N
             raise TypeError("SlackUsers response is malformed")
 
         matched = next(
-            (
-                u
-                for u in users
-                if isinstance(u, dict)
-                and u.get("id") == user_id
-                and _payload_matches_integration_uuid(u, integration_uuid)
-            ),
+            (u for u in users if isinstance(u, dict) and u.get("id") == user_id),
             None,
         )
         if not matched:
@@ -581,37 +542,36 @@ async def get_slack_entity_contexts(
     )
 
     channel_tasks = []
-    directory_tasks: dict[str, asyncio.Task[dict[str, dict[str, Any]]]] = {}
-    seen_channel_ids: set[tuple[str, str]] = set()
+    directory_task: asyncio.Task[dict[str, dict[str, Any]]] | None = None
+    seen_channel_ids: set[str] = set()
     user_entries = []
     file_entries = []
     skipped_channel_count = 0
     skipped_user_count = 0
     skipped_file_count = 0
 
-    def get_directory_task(integration_uuid: str) -> asyncio.Task[dict[str, dict[str, Any]]]:
-        if integration_uuid not in directory_tasks:
-            directory_tasks[integration_uuid] = asyncio.create_task(_fetch_user_directory(integration_uuid or None))
-        return directory_tasks[integration_uuid]
+    def get_directory_task() -> asyncio.Task[dict[str, dict[str, Any]]]:
+        nonlocal directory_task
+        if directory_task is None:
+            directory_task = asyncio.create_task(_fetch_user_directory())
+        return directory_task
 
     async def fetch_channel_context_with_directory(
         channel_id: str,
         name: str,
-        integration_uuid: str,
     ) -> dict[str, Any] | None:
-        directory = await get_directory_task(integration_uuid) if has_channels else {}
-        return await _fetch_channel_context(channel_id, name, directory, integration_uuid or None)
+        directory = await get_directory_task() if has_channels else {}
+        return await _fetch_channel_context(channel_id, name, directory)
 
-    def enqueue_channel_context(channel_id: str, name: str, integration_uuid: str) -> None:
+    def enqueue_channel_context(channel_id: str, name: str) -> None:
         nonlocal skipped_channel_count
-        key = (integration_uuid, channel_id)
-        if key in seen_channel_ids:
+        if channel_id in seen_channel_ids:
             return
         if len(channel_tasks) >= MAX_CONTEXT_CHANNELS:
             skipped_channel_count += 1
             return
-        seen_channel_ids.add(key)
-        channel_tasks.append(fetch_channel_context_with_directory(channel_id, name, integration_uuid))
+        seen_channel_ids.add(channel_id)
+        channel_tasks.append(fetch_channel_context_with_directory(channel_id, name))
 
     for entry in context_ids:
         if not isinstance(entry, dict):
@@ -619,7 +579,6 @@ async def get_slack_entity_contexts(
         entry_type = entry.get("ref_type", "")
         entry_id = entry.get("ref_id", "")
         entry_name = entry.get("label", "")
-        integration_uuid = _entry_integration_uuid(entry)
         if not entry_id:
             continue
 
@@ -630,14 +589,14 @@ async def get_slack_entity_contexts(
                 skipped_user_count += 1
             conversation_id = _entry_conversation_id(entry)
             if conversation_id:
-                enqueue_channel_context(conversation_id, entry_name or entry_id, integration_uuid)
+                enqueue_channel_context(conversation_id, entry_name or entry_id)
         elif entry_type == "file":
             if len(file_entries) < MAX_CONTEXT_FILES:
                 file_entries.append(entry)
             else:
                 skipped_file_count += 1
         else:
-            enqueue_channel_context(entry_id, entry_name, integration_uuid)
+            enqueue_channel_context(entry_id, entry_name)
 
     if skipped_channel_count:
         logger.info(
@@ -659,13 +618,12 @@ async def get_slack_entity_contexts(
 
     for entry in user_entries:
         uid, uname = entry["ref_id"], entry.get("label", "")
-        integration_uuid = _entry_integration_uuid(entry)
-        directory = await get_directory_task(integration_uuid) if has_channels else {}
+        directory = await get_directory_task() if has_channels else {}
         profile = directory.get(uid)
         if profile:
             entities.append(_format_user_entity(uid, uname, profile))
         else:
-            result = await _fetch_user_context(uid, uname, integration_uuid or None)
+            result = await _fetch_user_context(uid, uname)
             if result:
                 entities.append(result)
 

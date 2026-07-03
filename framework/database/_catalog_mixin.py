@@ -15,6 +15,14 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 
+def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{field_name} must be an object")
+    return value
+
+
 class _ContentCatalogMixin:
     async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
         """Delete a row by primary key. Returns True if a row was deleted."""
@@ -730,6 +738,7 @@ class _ContentCatalogMixin:
         source_config: dict[str, Any] | None = None,
         display_config: dict[str, Any] | None = None,
         drawer_config: dict[str, Any] | None = None,
+        hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
         is_enabled: bool = True,
         created_by_user_id: str | None = None,
@@ -748,15 +757,18 @@ class _ContentCatalogMixin:
                         "icon": icon,
                         "icon_color": icon_color,
                         "provider_key": provider_key,
-                        "source_config": json.dumps(source_config or {}),
-                        "display_config": json.dumps(display_config or {}),
-                        "drawer_config": json.dumps(drawer_config or {}),
-                        "enrichment_config": json.dumps(enrichment_config or {}),
+                        "source_config": json.dumps(_json_object_config(source_config, "source_config")),
+                        "display_config": json.dumps(_json_object_config(display_config, "display_config")),
+                        "drawer_config": json.dumps(_json_object_config(drawer_config, "drawer_config")),
+                        "hover_config": json.dumps(_json_object_config(hover_config, "hover_config")),
+                        "enrichment_config": json.dumps(_json_object_config(enrichment_config, "enrichment_config")),
                         "is_enabled": is_enabled,
                         "created_by_user_id": created_by_user_id,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"source_config", "display_config", "drawer_config", "enrichment_config"}),
+                    jsonb_fields=frozenset(
+                        {"source_config", "display_config", "drawer_config", "hover_config", "enrichment_config"}
+                    ),
                     update_fields=frozenset(
                         {
                             "key",
@@ -769,6 +781,7 @@ class _ContentCatalogMixin:
                             "source_config",
                             "display_config",
                             "drawer_config",
+                            "hover_config",
                             "enrichment_config",
                             "is_enabled",
                             "is_active",
@@ -786,7 +799,7 @@ class _ContentCatalogMixin:
             raise ValueError("get_db_mention_type requires id= or key=")
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
-            "source_config, display_config, drawer_config, enrichment_config, "
+            "source_config, display_config, drawer_config, hover_config, enrichment_config, "
             "is_enabled, created_by_user_id, created_at, updated_at"
         )
         try:
@@ -810,7 +823,7 @@ class _ContentCatalogMixin:
     async def list_db_mention_types(self) -> list[dict[str, Any]]:
         cols = (
             "id::text, key, label, description, trigger, icon, icon_color, provider_key, "
-            "source_config, display_config, drawer_config, enrichment_config, "
+            "source_config, display_config, drawer_config, hover_config, enrichment_config, "
             "is_enabled, created_by_user_id, created_at, updated_at"
         )
         try:
@@ -836,6 +849,7 @@ class _ContentCatalogMixin:
         source_config: dict[str, Any] | None = None,
         display_config: dict[str, Any] | None = None,
         drawer_config: dict[str, Any] | None = None,
+        hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
         is_enabled: bool = True,
         created_by_user_id: str | None,
@@ -852,6 +866,7 @@ class _ContentCatalogMixin:
             source_config=source_config,
             display_config=display_config,
             drawer_config=drawer_config,
+            hover_config=hover_config,
             enrichment_config=enrichment_config,
             is_enabled=is_enabled,
             created_by_user_id=created_by_user_id,
@@ -870,6 +885,7 @@ class _ContentCatalogMixin:
         source_config: dict[str, Any] | None = None,
         display_config: dict[str, Any] | None = None,
         drawer_config: dict[str, Any] | None = None,
+        hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
         is_enabled: bool | None = None,
     ) -> dict[str, Any] | None:
@@ -890,6 +906,7 @@ class _ContentCatalogMixin:
             ("source_config", source_config),
             ("display_config", display_config),
             ("drawer_config", drawer_config),
+            ("hover_config", hover_config),
             ("enrichment_config", enrichment_config),
         ):
             if value is not None:
@@ -914,6 +931,36 @@ class _ContentCatalogMixin:
             return await self.get_db_mention_type(id=mention_type_id)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update mention type {mention_type_id!r}: {e}")
+            raise
+
+    async def list_agent_mention_type_references(self, mention_type_key: str) -> list[dict[str, str]]:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        """
+                        SELECT id::text, name
+                        FROM agents
+                        WHERE is_active = true
+                          AND EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements_text(
+                              CASE
+                                WHEN jsonb_typeof(extra_metadata::jsonb -> 'mention_type_keys') = 'array'
+                                THEN extra_metadata::jsonb -> 'mention_type_keys'
+                                ELSE '[]'::jsonb
+                              END
+                            ) AS mention_key(value)
+                            WHERE mention_key.value = :mention_type_key
+                          )
+                        ORDER BY lower(name), id
+                        """
+                    ),
+                    {"mention_type_key": mention_type_key},
+                )
+                return [{"id": row.id, "name": row.name} for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list agent references for mention type {mention_type_key!r}: {e}")
             raise
 
     async def delete_db_mention_type(self, mention_type_id: str) -> bool:

@@ -388,8 +388,8 @@ class TestCrmEntityResolverIntegration:
             }
         }
 
-        with patch("framework.context.resolvers.crm.execute_graphql", return_value=mock_data):
-            from framework.context.resolvers.crm import resolve_crm_entities
+        with patch("content_packs.syncly.entity_resolvers.crm.execute_graphql", return_value=mock_data):
+            from content_packs.syncly.entity_resolvers.crm import resolve_crm_entities
 
             result = await resolve_crm_entities(
                 [
@@ -433,8 +433,8 @@ class TestCrmEntityResolverIntegration:
                 }
             return {}
 
-        with patch("framework.context.resolvers.crm.execute_graphql", side_effect=mock_gql):
-            from framework.context.resolvers.crm import resolve_crm_entities
+        with patch("content_packs.syncly.entity_resolvers.crm.execute_graphql", side_effect=mock_gql):
+            from content_packs.syncly.entity_resolvers.crm import resolve_crm_entities
 
             result = await resolve_crm_entities(
                 [

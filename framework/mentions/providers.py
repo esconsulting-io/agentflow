@@ -3,7 +3,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from framework.mentions.models import MentionDefinition, MentionHydrationResult, MentionOption
+from framework.mentions.models import MentionDefinition, MentionHydrationResult, MentionOption, MentionSearchContext
 
 
 class MentionProviderError(RuntimeError):
@@ -19,6 +19,10 @@ class MentionSearchProvider:
     generic_search_available = True
     generic_hydration_available = True
     custom_config_available = True
+    config_schema: dict[str, Any] = {}
+
+    def validate_source_config(self, source_config: dict[str, Any]) -> None:
+        _ = source_config
 
     async def search(
         self,
@@ -26,8 +30,9 @@ class MentionSearchProvider:
         *,
         query: str,
         limit: int = 10,
+        context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
-        _ = (definition, query, limit)
+        _ = (definition, query, limit, context)
         return []
 
     async def hydrate(
@@ -46,6 +51,53 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
     key = "static"
     label = "Static options"
     description = "Simple configured options, useful for previews and test fixtures."
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "options": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "name"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "subtitle": {"type": "string"},
+                        "icon": {"type": "string"},
+                        "icon_color": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                "default": [],
+            }
+        },
+        "additionalProperties": False,
+    }
+
+    def validate_source_config(self, source_config: dict[str, Any]) -> None:
+        unknown_keys = sorted(set(source_config) - {"options"})
+        if unknown_keys:
+            raise MentionProviderError(
+                f"static provider source_config has unsupported keys: {', '.join(unknown_keys)}."
+            )
+        options = source_config.get("options", [])
+        if not isinstance(options, list):
+            raise MentionProviderError("static provider source_config.options must be an array.")
+        for index, item in enumerate(options):
+            if not isinstance(item, dict):
+                raise MentionProviderError(f"static provider source_config.options[{index}] must be an object.")
+            for key in ("id", "name"):
+                value = item.get(key)
+                if not isinstance(value, str) or value != value.strip() or not value:
+                    raise MentionProviderError(
+                        f"static provider source_config.options[{index}].{key} must be a non-empty string."
+                    )
+            for key in ("subtitle", "icon", "icon_color"):
+                value = item.get(key)
+                if value is not None and (not isinstance(value, str) or value != value.strip() or not value):
+                    raise MentionProviderError(
+                        f"static provider source_config.options[{index}].{key} must be a non-empty string."
+                    )
 
     async def search(
         self,
@@ -53,19 +105,16 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
         *,
         query: str,
         limit: int = 10,
+        context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
-        options = definition.source_config.get("options")
-        if not isinstance(options, list):
-            return []
+        _ = context
+        self.validate_source_config(definition.source_config)
+        options = definition.source_config.get("options", [])
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for item in options:
-            if not isinstance(item, dict):
-                continue
-            item_id = str(item.get("id") or "").strip()
-            name = str(item.get("name") or item.get("label") or "").strip()
-            if not item_id or not name:
-                continue
+            item_id = item["id"]
+            name = item["name"]
             haystack = f"{name} {item.get('subtitle') or ''}".casefold()
             if normalized_query and normalized_query not in haystack:
                 continue
@@ -76,7 +125,9 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
                     subtitle=item.get("subtitle"),
                     icon=item.get("icon") or definition.icon,
                     icon_color=item.get("icon_color") or definition.icon_color,
-                    metadata={k: v for k, v in item.items() if k not in {"id", "name", "label", "subtitle"}},
+                    metadata={
+                        k: v for k, v in item.items() if k not in {"id", "name", "subtitle", "icon", "icon_color"}
+                    },
                 )
             )
             if len(results) >= limit:
@@ -91,15 +142,10 @@ class StaticOptionsMentionProvider(MentionSearchProvider):
         ref_name: str = "",
         ref: dict[str, Any] | None = None,
     ) -> MentionHydrationResult | None:
-        options = definition.source_config.get("options")
-        if isinstance(options, list):
-            for item in options:
-                if isinstance(item, dict) and str(item.get("id") or "") == ref_id:
-                    return MentionHydrationResult(
-                        id=ref_id,
-                        name=str(item.get("name") or item.get("label") or ref_name or ref_id),
-                        fields=item,
-                    )
+        self.validate_source_config(definition.source_config)
+        for item in definition.source_config.get("options", []):
+            if item["id"] == ref_id:
+                return MentionHydrationResult(id=ref_id, name=item["name"], fields=item)
         return await super().hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
 
 
@@ -119,8 +165,9 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         *,
         query: str,
         limit: int = 10,
+        context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
-        _ = (definition, query, limit)
+        _ = (definition, query, limit, context)
         raise MentionProviderError(
             f"Mention provider '{self.key}' is served by an existing picker or needs a developer adapter."
         )
@@ -139,26 +186,30 @@ class PlaceholderMentionProvider(MentionSearchProvider):
         )
 
 
-_PROVIDERS: dict[str, MentionSearchProvider] = {
-    "static": StaticOptionsMentionProvider(),
-}
+_PROVIDERS: dict[str, MentionSearchProvider] = {"static": StaticOptionsMentionProvider()}
 
 
-def _register_placeholder(key: str, label: str, description: str) -> None:
+def is_mention_provider_registered(provider_key: str) -> bool:
+    return provider_key in _PROVIDERS
+
+
+def register_placeholder_mention_provider(key: str, label: str, description: str) -> None:
     _PROVIDERS[key] = PlaceholderMentionProvider(key=key, label=label, description=description)
 
 
-for _key, _label, _description in (
-    ("knowledge_base", "Knowledge bases", "Existing AgentFlow knowledge base picker."),
-    ("file", "Files", "Existing AgentFlow file picker and document viewer."),
-    ("crm", "CRM records", "Existing account, opportunity, and contact mention provider."),
-    ("meetings", "Meetings", "Existing meeting mention provider."),
-    ("emails", "Emails", "Existing email and email-thread mention provider."),
-    ("slack", "Slack", "Existing Slack directory and history provider."),
-    ("syncly_issue", "Syncly issues", "Developer adapter for Syncly Issue/IssueStatus GraphQL."),
-    ("entity_schema", "Entity schema rows", "Developer adapter for generic entity schema / entity upload rows."),
-):
-    _register_placeholder(_key, _label, _description)
+def register_mention_provider(provider: MentionSearchProvider) -> None:
+    _PROVIDERS[provider.key] = provider
+
+
+def _register_core_mention_providers() -> None:
+    from framework.mentions.core_providers import get_core_mention_providers
+    from framework.mentions.http_provider import HttpMentionProvider
+
+    for provider in [*get_core_mention_providers(), HttpMentionProvider()]:
+        register_mention_provider(provider)
+
+
+_register_core_mention_providers()
 
 
 def list_provider_metadata() -> list[dict[str, Any]]:
@@ -170,6 +221,7 @@ def list_provider_metadata() -> list[dict[str, Any]]:
             "generic_search_available": provider.generic_search_available,
             "generic_hydration_available": provider.generic_hydration_available,
             "custom_config_available": provider.custom_config_available,
+            "config_schema": provider.config_schema,
         }
         for provider in sorted(_PROVIDERS.values(), key=lambda item: item.label.lower())
     ]
@@ -182,9 +234,15 @@ def get_provider(provider_key: str) -> MentionSearchProvider:
     return provider
 
 
-async def search_mentions(definition: MentionDefinition, *, query: str, limit: int) -> list[dict[str, Any]]:
+async def search_mentions(
+    definition: MentionDefinition,
+    *,
+    query: str,
+    limit: int,
+    context: MentionSearchContext | None = None,
+) -> list[dict[str, Any]]:
     provider = get_provider(definition.provider_key)
-    results = await provider.search(definition, query=query, limit=limit)
+    results = await provider.search(definition, query=query, limit=limit, context=context)
     return [result.model_dump(mode="json") for result in results]
 
 

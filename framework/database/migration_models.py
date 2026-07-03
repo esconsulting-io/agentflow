@@ -1174,6 +1174,7 @@ class MentionTypeModel(Base):
     source_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     display_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     drawer_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    hover_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     enrichment_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)

@@ -17,6 +17,12 @@ logger = get_logger()
 DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY = 10
 
 
+def _exact_ref_string(value: Any) -> str:
+    if isinstance(value, str) and value and value == value.strip():
+        return value
+    return ""
+
+
 @entity_resolver("dynamic")
 async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     db = await get_database()
@@ -24,12 +30,13 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
 
     def _definition_key(ref: dict[str, Any]) -> str:
         metadata = ref.get("metadata")
-        mention_type_id = str(metadata.get("mention_type_id") or "").strip() if isinstance(metadata, dict) else ""
-        ref_type = str(ref.get("ref_type") or "").strip()
-        return mention_type_id or ref_type
+        if isinstance(metadata, dict) and "mention_type_id" in metadata:
+            return _exact_ref_string(metadata["mention_type_id"])
+        return _exact_ref_string(ref.get("ref_type"))
 
     definitions: dict[str, MentionDefinition | None] = {}
-    for definition_key in {_definition_key(ref) for ref in refs if isinstance(ref, dict)}:
+    valid_refs = [ref for ref in refs if isinstance(ref, dict)]
+    for definition_key in {_definition_key(ref) for ref in valid_refs}:
         if definition_key:
             definitions[definition_key] = await get_mention_type(db, definition_key)
 
@@ -40,7 +47,7 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
         definition = definitions.get(definition_key)
         if definition is None or definition.is_system or not definition.is_enabled:
             return None
-        ref_id = str(ref.get("ref_id") or "").strip()
+        ref_id = _exact_ref_string(ref.get("ref_id"))
         if not ref_id:
             return None
         try:
@@ -48,14 +55,14 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
                 return await hydrate_mention_context(
                     definition,
                     ref_id=ref_id,
-                    ref_name=str(ref.get("label") or "").strip(),
+                    ref_name=_exact_ref_string(ref.get("label")),
                     ref=ref,
                 )
         except MentionProviderError as exc:
             logger.warning(f"Dynamic mention provider failed for {definition.key}: {exc}")
             return None
 
-    results = await asyncio.gather(*(_resolve_one(ref) for ref in refs), return_exceptions=True)
+    results = await asyncio.gather(*(_resolve_one(ref) for ref in valid_refs), return_exceptions=True)
     resolved: list[dict[str, Any]] = []
     for result in results:
         if isinstance(result, dict):
