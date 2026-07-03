@@ -279,9 +279,7 @@ Size: {len(f"Test file content {i}")} characters
         return file_paths
 
     @staticmethod
-    async def create_approval_manager_with_config(
-        timeout_seconds: int = 60, auto_approve_after_success: int = 0
-    ) -> ApprovalManager:
+    async def create_approval_manager_with_config(timeout_seconds: int = 60) -> ApprovalManager:
         """
         Create a REAL approval manager with specific configuration.
 
@@ -290,7 +288,6 @@ Size: {len(f"Test file content {i}")} characters
         config = ApprovalConfig(
             enabled=True,
             timeout_seconds=timeout_seconds,
-            auto_approve_after_success=auto_approve_after_success,
             escalate_on_timeout=False,
         )
 

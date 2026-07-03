@@ -31,6 +31,7 @@ from framework.mcp.token_refresh import (
     oauth_token_needs_refresh,
     refresh_oauth_credential,
 )
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
@@ -92,16 +93,16 @@ class McpTool(Tool):
         execution_timeout: float = 30.0,
         client: StreamableHttpMcpClient | None = None,
     ) -> None:
-        from framework.models.approval_models import ApprovalConfig
-
         if (
             isinstance(execution_timeout, bool)
             or not isinstance(execution_timeout, int | float)
             or execution_timeout <= 0
         ):
             raise ValueError("MCP execution_timeout must be a positive number")
-        if isinstance(approval_timeout, bool) or not isinstance(approval_timeout, int):
-            raise ValueError("MCP approval_timeout must be an integer")
+        approval_timeout = validate_approval_timeout_seconds(
+            approval_timeout,
+            field_name="MCP approval_timeout",
+        )
         if isinstance(mcp_config, McpToolConfiguration):
             self.mcp_config = mcp_config
         else:
@@ -110,11 +111,7 @@ class McpTool(Tool):
             timeout_seconds=float(execution_timeout),
             read_timeout_seconds=float(execution_timeout),
         )
-        approval_config = (
-            ApprovalConfig(enabled=True, timeout_seconds=approval_timeout, auto_approve_after_success=0)
-            if require_approval
-            else None
-        )
+        approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
         self._mcp_input_schema = _strip_framework_injected_params_from_schema(self.mcp_config.input_schema)
         super().__init__(
             name=name,

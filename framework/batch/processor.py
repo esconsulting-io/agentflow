@@ -88,6 +88,15 @@ logger = get_logger()
 BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS = 900.0
 ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
 BATCH_COMPLETION_CHUNK_SIZE = 100
+_APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED,
+        EventType.APPROVAL_APPROVED,
+        EventType.APPROVAL_DENIED,
+        EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_ESCALATED,
+    }
+)
 KB_INGEST_FETCH_LIMIT = 100
 # Hard cap on how long a single batch chunk may run before we abort the
 # job. The lease-recovery sweep at `recover_stale_batch_jobs` requeues
@@ -2279,6 +2288,10 @@ def _background_event_request_id(event: Event) -> str | None:
     return raw_id if isinstance(raw_id, str) and raw_id else None
 
 
+def _background_interaction_marker_kind(event_type: EventType) -> str:
+    return "needs_approval" if event_type in _APPROVAL_INTERACTION_EVENT_TYPES else "needs_reply"
+
+
 async def _sync_background_interaction_marker(
     *,
     conversation_id: str,
@@ -2292,8 +2305,8 @@ async def _sync_background_interaction_marker(
     if not request_id:
         return
 
-    if event.type in {EventType.APPROVAL_REQUIRED, EventType.QUESTION_REQUIRED}:
-        kind = "needs_approval" if event.type == EventType.APPROVAL_REQUIRED else "needs_reply"
+    if event.type in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_ESCALATED, EventType.QUESTION_REQUIRED}:
+        kind = _background_interaction_marker_kind(event.type)
         source_type = "approval_request" if kind == "needs_approval" else "question_request"
         marker_id = _background_interaction_marker_id(conversation_id, kind, request_id)
         marker_value = {
@@ -2305,6 +2318,8 @@ async def _sync_background_interaction_marker(
             "job_id": job_id,
             "role": role,
         }
+        if event.type == EventType.APPROVAL_ESCALATED:
+            marker_value["escalated"] = True
         existing = await ConversationService.get_marker(marker_id)
         if existing is None:
             await ConversationService.create_marker(
@@ -2326,7 +2341,7 @@ async def _sync_background_interaction_marker(
             )
         return
 
-    kind = "needs_approval" if event.type.value.startswith("approval_") else "needs_reply"
+    kind = _background_interaction_marker_kind(event.type)
     marker_id = _background_interaction_marker_id(conversation_id, kind, request_id)
     await ConversationService.resolve_marker(marker_id)
 

@@ -248,6 +248,7 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
                 "approval_calc": {"require_approval": False},
                 "unsafe_tool": {"require_approval": "maybe"},
                 "string_timeout": {"require_approval": True, "approval_timeout": "120"},
+                "short_timeout": {"require_approval": True, "approval_timeout": 1},
                 "bad_shape": ["require_approval", True],
             }
         )
@@ -258,13 +259,13 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy()
     assert tool_manager.overrides["send_email"].enabled is True
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"] is None
-    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "bad_shape"}
+    assert set(tool_manager.removed) == {"unsafe_tool", "string_timeout", "short_timeout", "bad_shape"}
 
 
 @pytest.mark.asyncio
 async def test_catalog_approval_defaults_load_before_assignment_overrides():
     tool_manager = _ApprovalToolManager()
-    tool_manager.tools = {"send_email": object(), "approval_calc": object()}
+    tool_manager.tools = {"send_email": object(), "approval_calc": object(), "short_timeout": object()}
     agent = SimpleNamespace(tool_manager=tool_manager)
 
     class FakeRows:
@@ -278,6 +279,10 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
                 SimpleNamespace(
                     name="approval_calc",
                     configuration={"require_approval": True, "approval_timeout": 90},
+                ),
+                SimpleNamespace(
+                    name="short_timeout",
+                    configuration={"require_approval": True, "approval_timeout": 1},
                 ),
             ]
 
@@ -305,6 +310,7 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides():
     assert tool_manager.overrides["send_email"].timeout_seconds == 120
     assert tool_manager.overrides["approval_calc"].enabled is True
     assert tool_manager.overrides["approval_calc"].timeout_seconds == 90
+    assert tool_manager.removed == ["short_timeout"]
 
     await AgentFactory._load_tool_config_overrides(FakeDB(), agent, "agent_123")  # type: ignore[arg-type]
 

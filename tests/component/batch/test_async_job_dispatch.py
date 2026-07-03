@@ -739,7 +739,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "approval_config": {
             "enabled": True,
             "timeout_seconds": 60,
-            "auto_approve_after_success": 0,
             "escalate_on_timeout": True,
         },
     }

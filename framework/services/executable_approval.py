@@ -54,6 +54,14 @@ async def _await_approval_response(future: asyncio.Future[Any], context: Executi
 
 
 async def _wait_for_approval_escalation(mgr: Any, request_id: str, future: asyncio.Future[Any]) -> bool:
+    wait_for_escalation = getattr(mgr, "wait_for_escalation", None)
+    if callable(wait_for_escalation):
+        wait_for_escalation_fn = cast(
+            Callable[[str, asyncio.Future[Any]], Awaitable[bool]],
+            wait_for_escalation,
+        )
+        return await wait_for_escalation_fn(request_id, future)
+
     while not future.done():
         try:
             request = await mgr.get_approval_request(request_id)
@@ -217,13 +225,23 @@ async def handle_executable_approval_workflow(
             escalation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await escalation_task
-        cleanup_request = getattr(mgr, "_cleanup_request", None)
+        cleanup_request = getattr(mgr, "cleanup_request", None)
         if callable(cleanup_request):
             cleanup_request_fn = cast(Callable[[str], Awaitable[Any]], cleanup_request)
             with contextlib.suppress(Exception):
                 await cleanup_request_fn(approval_request.id)
 
     response_status = _coerce_approval_status(getattr(response, "status", None))
+    if response is None:
+        raise ToolExecutionError(
+            message=redact_text(f"Approval waiter ended without a response for tool '{tool_name}'"),
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=event_call_id,
+            is_retryable=False,
+            error_type="APPROVAL_INVALID_STATUS",
+            details={"approval_request_id": approval_request.id, "status": "missing"},
+        )
     if response_status == ApprovalStatus.DENIED:
         denial_reason = getattr(response, "reason", None)
         approver = getattr(response, "approver", "Unknown")
@@ -298,7 +316,18 @@ async def handle_executable_approval_workflow(
             error_type="APPROVAL_CANCELLED",
             details={"approval_request_id": approval_request.id, "reason": reason},
         )
-    if response_status not in {ApprovalStatus.APPROVED, ApprovalStatus.BYPASSED}:
+    if response_status == ApprovalStatus.ORPHANED:
+        reason = getattr(response, "reason", None) or "Approval request is orphaned"
+        raise ToolExecutionError(
+            message=redact_text(f"Approval orphaned for tool '{tool_name}': {reason}"),
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=event_call_id,
+            is_retryable=False,
+            error_type="APPROVAL_ORPHANED",
+            details={"approval_request_id": approval_request.id, "reason": reason},
+        )
+    if response_status != ApprovalStatus.APPROVED:
         status_label = getattr(response, "status", None)
         raise ToolExecutionError(
             message=redact_text(f"Approval did not resolve to an executable status for tool '{tool_name}'"),
@@ -329,7 +358,7 @@ async def handle_executable_approval_workflow(
         arguments.update(updated_args)
 
     yield Event(
-        type=EventType.APPROVAL_BYPASSED if response_status == ApprovalStatus.BYPASSED else EventType.APPROVAL_APPROVED,
+        type=EventType.APPROVAL_APPROVED,
         call_id=event_call_id,
         parent_call_id=event_parent_call_id,
         root_call_id=event_root_call_id,
@@ -337,12 +366,8 @@ async def handle_executable_approval_workflow(
             "id": approval_request.id,
             "tool_name": tool_name,
             "approver": getattr(response, "approver", "System"),
-            "auto_approved": getattr(response, "auto_approved", False),
             "modified_arguments": modified_arguments,
         },
-        metadata=_approval_metadata(
-            display_metadata,
-            description="Approval bypassed" if response_status == ApprovalStatus.BYPASSED else "Approval granted",
-        ),
+        metadata=_approval_metadata(display_metadata, description="Approval granted"),
         seq=context.next_seq(),
     )

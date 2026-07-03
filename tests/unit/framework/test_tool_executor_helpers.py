@@ -27,7 +27,14 @@ from framework.agents.tool_executor import (
     _ToolCallBatch,
 )
 from framework.models.enums import ExecutionType, MessageRole
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.models.executable import (
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
+    Event,
+    EventMetadata,
+    EventType,
+    ExecutionContext,
+)
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.ui_only_fields import llm_facing_result
 
@@ -156,6 +163,14 @@ def test_normalize_background_status(raw, expected):
 def test_normalize_background_status_coerces_non_strings():
     # Any truthy non-string is stringified, not crashed on.
     assert _normalize_background_status(42) == "42"
+
+
+def test_interaction_wait_classification_keeps_escalation_pending():
+    assert EventType.APPROVAL_REQUIRED in USER_INTERACTION_WAIT_START_EVENTS
+    assert EventType.APPROVAL_APPROVED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_DENIED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_TIMEOUT in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_ESCALATED not in USER_INTERACTION_WAIT_TERMINAL_EVENTS
 
 
 # ---------------------------------------------------------------------------

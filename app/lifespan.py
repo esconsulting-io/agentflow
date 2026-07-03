@@ -108,6 +108,9 @@ async def lifespan(app: FastAPI):
         app.state.worker_tasks.append(asyncio.create_task(_run_stale_calls_cleanup()))
         logger.info("Stale calls cleanup task started")
 
+        app.state.worker_tasks.append(asyncio.create_task(_run_approval_cleanup()))
+        logger.info("Approval cleanup task started")
+
         app.state.worker_tasks.append(asyncio.create_task(_run_expired_cache_cleanup()))
         logger.info("Expired cache cleanup task started")
 
@@ -442,6 +445,33 @@ async def _run_stale_calls_cleanup() -> None:
             raise
         except Exception:
             logger.error("Stale calls cleanup error", exc_info=True)
+
+
+async def _run_approval_cleanup() -> None:
+    """Periodically terminalize expired approvals and safe single-worker orphans."""
+    from framework.database.connection import tenant_context
+    from framework.services.approval_manager import get_approval_manager
+
+    CLEANUP_INTERVAL = 60
+
+    while True:
+        try:
+            await asyncio.sleep(CLEANUP_INTERVAL)
+            tenant_names = _get_all_tenant_names()
+            if tenant_names:
+                for tenant_name in sorted(tenant_names):
+                    async with tenant_context(tenant_name):
+                        manager = get_approval_manager()
+                        expired = await manager.cleanup_expired_requests()
+                        orphaned = await manager.cleanup_orphaned_requests()
+                        if expired or orphaned:
+                            logger.info(
+                                f"Approval cleanup for tenant {tenant_name}: expired={expired}, orphaned={orphaned}"
+                            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Approval cleanup error", exc_info=True)
 
 
 async def _run_expired_cache_cleanup() -> None:

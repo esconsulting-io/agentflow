@@ -125,7 +125,6 @@ async def test_approval_events_visible_when_verbose_false(monkeypatch):
             EventType.APPROVAL_APPROVED,
             EventType.APPROVAL_DENIED,
             EventType.APPROVAL_TIMEOUT,
-            EventType.APPROVAL_BYPASSED,
         )
     ]
 

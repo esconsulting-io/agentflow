@@ -19,12 +19,11 @@ class _MalformedApprovalManager:
                 status=ApprovalStatus.APPROVED,
                 modified_arguments=["not", "an", "object"],
                 approver="tester",
-                auto_approved=False,
             )
         )
         return future
 
-    async def _cleanup_request(self, _request_id):
+    async def cleanup_request(self, _request_id):
         return None
 
 

@@ -11,11 +11,8 @@ from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
     ApprovalStatus,
-    BypassContext,
-    EnvironmentType,
 )
 from framework.services.approval_manager import ApprovalManager
-from framework.services.bypass_manager import BypassManager, get_bypass_manager, set_bypass_manager
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -23,18 +20,6 @@ pytestmark = [
     pytest.mark.api,
     pytest.mark.integration,
 ]
-
-
-class _NoBypassManager(BypassManager):
-    """Approval tests need real approval gating, not pytest auto-bypass."""
-
-    def _detect_environment(self) -> BypassContext:
-        return BypassContext(
-            environment=EnvironmentType.API,
-            interactive_session=True,
-            test_mode=False,
-            force_bypass=False,
-        )
 
 
 async def _build_request(
@@ -85,8 +70,6 @@ async def api_client(monkeypatch, auth_user: Auth0User, approval_manager: Approv
     async def _mock_user():
         return auth_user
 
-    original_bypass_manager = get_bypass_manager()
-    set_bypass_manager(_NoBypassManager())
     app.dependency_overrides[get_current_user] = _mock_user
     monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: approval_manager)
 
@@ -96,7 +79,6 @@ async def api_client(monkeypatch, auth_user: Auth0User, approval_manager: Approv
             yield client
     finally:
         app.dependency_overrides.pop(get_current_user, None)
-        set_bypass_manager(original_bypass_manager)
 
 
 @pytest.mark.asyncio
@@ -249,6 +231,40 @@ async def test_bulk_respond_to_approvals_approves_multiple_requests(
 
 
 @pytest.mark.asyncio
+async def test_bulk_respond_to_approvals_reports_already_processed_request(
+    api_client: AsyncClient,
+    approval_manager: ApprovalManager,
+):
+    request = await _build_request(tool_name="delete_file")
+    task = await _open_pending_request(approval_manager, request)
+    await approval_manager.cancel_approval(request.id, reason="Already handled", canceller_id="auth0|test-user")
+    result = await task
+    assert result.status == ApprovalStatus.CANCELLED
+
+    response = await api_client.post(
+        "/api/v1/approvals/bulk-respond",
+        json={
+            "approval_ids": [request.id],
+            "status": "approved",
+            "reason": "Bulk approved for testing",
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["successful"] == 0
+    assert data["failed"] == 1
+    assert data["results"] == [
+        {
+            "approval_id": request.id,
+            "success": False,
+            "status": "approved",
+            "error": "Approval request is expired, unavailable, or already processed",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_get_tool_approval_stats_uses_tool_id(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,
@@ -311,9 +327,26 @@ async def test_cancel_approval_cancels_pending_request(
 
 
 @pytest.mark.asyncio
+async def test_cancel_approval_returns_404_for_missing_request(api_client: AsyncClient):
+    response = await api_client.delete(f"/api/v1/approvals/{uuid.uuid4()}")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Approval request not found"
+
+
+@pytest.mark.asyncio
 async def test_invalid_status_payload_returns_422(api_client: AsyncClient):
     response = await api_client.post(
         f"/api/v1/approvals/{uuid.uuid4()}/respond",
         json={"status": "invalid_action", "reason": "Bad status"},
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_backend_owned_status_payload_returns_422(api_client: AsyncClient):
+    response = await api_client.post(
+        f"/api/v1/approvals/{uuid.uuid4()}/respond",
+        json={"status": "timeout", "reason": "Client cannot declare timeout"},
     )
     assert response.status_code == 422

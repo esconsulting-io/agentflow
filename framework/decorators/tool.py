@@ -642,7 +642,6 @@ def _process_approval_config(require_approval: ApprovalConfigInput, tool_name: s
     return ApprovalConfig(
         enabled=True,
         timeout_seconds=300,  # 5 minutes default
-        auto_approve_after_success=0,  # No auto-approval by default
         escalate_on_timeout=False,
     )
 

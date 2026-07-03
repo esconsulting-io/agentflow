@@ -13,11 +13,8 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalStatus,
     ApprovalTimeoutError,
-    BypassContext,
-    EnvironmentType,
 )
 from framework.services.approval_manager import ApprovalManager
-from framework.services.bypass_manager import BypassManager, get_bypass_manager, set_bypass_manager
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -25,18 +22,6 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.slow,
 ]
-
-
-class _NoBypassManager(BypassManager):
-    """Approval integration tests need real gating, not pytest auto-bypass."""
-
-    def _detect_environment(self) -> BypassContext:
-        return BypassContext(
-            environment=EnvironmentType.API,
-            interactive_session=True,
-            test_mode=False,
-            force_bypass=False,
-        )
 
 
 async def _build_request(
@@ -66,20 +51,10 @@ def approval_artifact_store(monkeypatch):
     return install_approval_artifact_store(monkeypatch)
 
 
-@pytest.fixture(autouse=True)
-def no_bypass():
-    original_manager = get_bypass_manager()
-    set_bypass_manager(_NoBypassManager())
-    try:
-        yield
-    finally:
-        set_bypass_manager(original_manager)
-
-
 @pytest.fixture
 def approval_manager() -> ApprovalManager:
     manager = ApprovalManager()
-    manager.default_config = ApprovalConfig(timeout_seconds=30, auto_approve_after_success=0)
+    manager.default_config = ApprovalConfig(timeout_seconds=30)
     return manager
 
 
@@ -209,7 +184,7 @@ async def test_pending_approvals_survive_manager_recreation(approval_manager: Ap
     task = await _open_pending_request(approval_manager, request)
 
     recreated_manager = ApprovalManager()
-    recreated_manager.default_config = ApprovalConfig(timeout_seconds=30, auto_approve_after_success=0)
+    recreated_manager.default_config = ApprovalConfig(timeout_seconds=30)
 
     try:
         pending = await recreated_manager.get_pending_approvals(approver_id="test_user")
@@ -225,46 +200,10 @@ async def test_pending_approvals_survive_manager_recreation(approval_manager: Ap
 
 
 @pytest.mark.asyncio
-async def test_approval_auto_approve_after_success():
-    manager = ApprovalManager()
-    manager.default_config = ApprovalConfig(timeout_seconds=30, auto_approve_after_success=2)
-    shared_tool_id = "shared_auto_approve_tool"
-
-    request1 = await _build_request(tool_name="auto_approve_test_tool", tool_id=shared_tool_id, user_id="admin")
-    task1 = await _open_pending_request(manager, request1)
-    await manager.respond_to_approval(
-        request_id=request1.id,
-        status=ApprovalStatus.APPROVED,
-        approver_id="admin",
-        reason="First approval",
-    )
-    result1 = await task1
-    assert result1.status == ApprovalStatus.APPROVED
-
-    request2 = await _build_request(tool_name="auto_approve_test_tool", tool_id=shared_tool_id, user_id="admin")
-    task2 = await _open_pending_request(manager, request2)
-    await manager.respond_to_approval(
-        request_id=request2.id,
-        status=ApprovalStatus.APPROVED,
-        approver_id="admin",
-        reason="Second approval",
-    )
-    result2 = await task2
-    assert result2.status == ApprovalStatus.APPROVED
-
-    request3 = await _build_request(tool_name="auto_approve_test_tool", tool_id=shared_tool_id, user_id="admin")
-    result3 = await manager.request_approval(request3)
-    assert result3.status == ApprovalStatus.APPROVED
-    assert result3.auto_approved is True
-    assert request3.id not in manager.pending_requests
-
-
-@pytest.mark.asyncio
 async def test_approval_escalation_on_timeout():
     manager = ApprovalManager()
     manager.default_config = ApprovalConfig(
         timeout_seconds=30,
-        auto_approve_after_success=0,
         escalate_on_timeout=True,
     )
     request = await _build_request(tool_name="escalation_test")

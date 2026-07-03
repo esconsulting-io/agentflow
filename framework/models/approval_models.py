@@ -37,19 +37,8 @@ class ApprovalStatus(str, Enum):
     APPROVED = "approved"
     DENIED = "denied"
     TIMEOUT = "timeout"
-    BYPASSED = "bypassed"
     CANCELLED = "cancelled"
-
-
-class EnvironmentType(str, Enum):
-    """Environment types for bypass detection."""
-
-    UI = "ui"
-    API = "api"
-    NOTEBOOK = "notebook"
-    SCRIPT = "script"
-    TEST = "test"
-    UNKNOWN = "unknown"
+    ORPHANED = "orphaned"
 
 
 class ApprovalConfig(BaseModel):
@@ -57,20 +46,17 @@ class ApprovalConfig(BaseModel):
 
     enabled: bool = True
     timeout_seconds: int = Field(300, ge=30, le=3600)  # 30 seconds to 1 hour
-    auto_approve_after_success: int = Field(0, ge=0)  # Auto-approve after N successful runs
     escalate_on_timeout: bool = False
 
     model_config = ConfigDict(frozen=True)
 
-    @field_validator("timeout_seconds")
-    @classmethod
-    def validate_timeout(cls, v):
-        """Ensure reasonable timeout values."""
-        if v < 30:
-            raise ValueError("Timeout must be at least 30 seconds")
-        if v > 3600:
-            raise ValueError("Timeout cannot exceed 1 hour")
-        return v
+
+def validate_approval_timeout_seconds(value: Any, *, field_name: str = "approval_timeout") -> int:
+    """Validate the shared persisted approval timeout contract."""
+    timeout = 300 if value is None else value
+    if type(timeout) is not int or timeout < 30 or timeout > 3600:
+        raise ValueError(f"{field_name} must be an integer between 30 and 3600")
+    return timeout
 
 
 class ApprovalRequest(BaseModel):
@@ -99,13 +85,6 @@ class ApprovalRequest(BaseModel):
     expires_at: datetime | None = None
     escalated: bool = False
 
-    # Internal flags (not exposed to UI) - using private fields
-    bypass_reason_internal: str | None = Field(default=None, alias="bypass_reason")
-    bypass_source_internal: str | None = Field(default=None, alias="bypass_source")
-    auto_bypass_internal: bool = Field(default=False, alias="auto_bypass")
-
-    model_config = ConfigDict(validate_by_name=True)
-
     @field_validator("timestamp", "expires_at", mode="before")
     @classmethod
     def normalize_datetimes(cls, value):
@@ -130,10 +109,6 @@ class ApprovalRequest(BaseModel):
         """Check if the request has expired."""
         return bool(self.expires_at and datetime.now(timezone.utc) > self.expires_at)
 
-    def is_bypassed(self) -> bool:
-        """Check if this request should be bypassed."""
-        return bool(self.bypass_reason_internal or self.auto_bypass_internal)
-
     def time_remaining(self) -> int:
         """Get seconds remaining before timeout."""
         if not self.expires_at:
@@ -156,7 +131,6 @@ class ApprovalResponse(BaseModel):
 
     # Response metadata
     response_time_seconds: float | None = None
-    auto_approved: bool = False
     escalated: bool = False
 
     @field_validator("timestamp", mode="before")
@@ -164,20 +138,6 @@ class ApprovalResponse(BaseModel):
     def normalize_timestamp(cls, value):
         """Store response timestamps as timezone-aware UTC datetimes."""
         return _normalize_datetime_to_utc(value)
-
-
-class BypassContext(BaseModel):
-    """Context for determining if approval should be bypassed."""
-
-    environment: EnvironmentType = EnvironmentType.UNKNOWN
-    force_bypass: bool = False
-    interactive_session: bool = True
-    test_mode: bool = False
-
-    # Environment detection hints
-    user_agent: str | None = None
-    session_type: str | None = None
-    execution_context: str | None = None
 
 
 class ApprovalStats(BaseModel):
@@ -191,9 +151,8 @@ class ApprovalStats(BaseModel):
     approved_count: int = 0
     denied_count: int = 0
     timeout_count: int = 0
-    bypassed_count: int = 0
     cancelled_count: int = 0
-    auto_approved_count: int = 0
+    orphaned_count: int = 0
 
     # Performance metrics
     avg_response_time: float = 0.0
@@ -204,17 +163,10 @@ class ApprovalStats(BaseModel):
     last_request: datetime | None = None
 
     def calculate_success_rate(self) -> float:
-        """Calculate success rate (approved + auto-approved / total)."""
+        """Calculate success rate (approved / total)."""
         if self.total_requests == 0:
             return 0.0
-        successful = self.approved_count + self.auto_approved_count
-        return successful / self.total_requests
-
-    def should_auto_approve(self, min_requests: int = 5, min_success_rate: float = 0.95) -> bool:
-        """Determine if this tool should be auto-approved."""
-        if self.total_requests < min_requests:
-            return False
-        return self.calculate_success_rate() >= min_success_rate
+        return self.approved_count / self.total_requests
 
 
 # Custom Exceptions for better error handling
@@ -261,3 +213,22 @@ class ApprovalPermissionError(ApprovalError):
         self.approver_id = approver_id
         self.request_id = request_id
         super().__init__(f"User '{approver_id}' is not authorized to respond to approval request '{request_id}'")
+
+
+class ApprovalInvalidStatusError(ApprovalError):
+    """Raised when a caller tries to post a backend-owned lifecycle status as a human decision."""
+
+    def __init__(self, status: ApprovalStatus | str):
+        self.status = status
+        status_value = status.value if isinstance(status, ApprovalStatus) else str(status)
+        super().__init__(f"Approval responses only accept approved or denied, got '{status_value}'")
+
+
+class ApprovalOrphanedError(ApprovalError):
+    """Raised when a pending approval no longer has a live execution waiter."""
+
+    def __init__(self, request_id: str):
+        self.request_id = request_id
+        super().__init__(
+            f"Approval request '{request_id}' is orphaned; the original tool execution is no longer running"
+        )

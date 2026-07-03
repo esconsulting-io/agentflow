@@ -39,6 +39,9 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
     async def fake_create_tool(**_kwargs):
         raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
 
+    async def fake_get_tool_by_name(_name: str, *, include_inactive: bool = False):
+        return None
+
     class FakeToolManager:
         def get_tool_by_id(self, _tool_id: str):
             return None
@@ -54,6 +57,7 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "_require_persisted_agent_id", fake_require_persisted_agent_id)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(ToolService, "get_tool_by_name", fake_get_tool_by_name)
     monkeypatch.setattr(ToolService, "create_tool", fake_create_tool)
 
     with pytest.raises(IntegrityError):
@@ -78,6 +82,21 @@ def test_agent_tool_assignment_query_uses_tool_extra_metadata_column() -> None:
 
     assert "t.extra_metadata AS metadata" in source
     assert "t.metadata" not in source
+
+
+def test_assignment_approval_config_rejects_timeout_outside_contract() -> None:
+    for timeout in (1, 300.5):
+        with pytest.raises(HTTPException) as exc_info:
+            management._validate_assignment_approval_config(
+                {"require_approval": True, "approval_timeout": timeout},
+                tool_name="dangerous_tool",
+            )
+
+        assert exc_info.value.status_code == 500
+        assert (
+            exc_info.value.detail
+            == "agent_tools.config.approval_timeout for tool 'dangerous_tool' must be an integer between 30 and 3600"
+        )
 
 
 def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:

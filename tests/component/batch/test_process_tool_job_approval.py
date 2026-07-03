@@ -216,3 +216,36 @@ async def test_background_sub_agent_approval_terminal_event_resolves_marker():
     resolve_marker.assert_awaited_once()
     marker_id = resolve_marker.await_args.args[0]
     assert marker_id.startswith("cm_needs_approval_")
+
+
+@pytest.mark.asyncio
+async def test_background_sub_agent_approval_escalated_keeps_marker_active():
+    event = Event(
+        type=EventType.APPROVAL_ESCALATED,
+        call_id="send_email_call",
+        parent_call_id="sub_agent_call",
+        root_call_id="root_1",
+        content={"id": "approval_1", "tool_name": "sendEmail"},
+    )
+
+    with (
+        patch("framework.batch.processor.ConversationService.get_marker", new=AsyncMock(return_value=object())),
+        patch("framework.batch.processor.ConversationService.create_marker", new=AsyncMock()) as create_marker,
+        patch("framework.batch.processor.ConversationService.update_marker", new=AsyncMock()) as update_marker,
+        patch("framework.batch.processor.ConversationService.resolve_marker", new=AsyncMock()) as resolve_marker,
+    ):
+        await _sync_background_interaction_marker(
+            conversation_id="conv_test",
+            root_call_id="root_1",
+            job_id="job_1",
+            role="sub-agent",
+            event=event,
+        )
+
+    create_marker.assert_not_awaited()
+    update_marker.assert_awaited_once()
+    assert update_marker.await_args.kwargs["state"] == "active"
+    assert update_marker.await_args.kwargs["severity"] == "warning"
+    assert update_marker.await_args.kwargs["value"]["request_id"] == "approval_1"
+    assert update_marker.await_args.kwargs["value"]["escalated"] is True
+    resolve_marker.assert_not_awaited()

@@ -238,6 +238,46 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
 
 
 @pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_keeps_escalated_approval_active(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_ESCALATED,
+            call_id="approval_call",
+            parent_call_id="root",
+            root_call_id="root",
+            content={"id": "approval_123"},
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    project_marker_and_run_status.assert_awaited_once()
+    kwargs = project_marker_and_run_status.await_args.kwargs
+    assert kwargs["marker_id"] == agent_chat_runtime.conversation_interaction_marker_id(
+        "conv_123", "needs_approval", "approval_123"
+    )
+    assert kwargs["kind"] == "needs_approval"
+    assert kwargs["marker_state"] == "active"
+    assert kwargs["run_status"] == "waiting_for_user"
+    assert kwargs["value"] == {
+        "request_id": "approval_123",
+        "run_id": "run_123",
+        "call_id": "approval_call",
+        "parent_call_id": "root",
+        "root_call_id": "root",
+        "escalated": True,
+    }
+
+
+@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     resolve_marker = AsyncMock()

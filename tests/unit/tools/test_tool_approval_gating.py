@@ -4,7 +4,12 @@ import json
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context, set_tool_approval_policies
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import (
+    ApprovalConfig,
+    ApprovalInvalidStatusError,
+    ApprovalResponse,
+    ApprovalStatus,
+)
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
@@ -348,10 +353,11 @@ async def test_tool_emits_approval_timeout_before_error():
     assert req_id is not None
 
     mgr = get_approval_manager()
-    await mgr.respond_to_approval(
-        req_id,
-        status=ApprovalStatus.TIMEOUT,  # type: ignore[arg-type]
-        approver_id=APPROVAL_TEST_USER_ID,
+    request = await mgr.get_approval_request(req_id)
+    assert request is not None
+    await mgr._resolve_request(
+        request,
+        ApprovalResponse(request_id=req_id, status=ApprovalStatus.TIMEOUT, approver="system"),
     )
 
     events = [approval_event]
@@ -402,8 +408,8 @@ async def test_cancelled_approval_does_not_execute_tool():
 
 
 @pytest.mark.asyncio
-async def test_unexpected_approval_status_fails_closed():
-    """A non-executable, non-cancelled status must not be treated as approved."""
+async def test_human_response_rejects_backend_owned_status():
+    """A non-decision lifecycle status must be rejected at the response boundary."""
     t = _approval_calc_tool()
     agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
 
@@ -418,19 +424,9 @@ async def test_unexpected_approval_status_fails_closed():
     assert req_id is not None
 
     mgr = get_approval_manager()
-    # PENDING is not an executable terminal status; resolving the future with
-    # it must fail closed rather than fall through to the approved branch.
-    await mgr.respond_to_approval(req_id, status=ApprovalStatus.PENDING, approver_id="tester")
-
-    events = [approval_event]
-    async for ev in agen:
-        events.append(ev)
-
-    result_deltas = [e for e in events if e.type == EventType.DELTA and e.content == 5]
-    assert not result_deltas, "Unexpected approval status must not execute the tool"
-
-    error_events = [e for e in events if e.type == EventType.ERROR]
-    assert len(error_events) == 1
-    error_info = error_events[0].content.get("error_info")
-    assert isinstance(error_info, dict)
-    assert error_info.get("error_type") == "APPROVAL_INVALID_STATUS"
+    with pytest.raises(ApprovalInvalidStatusError):
+        await mgr.respond_to_approval(req_id, status=ApprovalStatus.PENDING, approver_id="tester")
+    await mgr.cancel_approval(req_id, reason="cleanup", canceller_id="tester")
+    with contextlib.suppress(Exception):
+        async for _event in agen:
+            pass

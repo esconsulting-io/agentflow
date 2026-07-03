@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
@@ -118,12 +119,10 @@ def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _approval_timeout_from_config(config: dict[str, Any]) -> int:
-    timeout = config.get("approval_timeout", 300)
-    if timeout is None:
-        timeout = 300
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 30 or timeout > 3600:
-        raise ValueError("configuration.approval_timeout must be an integer between 30 and 3600")
-    return timeout
+    return validate_approval_timeout_seconds(
+        config.get("approval_timeout", 300),
+        field_name="configuration.approval_timeout",
+    )
 
 
 def _normalize_integration_dependencies_config(value: Any, *, owner_label: str) -> list[dict[str, Any]]:
@@ -230,7 +229,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         ApprovalConfig(
             enabled=True,
             timeout_seconds=_approval_timeout_from_config(config),
-            auto_approve_after_success=0,
         )
         if require_approval
         else None
@@ -918,9 +916,7 @@ class ToolService:
         """Update tenant-global approval defaults in the tool catalog row."""
         if not isinstance(require_approval, bool):
             raise ValueError("require_approval must be a boolean")
-        if isinstance(approval_timeout, bool) or not isinstance(approval_timeout, int):
-            raise ValueError("approval_timeout must be an integer")
-        _approval_timeout_from_config({"approval_timeout": approval_timeout})
+        validate_approval_timeout_seconds(approval_timeout)
 
         async with (await get_database()).async_session_factory() as raw_session:
             session = cast(AsyncSession, raw_session)

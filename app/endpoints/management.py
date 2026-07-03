@@ -57,7 +57,7 @@ from framework.exceptions import ToolError, ToolExecutionError, ToolValidationEr
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.mcp.service import McpService
 from framework.models.agent_models import AgentInfo
-from framework.models.approval_models import ApprovalConfig
+from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.registry import tool_registry
@@ -171,15 +171,17 @@ def _validate_assignment_approval_config(config: dict[str, Any], *, tool_name: s
         )
     if not require_approval:
         return None
-    timeout = config.get("approval_timeout", 300)
-    if timeout is None:
-        timeout = 300
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+    try:
+        timeout = validate_approval_timeout_seconds(
+            config.get("approval_timeout", 300),
+            field_name=f"agent_tools.config.approval_timeout for tool '{tool_name}'",
+        )
+    except ValueError as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"agent_tools.config.approval_timeout for tool '{tool_name}' must be a positive integer",
-        )
-    return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
+            detail=str(exc),
+        ) from None
+    return ApprovalConfig(enabled=True, timeout_seconds=timeout)
 
 
 def _validated_parameter_type_hints(tool: Any) -> dict[str, str]:
@@ -219,17 +221,17 @@ def _catalog_approval_config_from_persisted(
         )
     if not require_approval:
         return None
-    timeout = config.get("approval_timeout", 300)
-    if timeout is None:
-        timeout = 300
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 30 or timeout > 3600:
+    try:
+        timeout = validate_approval_timeout_seconds(
+            config.get("approval_timeout", 300),
+            field_name=f"tools.configuration.approval_timeout for tool '{tool_name}'",
+        )
+    except ValueError as exc:
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"tools.configuration.approval_timeout for tool '{tool_name}' must be an integer between 30 and 3600"
-            ),
-        )
-    return ApprovalConfig(enabled=True, timeout_seconds=timeout, auto_approve_after_success=0)
+            detail=str(exc),
+        ) from None
+    return ApprovalConfig(enabled=True, timeout_seconds=timeout)
 
 
 def _apply_assignment_runtime_config(tool_manager: Any, tool_name: str, config: dict[str, Any]) -> None:
@@ -1385,11 +1387,7 @@ async def update_tool_approval(
     if not persisted:
         raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
 
-    override = (
-        ApprovalConfig(enabled=True, timeout_seconds=update.timeout_seconds, auto_approve_after_success=0)
-        if update.enabled
-        else None
-    )
+    override = ApprovalConfig(enabled=True, timeout_seconds=update.timeout_seconds) if update.enabled else None
     if agent.tool_manager.get_tool(tool.name):
         agent.tool_manager.set_approval_override(tool.name, override)
 
@@ -1599,27 +1597,35 @@ async def register_tool(
         "param_names": runtime_fields.get("param_names"),
     }
 
-    tool_data = None
-    existing = await ToolService.get_tool_by_name(request.name, include_inactive=True)
-    if existing is not None and (existing.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
-        try:
-            tool_data = await ToolService.replace_deleted_user_tool(existing.id, **create_kwargs)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
     # Create tool in database first (with persistence). The ``tools.name``
     # column has a unique index (``idx_tools_name_unique``), so duplicate
     # names raise ``IntegrityError`` at commit time. Surface that as a
     # 409 instead of letting the generic 500 handler eat it — callers
     # need to know the conflict is on the name, not a server failure.
-    if tool_data is None:
-        try:
-            tool_data = await ToolService.create_tool(**create_kwargs)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except IntegrityError as exc:
-            if sqlstate(exc) != PG_UNIQUE_VIOLATION:
-                raise
+    try:
+        tool_data = await ToolService.create_tool(**create_kwargs)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        if sqlstate(exc) != PG_UNIQUE_VIOLATION:
+            raise
+        existing = await ToolService.get_tool_by_name(request.name, include_inactive=True)
+        if (
+            existing is not None
+            and (existing.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED
+        ):
+            try:
+                tool_data = await ToolService.replace_deleted_user_tool(existing.id, **create_kwargs)
+            except (TypeError, ValueError) as replace_exc:
+                raise HTTPException(status_code=422, detail=str(replace_exc)) from replace_exc
+            except IntegrityError as replace_exc:
+                if sqlstate(replace_exc) != PG_UNIQUE_VIOLATION:
+                    raise
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"A tool named '{request.name}' already exists in this tenant",
+                ) from replace_exc
+        else:
             raise HTTPException(
                 status_code=409,
                 detail=f"A tool named '{request.name}' already exists in this tenant",

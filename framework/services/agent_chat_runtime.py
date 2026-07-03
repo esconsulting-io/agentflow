@@ -35,6 +35,22 @@ _USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(
     event_type.value if isinstance(event_type, EventType) else str(event_type)
     for event_type in USER_INTERACTION_EVENT_TYPES
 )
+_ACTIVE_INTERACTION_EVENT_TYPE_VALUES = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED.value,
+        EventType.APPROVAL_ESCALATED.value,
+        EventType.QUESTION_REQUIRED.value,
+    }
+)
+_APPROVAL_INTERACTION_EVENT_TYPE_VALUES = frozenset(
+    {
+        EventType.APPROVAL_REQUIRED.value,
+        EventType.APPROVAL_APPROVED.value,
+        EventType.APPROVAL_DENIED.value,
+        EventType.APPROVAL_TIMEOUT.value,
+        EventType.APPROVAL_ESCALATED.value,
+    }
+)
 CONVERSATION_RUN_FRESHNESS_INTERVAL = timedelta(seconds=60)
 CONVERSATION_RUN_FRESHNESS_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 
@@ -95,6 +111,10 @@ class AgentChatConsumptionResult:
 def conversation_interaction_marker_id(conversation_id: str, kind: str, request_id: str) -> str:
     key = f"{conversation_id}:{kind}:{request_id}"
     return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
+
+
+def _interaction_marker_kind(raw_event_type: str) -> str:
+    return "needs_approval" if raw_event_type in _APPROVAL_INTERACTION_EVENT_TYPE_VALUES else "needs_reply"
 
 
 async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: str) -> None:
@@ -421,10 +441,19 @@ async def record_conversation_run_event_markers(
     if not request_id:
         return
 
-    if raw_event_type in {EventType.APPROVAL_REQUIRED.value, EventType.QUESTION_REQUIRED.value}:
-        kind = "needs_approval" if raw_event_type == EventType.APPROVAL_REQUIRED.value else "needs_reply"
+    if raw_event_type in _ACTIVE_INTERACTION_EVENT_TYPE_VALUES:
+        kind = _interaction_marker_kind(raw_event_type)
         source_type = "approval_request" if kind == "needs_approval" else "question_request"
         call_id, parent_call_id, root_call_id = event_call_ids(event)
+        marker_value = {
+            "request_id": request_id,
+            "run_id": run_id,
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+        }
+        if raw_event_type == EventType.APPROVAL_ESCALATED.value:
+            marker_value["escalated"] = True
         try:
             await ConversationService.project_marker_and_run_status(
                 marker_id=conversation_interaction_marker_id(conversation_id, kind, request_id),
@@ -437,19 +466,13 @@ async def record_conversation_run_event_markers(
                 source_type=source_type,
                 source_id=request_id,
                 severity="warning" if kind == "needs_approval" else "info",
-                value={
-                    "request_id": request_id,
-                    "run_id": run_id,
-                    "call_id": call_id,
-                    "parent_call_id": parent_call_id,
-                    "root_call_id": root_call_id,
-                },
+                value=marker_value,
             )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Failed to project {kind} marker/run status for request {request_id}: {e}")
         return
 
-    kind = "needs_approval" if raw_event_type.startswith("approval_") else "needs_reply"
+    kind = _interaction_marker_kind(raw_event_type)
     marker_id = conversation_interaction_marker_id(conversation_id, kind, request_id)
     try:
         await ConversationService.project_marker_and_run_status(

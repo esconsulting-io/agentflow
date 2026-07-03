@@ -46,6 +46,8 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
     EventType,
@@ -114,6 +116,14 @@ def _is_live_stream_event(event: Event) -> bool:
     if metadata is None:
         return False
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+def _interaction_wait_key(event: Event) -> str | None:
+    content = event.content if isinstance(event.content, dict) else {}
+    request_id = content.get("id")
+    if isinstance(request_id, str) and request_id:
+        return request_id
+    return event.call_id
 
 
 def _get_call_display_metadata(
@@ -792,9 +802,11 @@ class ToolExecutor:
                 )
             queue_drain_timeout = max_tool_timeout + 60
             abort = False
+            pending_user_interactions: set[str] = set()
             while True:
                 try:
-                    event = await asyncio.wait_for(batch.event_queue.get(), timeout=queue_drain_timeout)
+                    drain_timeout = None if pending_user_interactions else queue_drain_timeout
+                    event = await asyncio.wait_for(batch.event_queue.get(), timeout=drain_timeout)
                 except asyncio.TimeoutError:
                     logger.error(
                         f"ToolExecutor event queue drain timed out after {queue_drain_timeout}s — "
@@ -810,6 +822,14 @@ class ToolExecutor:
                     break
                 if event is None:
                     break
+                if event.type in USER_INTERACTION_WAIT_START_EVENTS:
+                    interaction_key = _interaction_wait_key(event)
+                    if interaction_key:
+                        pending_user_interactions.add(interaction_key)
+                elif event.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
+                    interaction_key = _interaction_wait_key(event)
+                    if interaction_key:
+                        pending_user_interactions.discard(interaction_key)
                 yield event
                 if context.cancellation_token and context.cancellation_token.is_set():
                     abort = True
@@ -1911,15 +1931,17 @@ class ToolExecutor:
                         )
                     )
                 terminal_event_seen = False
+                pending_runner_interactions: set[str] = set()
                 while True:
                     try:
                         runner_context = _runner_agent_context(tool_obj) if is_sub_agent else contextlib.nullcontext()
+                        event_timeout = None if pending_runner_interactions else _event_timeout
                         with runner_context:
                             event = await await_with_cancellation(
                                 _runner_iter.__anext__(),
                                 cancellation_token=context.cancellation_token,
                                 call_id=tool_call_id or context.call_id,
-                                timeout=_event_timeout,
+                                timeout=event_timeout,
                             )
                     except StopAsyncIteration:
                         break
@@ -1943,6 +1965,14 @@ class ToolExecutor:
                     event_with_seq = dataclasses.replace(event, seq=context.next_seq())
 
                     is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
+                    if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
+                        interaction_key = _interaction_wait_key(event_with_seq)
+                        if interaction_key:
+                            pending_runner_interactions.add(interaction_key)
+                    elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
+                        interaction_key = _interaction_wait_key(event_with_seq)
+                        if interaction_key:
+                            pending_runner_interactions.discard(interaction_key)
 
                     # When verbose=False, nested events are suppressed, but
                     # user-interaction events (approvals, questions) must

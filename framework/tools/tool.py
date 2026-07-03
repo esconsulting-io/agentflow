@@ -44,6 +44,8 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
     Event,
     EventMetadata,
     EventType,
@@ -110,27 +112,6 @@ FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES: frozenset[str] = (
     FRAMEWORK_INJECTED_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
 )
 
-# Events that suspend the tool async-generator timeout while the tool waits for a user
-# interaction (approval / question). Allocated once at module scope to avoid re-creating
-# the frozenset on every _emit_result_events invocation.
-_INTERACTION_TIMEOUT_SUSPEND_START_EVENTS: frozenset[EventType] = frozenset(
-    {
-        EventType.APPROVAL_REQUIRED,
-        EventType.QUESTION_REQUIRED,
-    }
-)
-
-_INTERACTION_TIMEOUT_SUSPEND_END_EVENTS: frozenset[EventType] = frozenset(
-    {
-        EventType.APPROVAL_APPROVED,
-        EventType.APPROVAL_DENIED,
-        EventType.APPROVAL_TIMEOUT,
-        EventType.APPROVAL_ESCALATED,
-        EventType.APPROVAL_BYPASSED,
-        EventType.QUESTION_ANSWERED,
-        EventType.QUESTION_TIMEOUT,
-    }
-)
 MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
 
 
@@ -1556,12 +1537,12 @@ class Tool(Executable):
                             # request-level timeout semantics and should not be pre-empted by the
                             # generic tool async-generator timeout while waiting for user input.
                             if (
-                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_START_EVENTS
+                                chunk_type in USER_INTERACTION_WAIT_START_EVENTS
                                 and interaction_timeout_pause_started_at is None
                             ):
                                 interaction_timeout_pause_started_at = time.monotonic()
                             elif (
-                                chunk_type in _INTERACTION_TIMEOUT_SUSPEND_END_EVENTS
+                                chunk_type in USER_INTERACTION_WAIT_TERMINAL_EVENTS
                                 and interaction_timeout_pause_started_at is not None
                             ):
                                 deadline += time.monotonic() - interaction_timeout_pause_started_at

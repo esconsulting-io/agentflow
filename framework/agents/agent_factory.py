@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from framework.agents.agent import Agent
 from framework.database.connection import get_database
+from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
 
@@ -321,11 +322,7 @@ class AgentFactory:
                 if not isinstance(require_approval, bool):
                     raise ValueError("require_approval must be a boolean")
                 if require_approval:
-                    timeout = cfg.get("approval_timeout", 300)
-                    if timeout is None:
-                        timeout = 300
-                    if isinstance(timeout, bool) or not isinstance(timeout, int):
-                        raise ValueError("approval_timeout must be an integer")
+                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout", 300))
                     agent.tool_manager.set_approval_override(
                         tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                     )
@@ -357,11 +354,7 @@ class AgentFactory:
                     if not isinstance(require_approval, bool):
                         raise ValueError("require_approval must be a boolean")
                     if require_approval:
-                        timeout = cfg.get("approval_timeout", 300)
-                        if timeout is None:
-                            timeout = 300
-                        if isinstance(timeout, bool) or not isinstance(timeout, int):
-                            raise ValueError("approval_timeout must be an integer")
+                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout", 300))
                         agent.tool_manager.set_approval_override(
                             tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                         )

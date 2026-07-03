@@ -6,14 +6,16 @@ Provides comprehensive approval management with better error handling.
 """
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from framework.models.approval_models import (
+    ApprovalInvalidStatusError,
     ApprovalNotFoundError,
+    ApprovalOrphanedError,
     ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
@@ -33,7 +35,7 @@ router = APIRouter(
 class ApprovalResponseRequest(BaseModel):
     """Request model for responding to an approval."""
 
-    status: ApprovalStatus = Field(..., description="Approval decision")
+    status: Literal[ApprovalStatus.APPROVED, ApprovalStatus.DENIED] = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for the decision")
     modified_arguments: dict[str, Any] | None = Field(
         None,
@@ -45,7 +47,7 @@ class BulkApprovalRequest(BaseModel):
     """Request model for bulk approval operations."""
 
     approval_ids: list[str] = Field(..., description="List of approval request IDs")
-    status: ApprovalStatus = Field(..., description="Status to apply to all")
+    status: Literal[ApprovalStatus.APPROVED, ApprovalStatus.DENIED] = Field(..., description="Status to apply to all")
     reason: str | None = Field(None, description="Reason for bulk action")
 
 
@@ -69,9 +71,8 @@ class ApprovalStatsResponse(BaseModel):
     approved_count: int
     denied_count: int
     timeout_count: int
-    bypassed_count: int
     cancelled_count: int
-    auto_approved_count: int
+    orphaned_count: int
     success_rate: float
     avg_response_time: float
 
@@ -210,11 +211,18 @@ async def respond_to_approval(
         raise HTTPException(status_code=404, detail="Approval request not found") from None
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
+    except ApprovalInvalidStatusError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except ApprovalOrphanedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
 
     if not success:
         raise HTTPException(
-            status_code=404,
-            detail="Approval request not found or already processed",
+            status_code=409,
+            detail="Approval request is expired, unavailable, or already processed",
         )
 
     return {
@@ -251,9 +259,16 @@ async def cancel_approval(
         )
     except ApprovalPermissionError:
         raise HTTPException(status_code=403, detail="Not authorized to cancel this approval") from None
+    except ApprovalOrphanedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
 
     if not success:
-        raise HTTPException(status_code=404, detail="Approval request not found")
+        if await approval_manager.get_approval_request(approval_id) is None:
+            raise HTTPException(status_code=404, detail="Approval request not found")
+        raise HTTPException(status_code=409, detail="Approval request is unavailable or already processed")
 
     return {
         "success": True,
@@ -294,9 +309,8 @@ async def get_tool_approval_stats(
         approved_count=stats.approved_count,
         denied_count=stats.denied_count,
         timeout_count=stats.timeout_count,
-        bypassed_count=stats.bypassed_count,
         cancelled_count=stats.cancelled_count,
-        auto_approved_count=stats.auto_approved_count,
+        orphaned_count=stats.orphaned_count,
         success_rate=stats.success_rate,
         avg_response_time=stats.avg_response_time,
     )
@@ -337,7 +351,7 @@ async def get_approval_dashboard_summary(current_user: Auth0User = Depends(get_c
     # Overall approval rate
     if all_stats:
         total_requests = sum(stats.total_requests for stats in all_stats.values())
-        total_approved = sum(stats.approved_count + stats.auto_approved_count for stats in all_stats.values())
+        total_approved = sum(stats.approved_count for stats in all_stats.values())
         approval_rate = (total_approved / total_requests) if total_requests > 0 else 0.0
 
         # Average response time
@@ -386,14 +400,29 @@ async def bulk_respond_to_approvals(
                 reason=bulk_request.reason,
             )
 
+            result = {
+                "approval_id": approval_id,
+                "success": success,
+                "status": bulk_request.status.value,
+            }
+            if not success:
+                result["error"] = "Approval request is expired, unavailable, or already processed"
+            results.append(result)
+
+        except ApprovalNotFoundError as e:
+            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalPermissionError as e:
+            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalInvalidStatusError as e:
+            results.append({"approval_id": approval_id, "success": False, "error": str(e)})
+        except ApprovalOrphanedError as e:
             results.append(
                 {
                     "approval_id": approval_id,
-                    "success": success,
-                    "status": bulk_request.status.value,
+                    "success": False,
+                    "error": str(e),
                 }
             )
-
         except (RuntimeError, OSError) as e:
             results.append({"approval_id": approval_id, "success": False, "error": str(e)})
 

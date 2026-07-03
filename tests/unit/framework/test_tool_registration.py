@@ -412,7 +412,6 @@ class TestGlobalToolRegistry:
             approval_config=ApprovalConfig.model_construct(
                 enabled=True,
                 timeout_seconds=1,
-                auto_approve_after_success=0,
                 escalate_on_timeout=True,
             ),
         )
