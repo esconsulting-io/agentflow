@@ -30,41 +30,18 @@ Stay grounded in actual tool output. The caller owns the final user-facing actio
 > [!WARNING]
 > Record writes change customer data. Use mutation tools only when the user explicitly asks for the change and the target record plus field are unambiguous.
 
-## Contracts This Skill Relies On
+## Entity Information Tools
 
-1. Canonical object types in this stack are `accounts`, `contacts`, and `opportunities`.
-   - Prefer the plural API forms in tool calls.
-   - Some tools accept singular aliases such as `account`, `contact`, and `opportunity`, but the canonical returned `object_type` is always plural.
-2. The records search/list tools read warehouse-backed Elasticsearch documents through the API.
-   - This is not direct Salesforce querying.
-   - Do not invent Salesforce field semantics if the warehouse metadata does not support them.
-3. **Entity information tools** return a comprehensive briefing for a single entity in one call. Use these when the task requires understanding an entity, not just fetching a record row.
-   - `get_contact_information(contact_id=...)` requires the contact UUID. Returns profile, associated account, and engagement data (recent emails with body previews, email counts, recent and upcoming meetings).
-   - `get_account_information(account_id=...)` requires the account ID. Returns profile (revenue, health, renewal date, owner), key contacts, open opportunities, engagement data, support tickets, and segments.
-   - `get_opportunity_information(opportunity_id=...)` requires the opportunity UUID. Returns deal details, parent account, associated contacts, and engagement data.
-   - All three require the resolved record ID. Use `search_records` first to resolve a human-readable name, email, or domain to the right ID, then pass it to the information tool.
-   - These tools do not replace `search_records` for fuzzy name resolution or `list_records` for filtered lists.
-4. `search_records(...)` is the default resolver when the user starts with a fuzzy name or is not sure whether the target is an account, contact, or opportunity.
-   - `objects` is required.
-   - Default to `objects=["accounts"]` unless the user explicitly asks about contacts, opportunities, or the type is genuinely unknown.
-5. `list_records(object_type=...)` is the primary filtered search tool once the object type is known.
-   - Use `rep_ids=["self"]` for the current user.
-   - Use explicit rep IDs when the task is about a specific rep or book of business.
-   - Use `field_filters` only after you know the correct field names.
-   - Built-in fields can be filtered or sorted directly. For opportunities, both `name` and `opportunityName` resolve to the search document's `name` field.
-6. `get_record_fields(object_type=...)` is the metadata authority.
-   - Skip it for built-in fields already listed in the prompt.
-   - Use it before filtering on custom columns.
-   - Use it before updating a custom field by name.
-   - Use it before drilling into or interpreting a metric field.
-7. `get_record(object_type=..., record_id=...)` is for single-record detail once you already have the record ID. Use the entity information tools instead when you need engagement data, related entities, or support context alongside the record.
-8. `list_views(...)` and `get_view(...)` expose saved records table views from the API.
-   - Use them when the user asks about "my view", a named records view, or how their records table is configured.
-   - `get_view(...)` returns a best-effort `list_records_input` you can reuse with `list_records(...)`.
-9. `record_metric_drilldown(...)` expands metric fields into meetings or email thread evidence.
-10. `update_record_field(...)`, `update_account_owner(...)`, `update_contact_account(...)`, and `create_contact(...)` are the supported write tools.
+Tool routing — which tool to reach for and when — lives in the agent role. This section and the workflows below cover the deeper contracts and semantics the role only points at.
 
-If required data is missing from the warehouse contract, say that plainly instead of inferring from legacy CRM habits.
+**Entity information tools** return a comprehensive briefing for a single entity in one call. Use these when the task requires understanding an entity, not just fetching a record row.
+- `get_contact_information(contact_id=...)` requires the contact UUID. Returns profile, associated account, and engagement data (recent emails with body previews, email counts, recent and upcoming meetings).
+- `get_account_information(account_id=...)` requires the account ID. Returns profile (revenue, health, renewal date, owner), key contacts, open opportunities, engagement data, support tickets, and segments.
+- `get_opportunity_information(opportunity_id=...)` requires the opportunity UUID. Returns deal details, parent account, associated contacts, and engagement data.
+- All three require the resolved record ID. Use `search_records` first to resolve a human-readable name, email, or domain to the right ID, then pass it to the information tool.
+- These tools do not replace `search_records` for fuzzy name resolution or `list_records` for filtered lists.
+
+The records search/list tools read warehouse-backed Elasticsearch documents through the API — this is not direct Salesforce querying. Do not invent Salesforce field semantics the warehouse metadata does not support. For opportunities, both `name` and `opportunityName` resolve to the search document's `name` field. If required data is missing from the warehouse contract, say so plainly instead of inferring from legacy CRM habits.
 
 > [!NOTE]
 > Search/list output is often enough for lightweight answers. Use detail and metadata tools when the request depends on relationships, engagement context, custom fields, metrics, or write safety.
