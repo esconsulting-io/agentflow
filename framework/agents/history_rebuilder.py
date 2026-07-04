@@ -1092,11 +1092,21 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
     if not call_id:
         return None
     tool_name = part.tool_name or ""
-    arguments = part.input_data if isinstance(part.input_data, dict) else {}
-    try:
-        arguments_json = json.dumps(arguments)
-    except (TypeError, ValueError):
-        arguments_json = "{}"
+    input_data = part.input_data
+    if isinstance(input_data, dict):
+        arguments = input_data
+    else:
+        logger.warning(
+            "Coercing non-dict tool_request input_data to empty arguments during history rebuild",
+            event="history_rebuild.tool_request_input_data_not_dict",
+            data={
+                "call_id": call_id,
+                "tool_name": tool_name,
+                "input_data_type": type(input_data).__name__,
+            },
+        )
+        arguments = {}
+    arguments_json = json.dumps(arguments)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",
