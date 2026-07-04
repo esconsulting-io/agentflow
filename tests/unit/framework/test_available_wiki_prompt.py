@@ -60,11 +60,9 @@ async def test_available_wiki_renders_empty_map() -> None:
     assert 'truncated="false"' in rendered
     assert "organized like a folder tree" in rendered
     assert "Use attachments, search_attachments, and read_file for raw evidence" in rendered
-    assert "<maintenance_policy>" in rendered
-    assert "Confluence-style notebook" in rendered
-    assert "small atomic facts or preferences that belong in Core/Archival memory" in rendered
-    assert "Read before updating or deleting" in rendered
-    assert "delete_wiki only for obsolete" in rendered
+    # The catalog block is a page map + brief guidance only; maintenance rules now
+    # live on the wiki tool descriptions (write_wiki/edit_wiki/delete_wiki).
+    assert "<maintenance_policy>" not in rendered
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only() -> None:

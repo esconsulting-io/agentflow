@@ -171,8 +171,13 @@ async def load_wiki(
     name="write_wiki",
     label="Write Wiki",
     description=(
-        "Create or replace one user wiki markdown page. Creates new pages when expected_updated_at is omitted; "
-        "updates existing pages only when expected_updated_at matches the value returned by load_wiki(read)."
+        "Create or replace one user wiki markdown page. Use for new pages or deliberate whole-page rewrites of "
+        "durable, reusable knowledge (project notes, decisions, procedures, policies, reference guides, research "
+        "summaries) that is too rich for a memory row — not short-lived task state, small atomic facts or preferences "
+        "(those belong in Core/Archival memory), or raw source material (that belongs in attachments/files). Keep "
+        "paths stable and markdown concise; use home.md as a conventional map when useful. Creates new pages when "
+        "expected_updated_at is omitted; to update an existing page, read it first with load_wiki(read) and pass the "
+        "returned expected_updated_at."
     ),
     tags=["memory", "wiki"],
     group="Memory",
@@ -208,8 +213,9 @@ async def write_wiki(
     name="edit_wiki",
     label="Edit Wiki",
     description=(
-        "Apply an exact text replacement to one user wiki page. Requires expected_updated_at from load_wiki(read) "
-        "and rejects stale, missing, or ambiguous edits."
+        "Apply an exact text replacement to one user wiki page — use for narrow, targeted changes rather than a "
+        "whole-page rewrite. Read the page first with load_wiki(read); requires the returned expected_updated_at and "
+        "rejects stale, missing, or ambiguous edits."
     ),
     tags=["memory", "wiki"],
     group="Memory",
@@ -258,8 +264,9 @@ async def edit_wiki(
     name="delete_wiki",
     label="Delete Wiki",
     description=(
-        "Delete one user wiki page. Use only for obsolete, misleading, or duplicate synthesized wiki pages. "
-        "Requires expected_updated_at from load_wiki(read) and rejects stale deletes."
+        "Delete one user wiki page. Use only for obsolete, misleading, duplicate, or user-removed synthesized wiki "
+        "pages. Read the page first with load_wiki(read); requires the returned expected_updated_at and rejects "
+        "stale deletes."
     ),
     tags=["memory", "wiki"],
     group="Memory",

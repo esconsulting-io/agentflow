@@ -76,7 +76,7 @@ Without a cache_id (e.g. no tool call was made), use the content form — the fr
 Required: start_date, end_date. Optional: view (day|week|month, default week). For unqualified requests, use the current system date to choose today/current week/current month; do not copy example dates.
 For display-only requests like "show my calendar" or "open this week", do not call `search_meetings` or delegate first just to populate the view; emit the content form and let the calendar hydrate. Call `search_meetings` first only when you need to answer with meeting details/counts, cite specific meetings, or highlight known UUIDs.
 
-When the user asks about availability or scheduling, call `check_availability` first, then emit `<calendar>` with the free slots:
+To surface bookable free slots (for example, ones returned by a delegated availability check), include `suggested_slots` in the calendar tag:
 `<calendar>{"start_date":"...","end_date":"...","view":"week","suggested_slots":[{"start":"ISO","end":"ISO","label":"Available"}],"booking_context":{"attendees":["email"],"title_suggestion":"Meeting title"}}</calendar>`
 The frontend renders suggested_slots as green clickable blocks. When the user clicks one, a booking form opens pre-filled from booking_context.
 
