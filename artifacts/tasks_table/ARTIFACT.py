@@ -22,7 +22,7 @@ class TaskUpdatedSummary(TaskActionSummary):
     artifact_type="tasks_table",
     label="Tasks",
     icon="checklist",
-    description="A live, editable view of existing tasks the user can inspect, edit, create, or delete inline.",
+    description="A live, editable view of an existing set of tasks the user can inspect, edit, complete, create, or delete inline. Emit <tasks_table> with task UUIDs (or the ref tag after list_tasks) — not for drafting a single new task (use draft_task); load the spec for the payload contract.",
     default_status="Loaded",
     in_progress_status="Loading",
     supports_streaming=False,

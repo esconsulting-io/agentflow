@@ -79,18 +79,11 @@ class WarehouseQueryResultContent(BaseModel):
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
     display_mode="canvas",
-    description="SQL-aware table for cached warehouse query rows.",
+    description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id; without the tag the user only sees the raw tool result.",
     content_schema=WarehouseQueryResultContent,
     agent=["MainAgent", "SnowflakeAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Query Result:**
-    Tabular result returned by a warehouse SQL execution tool. Emit
-    `<warehouse_query_result ref="cr_xxx" />` (or `ref="art_xxx"`) so the SPA
-    renders the canvas SQL/table card; without the tag the user only sees the
-    raw tool result, not the rendered artifact.
-    To attach the query result to an outbound message, call `save_as_file(ref="<art_id or cr_id>", format="csv")` (or `"xlsx"`) and pass the returned `{file_id, name}` into the message's attachments array.
-    """
     records = result.get("records") or []
     columns = result.get("columns") or []
     fields = result.get("fields") or [col["name"] for col in columns] or (list(records[0].keys()) if records else [])

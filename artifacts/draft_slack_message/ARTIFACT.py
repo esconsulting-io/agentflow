@@ -15,7 +15,7 @@ from framework.artifacts import StateAction, artifact
     review_resolves_on=["sent", "scheduled"],
     in_progress_status="Composing",
     display_mode="canvas",
-    description="A Slack message draft the user can review and send/schedule.",
+    description="A Slack message draft the user can review and send or schedule. Emit <draft_slack_message> when drafting a Slack message for review; load the spec for the channel, threading, and scheduling fields.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

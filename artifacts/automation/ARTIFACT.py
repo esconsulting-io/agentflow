@@ -11,7 +11,7 @@ from framework.artifacts.state_models import AutomationArtifactState
     state_schema=AutomationArtifactState,
     backend_actions=("update", "launch", "pause", "resume", "delete", "run_now"),
     supports_streaming=False,
-    description="A backend-owned workflow automation snapshot created and managed through automation tools.",
+    description="Snapshot of a scheduled or recurring workflow automation. Created and managed by the automation tools rather than authored as XML; it appears automatically when an automation is created or updated.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """Automation artifacts are created by backend tools, not by XML generation."""

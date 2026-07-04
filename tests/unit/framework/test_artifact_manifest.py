@@ -70,6 +70,7 @@ def test_manifest_exposes_event_action_follow_up_metadata():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Follow Up Test",
             actions={

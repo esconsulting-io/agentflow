@@ -13,15 +13,11 @@ from framework.tools.result_summarizers import register_cached_tool
     in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
-    description="Persisted account recommendations produced by the get_account_recommendations generator tool.",
+    description="The persisted set of recommended next actions for an account. Surface it by emitting the ref tag after get_account_recommendations returns a cache_id; use when the user wants suggested plays for an account.",
     actions=RECOMMENDATION_TASK_CREATED_ACTIONS,
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Account Recommendations:**
-    `<account_recommendations ref="CACHE_ID" />` — emit after `get_account_recommendations` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
-    To revise: add `id="art_xxx"` attribute.
-    """
     recs = result.get("recommendations", [])
     total = len(recs)
     # An empty list is a successful "nothing to recommend" outcome (the account

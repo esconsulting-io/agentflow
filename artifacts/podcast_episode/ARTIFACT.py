@@ -56,7 +56,7 @@ class PodcastEpisodeContent(BaseModel):
     stream_result=False,
     progress_updates=PODCAST_EPISODE_PROGRESS_UPDATES,
     backend_actions=("regenerate",),
-    description="An inline generated podcast episode with authenticated audio playback and transcript.",
+    description="An inline-generated podcast episode with audio playback and a transcript. Produced by the podcast tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Podcast Episode:**

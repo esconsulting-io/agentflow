@@ -22,7 +22,7 @@ _MAX_BODY_PREVIEW_CHARS = 16 * 1024
     review_resolves_on=["sent"],
     in_progress_status="Composing",
     display_mode="canvas",
-    description="An email draft the user can review, edit, and send.",
+    description="An email draft the user can review, edit, and send. Emit <draft_email> when the user wants to compose, reply to, or send an email; load the spec for the exact recipient, threading, and attachment fields.",
     agent=["MainAgent", "EmailsAgent"],
 )
 # Keep recipient guidance aligned with skills/email-drafting/SKILL.md, which carries the fuller decision path.

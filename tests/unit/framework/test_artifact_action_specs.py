@@ -56,6 +56,7 @@ def test_state_action_registers_into_defaults_actions_dict():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"sent": StateAction(timestamp_key="sent_at")},
@@ -75,6 +76,7 @@ def test_state_action_without_timestamp_is_none_in_defaults():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"deleted": StateAction()},
@@ -94,6 +96,7 @@ def test_event_action_skips_defaults_actions_dict():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"row_updated": EventAction()},
@@ -115,6 +118,7 @@ def test_mixed_state_and_event_actions_split_correctly():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={
@@ -137,6 +141,7 @@ def test_requires_review_registers_explicit_resolvers():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"sent": StateAction(timestamp_key="sent_at")},
@@ -158,6 +163,7 @@ def test_requires_review_accepts_event_action_resolvers():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"row_created": EventAction()},
@@ -185,6 +191,7 @@ def test_event_action_summary_schema_registers():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={"row_updated": EventAction(summary_schema=RowUpdated)},
@@ -202,6 +209,7 @@ def test_event_action_follow_up_metadata_registers():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name,
             label="Test",
             actions={
@@ -227,7 +235,7 @@ def test_content_schema_registers():
 
     try:
 
-        @artifact(type=type_name, label="Test", content_schema=MyContent)
+        @artifact(description="Test fixture artifact.", type=type_name, label="Test", content_schema=MyContent)
         def summarize(content):
             return {"x": 1}
 
@@ -245,6 +253,7 @@ def test_state_schema_and_backend_actions_register():
     try:
 
         @artifact(
+            description="Test fixture artifact.",
             type=type_name,
             label="Test",
             state_schema=MyState,
@@ -275,11 +284,12 @@ def test_get_all_schemas_aggregates_types_with_schemas():
 
     try:
 
-        @artifact(type=type_name_a, label="A", content_schema=ContentA)
+        @artifact(description="Test fixture artifact.", type=type_name_a, label="A", content_schema=ContentA)
         def summarize_a(content):
             return {}
 
         @artifact(
+            description="Test fixture artifact.",
             artifact_type=type_name_b,
             label="B",
             actions={"ev": EventAction(summary_schema=EventB)},
@@ -287,7 +297,7 @@ def test_get_all_schemas_aggregates_types_with_schemas():
         def summarize_b(content):
             return {}
 
-        @artifact(artifact_type=type_name_c, label="C", state_schema=StateC)
+        @artifact(description="Test fixture artifact.", artifact_type=type_name_c, label="C", state_schema=StateC)
         def summarize_c(content):
             return {}
 
@@ -367,6 +377,7 @@ def test_requires_review_requires_resolving_action():
         with pytest.raises(ValueError, match="requires_review=True requires at least one"):
 
             @artifact(
+                description="Test fixture artifact.",
                 artifact_type=type_name,
                 label="Test",
                 actions={"sent": StateAction()},
@@ -384,6 +395,7 @@ def test_review_resolver_must_be_declared_action():
         with pytest.raises(ValueError, match="must also be declared in actions"):
 
             @artifact(
+                description="Test fixture artifact.",
                 artifact_type=type_name,
                 label="Test",
                 actions={"sent": StateAction()},
@@ -405,6 +417,7 @@ def test_rejects_non_spec_action_value():
         with pytest.raises(TypeError, match="StateAction.*EventAction"):
 
             @artifact(
+                description="Test fixture artifact.",
                 artifact_type=type_name,
                 label="Test",
                 actions={"sent": "sent_at"},
@@ -421,6 +434,7 @@ def test_rejects_malformed_action_name():
         with pytest.raises(ValueError, match="actions\\['Bad Name'\\]"):
 
             @artifact(
+                description="Test fixture artifact.",
                 artifact_type=type_name,
                 label="Test",
                 actions={"Bad Name": StateAction()},
@@ -437,6 +451,7 @@ def test_rejects_unknown_display_mode():
         with pytest.raises(ValueError, match="display_mode must be one of"):
 
             @artifact(
+                description="Test fixture artifact.",
                 artifact_type=type_name,
                 label="Test",
                 display_mode="drawer",

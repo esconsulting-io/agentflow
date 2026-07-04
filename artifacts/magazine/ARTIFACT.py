@@ -38,7 +38,7 @@ MAGAZINE_PROGRESS_UPDATES = (
     stream_result=False,
     progress_updates=MAGAZINE_PROGRESS_UPDATES,
     progress_update_interval_bytes=1600,
-    description="A rich, self-contained HTML magazine rendered inline and saved as a durable artifact.",
+    description="A rich, self-contained HTML magazine rendered inline as a durable artifact. Emit <magazine> for editorial layouts, account overviews, and visual presentations (load the account-magazine skill first for design); not for short answers or simple tables.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

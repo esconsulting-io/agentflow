@@ -1,5 +1,11 @@
 """
-Available artifacts block — XML catalog of artifact types the agent can emit.
+Available artifacts block — Level-1 XML catalog of artifact types the agent can emit.
+
+Injects only each type's name + label + one-line ``description`` summary,
+mirroring how ``available_skills`` injects name + description. The full tag
+contract (required fields, attributes, examples) is the Level-2 teaching body,
+loaded on demand with the ``load_artifact_spec`` tool — it is not baked into the
+cached system prefix.
 
 Reads ``artifacts`` JOIN ``agent_artifacts`` for the calling agent_id, narrowed
 by the per-call ``get_artifacts()`` scope contextvar.
@@ -15,24 +21,27 @@ from framework.context.tool_context import get_artifacts
 from framework.prompts.block_registry import prompt_block
 from framework.prompts.catalog_block import make_scope_key, render_catalog_block
 
+_CATALOG_INSTRUCTION = (
+    "These are the artifact types you can emit; each entry is a one-line summary. "
+    "When an entry tells you to load the spec, you MUST call "
+    'load_artifact_spec(artifact_type="<name>") before emitting that type for the first time '
+    "in a conversation: these are authored-XML types (drafts, report, tables, canvases, magazine) "
+    "whose exact tag contract you cannot guess, and a malformed tag is rejected. "
+    "Types you surface with a self-closing ref tag after a tool returns a cache_id, and tool-driven "
+    "types, need no spec load — their summary plus your cached-results instructions already cover them; "
+    "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
+)
+
 
 def _render_xml(specs: Sequence[Artifact]) -> str:
-    lines = ["<available_artifacts>"]
+    lines = ["<available_artifacts>", f"  <instructions>{escape(_CATALOG_INSTRUCTION)}</instructions>"]
     for spec in specs:
-        teaching = spec.body.strip() if spec.body else ""
-        if not teaching:
-            # Cache-ref tool-result type with no teaching prompt — emit a minimal
-            # entry so the LLM knows the ref-tag schema for tool results.
-            teaching = (
-                f'`<{spec.name} ref="CACHE_ID" />` — emit this self-closing '
-                f"ref tag when a tool result includes a `cache_id` for {spec.label}."
-            )
+        # No type <id>: the model loads specs and emits tags by name, so the
+        # per-type UUID would be pure token noise it never references.
         lines.append("  <artifact>")
-        lines.append(f"    <id>{escape(spec.id)}</id>")
         lines.append(f"    <name>{escape(spec.name)}</name>")
         lines.append(f"    <label>{escape(spec.label)}</label>")
-        # CDATA — teaching prompts contain XML examples themselves.
-        lines.append(f"    <teaching><![CDATA[{teaching}]]></teaching>")
+        lines.append(f"    <description>{escape(spec.description)}</description>")
         lines.append("  </artifact>")
     lines.append("</available_artifacts>")
     return "\n".join(lines)

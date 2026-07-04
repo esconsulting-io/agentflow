@@ -42,7 +42,7 @@ class DraftTaskContent(BaseModel):
     requires_review=True,
     review_resolves_on=["created"],
     in_progress_status="Composing",
-    description="A task draft the user can review, edit, and save.",
+    description="A single task draft the user can review, edit, and save. Emit <draft_task> for a normal trackable task (not for waking the conversation later — use sleep or create_automation); load the spec for the field contract.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

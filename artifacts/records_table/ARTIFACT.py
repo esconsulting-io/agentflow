@@ -12,14 +12,10 @@ from framework.tools.result_summarizers import infer_record_object_type, summari
     in_progress_status="Loading",
     supports_streaming=False,
     display_mode="canvas",
-    description="Clickable CRM records table for cached Records-tool rows.",
+    description="A clickable, editable CRM records table for cached Records-tool rows. Surface it by emitting the ref tag after a Records tool returns a cache_id; use for CRM record lists that need table UX — not for arbitrary SQL or aggregate rows.",
     agent=["MainAgent", "RecordsAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Records Table:**
-    `<records_table ref="CACHE_ID" />` — cached Records-tool CRM rows requiring
-    clickable record-table UX. Not for arbitrary SQL or aggregate rows.
-    """
     summary = summarize_record_list(result, "records")
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]

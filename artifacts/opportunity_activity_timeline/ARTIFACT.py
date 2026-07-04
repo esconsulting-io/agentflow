@@ -13,14 +13,10 @@ from framework.tools.result_summarizers import register_cached_tool
     in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
-    description="Interleaved email + meeting timeline for an opportunity's parent account, produced by the get_opportunity_activity_timeline tool.",
+    description="Chronological, interleaved email + meeting history for an opportunity's parent account. Surface it by emitting the ref tag after get_opportunity_activity_timeline returns a cache_id; use when the user wants engagement history on an opportunity.",
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Opportunity Activity Timeline:**
-    `<opportunity_activity_timeline ref="CACHE_ID" />` — emit after `get_opportunity_activity_timeline` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
-    To revise: add `id="art_xxx"` attribute.
-    """
     return {"title": "Opportunity activity timeline", **summarize_activity_timeline(result)}
 
 

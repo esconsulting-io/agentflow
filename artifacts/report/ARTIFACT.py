@@ -23,7 +23,7 @@ class ReportContent(BaseModel):
         "downloaded": StateAction(timestamp_key="downloaded_at"),
     },
     content_schema=ReportContent,
-    description="A standalone Markdown document the user can read, edit, and download.",
+    description="A standalone Markdown document the user can read, edit, and download. Emit <report> when the user wants a report, analysis, or structured document to review or export — not for short inline answers; load the spec for the Markdown and chart contract.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

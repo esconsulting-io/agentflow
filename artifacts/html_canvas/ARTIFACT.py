@@ -36,7 +36,7 @@ class HtmlCanvasContent(BaseModel):
     stream_progress=True,
     stream_result=False,
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
-    description="A general-purpose sandboxed HTML artifact rendered directly in the chat timeline.",
+    description="A general-purpose sandboxed HTML document rendered inline in the chat. Emit <html_canvas> when the user wants custom interactive or visual HTML; load the spec for the tag structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**HTML Canvas:**

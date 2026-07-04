@@ -11,15 +11,10 @@ from framework.artifacts import artifact
     in_progress_status="Loading",
     supports_streaming=False,
     display_mode="canvas",
-    description="Channel history loaded from a Slack tool result.",
+    description="A rendered view of a Slack channel's message history. Surface it by emitting the ref tag when the tool result carries a cache_id, otherwise wrap the raw JSON payload inline in the same tag; use when the user wants to see a channel's recent messages.",
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Slack Channel History:**
-    `<slack_channel_history ref="CACHE_ID" />` — use this after fetching channel history. When the tool result includes a `cache_id`, emit the self-closing ref tag. The system resolves the full payload automatically.
-    For small uncached results, wrap the full JSON payload: `<slack_channel_history>{...}</slack_channel_history>`
-    To revise: add `id="art_xxx"` attribute.
-    """
     items = result.get("messages", [])
     total = len(items)
     return {

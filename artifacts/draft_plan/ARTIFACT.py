@@ -8,7 +8,7 @@ from framework.artifacts import artifact
     label="Plan",
     icon="checklist",
     in_progress_status="Planning",
-    description="A multi-step plan the agent has produced for review.",
+    description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
     auto_open="on_output",
     supports_streaming=False,
     progress_update_interval_bytes=24,

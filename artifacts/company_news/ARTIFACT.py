@@ -21,15 +21,12 @@ from framework.tools.result_summarizers import register_cached_tool
     display_mode="panel",
     description=(
         "Company news digest synthesized from web search, NewsAPI, SEC filings, X, Reddit, "
-        "job postings, and technology signals by the company_news tool."
+        "job postings, and technology signals. Surface it by emitting the ref tag after the "
+        "company_news tool returns a cache_id; use when the user wants recent news on a company."
     ),
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Company News:**
-    `<company_news ref="CACHE_ID" />` — emit after `company_news` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
-    To revise: add `id="art_xxx"` attribute.
-    """
     summary_text = result.get("summary", "")
     raw_company = result.get("company_name")
     company = raw_company.strip() if isinstance(raw_company, str) and raw_company.strip() else None

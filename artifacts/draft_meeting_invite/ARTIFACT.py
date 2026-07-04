@@ -36,7 +36,7 @@ class DraftMeetingInviteContent(BaseModel):
     requires_review=True,
     review_resolves_on=["scheduled"],
     in_progress_status="Composing",
-    description="A meeting invitation the user can review, edit, and schedule.",
+    description="A new meeting invitation the user can review, edit, and schedule. Emit <draft_meeting_invite> when proposing a brand-new meeting; load the spec for the required time and attendee fields.",
     agent=["MainAgent", "MeetingsAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

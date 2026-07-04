@@ -12,7 +12,7 @@ from framework.artifacts import artifact
     supports_streaming=False,
     display_mode="inline",
     auto_open="never",
-    description="An interactive calendar view loaded from a tool result.",
+    description="Interactive calendar view of meetings and free/busy slots. Emit the <calendar> tag using tool results per your core UI instructions (which carry its full contract); use for availability, scheduling, and meeting overviews.",
     agent=["MainAgent", "MeetingsAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

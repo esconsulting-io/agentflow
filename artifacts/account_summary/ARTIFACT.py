@@ -18,14 +18,10 @@ from framework.tools.result_summarizers import register_cached_tool
         ("polish", "Finalizing the briefing..."),
     ),
     display_mode="panel",
-    description="Structured account briefing produced by the account_summary tool.",
+    description="Structured account briefing synthesizing relationship, activity, and status. Surface it by emitting the ref tag after the account_summary tool returns a cache_id; use when the user wants an at-a-glance account overview.",
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
-    """**Account Summary:**
-    `<account_summary ref="CACHE_ID" />` — emit after `account_summary` returns. The tool result carries a `cache_id`; the self-closing ref tag resolves to the full payload at render time.
-    To revise: add `id="art_xxx"` attribute.
-    """
     summary_text = result.get("summary", "")
     raw_name = result.get("account_name")
     account_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None

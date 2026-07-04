@@ -5,11 +5,16 @@
 Each `artifacts/<type>/ARTIFACT.py` file defines one `@artifact`-decorated
 summarizer function. The decorator:
 
-  - **teaching prompt** (``ArtifactDefault.body``) comes from a sibling
-    ``PROMPT.md`` if present, otherwise from the decorated function's
-    docstring. The ``available_artifacts`` system block surfaces it to the
-    LLM. File-based prompts are recommended for anything longer than a line
-    or two — editors give them syntax highlighting and avoid the Python
+  - **Level-1 summary** (``ArtifactDefault.description``) is a required 1–2
+    sentence blurb — what the artifact is and when to use it. Only this is
+    injected into every request's ``available_artifacts`` system block,
+    mirroring how ``available_skills`` injects only name + description.
+  - **Level-2 teaching prompt** (``ArtifactDefault.body``) carries the full
+    tag contract. It comes from a sibling ``PROMPT.md`` if present, otherwise
+    from the decorated function's docstring, and is loaded on demand via the
+    ``load_artifact_spec`` tool rather than injected into the cached prefix.
+    File-based prompts are recommended for anything longer than a line or
+    two — editors give them syntax highlighting and avoid the Python
     indent-hygiene dance.
   - **function body** becomes the summarizer, registered into
     ``_SUMMARIZERS`` under the same name as the type.
@@ -32,6 +37,7 @@ import re
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
+from pydantic_core import ErrorDetails
 
 from config.settings import MAIN_AGENT_NAME
 from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
@@ -71,7 +77,7 @@ _STATE_SCHEMAS: dict[str, type[BaseModel]] = {}
 class ArtifactStateValidationError(ValueError):
     """Raised when artifact runtime state does not match its declared schema."""
 
-    def __init__(self, type_name: str, errors: list[dict[str, object]]) -> None:
+    def __init__(self, type_name: str, errors: list[ErrorDetails]) -> None:
         self.type_name = type_name
         self.errors = errors
         super().__init__(f"State for artifact type '{type_name}' does not match its declared schema.")
@@ -80,7 +86,7 @@ class ArtifactStateValidationError(ValueError):
 class ArtifactContentValidationError(ValueError):
     """Raised when artifact content does not match its declared schema."""
 
-    def __init__(self, type_name: str, errors: list[dict[str, object]]) -> None:
+    def __init__(self, type_name: str, errors: list[ErrorDetails]) -> None:
         self.type_name = type_name
         self.errors = errors
         super().__init__(f"Content for artifact type '{type_name}' does not match its declared schema.")
@@ -192,17 +198,21 @@ def artifact(
     progress_updates: Sequence[ProgressPhrase | tuple[str, str] | dict[str, str]] = (),
     progress_update_interval_bytes: int = 1600,
     backend_actions: Sequence[str] = (),
-    description: str = "",
+    description: str,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
     """Register an artifact type: metadata + teaching prompt + summarizer.
 
     The decorated function:
       - Its body summarizes artifact content into a compact preview dict.
-      - Its teaching prompt — surfaced to the LLM via the
-        ``available_artifacts`` system block — comes from a sibling
-        ``PROMPT.md`` in the same folder as the ARTIFACT.py if present,
-        otherwise from the decorated function's docstring.
+      - Its teaching prompt — the Level-2 full tag contract loaded on demand
+        via ``load_artifact_spec`` — comes from a sibling ``PROMPT.md`` in the
+        same folder as the ARTIFACT.py if present, otherwise from the
+        decorated function's docstring.
+
+    ``description`` is the required Level-1 catalog summary: a 1–2 sentence
+    statement of what the artifact is and when to emit it, and the only
+    artifact text injected into every request via ``available_artifacts``.
 
     ``actions`` maps action names to their spec:
       - ``StateAction(timestamp_key=...)`` fires on ``PATCH /state``
@@ -259,6 +269,13 @@ def artifact(
         raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {_MAX_NAME_LENGTH} chars.")
     if not label:
         raise ValueError(f"@artifact(artifact_type={type_name!r}) requires a non-empty label.")
+    if not description or not description.strip():
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) requires a non-empty description — the 1–2 sentence "
+            "Level-1 catalog summary (what the artifact is and when to use it) surfaced in "
+            "<available_artifacts>. The full tag contract lives in the teaching body loaded on demand via "
+            "load_artifact_spec."
+        )
     if auto_open not in _AUTO_OPEN_VALUES:
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) auto_open must be one of {sorted(_AUTO_OPEN_VALUES)!r}."
@@ -348,7 +365,7 @@ def artifact(
         register_default(
             ArtifactDefault(
                 name=type_name,
-                description=description or label,
+                description=description,
                 body=teaching,
                 label=label,
                 icon=icon,

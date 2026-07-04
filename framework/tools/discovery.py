@@ -102,6 +102,7 @@ def import_internal_capability_modules(*, raise_on_failure: bool = True) -> Tool
         "tools.internal.plan_update",
         "tools.internal.ask_question",
         "tools.internal.load_skill",
+        "tools.internal.load_artifact_spec",
         "tools.internal.cached_result",
     ):
         _import_module(module, result)

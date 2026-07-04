@@ -11,7 +11,7 @@ from framework.artifacts import artifact
     in_progress_status="Voting",
     auto_open="on_output",
     supports_streaming=False,
-    description="A deliberated multi-LLM vote with final tally from the Model Election tool.",
+    description="A deliberated multi-LLM vote with a final tally, produced by the Model Election tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     # Tool-driven artifact. Content is written by the model_election tool as it
