@@ -24,12 +24,14 @@ Agent names here must match the `name` column in the `agents` database table.
 | `agents/records_agent.py` | RecordsAgent | Record management |
 | `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
-| `agents/jedi_agent.py` | JediAgent | Jedi Council debater (tool-only invocation) |
 | `agents/snowflake_agent.py` | SnowflakeAgent | Tenant Snowflake analytics SQL (`syncly` / `raw_data`) |
+| `agents/slack_agent.py` | SlackAgent | Slack thread interpretation, response drafting, follow-up extraction |
+| `agents/model_council_agent.py` | ModelCouncilAgent | Model Council debater (tool-only invocation via the `model_council` tool) |
+| `agents/default_sub_agent.py` | DefaultSubAgent | General-purpose delegated worker (inherits parent tools) |
 
 ## Agent Class Hierarchy
 - `Executable` (`framework/models/executable.py`) — abstract base class (ABC)
-- `Agent` (`framework/agents/agent.py`) — full-featured base class (~2500 lines)
+- `Agent` (`framework/agents/agent.py`) — full-featured base class (~4300 lines)
 - `SubAgent` (`framework/agents/sub_agent.py`) — extends Agent for sub-agent behavior
 
 ### Multimodal Capability Input

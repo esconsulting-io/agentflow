@@ -272,7 +272,7 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 
 ## Daily PR Digest Workflow
 `.github/workflows/daily-pr-digest.yml` is a scheduled / manual digest run that delegates to the
-shared reusable workflow `SynclyUS/actions/.github/workflows/daily-pr-digest.yml@main`. It runs
+shared reusable workflow `esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main`. It runs
 on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
 `digest_timezone: UTC`, posts to the channel in `vars.DAILY_PR_DIGEST_SLACK_CHANNEL_ID`, and
 inherits secrets. Because logic is owned by the shared action, edits should target inputs

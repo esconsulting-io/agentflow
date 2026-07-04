@@ -8,7 +8,7 @@ alwaysApply: true
 Production AI agent framework: FastAPI backend with modular agents, tool-sharing, knowledge base integration, and real-time streaming. No frontend in this repo.
 
 ## Companion Repo Context
-- AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`; use `main` as the base branch unless the user says otherwise.
+- AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`. Open PRs against its `main` branch (`es/main` is the local tracking ref for that upstream); use it as the base unless the user says otherwise.
 - Syncly SPA lives at `/Users/justinswansburg/Syncly/snc-spa`; use `main` as the base branch for SPA work.
 - Syncly API lives at `/Users/justinswansburg/Syncly/api`; use `main` as the base branch for API work.
 - Agent chat mention changes usually span all three: SPA trigger/search/render/drawers, API GraphQL/data providers, and AgentFlow `context_refs` hydration/enrichment.
@@ -28,8 +28,10 @@ agents/                    # Agent implementations
   records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
   tasks_agent.py           # TasksAgent — task management
-  jedi_agent.py            # JediAgent — Jedi Council debater (tool-only invocation)
   snowflake_agent.py       # SnowflakeAgent — tenant Snowflake analytics SQL
+  slack_agent.py           # SlackAgent — Slack thread interpretation and drafting
+  model_council_agent.py   # ModelCouncilAgent — Model Council debater (tool-only invocation)
+  default_sub_agent.py     # DefaultSubAgent — general-purpose delegated worker
 
 framework/                 # Core framework
   bootstrap/               # Application startup and tenant bootstrap convergence
@@ -87,7 +89,7 @@ clients/                   # Client-specific integrations and one-off pipelines
 demos/                     # Partner demos (env-gated, loaded from `agents/__init__.py`)
 config/                    # Settings, search/chunking defaults
 scripts/                   # DB migration, seeding, diagnostics, evaluation scripts
-migrations/versions/       # Alembic migrations (currently through 0064_memory_fts_columns)
+migrations/versions/       # Alembic migrations (currently through 0116_mention_manifest_display_contract)
 docker/                    # Docker startup scripts
 sql/                       # SQL init scripts (extensions, tenant DB creation)
 credentials/               # Service account credentials (SHOULD be gitignored)
