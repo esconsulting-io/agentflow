@@ -125,7 +125,6 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
@@ -187,7 +186,6 @@ async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=True,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))
@@ -365,7 +363,6 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         id="agent_123",
         name="FactoryGateAgent",
         is_system_agent=True,
-        enable_planning=False,
         enable_reflection=False,
     )
     mock_db = SimpleNamespace(get_agent=AsyncMock(return_value=agent_data))

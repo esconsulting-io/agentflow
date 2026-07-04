@@ -809,7 +809,6 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
             voice="default",
             style="default",
             verbosity="medium",
-            enable_planning=False,
             enable_reflection=False,
             max_reflection_attempts=3,
         ),

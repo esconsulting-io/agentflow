@@ -2,7 +2,7 @@
 Agent Models
 
 Agent configuration models and outcome models for agent capabilities like
-planning, reflection, and knowledge base integration.
+reflection and knowledge base integration.
 """
 
 from datetime import datetime
@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from config.settings import (
     DEFAULT_AGENT_LLM_CONFIG,
-    DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
@@ -97,7 +96,6 @@ class AgentConfig(BaseAgentInfo):
     presence_penalty: float | None = None  # Topic diversity penalty (-2.0 to 2.0)
 
     # Capability toggles
-    enable_planning: bool = DEFAULT_ENABLE_PLANNING
     enable_reflection: bool = DEFAULT_ENABLE_REFLECTION
     max_reflection_attempts: int = DEFAULT_MAX_REFLECTION_ATTEMPTS
 

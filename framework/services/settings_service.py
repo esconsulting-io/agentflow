@@ -53,7 +53,7 @@ DEFAULT_SETTINGS = {
     },
     "personalization": dict(DEFAULT_PERSONALIZATION),
     "appearance": {"chatBackgroundCss": ""},
-    "capabilities": {"enablePlanning": False, "enableReflection": False},
+    "capabilities": {"enableReflection": False},
     "generation": {
         "maxTokensOverride": None,
         "topPOverride": None,

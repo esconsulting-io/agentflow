@@ -1086,7 +1086,6 @@ class BaseAgentRequest(BaseModel):
 
     # Conversation-specific capability overrides. These default from user
     # settings when absent and are passed through to Agent._do().
-    enable_planning: bool | None = None
     enable_reflection: bool | None = None
 
     # LLM overrides
@@ -1658,7 +1657,6 @@ class AgentConfigResponse(BaseModel):
     voice: str
     style: str
     verbosity: str
-    enable_planning: bool
     enable_reflection: bool
     max_reflection_attempts: int
     knowledge_bases: list[str] | None
@@ -1684,7 +1682,6 @@ class AgentConfigUpdate(BaseModel):
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
-    enable_planning: bool | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
     knowledge_bases: list[str] | None = None

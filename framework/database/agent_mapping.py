@@ -27,7 +27,6 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         voice=getattr(db_agent, "voice", None) or DEFAULT_PERSONALIZATION["voice"],
         style=getattr(db_agent, "style", None) or DEFAULT_PERSONALIZATION["style"],
         verbosity=getattr(db_agent, "verbosity", None) or DEFAULT_PERSONALIZATION["verbosity"],
-        enable_planning=db_agent.enable_planning,
         enable_reflection=db_agent.enable_reflection,
         max_reflection_attempts=db_agent.max_reflection_attempts,
         knowledge_bases=None,

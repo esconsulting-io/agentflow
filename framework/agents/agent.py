@@ -95,7 +95,7 @@ from framework.observability.llmobs import (
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.prompts.templates import PLANNING_DIRECTIVE, REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
+from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
 from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
@@ -128,7 +128,6 @@ DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
-PLAN_LIFECYCLE_TOOL_NAMES = frozenset({PLANNING_TOOL_NAME, UPDATE_PLAN_TOOL_NAME})
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
@@ -389,7 +388,6 @@ class Agent(PromptMixin, Executable):
         style: str | None = None,
         verbosity: str | None = None,
         system_prompt: str | None = None,
-        enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
@@ -419,7 +417,6 @@ class Agent(PromptMixin, Executable):
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
             system_prompt: Custom system prompt
-            enable_planning: Enable planning capabilities
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
             max_conversation_messages: Maximum total messages before pruning
@@ -439,7 +436,6 @@ class Agent(PromptMixin, Executable):
             "style": style,
             "verbosity": verbosity,
             "system_prompt": system_prompt,
-            "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
@@ -832,7 +828,6 @@ class Agent(PromptMixin, Executable):
     def get_capabilities(self) -> dict[str, bool]:
         """Get agent capabilities."""
         return {
-            "planning": self.config.enable_planning,
             "reflection": self.config.enable_reflection,
         }
 
@@ -2081,7 +2076,6 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None = None,
         reasoning_summary: str | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_planning: bool | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
         mcp_use_user_credential: bool = False,
@@ -2151,7 +2145,6 @@ class Agent(PromptMixin, Executable):
                 reasoning_effort=reasoning_effort,
                 reasoning_summary=reasoning_summary,
                 tool_choice=tool_choice,
-                enable_planning=enable_planning,
                 enable_reflection=enable_reflection,
                 selected_tools=selected_tools,
                 mcp_use_user_credential=mcp_use_user_credential,
@@ -2263,7 +2256,6 @@ class Agent(PromptMixin, Executable):
         reasoning_effort: str | None,
         reasoning_summary: str | None,
         tool_choice: str | dict[str, Any] | None = None,
-        enable_planning: bool | None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
         mcp_use_user_credential: bool,
@@ -2476,10 +2468,7 @@ class Agent(PromptMixin, Executable):
         )
 
         max_reflection_attempts = self.config.max_reflection_attempts
-        effective_capabilities = {
-            "planning": (enable_planning if enable_planning is not None else self.config.enable_planning),
-            "reflection": (enable_reflection if enable_reflection is not None else self.config.enable_reflection),
-        }
+        effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection
 
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
@@ -2495,16 +2484,6 @@ class Agent(PromptMixin, Executable):
                 cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
                 allowed_tool_names = self._tool_names_from_definitions(cached_tools)
                 selected_tools_result["tool_count"] = len(cached_tools)
-
-            # ``enable_planning`` is instruction-only: the planning tool is a normal
-            # decorator-targeted tool. When enabled — and only when the LLM actually
-            # has the plan lifecycle pair available for this run — bias the model
-            # toward it with a per-turn system reminder. It rides on the user message
-            # (after the prompt cache breakpoints, see
-            # ``_inject_runtime_context_into_messages``), so it honors the
-            # per-request toggle without invalidating the cached system/tools prefix.
-            if effective_capabilities["planning"] and PLAN_LIFECYCLE_TOOL_NAMES.issubset(allowed_tool_names):
-                request_context.add_user_prompt_blocks(reminders=[PLANNING_DIRECTIVE])
 
             system_messages_result: dict[str, Any] = {}
             with trace_recorder.capture(
@@ -2598,7 +2577,7 @@ class Agent(PromptMixin, Executable):
                 injection_invariants=injection_invariants,
                 max_turns=resolved_max_turns,
                 max_reflection_attempts=max_reflection_attempts,
-                effective_capabilities=effective_capabilities,
+                effective_reflection=effective_reflection,
                 resolved_tenant_model=resolved_tenant_model,
                 mcp_use_user_credential=mcp_use_user_credential,
                 original_user_content=original_user_content,
@@ -2813,10 +2792,7 @@ class Agent(PromptMixin, Executable):
         # later refinement of this decision. Buffering when the judge ends up
         # skipped is harmless — the buffered events are flushed on the approve
         # path.
-        will_reflect = (
-            run_state.effective_capabilities["reflection"]
-            and ts.reflection_attempts < run_state.max_reflection_attempts
-        )
+        will_reflect = run_state.effective_reflection and ts.reflection_attempts < run_state.max_reflection_attempts
         buffered_events: list[Event] = []
 
         turn_result: ChatTurnResult | None = None

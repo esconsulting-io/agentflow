@@ -57,17 +57,6 @@ CRITICAL:
 """
 )
 
-# Injected as a per-turn system reminder (on the user message, after the prompt
-# cache breakpoints) when planning is enabled for the turn. It biases the model
-# toward the planning tool without forcing it, and points reuse at the existing
-# plan so a follow-up updates it instead of creating a duplicate.
-PLANNING_DIRECTIVE = dedent(
-    """\
-    For a non-trivial, multi-step request, use the `planning` tool to lay out the steps before doing the work. \
-    If a plan already exists for the current task, update it with `update_plan` rather than creating a new one. \
-    Skip planning for simple, single-step requests."""
-)
-
 REFLECTION_RUBRIC = dedent(
     """\
 <context>
@@ -156,7 +145,6 @@ Return only the rewritten query, no additional text.
 )
 
 __all__ = [
-    "PLANNING_DIRECTIVE",
     "PLANNING_PROMPT",
     "REFLECTION_RUBRIC",
     "REFLECTION_CONVERSATION_TEMPLATE",

@@ -16,7 +16,6 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from config.settings import (
-    DEFAULT_ENABLE_PLANNING,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_RESEARCH_MAX_ITERATIONS,
     DEFAULT_RESEARCH_PLANNING_LLM_CONFIG,
@@ -153,7 +152,7 @@ class ResearchState:
     current_quality_score: float | None = None
 
     # Phase flags
-    use_planning: bool = DEFAULT_ENABLE_PLANNING
+    use_planning: bool = False
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION
 
     # Cognitive phase results
@@ -440,7 +439,7 @@ async def deep_research(
     quality_threshold: DeepResearchQualityThreshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
     sources_per_iteration: DeepResearchSourcesPerIteration = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
     # Optional cognitive phases
-    use_planning: bool = DEFAULT_ENABLE_PLANNING,  # Strategic research planning
+    use_planning: bool = False,  # Strategic research planning
     use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
     # Advanced options
     include_citations: bool = True,  # Include source citations

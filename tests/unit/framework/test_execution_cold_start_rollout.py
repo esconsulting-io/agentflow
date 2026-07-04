@@ -565,7 +565,6 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         max_conversation_messages=4,
         keep_messages=2,
         max_turns=1,
-        enable_planning=False,
         enable_reflection=False,
     )
     agent._db_agent_id = "agent-db-id"

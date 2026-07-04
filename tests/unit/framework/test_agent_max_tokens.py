@@ -239,7 +239,7 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
         injection_invariants=RuntimeContextInvariants(),
         max_turns=3,
         max_reflection_attempts=0,
-        effective_capabilities={"reflection": False},
+        effective_reflection=False,
         original_user_content="calculate",
         reflection_history=[],
         turn_state=TurnState(),

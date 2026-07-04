@@ -54,7 +54,6 @@ class _DbAgent:
     voice: str = "default"
     style: str = "default"
     verbosity: str = "medium"
-    enable_planning: bool = False
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
     max_conversation_messages: int = 50
@@ -85,7 +84,6 @@ class _DbAgent:
             voice=agent.voice,
             style=agent.style,
             verbosity=agent.verbosity,
-            enable_planning=agent.enable_planning,
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             max_conversation_messages=agent.max_conversation_messages,

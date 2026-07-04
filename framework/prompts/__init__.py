@@ -46,7 +46,6 @@ from framework.prompts.models import (
     UserContext,
 )
 from framework.prompts.templates import (
-    PLANNING_DIRECTIVE,
     PLANNING_PROMPT,
     QUERY_REWRITE_PROMPT,
     REFINEMENT_PROMPT,
@@ -76,7 +75,6 @@ __all__ = [
     "format_file_attachments",
     "format_single_file_attachment",
     # Templates (used by agent capabilities)
-    "PLANNING_DIRECTIVE",
     "PLANNING_PROMPT",
     "REFINEMENT_PROMPT",
     "QUERY_REWRITE_PROMPT",

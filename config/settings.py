@@ -309,7 +309,6 @@ DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
-DEFAULT_ENABLE_PLANNING = False
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
 # the baseline schema's ``server_default="3"`` so no migration is needed; the
@@ -694,7 +693,6 @@ __all__ = [
     "DEFAULT_REFLECTION_LLM_MODEL",
     "DEFAULT_PLANNING_LLM_CONFIG",
     "DEFAULT_PLANNING_LLM_MODEL",
-    "DEFAULT_ENABLE_PLANNING",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",

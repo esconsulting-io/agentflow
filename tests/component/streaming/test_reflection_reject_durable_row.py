@@ -194,7 +194,6 @@ class _ReflectionDraftAgent(Agent):
     ) -> None:
         super().__init__(
             name="ReflectionDraftAgent",
-            enable_planning=False,
             enable_reflection=enable_reflection,
             max_turns=6,
             llm_service=llm_service,

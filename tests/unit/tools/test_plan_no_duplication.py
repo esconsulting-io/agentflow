@@ -4,11 +4,6 @@ Reproduces the user-reported duplication scenario at the tool boundary: ask for
 a plan (``planning``), then ask to change it (``update_plan``). The assertions
 prove a single ``draft_plan`` artifact is created and the *same* artifact is
 mutated in place (version bumped, step status changed) — never a second plan.
-
-The companion ``tests/unit/framework/test_planning_no_auto_run.py`` proves the
-other half: with ``enable_planning=True`` the agent no longer auto-invokes the
-planning capability before the turn loop, which is what used to mint the
-invisible second plan.
 """
 
 import json
@@ -24,24 +19,23 @@ from tools.internal import plan_update, planning
 pytestmark = [pytest.mark.unit]
 
 
-def test_planning_tool_registered_without_enable_planning():
-    """The decoupled planning tool attaches to its target agents via the normal
-    registration path with enable_planning OFF, and is not exposed to agents that
-    are not decorator-targeted."""
-    main = Agent(name="MainAgent", llm_service=None, enable_planning=False, enable_reflection=False)
+def test_planning_tool_registered_on_target_agents():
+    """The planning tool attaches to its decorator-targeted agents via the normal
+    registration path, and is not exposed to agents that are not targeted."""
+    main = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
     main._ensure_initialized()
     assert "planning" in main.tool_manager.tools
     assert "update_plan" in main.tool_manager.tools
 
-    other = Agent(name="UnrelatedAgent", llm_service=None, enable_planning=False)
+    other = Agent(name="UnrelatedAgent", llm_service=None)
     other._ensure_initialized()
     assert "planning" not in other.tool_manager.tools
 
 
 def test_planning_is_a_normal_tool_not_a_capability():
-    """`planning` is decoupled from `enable_planning`: it is a normal, always-available
-    decorator-targeted tool (like `update_plan`), disablable via the tool catalog.
-    `reflection` remains the only capability tool (it has no LLM-callable tool)."""
+    """`planning` is a normal, always-available decorator-targeted tool (like
+    `update_plan`), disablable via the tool catalog. `reflection` remains the only
+    capability tool (it has no LLM-callable tool)."""
     assert tool_registry.is_capability_tool("planning") is False
     assert "planning" not in tool_registry.get_capability_tools()
     assert tool_registry.is_capability_tool("reflection") is True

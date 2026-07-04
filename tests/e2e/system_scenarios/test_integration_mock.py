@@ -1149,7 +1149,6 @@ async def test_performance_benchmarks(performance_monitor, _enhanced_mock_llm_se
     perf_agent = Agent(
         name=f"PerfTestAgent_{id(performance_monitor)}",
         description="Isolated agent for performance testing",
-        enable_planning=True,
         enable_reflection=True,
     )
 

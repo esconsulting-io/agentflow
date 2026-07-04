@@ -87,7 +87,6 @@ class TestMeetingsAgentSimple:
         config = meetings_agent.config
 
         # Verify execution capabilities settings
-        assert config.enable_planning is False
         assert config.enable_reflection is False
 
         # Tool manager should exist
@@ -245,7 +244,6 @@ class TestMeetingsAgentSimple:
         config = meetings_agent.config
 
         # Verify execution settings
-        assert config.enable_planning is False, "Planning should be disabled for direct operations"
         assert config.enable_reflection is False, "Reflection should be disabled for direct operations"
 
         assert config.system_prompt is not None

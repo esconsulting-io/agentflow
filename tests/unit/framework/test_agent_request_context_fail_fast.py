@@ -30,7 +30,6 @@ async def test_prepare_run_propagates_request_context_failures(monkeypatch):
             verbosity=None,
             reasoning_effort=None,
             reasoning_summary=None,
-            enable_planning=None,
             enable_reflection=None,
             selected_tools=None,
             mcp_use_user_credential=None,

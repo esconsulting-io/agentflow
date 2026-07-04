@@ -128,7 +128,6 @@ class SubAgentCreateRequest(BaseModel):
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")
-    enable_planning: bool = Field(default=False, description="Enable planning capability")
     enable_reflection: bool = Field(default=False, description="Enable reflection capability")
     require_approval: StrictBool = Field(default=False, description="Require approval before dispatch")
     voice: str = Field(default="default", description="Default response voice")
@@ -170,7 +169,6 @@ class SubAgentUpdateRequest(BaseModel):
     icon_type: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    enable_planning: bool | None = None
     enable_reflection: bool | None = None
     require_approval: StrictBool | None = None
     voice: str | None = None
@@ -222,7 +220,6 @@ class SubAgentResponse(BaseModel):
     created_by_user_id: str | None  # Auth0 user ID
     tool_count: int
     enabled: bool
-    enable_planning: bool
     enable_reflection: bool
     require_approval: bool
     voice: str
@@ -273,7 +270,6 @@ async def _build_sub_agent_response(
         created_by_user_id=agent.created_by_user_id,
         tool_count=agent.tool_count,
         enabled=enabled,
-        enable_planning=agent.enable_planning,
         enable_reflection=agent.enable_reflection,
         require_approval=_require_approval_from_metadata(agent),
         voice=agent.voice,
@@ -398,7 +394,6 @@ async def create_sub_agent(
             icon_type=request.icon_type,
             icon_color=request.icon_color,
             animation_type=request.animation_type,
-            enable_planning=request.enable_planning,
             enable_reflection=request.enable_reflection,
             require_approval=request.require_approval,
             voice=request.voice,
@@ -515,7 +510,6 @@ async def get_sub_agent_config(
         "voice": sub_config.voice,
         "style": sub_config.style,
         "verbosity": sub_config.verbosity,
-        "enable_planning": sub_config.enable_planning,
         "enable_reflection": sub_config.enable_reflection,
         "require_approval": _require_approval_from_metadata(agent),
         "max_reflection_attempts": sub_config.max_reflection_attempts,

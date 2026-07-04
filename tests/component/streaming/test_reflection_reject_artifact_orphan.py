@@ -175,7 +175,6 @@ class _ReflectionDraftAgent(Agent):
         # real auto-initialized service.
         super().__init__(
             name="ReflectionDraftAgent",
-            enable_planning=False,
             enable_reflection=enable_reflection,
             max_turns=4,
             llm_service=llm_service,

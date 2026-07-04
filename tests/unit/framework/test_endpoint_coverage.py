@@ -123,22 +123,18 @@ class TestRemovedFieldsRejected:
             message="Test message",
             conversation_id="conv-123",
             message_id="msg-456",
-            enable_planning=True,
             enable_reflection=False,
         )
 
-        assert request.enable_planning is True
         assert request.enable_reflection is False
 
     def test_agent_config_update_accepts_admin_capability_toggles(self):
         """Admin config updates can persist agent-level capability flags."""
         request = AgentConfigUpdate(
-            enable_planning=True,
             enable_reflection=False,
             max_reflection_attempts=2,
         )
 
-        assert request.enable_planning is True
         assert request.enable_reflection is False
         assert request.max_reflection_attempts == 2
 
@@ -174,7 +170,7 @@ class TestRemovedFieldsRejected:
     def test_chat_request_does_not_default_capabilities_from_user_settings(self):
         """User settings must NOT silently populate per-request capability flags.
 
-        Capabilities like ``enable_planning`` / ``enable_reflection`` are admin-controlled
+        Capabilities like ``enable_reflection`` are admin-controlled
         — letting user settings auto-fill them would route around that gate.
         Explicit values in the request body still flow through
         ``_build_runtime_kwargs(include_capability_overrides=True)``.
@@ -187,11 +183,10 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {"capabilities": {"enablePlanning": True, "enableReflection": True}},
+            {"capabilities": {"enableReflection": True}},
             include_model=False,
         )
 
-        assert request.enable_planning is None
         assert request.enable_reflection is None
 
     def test_chat_request_applies_reasoning_defaults_from_user_settings(self):

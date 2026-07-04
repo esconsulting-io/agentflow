@@ -56,7 +56,6 @@ class RealTestDataFactory:
         agent = Agent(
             name=agent_name,
             description=f"Real test agent created at {datetime.now(timezone.utc)}",
-            enable_planning=True,
         )
 
         # Create REAL tools that actually work

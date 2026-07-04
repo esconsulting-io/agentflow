@@ -1,6 +1,6 @@
 """
 Agent decorator for configuring Agent classes with common settings.
-@agent(name="MyAgent", description="...", enable_planning=True, ...)
+@agent(name="MyAgent", description="...", enable_reflection=True, ...)
 """
 
 from collections.abc import Callable
@@ -25,7 +25,6 @@ def agent(
     icon: str | None = None,
     icon_type: str | None = None,
     label: str | None = None,
-    enable_planning: bool = False,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
@@ -80,7 +79,6 @@ def agent(
             resolved_system_prompt=resolved_system_prompt,
             icon=icon,
             icon_type=icon_type,
-            enable_planning=enable_planning,
             enable_reflection=enable_reflection,
             custom_instructions=custom_instructions,
             additional_context_for_prompt=additional_context_for_prompt,

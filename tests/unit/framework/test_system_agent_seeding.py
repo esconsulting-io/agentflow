@@ -27,12 +27,10 @@ def test_agent_bootstrap_persists_capability_flags():
         "CapabilityAgent",
         {
             "description": "test",
-            "enable_planning": True,
             "enable_reflection": True,
         },
     )
 
-    assert agent_data["enable_planning"] is True
     assert agent_data["enable_reflection"] is True
     assert agent_data["voice"] == "default"
     assert agent_data["style"] == "default"

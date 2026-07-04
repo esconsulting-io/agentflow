@@ -595,7 +595,6 @@ async def test_fast_integration(_ensure_tools_loaded):
         agent = Agent(
             name="FastIntegrationAgent",
             description="Fast agent for integration testing",
-            enable_planning=True,
             llm_config={
                 "max_tokens": FAST_CONFIG["max_tokens"],
                 "temperature": FAST_CONFIG["temperature"],

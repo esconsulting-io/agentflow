@@ -131,7 +131,6 @@ async def test_run_goal_continuation_follow_up_runs_root_agent_and_checkpoints(
     assert "msg_1" in follow_up_kwargs["prompt"]
 
     run_kwargs = follow_up_kwargs["run_kwargs"]
-    assert run_kwargs["enable_planning"] is False
     assert run_kwargs["enable_reflection"] is False
     assert "selected_tools" not in run_kwargs
     request_context = run_kwargs["request_context"]

@@ -1051,7 +1051,6 @@ async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatc
     # Finding B/C: the woken parent gets its full toolset (selected_tools omitted
     # ⇒ full set) so it can actually reply via message_sub_agent etc.
     assert "selected_tools" not in seed_calls["run_kwargs"]
-    assert seed_calls["run_kwargs"]["enable_planning"] is False
     assert seed_calls["run_kwargs"]["enable_reflection"] is False
 
 

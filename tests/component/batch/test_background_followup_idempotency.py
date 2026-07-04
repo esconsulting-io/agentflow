@@ -37,7 +37,6 @@ async def test_background_followup_uses_shared_runner_with_idempotent_seed():
     assert kwargs["run_on_duplicate_seed"] is True
     assert kwargs["run_kwargs"] == {
         "selected_tools": [],
-        "enable_planning": False,
         "enable_reflection": False,
     }
     assert "- status: completed" in kwargs["prompt"]

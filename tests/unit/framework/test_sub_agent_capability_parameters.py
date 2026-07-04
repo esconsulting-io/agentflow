@@ -28,7 +28,6 @@ pytestmark = [
     description="Test sub-agent for capability parameter testing",
     parents=["MainAgent"],
     enable_reflection=False,
-    enable_planning=False,
 )
 class CapabilitySubAgentForTest(SubAgent):
     """Test sub-agent that should accept capability parameters."""
@@ -74,7 +73,6 @@ class TestSubAgentCapabilityParameters:
         """Test that sub-agents can be instantiated with capability config."""
         sub = CapabilitySubAgentForTest()
         assert sub.name == "TestCapabilitySubAgent"
-        assert sub.config.enable_planning is False
 
     def test_sub_agent_config_values(self):
         """Test that sub-agent config reflects decorator parameters."""
@@ -82,7 +80,6 @@ class TestSubAgentCapabilityParameters:
 
         # These should match the decorator parameters
         assert sub.config.enable_reflection is False
-        assert sub.config.enable_planning is False
         assert sub.config.llm_config["model"] == DEFAULT_TOOL_LLM_MODEL
 
     def test_sub_agent_partial_llm_config_preserves_tool_model_default(self):
@@ -346,7 +343,6 @@ class TestSubAgentCapabilityParameters:
                 history_preloaded=True,
                 max_turns=3,
                 selected_tools=["lookup"],
-                enable_planning=True,
                 enable_reflection=False,
                 reasoning_summary="auto",
             )
@@ -360,6 +356,5 @@ class TestSubAgentCapabilityParameters:
         assert captured_run_kwargs["history_preloaded"] is True
         assert captured_run_kwargs["max_turns"] == 3
         assert captured_run_kwargs["selected_tools"] == ["lookup"]
-        assert captured_run_kwargs["enable_planning"] is True
         assert captured_run_kwargs["enable_reflection"] is False
         assert captured_run_kwargs["reasoning_summary"] == "auto"

@@ -64,7 +64,6 @@ class _ReflectionAgent(Agent):
     def __init__(self, reflect_outcomes: list[tuple[bool, str]]):
         super().__init__(
             name="ReflectionAgent",
-            enable_planning=False,
             enable_reflection=True,
             max_turns=5,
         )
@@ -441,7 +440,6 @@ async def test_verifying_status_absent_when_reflection_disabled():
         def __init__(self):
             super().__init__(
                 name="NoReflectAgent",
-                enable_planning=False,
                 enable_reflection=False,
                 max_turns=2,
             )
@@ -784,7 +782,6 @@ async def test_refinement_event_absent_when_reflection_disabled():
         def __init__(self):
             super().__init__(
                 name="NoReflectAgent",
-                enable_planning=False,
                 enable_reflection=False,
                 max_turns=2,
             )
@@ -927,7 +924,7 @@ def _dispatch_run_state() -> _RunState:
         injection_invariants=RuntimeContextInvariants(),
         max_turns=5,
         max_reflection_attempts=3,
-        effective_capabilities={"planning": False, "reflection": True, "retrieval": False},
+        effective_reflection=True,
         original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(),

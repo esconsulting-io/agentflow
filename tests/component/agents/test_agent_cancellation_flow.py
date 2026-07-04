@@ -42,7 +42,7 @@ async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(m
         injection_invariants=RuntimeContextInvariants(),
         max_turns=1,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="cancel during tool",
         reflection_history=[],
         turn_state=TurnState(),
@@ -75,7 +75,6 @@ class _ToolCallingAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationToolAgent",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=4,
         )
@@ -110,7 +109,6 @@ class _FollowUpAgent(Agent):
     def __init__(self):
         super().__init__(
             name="CancellationFollowUpAgent",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=1,
         )
@@ -312,7 +310,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     tool execution but must still be awaited (and recorded) on every exit path
     — including a tool turn that ends in a tool ERROR.
     """
-    agent = Agent(name="DeferPersistAgent", enable_planning=False, enable_reflection=False)
+    agent = Agent(name="DeferPersistAgent", enable_reflection=False)
     context = ExecutionContext(
         call_id="agent_root_defer",
         root_call_id="agent_root_defer",
@@ -328,7 +326,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="run a tool",
         reflection_history=[],
         turn_state=TurnState(),
@@ -404,7 +402,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
     cancel the dispatch filter must forward it (so the client spinner clears)
     while still dropping unrelated nested chatter.
     """
-    agent = Agent(name="CancelForwardAgent", enable_planning=False, enable_reflection=False)
+    agent = Agent(name="CancelForwardAgent", enable_reflection=False)
     token = asyncio.Event()
     token.set()
     context = ExecutionContext(
@@ -422,7 +420,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
         injection_invariants=RuntimeContextInvariants(),
         max_turns=4,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="delegate then cancel",
         reflection_history=[],
         turn_state=TurnState(),

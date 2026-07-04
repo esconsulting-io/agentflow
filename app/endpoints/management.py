@@ -480,7 +480,6 @@ def _build_agent_config_response(agent, kb_ids: list[str]) -> AgentConfigRespons
         voice=config.voice,
         style=config.style,
         verbosity=config.verbosity,
-        enable_planning=config.enable_planning,
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         knowledge_bases=kb_ids,
@@ -542,7 +541,6 @@ async def _build_agent_info(
         tool_count=len(agent.list_tools()),
         sub_agent_count=len(agent.list_sub_agents()),
         capabilities={
-            "planning": agent.config.enable_planning,
             "reflection": agent.config.enable_reflection,
         },
     )

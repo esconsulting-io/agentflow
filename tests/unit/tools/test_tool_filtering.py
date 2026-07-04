@@ -154,7 +154,6 @@ class TestAgentSelectedToolResolution:
         self.agent = Agent(
             name="TestAgent",
             description="Test agent",
-            enable_planning=False,
             enable_reflection=False,
         )
         self.agent._register_agent_specific_tools = Mock()

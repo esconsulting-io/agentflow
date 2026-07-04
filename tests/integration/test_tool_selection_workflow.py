@@ -463,7 +463,6 @@ class TestRealToolSelectionScenarios:
             ],
             "stream": True,
             "verbose": True,
-            "enable_planning": True,
             "model": "openai/gpt-5.4-mini",
         }
 
@@ -481,5 +480,4 @@ class TestRealToolSelectionScenarios:
         assert kwargs["selected_tools"] == request.selected_tools
         assert "stream" not in kwargs
         assert "verbose" not in kwargs
-        assert kwargs["enable_planning"] is True
         assert kwargs["model"] == "openai/gpt-5.4-mini"

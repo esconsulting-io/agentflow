@@ -957,7 +957,6 @@ async def _run_draft_agent(
         selected_tools=DRAFT_AGENT_SELECTED_TOOLS,
         max_turns=max_turns,
         enable_reflection=False,
-        enable_planning=False,
         request_context=request_context,
     ):
         if event.type == EventType.ERROR:

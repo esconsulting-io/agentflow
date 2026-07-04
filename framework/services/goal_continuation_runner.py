@@ -64,7 +64,6 @@ async def run_goal_continuation_follow_up(record: GoalContinuationRequestRecord)
             run_on_duplicate_seed=True,
             run_kwargs={
                 "request_context": context.request_context,
-                "enable_planning": False,
                 "enable_reflection": False,
             },
             conversation_run_id=conversation_run_id,

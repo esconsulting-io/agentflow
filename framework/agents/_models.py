@@ -257,7 +257,7 @@ class _RunState:
     injection_invariants: "RuntimeContextInvariants"
     max_turns: dataclasses.InitVar[int]
     max_reflection_attempts: int
-    effective_capabilities: dict[str, bool]
+    effective_reflection: bool
     # Raw user input for this turn: a plain string on text-only turns, or a
     # multimodal content-part list on vision turns. Reflection consumes this
     # so it can judge the answer against the original images.

@@ -175,7 +175,6 @@ class AgentRequestOptions(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1, alias="maxTokens")
     max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
-    enable_planning: StrictBool | None = Field(default=None, alias="enablePlanning")
     enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
     reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
     verbose: StrictBool | None = None

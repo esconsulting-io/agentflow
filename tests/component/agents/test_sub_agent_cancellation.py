@@ -89,7 +89,6 @@ class _SyncToolCallingSubAgent(SubAgent):
         super().__init__(
             name="SyncToolCallingSub",
             description="calls a sync blocking tool",
-            enable_planning=False,
             enable_reflection=False,
             max_turns=4,
         )

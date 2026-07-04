@@ -39,7 +39,6 @@ def _validate_create_shape_with_defaults(**overrides):
         "temperature": None,
         "max_tokens": None,
         "max_turns": None,
-        "enable_planning": None,
         "enable_reflection": None,
         "reasoning_effort": None,
         "verbose": None,
@@ -280,7 +279,6 @@ def test_build_agent_request_uses_shared_request_validation_and_payload_aliases(
         temperature=0.4,
         max_tokens=800,
         max_turns=5,
-        enable_planning=True,
         enable_reflection=False,
         reasoning_effort="medium",
         verbose=True,
@@ -296,7 +294,6 @@ def test_build_agent_request_uses_shared_request_validation_and_payload_aliases(
         "temperature": 0.4,
         "maxTokens": 800,
         "maxTurns": 5,
-        "enablePlanning": True,
         "enableReflection": False,
         "reasoningEffort": "medium",
         "verbose": True,
@@ -317,7 +314,6 @@ def test_build_agent_request_supports_partial_update_without_instructions():
         temperature=None,
         max_tokens=None,
         max_turns=None,
-        enable_planning=None,
         enable_reflection=None,
         reasoning_effort=None,
         verbose=None,
@@ -344,7 +340,6 @@ def test_build_agent_request_returns_none_without_agent_request_fields():
         temperature=None,
         max_tokens=None,
         max_turns=None,
-        enable_planning=None,
         enable_reflection=None,
         reasoning_effort=None,
         verbose=None,
@@ -354,7 +349,7 @@ def test_build_agent_request_returns_none_without_agent_request_fields():
 
 
 def test_build_agent_request_rejects_loose_booleans():
-    with pytest.raises(ToolError, match="enable_planning"):
+    with pytest.raises(ToolError, match="enable_reflection"):
         _build_agent_request(
             tool_name="create_automation",
             instructions="Run later.",
@@ -368,8 +363,7 @@ def test_build_agent_request_rejects_loose_booleans():
             temperature=None,
             max_tokens=None,
             max_turns=None,
-            enable_planning="true",  # type: ignore[arg-type]
-            enable_reflection=None,
+            enable_reflection="true",  # type: ignore[arg-type]
             reasoning_effort=None,
             verbose=None,
         )
@@ -398,7 +392,6 @@ def test_build_agent_request_rejects_numeric_coercion(field, value, message):
         "temperature": None,
         "max_tokens": None,
         "max_turns": None,
-        "enable_planning": None,
         "enable_reflection": None,
         "reasoning_effort": None,
         "verbose": None,

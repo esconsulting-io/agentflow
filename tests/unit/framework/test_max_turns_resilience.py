@@ -61,7 +61,7 @@ def _run_state(*, max_turns: int) -> _RunState:
         injection_invariants=RuntimeContextInvariants(),
         max_turns=max_turns,
         max_reflection_attempts=0,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="do the work",
         reflection_history=[],
         turn_state=TurnState(),
@@ -140,7 +140,6 @@ async def test_do_persists_pre_turn_trace_events(monkeypatch):
     agent = Agent(
         name="TracePersistenceAgent",
         llm_service=SimpleNamespace(),
-        enable_planning=False,
         enable_reflection=False,
         max_turns=0,
     )
@@ -184,7 +183,6 @@ async def test_do_persists_prepare_failure_trace_events(monkeypatch):
     agent = Agent(
         name="TraceFailureAgent",
         llm_service=SimpleNamespace(),
-        enable_planning=False,
         enable_reflection=False,
         max_turns=0,
     )
@@ -230,7 +228,7 @@ def captured_persist(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=0)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=0)
     context = _context()
     run_state = _run_state(max_turns=0)
 
@@ -252,7 +250,6 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     agent = Agent(
         name="ResilientAgent",
         llm_service=SimpleNamespace(),
-        enable_planning=True,
         enable_reflection=False,
         max_turns=3,
     )
@@ -279,7 +276,7 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_background_coro)
 
-    events = [event async for event in agent._do("do the work", context, max_turns=0, enable_planning=True)]
+    events = [event async for event in agent._do("do the work", context, max_turns=0)]
 
     assert [event for event in events if not is_trace_phase_event(event)] == []
     # Fresh user turn appended with no DB seq yet → no ``_seq`` key.
@@ -293,7 +290,6 @@ async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatc
     agent = Agent(
         name="ResilientAgent",
         llm_service=SimpleNamespace(),
-        enable_planning=False,
         enable_reflection=False,
         max_turns=3,
     )
@@ -318,7 +314,6 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
     agent = Agent(
         name="ResilientAgent",
         llm_service=llm,
-        enable_planning=False,
         enable_reflection=False,
         max_turns=2,
     )
@@ -340,7 +335,6 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
     agent = Agent(
         name="ResilientAgent",
         llm_service=_FailingStreamLLM(),
-        enable_planning=False,
         enable_reflection=False,
         max_turns=1,
     )
@@ -379,7 +373,7 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
 async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, captured_persist):
     """C4: a productive run whose forced wrap-up turn stays empty must still
     deliver the agent's last substantive answer, not a bare error."""
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1)
     # Simulate prior productive work: the agent already streamed this answer
@@ -437,7 +431,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
         "type": "function",
         "function": {"name": "lookup", "description": "Look things up", "parameters": {"type": "object"}},
     }
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
@@ -571,7 +565,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
             return _stream()
 
     llm = _CapturingLLM()
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=1)
     context = _context()
     context.conversation_history.extend(
         [
@@ -615,7 +609,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -647,7 +641,7 @@ async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -678,7 +672,7 @@ async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkey
 async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_persist):
     """C4: with genuinely nothing to fall back to, fail loud — the bare
     MaxTurnsExhaustedError is still emitted (no silent empty completion)."""
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1)
 
@@ -726,7 +720,7 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
 async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch, captured_persist):
     """H13: a transient empty LLM response is retried without burning one of
     the user's max_turns, and surfaces a progress event before the backoff."""
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=2)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=2)
     context = _context()
     run_state = _run_state(max_turns=2)
 
@@ -769,7 +763,7 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
     """A long, healthy run that hits scattered empty blips between productive
     turns must not die: the counter resets on output, so the cap bounds
     *consecutive* empties rather than accumulating run-wide."""
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=10)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=10)
     context = _context()
     run_state = _run_state(max_turns=10)
 
@@ -826,7 +820,7 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
 async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
     """C4 wiring: the real ``_dispatch_tool_calls`` must capture the pre-tool
     preamble so the forced-final fallback has something to surface."""
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=3)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=3)
     context = _context()
     run_state = _run_state(max_turns=3)
 
@@ -878,7 +872,7 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
-    agent = Agent(name="TraceDispatchAgent", enable_planning=False, enable_reflection=False, max_turns=3)
+    agent = Agent(name="TraceDispatchAgent", enable_reflection=False, max_turns=3)
     context = _context()
     run_state = _run_state(max_turns=3)
 
@@ -939,7 +933,7 @@ async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
     answer = "I analyzed the Q3 pipeline and found three at-risk deals."
     pretool_part_id = "seg_pretool0001"
 
-    agent = Agent(name="ResilientAgent", enable_planning=False, enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",

@@ -40,14 +40,12 @@ class TestAgentInitialization:
         agent = Agent(
             name="FullTestAgent",
             description="A fully configured test agent",
-            enable_planning=True,
             enable_reflection=True,
         )
 
         assert agent.name == "FullTestAgent"
         assert agent.description == "A fully configured test agent"
         # Fix: Access capabilities through config
-        assert agent.config.enable_planning is True
         assert agent.config.enable_reflection is True
 
     def test_agent_initialization_with_llm_service(self, isolated_service_registry):  # noqa: ARG002
@@ -169,17 +167,14 @@ class TestAgentSubAgentManagement:
 class TestAgentCapabilities:
     """Test agent capability management."""
 
-    def test_multiple_capabilities(self, full_test_environment):  # noqa: ARG002
-        """Test enabling multiple capabilities."""
+    def test_reflection_capability(self, full_test_environment):  # noqa: ARG002
+        """Test enabling the reflection capability."""
         agent = Agent(
             name="TestAgent",
-            enable_planning=True,
             enable_reflection=True,
         )
 
-        # Verify all capabilities are enabled
         capabilities = agent.get_capabilities()
-        assert capabilities["planning"] is True
         assert capabilities["reflection"] is True
 
 
@@ -299,7 +294,7 @@ class TestToolRegistrationPropagatesErrors:
 
         monkeypatch.setattr(tool_registry, "get_capability_tools", _boom)
 
-        agent = Agent(name="CapRaiseAgent", enable_planning=True)
+        agent = Agent(name="CapRaiseAgent")
         with pytest.raises(RuntimeError, match="registry down"):
             agent._register_capability_tools()
 

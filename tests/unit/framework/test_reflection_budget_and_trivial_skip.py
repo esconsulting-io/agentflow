@@ -44,7 +44,7 @@ def _run_state(*, max_turns: int, max_reflection_attempts: int) -> _RunState:
         injection_invariants=RuntimeContextInvariants(),
         max_turns=max_turns,
         max_reflection_attempts=max_reflection_attempts,
-        effective_capabilities={"planning": False, "reflection": True},
+        effective_reflection=True,
         original_user_content="hi",
         reflection_history=[],
         turn_state=TurnState(),
@@ -98,7 +98,7 @@ def _scripted_reflect(outcomes: list[tuple[bool, str]]):
 async def test_reflection_refine_extends_turn_budget_so_run_is_not_forced_final(monkeypatch, captured_persist):
     """#6: a reject-then-approve reflection on a single-``max_turns`` run must
     reach the approved answer, not be diverted into the forced-final wrap-up."""
-    agent = Agent(name="ReflectAgent", enable_planning=False, enable_reflection=True, max_turns=1)
+    agent = Agent(name="ReflectAgent", enable_reflection=True, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1, max_reflection_attempts=3)
 
@@ -136,7 +136,7 @@ async def test_reflection_refine_extends_turn_budget_so_run_is_not_forced_final(
 async def test_reflection_turn_extension_is_bounded_by_max_attempts(monkeypatch, captured_persist):
     """#6: a judge that always rejects cannot uncap the run — extensions are
     bounded by ``max_reflection_attempts`` and the run still terminates."""
-    agent = Agent(name="ReflectAgent", enable_planning=False, enable_reflection=True, max_turns=1)
+    agent = Agent(name="ReflectAgent", enable_reflection=True, max_turns=1)
     context = _context()
     run_state = _run_state(max_turns=1, max_reflection_attempts=2)
 
@@ -177,7 +177,7 @@ async def test_reflection_turn_extension_is_bounded_by_max_attempts(monkeypatch,
 @pytest.mark.asyncio
 async def test_trivial_turn_skips_reflection_judge(monkeypatch, captured_persist):
     """#17: a very short first-turn no-tool draft skips the judge entirely."""
-    agent = Agent(name="ReflectAgent", enable_planning=False, enable_reflection=True, max_turns=3)
+    agent = Agent(name="ReflectAgent", enable_reflection=True, max_turns=3)
     context = _context()
     run_state = _run_state(max_turns=3, max_reflection_attempts=3)
 
@@ -205,7 +205,7 @@ async def test_trivial_turn_skips_reflection_judge(monkeypatch, captured_persist
 @pytest.mark.asyncio
 async def test_substantive_first_turn_still_reflects(monkeypatch, captured_persist):
     """#17: a draft above the trivial threshold still pays the judge round-trip."""
-    agent = Agent(name="ReflectAgent", enable_planning=False, enable_reflection=True, max_turns=3)
+    agent = Agent(name="ReflectAgent", enable_reflection=True, max_turns=3)
     context = _context()
     run_state = _run_state(max_turns=3, max_reflection_attempts=3)
 

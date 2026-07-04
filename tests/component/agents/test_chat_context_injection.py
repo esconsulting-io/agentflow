@@ -224,7 +224,6 @@ class FakeAgent:
             def __init__(self, overrides):
                 self.llm_config = overrides["llm_config"]
                 self.max_turns = overrides["max_turns"]
-                self.enable_planning = False
                 self.enable_reflection = False
                 self.max_reflection_attempts = 0
                 self.max_conversation_messages = 50

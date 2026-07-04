@@ -54,7 +54,7 @@ def _run_state() -> _RunState:
         injection_invariants=RuntimeContextInvariants(),
         max_turns=10,
         max_reflection_attempts=1,
-        effective_capabilities={"planning": False, "reflection": False},
+        effective_reflection=False,
         original_user_content="hello",
         reflection_history=[],
         turn_state=TurnState(),

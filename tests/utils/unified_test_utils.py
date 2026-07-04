@@ -125,7 +125,6 @@ class TestServiceFactory:
     @staticmethod
     def create_test_agent(
         name: str = "TestAgent",
-        enable_planning: bool = False,
         enable_reflection: bool = False,
         llm_service: MockLLMService | None = None,
         tools: list | None = None,
@@ -136,7 +135,6 @@ class TestServiceFactory:
 
         Args:
             name: Agent name
-            enable_planning: Enable planning capability
             enable_reflection: Enable reflection capability
             llm_service: Mock LLM service (creates default if None)
             tools: List of tools to register
@@ -157,7 +155,6 @@ class TestServiceFactory:
         # Build agent configuration
         agent_config = {
             "name": name,
-            "enable_planning": enable_planning,
             "enable_reflection": enable_reflection,
             **config_overrides,
         }

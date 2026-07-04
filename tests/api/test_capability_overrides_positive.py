@@ -66,10 +66,7 @@ class TestCapabilityOverridesPositive:
         assert main_agent is not None, "MainAgent not found"
         expected_capabilities = {
             tool_name
-            for flag_name, tool_name in (
-                ("planning", "planning"),
-                ("reflection", "reflection"),
-            )
+            for flag_name, tool_name in (("reflection", "reflection"),)
             if main_agent.get("capabilities", {}).get(flag_name)
         }
 

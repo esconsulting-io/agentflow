@@ -631,7 +631,6 @@ class ComprehensiveAPITests:
             "name": f"ComprehensiveTestSubAgent_{unique_suffix}",
             "description": "User sub-agent for comprehensive API testing",
             "system_prompt": "You are a concise API test sub-agent.",
-            "enable_planning": True,
             "enable_reflection": True,
         }
 
@@ -1223,7 +1222,6 @@ class ComprehensiveAPITests:
         valid_agent_data = {
             "name": f"SchemaTestSubAgent_{unique_suffix}",
             "description": "Sub-agent for schema validation testing",
-            "enable_planning": True,
             "enable_reflection": False,
             "llm_config": {
                 "model": "openai/gpt-5.4-mini",
@@ -1252,7 +1250,6 @@ class ComprehensiveAPITests:
         wrong_type_data = {
             "name": 123,  # Should be string
             "description": ["invalid", "type"],  # Should be string
-            "enable_planning": "not_boolean",  # Should be boolean
         }
 
         result = self.client.post(f"/api/v1/agent/{self.test_agent_id}/subagents", json=wrong_type_data)
@@ -1272,7 +1269,6 @@ class ComprehensiveAPITests:
                     "name",
                     "description",
                     "llm_config",
-                    "enable_planning",
                 ]
                 missing_fields = [field for field in required_fields if field not in config]
 
@@ -1314,7 +1310,6 @@ class ComprehensiveAPITests:
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
                 "model": model,
-                "enable_planning": False,
                 "enable_reflection": False,
             }
 
@@ -1345,7 +1340,6 @@ class ComprehensiveAPITests:
                 "conversation_id": f"test_conv_{int(time.time())}",
                 "message_id": f"test_msg_{int(time.time())}",
                 "model": model,
-                "enable_planning": False,
             }
 
             if self.test_agent_id:

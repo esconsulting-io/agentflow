@@ -121,8 +121,8 @@ async def call_planning_capability(
         user_id=current_user.auth0_user_id,
     )
 
-    # ``enable_planning`` is instruction-only now; the planning capability is the
-    # tool itself, so gate on the agent actually having it (catalog-disablable).
+    # The planning capability is the tool itself, so gate on the agent actually
+    # having it (catalog-disablable).
     if agent.tool_manager.get_tool("planning") is None:
         raise HTTPException(status_code=400, detail="Agent does not have the planning tool enabled")
     call_id = _build_capability_call_id(request.call_id, "plan", id)

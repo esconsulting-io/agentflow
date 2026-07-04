@@ -48,7 +48,7 @@ def extract_client_continuation_ids(request: BaseModel) -> tuple[str | None, str
     return conversation_id, message_id
 
 
-_CAPABILITY_FIELDS = ("enable_planning", "enable_reflection")
+_CAPABILITY_FIELDS = ("enable_reflection",)
 _LLM_OVERRIDE_FIELDS = (
     "model",
     "temperature",

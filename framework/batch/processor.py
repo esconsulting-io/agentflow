@@ -1816,7 +1816,6 @@ async def _trigger_agent_background_followup(
         )
 
     run_kwargs: dict[str, Any] = {
-        "enable_planning": False,
         "enable_reflection": False,
     }
     if goal_context is not None:
@@ -1945,9 +1944,8 @@ async def wake_parent_with_child_message(
                 # dialogue, plus its own tools to answer substantive clarifying
                 # questions. Decoupling send_and_wait (the child polls without
                 # holding the conversation mutex) makes handing the parent
-                # message_sub_agent deadlock-safe. Planning/reflection stay off
+                # message_sub_agent deadlock-safe. Reflection stays off
                 # for a focused reply turn.
-                "enable_planning": False,
                 "enable_reflection": False,
             },
         )
@@ -2123,7 +2121,6 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             conversation_history=scoped_history,
             initial_seq=start_seq + 2,
             selected_tools=[],
-            enable_planning=False,
             enable_reflection=False,
         )
         sub_agent_result = await _consume_background_runner_events(
