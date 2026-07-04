@@ -789,7 +789,7 @@ class TestLLMStructuredJsonIntegration:
         assert got == payload
 
     @pytest.mark.asyncio
-    async def test_gap_analysis_falls_back_on_invalid_model_score(self):
+    async def test_gap_analysis_raises_on_invalid_model_score(self):
         from tools.research.deep_research import ResearchState, _gap_analysis_phase
 
         state = ResearchState(query="q")
@@ -799,10 +799,11 @@ class TestLLMStructuredJsonIntegration:
             "quality_score": 85,
             "assessment_notes": "note",
         }
-        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
-            got = await _gap_analysis_phase(self._patch_llm(payload), state, "q")
-        assert got["quality_score"] == pytest.approx(0.3)
-        assert got["knowledge_gaps"] == ["Additional research needed"]
+        with (
+            patch("tools.research.deep_research.get_tenant_id", return_value="t"),
+            pytest.raises(ValueError, match="quality_score must be between 0 and 1"),
+        ):
+            await _gap_analysis_phase(self._patch_llm(payload), state, "q")
 
     @pytest.mark.asyncio
     async def test_quality_assessment_returns_dict(self):
@@ -822,7 +823,7 @@ class TestLLMStructuredJsonIntegration:
         assert got == payload
 
     @pytest.mark.asyncio
-    async def test_quality_assessment_falls_back_on_invalid_score_fields(self):
+    async def test_quality_assessment_raises_on_invalid_score_fields(self):
         from tools.research.deep_research import ResearchState, _quality_assessment_phase
 
         state = ResearchState(query="q")
@@ -835,13 +836,11 @@ class TestLLMStructuredJsonIntegration:
             "is_complete": True,
             "assessment_reasoning": "solid",
         }
-        with patch("tools.research.deep_research.get_tenant_id", return_value="t"):
-            got = await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
-        assert got["quality_score"] == 0.6
-        assert got["coverage_score"] == 0.6
-        assert got["depth_score"] == 0.6
-        assert got["reliability_score"] == 0.6
-        assert got["is_complete"] is False
+        with (
+            patch("tools.research.deep_research.get_tenant_id", return_value="t"),
+            pytest.raises(ValueError, match="quality_score must be between 0 and 1"),
+        ):
+            await _quality_assessment_phase(self._patch_llm(payload), state, "q", 0.8)
 
     @pytest.mark.asyncio
     async def test_quality_assessment_does_not_complete_below_threshold(self):

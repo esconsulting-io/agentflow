@@ -180,7 +180,9 @@ class DeepResearchOutcome(BaseModel):
     detailed_findings: list[str]
     sources: list[dict[str, Any]]
     citations: list[str]
-    confidence_score: float
+    # None when the research could not be assessed (gap/quality phase failed);
+    # a fabricated number would misreport confidence, so unavailable stays null.
+    confidence_score: float | None
     iterations_used: int
     search_queries_tried: list[str]
     knowledge_gaps_identified: list[str]

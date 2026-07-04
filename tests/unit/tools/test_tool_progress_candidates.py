@@ -184,6 +184,105 @@ async def test_deep_research_rejects_out_of_range_tool_knobs() -> None:
             pass
 
 
+def _single_source_search_result() -> dict[str, Any]:
+    return {
+        "results": [
+            {
+                "content": "**Source A**\n\nA real finding about AgentFlow.",
+                "metadata": {
+                    "source_type": "individual_source",
+                    "source_url": "https://example.com/a",
+                    "source_title": "Source A",
+                    "result_rank": 1,
+                },
+            }
+        ]
+    }
+
+
+async def test_deep_research_assessment_failure_stops_and_synthesizes_real_findings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed gap analysis must stop iterating and synthesize the real findings,
+    without fabricating a confidence score."""
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
+    monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
+    monkeypatch.setattr(
+        deep_research_module,
+        "search_web_text",
+        AsyncMock(return_value=_single_source_search_result()),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_gap_analysis_phase",
+        AsyncMock(side_effect=RuntimeError("gap boom")),
+    )
+    synthesize = AsyncMock(return_value="Answer built from the real finding.")
+    monkeypatch.setattr(deep_research_module, "_synthesize_final_response", synthesize)
+
+    chunks: list[dict[str, Any]] = []
+    async for chunk in deep_research_module.deep_research(
+        "Research AgentFlow",
+        max_iterations=3,
+        sources_per_iteration=1,
+        use_planning=False,
+        use_reflection=False,
+    ):
+        chunks.append(_as_dict(chunk))
+
+    fallback = next(chunk for chunk in chunks if chunk.get("phase") == "gap_analysis_fallback")
+    assert "gap boom" in fallback["error"]
+
+    result = chunks[-1]
+    assert result["type"] == "deep_research_result"
+    assert result["summary"] == "Answer built from the real finding."
+    assert result["sources"][0]["source_url"] == "https://example.com/a"
+    # Stopped after the first iteration instead of looping on unknown numbers.
+    assert result["iterations_used"] == 1
+    assert result["research_metadata"]["completion_reason"] == "assessment_unavailable"
+    # No fabricated confidence: unavailable score is dropped from the payload.
+    assert "confidence_score" not in result
+    # Synthesis still ran with the real findings gathered so far.
+    synthesize.assert_awaited_once()
+
+
+async def test_deep_research_synthesis_failure_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Synthesis is the deliverable — its failure must surface as an error, not canned prose."""
+    from framework.exceptions import ToolError
+
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
+    monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
+    monkeypatch.setattr(
+        deep_research_module,
+        "search_web_text",
+        AsyncMock(return_value=_single_source_search_result()),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_gap_analysis_phase",
+        AsyncMock(return_value={"knowledge_gaps": [], "quality_score": 0.9, "assessment_notes": "Good"}),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_synthesize_final_response",
+        AsyncMock(side_effect=RuntimeError("synth boom")),
+    )
+
+    with pytest.raises(ToolError, match="synth boom"):
+        async for _chunk in deep_research_module.deep_research(
+            "Research AgentFlow",
+            max_iterations=1,
+            sources_per_iteration=1,
+            use_planning=False,
+            use_reflection=False,
+        ):
+            pass
+
+
 async def test_search_web_text_degrades_malformed_optional_provider_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -116,7 +116,7 @@ async def _llm_structured_json(
     """Call the LLM with a strict json_schema response_format and return the parsed payload.
 
     The schema guarantees shape, so this is a thin wrapper — any failure is
-    surfaced to the caller which already has phase-specific fallbacks.
+    surfaced to the caller, which decides the degradation policy.
     """
     response = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
@@ -149,7 +149,8 @@ class ResearchState:
     all_findings: list[dict[str, Any]] = field(default_factory=list)
     search_queries_tried: list[str] = field(default_factory=list)
     knowledge_gaps: list[str] = field(default_factory=list)
-    current_quality_score: float = 0.0
+    # None until an assessment phase produces a real score; never fabricated.
+    current_quality_score: float | None = None
 
     # Phase flags
     use_planning: bool = DEFAULT_ENABLE_PLANNING
@@ -481,7 +482,7 @@ async def deep_research(
             - detailed_findings: List of key findings with source attribution
             - sources: Detailed source information with confidence scores
             - citations: Formatted citations for all sources
-            - confidence_score: Overall research quality score (0.0-1.0)
+            - confidence_score: Overall research quality score (0.0-1.0), or null when assessment was unavailable
             - iterations_used: Number of research cycles completed
             - search_queries_tried: All search queries attempted
             - knowledge_gaps_identified: Remaining areas needing investigation
@@ -567,7 +568,7 @@ async def deep_research(
 
         # Phase 2: Iterative Research with Gap Analysis
         logger.info(f"Starting main research loop (max_iterations={max_iterations})")
-        is_complete = False  # Initialize completion flag
+        completion_reason = "max_iterations_reached"
         for iteration in range(max_iterations):
             state.iterations_completed = iteration + 1
             logger.info(f"Starting iteration {state.iterations_completed}/{max_iterations}")
@@ -774,7 +775,9 @@ async def deep_research(
                 source_urls=iteration_source_urls[:10],
             )
 
-            # Phase 3: Gap Analysis - Analyze findings and identify gaps
+            # Phase 3: Gap Analysis - Analyze findings and identify gaps.
+            # A failure here means we cannot judge completeness: stop iterating on
+            # unknown numbers and synthesize the real findings gathered so far.
             try:
                 yield _tool_progress(
                     phase="gap_analysis",
@@ -796,19 +799,18 @@ async def deep_research(
                 )
             except (RuntimeError, ValueError, KeyError) as e:
                 logger.warning(f"Gap analysis failed: {e}")
-                # Fallback quality calculation - more conservative
-                # Base score on unique findings, iteration progress, and reasonable thresholds
-                unique_findings_score = min(0.6, len(state.all_findings) / 10.0)  # Max 60% from quantity alone
-                iteration_progress = state.iterations_completed / state.max_iterations * 0.4  # Max 40% from progress
-                state.current_quality_score = unique_findings_score + iteration_progress
                 yield _tool_progress(
                     phase="gap_analysis_fallback",
                     status="Reviewed available results",
                     state=state,
                     error=str(e),
                 )
+                completion_reason = "assessment_unavailable"
+                break
 
-            # Phase 4: Quality Assessment - Evaluate research completeness
+            # Phase 4: Quality Assessment - Evaluate research completeness.
+            # Same policy as gap analysis: a failed assessment cannot be papered
+            # over with a fabricated score, so stop iterating and synthesize.
             if use_reflection:
                 try:
                     yield _tool_progress(
@@ -834,17 +836,16 @@ async def deep_research(
                     )
                 except (RuntimeError, ValueError, KeyError) as e:
                     logger.warning(f"Quality assessment failed: {e}")
-                    # Fallback completion check
-                    is_complete = state.current_quality_score >= quality_threshold
                     yield _tool_progress(
                         phase="quality_assessment_fallback",
-                        status=("Research looks complete" if is_complete else "Continuing research"),
+                        status="Reviewed available results",
                         state=state,
-                        is_complete=is_complete,
                         error=str(e),
                     )
+                    completion_reason = "assessment_unavailable"
+                    break
             else:
-                # Simple completion check fallback
+                # Reflection disabled: gauge completion from the real gap-analysis score.
                 is_complete = state.current_quality_score >= quality_threshold
 
             # Complete iteration
@@ -854,6 +855,7 @@ async def deep_research(
 
             # Break if quality threshold met (use reflection result if available)
             if is_complete:
+                completion_reason = "quality_threshold_met"
                 break
 
         # Phase 5: Synthesis
@@ -865,29 +867,10 @@ async def deep_research(
             total_findings=len(state.all_findings),
         )
 
-        try:
-            # Create AI-enhanced research outcome
-            summary = await _synthesize_final_response(llm_service, state, query, include_citations)
-            logger.info(f"Synthesis completed: {len(summary.split())} words generated")
-        except (RuntimeError, ValueError, KeyError) as e:
-            logger.warning(f"Synthesis failed: {e}")
-            # Fallback synthesis
-            summary = (
-                f"Research on '{query}' completed with "
-                f"{len(state.all_findings)} findings across "
-                f"{state.iterations_completed} iterations. Quality score: "
-                f"{state.current_quality_score:.1%}. Manual analysis "
-                "required due to synthesis error."
-            )
-
-        # Ensure we have a summary
-        if not summary or summary.strip() == "":
-            summary = (
-                f"Research completed for query: '{query}'. Found "
-                f"{len(state.all_findings)} sources across "
-                f"{state.iterations_completed} iterations with "
-                f"{state.current_quality_score:.1%} confidence."
-            )
+        # Synthesis is the tool's deliverable — a failure here must surface as a
+        # real error (via the outer handler → ToolError), never a canned summary.
+        summary = await _synthesize_final_response(llm_service, state, query, include_citations)
+        logger.info(f"Synthesis completed: {len(summary.split())} words generated")
 
         research_outcome = DeepResearchOutcome(
             summary=summary,
@@ -918,7 +901,7 @@ async def deep_research(
             knowledge_gaps_identified=state.knowledge_gaps,
             research_metadata={
                 "total_findings": len(state.all_findings),
-                "completion_reason": ("quality_threshold_met" if is_complete else "max_iterations_reached"),
+                "completion_reason": completion_reason,
                 "cognitive_phases_used": {
                     "planning": use_planning and state.research_plan is not None,
                     "reflection": use_reflection,
@@ -1059,23 +1042,15 @@ Queries Tried: {", ".join(state.search_queries_tried) if state.search_queries_tr
 Analyze what key information is missing to fully answer the query and rate \
 current research quality (0.0-1.0)."""
 
-    try:
-        result = await _llm_structured_json(
-            llm_service,
-            prompt,
-            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
-            _GAP_ANALYSIS_SCHEMA,
-            model_use_case="research_reflection",
-        )
-        result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
-        return result
-    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        logger.warning(f"Gap analysis failed: {e}")
-        return {
-            "knowledge_gaps": ["Additional research needed"],
-            "quality_score": min(0.7, len(state.all_findings) * 0.1),  # More conservative
-            "assessment_notes": f"Analysis failed: {e}",
-        }
+    result = await _llm_structured_json(
+        llm_service,
+        prompt,
+        DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+        _GAP_ANALYSIS_SCHEMA,
+        model_use_case="research_reflection",
+    )
+    result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
+    return result
 
 
 async def _quality_assessment_phase(
@@ -1111,32 +1086,19 @@ Evaluate each dimension on a 0.0-1.0 scale:
 
 Set is_complete=true iff quality_score >= the threshold AND coverage_score is high."""
 
-    try:
-        result = await _llm_structured_json(
-            llm_service,
-            prompt,
-            DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
-            _QUALITY_ASSESSMENT_SCHEMA,
-            model_use_case="research_reflection",
-        )
-        for field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
-            result[field] = _require_score(result.get(field), field_name=field)
-        if not isinstance(result.get("is_complete"), bool):
-            raise ValueError("is_complete must be a boolean")
-        result["is_complete"] = result["is_complete"] and result["quality_score"] >= quality_threshold
-        return result
-    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        logger.warning(f"Quality assessment failed: {e}")
-        # More conservative fallback scoring
-        fallback_score = min(state.current_quality_score, 0.6)  # Cap at 60% if assessment fails
-        return {
-            "quality_score": fallback_score,
-            "coverage_score": fallback_score,
-            "depth_score": fallback_score,
-            "reliability_score": fallback_score,
-            "is_complete": fallback_score >= quality_threshold,
-            "assessment_reasoning": f"Assessment failed: {e}",
-        }
+    result = await _llm_structured_json(
+        llm_service,
+        prompt,
+        DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
+        _QUALITY_ASSESSMENT_SCHEMA,
+        model_use_case="research_reflection",
+    )
+    for score_field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
+        result[score_field] = _require_score(result.get(score_field), field_name=score_field)
+    if not isinstance(result.get("is_complete"), bool):
+        raise ValueError("is_complete must be a boolean")
+    result["is_complete"] = result["is_complete"] and result["quality_score"] >= quality_threshold
+    return result
 
 
 async def _synthesize_final_response(
@@ -1147,12 +1109,13 @@ async def _synthesize_final_response(
         [f"Finding {i + 1}: {f.get('summary', str(f)[:SUMMARY_LIMIT])}" for i, f in enumerate(state.all_findings)]
     )
 
+    quality_line = f"{state.current_quality_score:.2f}" if state.current_quality_score is not None else "not assessed"
     prompt = f"""Synthesize comprehensive research findings into a well-structured response.
 
 Original Research Query: {query}
 Total Sources Analyzed: {len(state.all_findings)}
 Research Iterations: {state.iterations_completed}
-Final Quality Score: {state.current_quality_score:.2f}
+Final Quality Score: {quality_line}
 
 Research Findings:
 {findings_summary}
@@ -1171,51 +1134,35 @@ Structure: Start with executive summary, then key findings, then detailed analys
 
 Write in a professional, analytical tone suitable for business/research use."""
 
-    try:
-        logger.debug("Starting synthesis LLM call")
+    logger.debug("Starting synthesis LLM call")
 
-        # Use dedicated research synthesis config
-        model = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG["model"]
-        temperature = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG.get("temperature", 0.2)
+    # Use dedicated research synthesis config
+    model = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG["model"]
+    temperature = DEFAULT_RESEARCH_SYNTHESIS_LLM_CONFIG.get("temperature", 0.2)
 
-        logger.debug(f"Using model: {model}, temperature: {temperature}")
+    logger.debug(f"Using model: {model}, temperature: {temperature}")
 
-        content_parts: list[str] = []
-        async for chunk in await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=model,
-            temperature=temperature,
-            stream=True,
-            tenant_id=get_tenant_id(),
-            model_use_case="research_synthesis",
-        ):
-            if chunk and hasattr(chunk, "choices") and chunk.choices:
-                delta = getattr(chunk.choices[0], "delta", None)
-                if delta is not None:
-                    text = getattr(delta, "content", None)
-                    if isinstance(text, str):
-                        content_parts.append(text)
+    content_parts: list[str] = []
+    async for chunk in await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=model,
+        temperature=temperature,
+        stream=True,
+        tenant_id=get_tenant_id(),
+        model_use_case="research_synthesis",
+    ):
+        if chunk and hasattr(chunk, "choices") and chunk.choices:
+            delta = getattr(chunk.choices[0], "delta", None)
+            if delta is not None:
+                text = getattr(delta, "content", None)
+                if isinstance(text, str):
+                    content_parts.append(text)
 
-        result = "".join(content_parts)
-        logger.debug(f"Synthesis result length: {len(result) if result else 0}")
+    result = "".join(content_parts)
+    logger.debug(f"Synthesis result length: {len(result)}")
 
-        if not result or result.strip() == "":
-            logger.warning("Empty synthesis result, using fallback")
-            return (
-                f"Research on '{query}' completed with "
-                f"{len(state.all_findings)} unique findings across "
-                f"{state.iterations_completed} iterations. Quality score: "
-                f"{state.current_quality_score:.1%}."
-            )
+    # Synthesis is the deliverable — an empty response is a failure, not a summary.
+    if not result.strip():
+        raise ValueError("Synthesis produced an empty response")
 
-        return result
-
-    except (RuntimeError, ValueError, KeyError) as e:
-        logger.error(f"Final synthesis failed: {e}", exc_info=True)
-        return (
-            f"Research on '{query}' completed with "
-            f"{len(state.all_findings)} unique findings across "
-            f"{state.iterations_completed} iterations. Quality score: "
-            f"{state.current_quality_score:.1%}. Synthesis unavailable "
-            "due to technical issue."
-        )
+    return result
