@@ -89,13 +89,22 @@ async def lifespan(app: FastAPI):
 
     app.state.worker_tasks = []
 
-    # Model catalog refresh runs in every worker mode: the applied snapshot is
-    # in-process memory, so each replica must refresh its own overlay. The
-    # first attempt runs immediately in the background — the code registry
-    # serves until the first snapshot lands, so startup never blocks on it.
+    # Model catalog refresh runs in every worker mode. Load the last good
+    # snapshot synchronously before serving traffic so catalog-discovered BYO
+    # models survive process restarts, then refresh in the background.
     from config.settings import MODEL_CATALOG_AUTO_REFRESH
 
     if MODEL_CATALOG_AUTO_REFRESH:
+        from framework.llm.model_catalog import get_model_catalog_service
+
+        try:
+            get_model_catalog_service().load_persisted_snapshot()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Persisted model catalog snapshot load failed unexpectedly; serving code registry until refresh",
+                event="model_catalog.snapshot_load_unexpected_error",
+                exc_info=True,
+            )
         app.state.worker_tasks.append(asyncio.create_task(_run_model_catalog_refresh()))
         logger.info("Model catalog refresh task started")
     else:

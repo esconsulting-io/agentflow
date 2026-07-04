@@ -245,6 +245,15 @@ MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").str
     "on",
 }
 MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
+# Tenant-agnostic runtime state. The model catalog writes the last good
+# snapshot here with an atomic replace and loads it during lifespan startup
+# before serving traffic. Production deployments that need cold-start
+# continuity across container replacement should point this at a persistent
+# runtime volume.
+AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
+MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
+    "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
+).strip() or os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
 
 # Background MCP OAuth token refresh worker. Proactively refreshes active,
 # refreshable oauth credentials before they expire so the request path rarely
@@ -767,6 +776,8 @@ __all__ = [
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",
+    "AGENTFLOW_RUNTIME_DIR",
+    "MODEL_CATALOG_SNAPSHOT_PATH",
     "AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_RUNTIME_AUTH_PROVIDER",

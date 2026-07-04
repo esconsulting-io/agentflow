@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from dataclasses import dataclass
 import json
 import os
@@ -24,6 +23,7 @@ logger = get_logger()
 
 _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
+_TERMINATE_TIMEOUT_SECONDS = 2.0
 
 
 def _env_int(name: str, default: int) -> int:
@@ -69,20 +69,24 @@ class SandboxWorker:
         if process is None:
             return
         if process.poll() is None:
-            with contextlib.suppress(Exception):
-                self._rpc({"method": "shutdown"}, timeout=1.0)
             process.terminate()
             try:
-                process.wait(timeout=2)
+                process.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
 
-    def _write_message(self, payload: dict[str, Any]) -> None:
-        process = self._process
-        if process is None or process.stdin is None:
-            raise RuntimeError("Sandbox worker stdio is unavailable")
+    @staticmethod
+    def _write_process_message(process: subprocess.Popen[str], payload: dict[str, Any]) -> None:
+        if process.stdin is None:
+            raise RuntimeError("Sandbox worker stdin is unavailable")
         process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
         process.stdin.flush()
+
+    def _write_message(self, payload: dict[str, Any]) -> None:
+        process = self._process
+        if process is None:
+            raise RuntimeError("Sandbox worker stdio is unavailable")
+        self._write_process_message(process, payload)
 
     def _read_message(self, *, timeout: float) -> dict[str, Any]:
         process = self._process
@@ -180,7 +184,10 @@ class SandboxWorkerPool:
     def __init__(self) -> None:
         self._workers: dict[WorkerPoolKey, SandboxWorker] = {}
         self._bundle_dirs: dict[str, str] = {}
+        self._active_workers: dict[WorkerPoolKey, int] = {}
         self._lock = threading.Lock()
+        self._active_condition = threading.Condition(self._lock)
+        self._shutting_down = False
         self._max_workers = _env_int("SANDBOX_MAX_WORKERS", 20)
         self._idle_ttl = float(_env_int("SANDBOX_WORKER_IDLE_TTL_SECONDS", 300))
         self._evict_interval = float(_env_int("SANDBOX_WORKER_EVICT_INTERVAL_SECONDS", 60))
@@ -211,7 +218,11 @@ class SandboxWorkerPool:
 
     def _evict_idle_workers(self) -> None:
         now = time.monotonic()
-        expired = [key for key, worker in self._workers.items() if now - worker.last_used > self._idle_ttl]
+        expired = [
+            key
+            for key, worker in self._workers.items()
+            if key not in self._active_workers and now - worker.last_used > self._idle_ttl
+        ]
         for key in expired:
             worker = self._workers.pop(key, None)
             if worker is not None:
@@ -226,23 +237,35 @@ class SandboxWorkerPool:
     def _acquire_worker(
         self,
         *,
-        tenant_id: str,
+        key: WorkerPoolKey,
         source: str,
-        source_hash: str,
-        network_allowlist: tuple[str, ...],
     ) -> SandboxWorker:
         self._evict_idle_workers()
-        key = WorkerPoolKey(tenant_id=tenant_id, source_hash=source_hash, network_allowlist=network_allowlist)
         worker = self._workers.get(key)
         if worker is not None and worker._process is not None and worker._process.poll() is None:
             return worker
         if len(self._workers) >= self._max_workers:
-            oldest_key = min(self._workers, key=lambda item: self._workers[item].last_used)
+            evictable = [key for key in self._workers if key not in self._active_workers]
+            if not evictable:
+                raise RuntimeError("Sandbox worker pool is at capacity")
+            oldest_key = min(evictable, key=lambda item: self._workers[item].last_used)
             self._workers.pop(oldest_key).close()
-        bundle_dir = self._materialize_bundle(source=source, source_hash=source_hash)
-        worker = SandboxWorker(bundle_dir=bundle_dir, network_allowlist=network_allowlist)
+        bundle_dir = self._materialize_bundle(source=source, source_hash=key.source_hash)
+        worker = SandboxWorker(bundle_dir=bundle_dir, network_allowlist=key.network_allowlist)
         self._workers[key] = worker
         return worker
+
+    def _mark_active(self, key: WorkerPoolKey) -> None:
+        self._active_workers[key] = self._active_workers.get(key, 0) + 1
+
+    def _mark_inactive(self, key: WorkerPoolKey) -> None:
+        count = self._active_workers.get(key, 0)
+        if count <= 1:
+            self._active_workers.pop(key, None)
+        else:
+            self._active_workers[key] = count - 1
+        if not self._active_workers:
+            self._active_condition.notify_all()
 
     def invoke(
         self,
@@ -259,34 +282,47 @@ class SandboxWorkerPool:
     ) -> Any:
         resolved_tenant_id = _require_tenant_id(tenant_id)
         hosts = tuple(host.strip().lower() for host in network_allowlist if host.strip())
-        with self._lock:
+        key = WorkerPoolKey(tenant_id=resolved_tenant_id, source_hash=source_hash, network_allowlist=hosts)
+        with self._active_condition:
+            if self._shutting_down:
+                raise RuntimeError("Sandbox worker pool is shutting down")
+            # Acquisition and active marking share the shutdown condition lock:
+            # shutdown() cannot close a just-acquired worker before it is counted.
             worker = self._acquire_worker(
-                tenant_id=resolved_tenant_id,
+                key=key,
                 source=source,
-                source_hash=source_hash,
-                network_allowlist=hosts,
             )
-        return worker.invoke(
-            export_name=export_name,
-            args=args,
-            param_names=param_names,
-            network_allowlist=hosts,
-            timeout=timeout,
-            host_bridge=host_bridge,
-        )
+            self._mark_active(key)
+        try:
+            return worker.invoke(
+                export_name=export_name,
+                args=args,
+                param_names=param_names,
+                network_allowlist=hosts,
+                timeout=timeout,
+                host_bridge=host_bridge,
+            )
+        finally:
+            with self._active_condition:
+                self._mark_inactive(key)
 
     def shutdown(self) -> None:
+        with self._active_condition:
+            self._shutting_down = True
         self._stop_eviction.set()
         if self._eviction_thread.is_alive():
             self._eviction_thread.join(timeout=2.0)
-        with self._lock:
+        with self._active_condition:
+            while self._active_workers:
+                self._active_condition.wait(timeout=0.1)
             workers = list(self._workers.values())
             self._workers.clear()
+            bundle_dirs = list(self._bundle_dirs.values())
+            self._bundle_dirs.clear()
         for worker in workers:
             worker.close()
-        for bundle_dir in self._bundle_dirs.values():
+        for bundle_dir in bundle_dirs:
             shutil.rmtree(bundle_dir, ignore_errors=True)
-        self._bundle_dirs.clear()
 
 
 def _require_tenant_id(tenant_id: str | None) -> str:

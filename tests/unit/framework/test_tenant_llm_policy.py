@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.llm.model_registry import get_model_provider, get_supported_model_ids
+from framework.llm.model_registry import (
+    ModelSpec,
+    clear_spec_overrides,
+    get_model_provider,
+    get_supported_model_ids,
+    set_catalog_model_specs,
+)
 from framework.services.tenant_llm_service import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     TenantLLMService,
@@ -15,6 +21,8 @@ from framework.services.tenant_llm_service import (
     is_byo_chat_model,
     openrouter_litellm_params,
 )
+
+_CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"
 
 
 def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -> TenantModelPolicy:
@@ -26,6 +34,24 @@ def _byo_policy(*, allowed: set[str], disabled_models: set[str] | None = None) -
         allowed_models=frozenset(allowed),
         disabled_models=frozenset(disabled_models or set()),
     )
+
+
+def _install_catalog_discovered_model() -> str:
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            _CATALOG_DISCOVERED_MODEL_ID: ModelSpec(
+                "Example New Model",
+                131072,
+                "openrouter",
+                cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                released_at="2026-07-04",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="test:discovered",
+    )
+    return _CATALOG_DISCOVERED_MODEL_ID
 
 
 @pytest.mark.asyncio
@@ -365,6 +391,36 @@ def test_openrouter_byo_model_options_include_curated_chat_models() -> None:
     assert "openrouter/openai/gpt-5.4-nano" in models
     assert "openai/chat-latest" not in models
     assert "openai/text-embedding-3-small" not in models
+
+
+def test_openrouter_byo_model_options_include_catalog_discovered_models() -> None:
+    try:
+        discovered_id = _install_catalog_discovered_model()
+
+        models = get_supported_byo_model_ids("openrouter")
+
+        assert discovered_id in models
+        assert discovered_id not in get_supported_model_ids()
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
+async def test_catalog_discovered_model_requires_byo_policy() -> None:
+    try:
+        discovered_id = _install_catalog_discovered_model()
+        service = TenantLLMService()
+        service.get_model_policy = AsyncMock(return_value=TenantModelPolicy("platform", frozenset(), frozenset()))
+
+        with pytest.raises(TenantModelPolicyError, match="Unsupported model"):
+            await service.resolve_model("tenant-a", discovered_id, allow_fallback=False)
+
+        service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={discovered_id}))
+        resolved = await service.resolve_model("tenant-a", discovered_id, allow_fallback=False)
+
+        assert resolved.model == discovered_id
+    finally:
+        clear_spec_overrides()
 
 
 def test_validate_byo_policy_ready_rejects_openrouter_only_policy() -> None:

@@ -152,6 +152,11 @@ def test_guardrail_text_validation_preserves_exact_text() -> None:
     )
 
 
+def test_guardrail_model_validation_rejects_whitespace_repair() -> None:
+    with pytest.raises(ValueError, match="model cannot include leading or trailing whitespace"):
+        tenant_config_service._validate_guardrail_model(" openai/gpt-5.4-mini ")
+
+
 @pytest.mark.asyncio
 async def test_get_guardrail_settings_applies_policy_replacement_and_model_overrides(monkeypatch) -> None:
     monkeypatch.setattr(

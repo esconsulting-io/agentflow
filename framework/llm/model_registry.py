@@ -76,6 +76,11 @@ class ModelSpec:
     supports_sampling_params: bool = True
     # ISO public release/snapshot date used for user-facing display order.
     released_at: str = field(kw_only=True)
+    # Dynamic catalog metadata. Code-owned models keep this unset. Discovered
+    # models set it so admin surfaces can keep them off by default while still
+    # exposing current provider facts for explicit BYO opt-in.
+    catalog_source: str | None = None
+    catalog_discovered_at: str | None = None
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
@@ -876,19 +881,32 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
         _MODEL_ID_ALIASES.setdefault(_alias, _key)
 
 
-# Catalog overlay installed by framework.llm.model_catalog: refreshed numeric
-# facts (pricing, long-context tiers, context limits) as full ModelSpec
-# replacements keyed by canonical id. get_model_spec consults it after alias
-# resolution, so bare and snapshot aliases see the overlaid spec too.
-# Identity/display/capability fields stay code-owned, and the allowlist
-# (get_supported_model_ids, is_supported_model, SupportedModelId) never reads
-# the overlay.
+# Catalog overlay installed by framework.llm.model_catalog:
+#
+# - _SPEC_OVERRIDES: refreshed facts for code-owned canonical ids.
+# - _CATALOG_REGISTRY: provider-qualified models discovered from trusted live
+#   catalogs, intentionally not added to the static supported/default allowlist.
+#
+# get_model_spec consults both after alias resolution. get_supported_model_ids,
+# is_supported_model, and SupportedModelId remain the curated platform surface.
 _SPEC_OVERRIDES: dict[str, ModelSpec] = {}
+_CATALOG_REGISTRY: dict[str, ModelSpec] = {}
 _OVERRIDE_SNAPSHOT_ID: str | None = None
 
 
+def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
+    if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
+        return False
+    if any(char.isspace() for char in model_id):
+        return False
+    provider, separator, route_id = model_id.partition("/")
+    if separator != "/" or not provider or not route_id:
+        return False
+    return provider[0].isalpha() and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
+
+
 def set_spec_overrides(overrides: dict[str, ModelSpec], *, snapshot_id: str) -> None:
-    """Install catalog-refreshed specs, replacing any previously installed set.
+    """Install catalog-refreshed code-owned specs, replacing any previously installed set.
 
     Args:
         overrides: Full ``ModelSpec`` replacements keyed by canonical id.
@@ -900,18 +918,48 @@ def set_spec_overrides(overrides: dict[str, ModelSpec], *, snapshot_id: str) -> 
         ValueError: If a key is not a canonical registry id. Fail loud — an
             unknown key means the catalog normalized against a stale registry.
     """
-    unknown = sorted(set(overrides) - set(_CANONICAL_REGISTRY))
-    if unknown:
-        raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown)}")
-    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    set_catalog_model_specs(overrides=overrides, discovered={}, snapshot_id=snapshot_id)
+
+
+def set_catalog_model_specs(
+    *,
+    overrides: dict[str, ModelSpec],
+    discovered: dict[str, ModelSpec],
+    snapshot_id: str,
+) -> None:
+    """Install one complete catalog view: static overrides plus discovered specs.
+
+    Discovered specs are exact provider-qualified ids known by a live trusted
+    provider catalog, but they are not platform-default supported models. They
+    exist so BYO/admin policy can opt into future models without waiting for a
+    code release, while user-facing defaults stay curated.
+    """
+    unknown_overrides = sorted(set(overrides) - set(_CANONICAL_REGISTRY))
+    if unknown_overrides:
+        raise ValueError(f"Spec overrides reference unknown canonical model ids: {', '.join(unknown_overrides)}")
+    duplicate_discovered = sorted(set(discovered) & set(_CANONICAL_REGISTRY))
+    if duplicate_discovered:
+        raise ValueError(
+            f"Discovered specs duplicate code-owned canonical model ids: {', '.join(duplicate_discovered)}"
+        )
+    invalid_discovered = sorted(
+        model_id if isinstance(model_id, str) else repr(model_id)
+        for model_id in discovered
+        if not is_provider_qualified_catalog_model_id(model_id)
+    )
+    if invalid_discovered:
+        raise ValueError(f"Discovered specs must use exact provider-qualified ids: {', '.join(invalid_discovered)}")
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = dict(overrides)
+    _CATALOG_REGISTRY = dict(discovered)
     _OVERRIDE_SNAPSHOT_ID = snapshot_id
 
 
 def clear_spec_overrides() -> None:
     """Remove the catalog overlay so lookups serve the code registry only."""
-    global _SPEC_OVERRIDES, _OVERRIDE_SNAPSHOT_ID
+    global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = {}
+    _CATALOG_REGISTRY = {}
     _OVERRIDE_SNAPSHOT_ID = None
 
 
@@ -946,6 +994,16 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o')."""
     return list(_SUPPORTED_MODEL_ID_VALUES)
+
+
+def get_catalog_model_ids() -> list[str]:
+    """Return live-catalog discovered model IDs, excluding the static allowlist."""
+    return list(_CATALOG_REGISTRY.keys())
+
+
+def get_known_model_ids() -> list[str]:
+    """Return every exact model id the process can price and describe."""
+    return [*get_supported_model_ids(), *get_catalog_model_ids()]
 
 
 def _model_category_for_display(model: str) -> str:
@@ -1004,6 +1062,17 @@ def is_supported_model(model: object) -> bool:
     return model in _CANONICAL_REGISTRY
 
 
+def is_catalog_model(model: object) -> bool:
+    """True iff model is a live-catalog discovered provider-qualified string."""
+    if not isinstance(model, str):
+        return False
+    if not model or model != model.strip():
+        return False
+    if "/" not in model:
+        return False
+    return model in _CATALOG_REGISTRY
+
+
 def get_canonical_model_id(model: str) -> str | None:
     """Return the canonical provider-qualified ID for registered model aliases.
 
@@ -1011,6 +1080,8 @@ def get_canonical_model_id(model: str) -> str | None:
     unknown provider IDs and unsupported snapshot dates return ``None``.
     """
     if model in _CANONICAL_REGISTRY:
+        return model
+    if model in _CATALOG_REGISTRY:
         return model
     return _MODEL_ID_ALIASES.get(model)
 
@@ -1043,7 +1114,7 @@ def normalize_supported_model_id(
         )
     if model != model.strip():
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace.")
-    if is_supported_model(model):
+    if is_supported_model(model) or is_catalog_model(model):
         return model
 
     raise ValueError(f"Unsupported {field_name} '{model}'. Supported models: {', '.join(get_supported_model_ids())}")
@@ -1165,6 +1236,9 @@ def get_model_spec(model: str) -> ModelSpec | None:
     override = _SPEC_OVERRIDES.get(canonical_model)
     if override is not None:
         return override
+    discovered = _CATALOG_REGISTRY.get(canonical_model)
+    if discovered is not None:
+        return discovered
     return _CANONICAL_REGISTRY[canonical_model]
 
 

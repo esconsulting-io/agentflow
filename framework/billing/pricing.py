@@ -45,6 +45,7 @@ from framework.llm.model_registry import (
     get_canonical_model_id,
     get_code_model_spec,
     get_model_spec,
+    is_catalog_model,
 )
 
 PRICING_VERSION = "2026-06-25-2"
@@ -318,9 +319,20 @@ def compute_cost(
     # stamping the snapshot id on a code-priced row would claim a repricing that
     # never touched it.
     snapshot_id = get_active_catalog_snapshot_id()
-    if canonical_id is not None and snapshot_id is not None and spec is not get_code_model_spec(canonical_id):
-        pricing_source = "catalog"
-        pricing_version = snapshot_id
+    if canonical_id is not None and snapshot_id is not None:
+        if is_catalog_model(canonical_id):
+            # Discovered ids cannot duplicate code-owned ids; set_catalog_model_specs
+            # rejects that at install time, so there is no code spec to stamp.
+            pricing_source = "catalog"
+            pricing_version = snapshot_id
+        else:
+            code_spec = get_code_model_spec(canonical_id)
+            if spec is not code_spec:
+                pricing_source = "catalog"
+                pricing_version = snapshot_id
+            else:
+                pricing_source = "code"
+                pricing_version = PRICING_VERSION
     else:
         pricing_source = "code"
         pricing_version = PRICING_VERSION

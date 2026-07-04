@@ -38,7 +38,13 @@ from framework.llm.litellm_service import (
     record_raw_chat_completion_usage,
     record_raw_embedding_usage,
 )
-from framework.llm.model_registry import get_model_provider, get_model_spec, sort_model_ids_for_display, supports_vision
+from framework.llm.model_registry import (
+    get_model_provider,
+    get_model_spec,
+    is_supported_model,
+    sort_model_ids_for_display,
+    supports_vision,
+)
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -885,6 +891,8 @@ class BYOModelOption(BaseModel):
     provider: str
     name: str
     category: str
+    enabled_by_default: bool = False
+    catalog_source: str | None = None
     supports_vision: bool
     cost_per_1k_tokens: dict[str, float] | None = None
     long_context_token_threshold: int | None = None
@@ -1005,6 +1013,8 @@ def _model_option_from_id(model_id: str) -> BYOModelOption:
         provider=provider,
         name=name,
         category=byo_model_category(model_id),
+        enabled_by_default=is_supported_model(model_id),
+        catalog_source=spec.catalog_source if spec else None,
         supports_vision=supports_vision(model_id),
         cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
@@ -1025,7 +1035,8 @@ async def _byo_model_options_for_tenant(
     refresh_bedrock: bool = False,
 ) -> list[BYOModelOption]:
     service = get_tenant_llm_service()
-    model_ids = set(get_supported_byo_model_ids())
+    supported_model_ids = get_supported_byo_model_ids()
+    model_ids = set(supported_model_ids)
     if refresh_bedrock:
         discovered_model_ids = {
             model.id for model in await service.discover_tenant_bedrock_models(tenant_id, refresh=True)
@@ -1033,10 +1044,10 @@ async def _byo_model_options_for_tenant(
     else:
         discovered_model_ids = await service.get_tenant_bedrock_discovered_model_ids(tenant_id)
     model_ids.update(model_id for model_id in discovered_model_ids if _is_priced_chat_model(model_id))
-    static_order = {model_id: index for index, model_id in enumerate(get_supported_byo_model_ids())}
+    supported_order = {model_id: index for index, model_id in enumerate(supported_model_ids)}
     return [
         _model_option_from_id(model_id)
-        for model_id in sorted(model_ids, key=lambda value: (static_order.get(value, len(static_order)), value))
+        for model_id in sorted(model_ids, key=lambda value: (supported_order.get(value, len(supported_order)), value))
     ]
 
 

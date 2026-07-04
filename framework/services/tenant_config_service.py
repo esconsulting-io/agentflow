@@ -142,9 +142,13 @@ def _validate_guardrail_policy(value: object) -> str:
 
 
 def _validate_guardrail_model(value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
+        raise ValueError("model must be a string")
+    if not value:
         raise ValueError("model must be a non-empty string")
-    canonical = normalize_supported_model_id(value.strip())
+    if value != value.strip():
+        raise ValueError("model cannot include leading or trailing whitespace")
+    canonical = normalize_supported_model_id(value)
     if canonical not in GUARDRAIL_ALLOWED_MODELS:
         allowed = ", ".join(sorted(GUARDRAIL_ALLOWED_MODELS))
         raise ValueError(f"model must be one of: {allowed}")

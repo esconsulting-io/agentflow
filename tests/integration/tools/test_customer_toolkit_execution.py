@@ -114,6 +114,21 @@ export async function {name}(value) {{
 """
 
 
+def _slow_tool_source(name: str) -> str:
+    return f"""
+/**
+ * @tool
+ * @name {name}
+ * @description Slow ITK pool test tool {name}.
+ * @param value - Input value
+ */
+export async function {name}(value) {{
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  return {{ name: "{name}", echoed: value }};
+}}
+"""
+
+
 # ---------------------------------------------------------------------------
 # 11. Ten concurrent invocations through a single warm worker
 # ---------------------------------------------------------------------------
@@ -256,7 +271,7 @@ async def test_worker_pool_shutdown_drains_active_workers() -> None:
     pool_a = get_sandbox_worker_pool()
     assert isinstance(pool_a, SandboxWorkerPool)
 
-    source = _one_tool_source("itk_pool_shutdown_probe")
+    source = _slow_tool_source("itk_pool_shutdown_probe")
     executor = DenoSandboxExecutor(timeout=30.0)
     invoke_task = asyncio.create_task(
         asyncio.to_thread(
@@ -269,6 +284,14 @@ async def test_worker_pool_shutdown_drains_active_workers() -> None:
             network_allowlist=(),
         )
     )
+
+    for _ in range(200):
+        with pool_a._lock:
+            if pool_a._active_workers:
+                break
+        await asyncio.sleep(0.01)
+    else:
+        raise AssertionError("shutdown probe invocation did not become active")
 
     await asyncio.to_thread(pool_a.shutdown)
     await shutdown_sandbox_worker_pool()

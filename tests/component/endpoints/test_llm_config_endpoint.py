@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.endpoints import llm
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import Auth0User
+from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
 from framework.services.bedrock_llm import BedrockDiscoveredModel
 
 
@@ -743,16 +744,39 @@ def test_model_options_include_cost_metadata_without_routing_defaults(monkeypatc
     tenant_service.discover_tenant_bedrock_models = AsyncMock()
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
 
-    response = client.get("/llm/config/model-options")
+    try:
+        set_catalog_model_specs(
+            overrides={},
+            discovered={
+                "openrouter/example/future-model": ModelSpec(
+                    provider="openrouter",
+                    name="Future Model",
+                    context_window=128000,
+                    max_tokens=8192,
+                    cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                    released_at="2026-07-04",
+                    catalog_source="openrouter",
+                )
+            },
+            snapshot_id="catalog:test",
+        )
+
+        response = client.get("/llm/config/model-options")
+    finally:
+        clear_spec_overrides()
 
     assert response.status_code == 200
     body = response.json()
     gpt_model = next(model for model in body["models"] if model["id"] == "openai/gpt-5.4")
     openrouter_model = next(model for model in body["models"] if model["id"] == "openrouter/openai/gpt-5.4-nano")
+    discovered_model = next(model for model in body["models"] if model["id"] == "openrouter/example/future-model")
     assert gpt_model["cost_per_1k_tokens"]["input"] > 0
     assert gpt_model["context_window"] > 0
+    assert gpt_model["enabled_by_default"] is True
     assert openrouter_model["provider"] == "openrouter"
     assert openrouter_model["category"] == "chat"
+    assert discovered_model["enabled_by_default"] is False
+    assert discovered_model["catalog_source"] == "openrouter"
     assert not any(model["provider"] == "bedrock" for model in body["models"])
     assert "use_cases" not in body
     assert "use_case_options" not in body

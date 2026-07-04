@@ -20,6 +20,7 @@ from framework.database._sqlstate import PG_UNDEFINED_COLUMN, PG_UNDEFINED_TABLE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.model_registry import (
+    get_known_model_ids,
     get_model_provider,
     get_supported_model_ids,
     sort_model_ids_for_display,
@@ -164,7 +165,7 @@ class TenantModelPolicyError(RuntimeError):
 
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
     """Return model ids admins may include in a BYO model policy."""
-    model_ids = set(get_supported_model_ids())
+    model_ids = set(get_known_model_ids())
     for extra_models in EXTRA_BYO_MODELS_BY_PROVIDER.values():
         model_ids.update(extra_models)
     if provider:
@@ -345,7 +346,7 @@ class TenantLLMService:
 
     @staticmethod
     def _validate_disabled_model_ids(models: object) -> list[str]:
-        supported = set(get_supported_model_ids())
+        supported = set(get_known_model_ids())
         if DEFAULT_EMBEDDING_MODEL:
             supported.add(DEFAULT_EMBEDDING_MODEL)
         return TenantLLMService._validate_exact_id_list(

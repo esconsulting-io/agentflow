@@ -38,8 +38,10 @@ class CatalogFinding(BaseModel):
     model: str
     field: str
     kind: str
-    code_value: Any
-    applied_value: Any
+    code_value: Any | None = None
+    applied_value: Any | None = None
+    source: str | None = None
+    reason: str | None = None
 
 
 class CatalogStatusResponse(BaseModel):
@@ -51,6 +53,10 @@ class CatalogStatusResponse(BaseModel):
     snapshot_stale: bool
     refresh_interval_seconds: int
     applied_count: int
+    discovered_count: int
+    persisted_snapshot_loaded: bool
+    persisted_snapshot_path: str
+    persisted_snapshot_last_error: str | None
     rollback_available: bool
     warnings: list[CatalogFinding]
     rejected: list[CatalogFinding]
