@@ -86,7 +86,7 @@ def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> 
 @pytest.mark.asyncio
 async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     bound = _skill(id="11111111-2222-3333-4444-555555555555", name="account-magazine")
-    unbound = _skill(id="22222222-3333-4444-5555-666666666666", name="email-composition")
+    unbound = _skill(id="22222222-3333-4444-5555-666666666666", name="email-drafting")
     multi = _skill(id="33333333-4444-5555-6666-777777777777", name="meeting-recap")
 
     async def _list_skills(*, db, include_disabled: bool = False) -> list[Skill]:
@@ -104,7 +104,7 @@ async def test_list_endpoint_populates_agents_per_skill(monkeypatch: pytest.Monk
 
     response = await skills_endpoint.get_skills()
 
-    assert [r["name"] for r in response] == ["account-magazine", "email-composition", "meeting-recap"]
+    assert [r["name"] for r in response] == ["account-magazine", "email-drafting", "meeting-recap"]
     assert response[0]["agents"] == ["AccountAgent"]
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]

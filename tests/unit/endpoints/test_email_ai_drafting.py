@@ -1,4 +1,5 @@
 import json
+import re
 
 from fastapi import HTTPException
 import pytest
@@ -351,8 +352,8 @@ def test_endpoint_skill_strips_chat_only_artifact_sections():
     """The plain-text/JSON draft endpoints must not inherit the chat-only
     `<draft_email>` emission/revision guidance, or their output contract
     becomes self-contradictory."""
-    reply_skill = email_ai_drafting._load_endpoint_skill("email-reply-drafting")
-    compose_skill = email_ai_drafting._load_endpoint_skill("email-composition")
+    reply_skill = email_ai_drafting._load_endpoint_skill("email-drafting", variant="reply")
+    compose_skill = email_ai_drafting._load_endpoint_skill("email-drafting", variant="compose")
 
     assert reply_skill
     assert compose_skill
@@ -360,10 +361,58 @@ def test_endpoint_skill_strips_chat_only_artifact_sections():
         assert "<draft_email" not in body
         assert "Revising an Existing Draft" not in body
         assert "chat-only" not in body
+        # No HTML comment of any kind (sentinel or otherwise) leaks into an
+        # endpoint prompt.
+        assert "<!--" not in body
+        assert "-->" not in body
 
-    # Shared, endpoint-safe guidance survives the strip.
-    assert "Hallucination Prevention" in reply_skill
-    assert "Voice and Tone" in reply_skill
+    # Shared, endpoint-safe guidance survives the strip for both variants.
+    for body in (reply_skill, compose_skill):
+        assert "Hallucination Prevention" in body
+        assert "Voice and Tone" in body
+
+    # Each endpoint keeps only its own variant's output contract.
+    assert "Output valid JSON" in compose_skill
+    assert "Output valid JSON" not in reply_skill
+    assert "output ONLY the email body text" in reply_skill
+    assert "output ONLY the email body text" not in compose_skill
+
+
+def test_endpoint_skill_rejects_unknown_variant():
+    with pytest.raises(ValueError, match="unknown draft skill variant"):
+        email_ai_drafting._load_endpoint_skill("email-drafting", variant="bogus")
+
+
+def test_email_drafting_skill_variant_markers_are_matched_pairs():
+    """The variant strip logic assumes well-formed sentinel pairs in SKILL.md.
+
+    A future skill edit that drops or misspells a marker would silently leak
+    the wrong variant's content into an endpoint prompt — catch it here.
+    """
+    raw = (email_ai_drafting._SKILLS_DIR / "email-drafting" / "SKILL.md").read_text(encoding="utf-8")
+
+    canonical_re = re.compile(r"<!-- (chat-only|compose-only|reply-only):(start|end) -->")
+    known_kinds = {"chat-only", "compose-only", "reply-only"}
+
+    # Every HTML comment mentioning "only" must be a canonical sentinel — a
+    # misspelled edge or extra whitespace would otherwise be skipped silently.
+    for comment in re.findall(r"<!--.*?-->", raw, re.DOTALL):
+        if "only" in comment:
+            assert canonical_re.fullmatch(comment), f"malformed sentinel {comment!r}"
+
+    open_kind: str | None = None
+    seen_kinds: set[str] = set()
+    for match in canonical_re.finditer(raw):
+        kind, edge = match.group(1), match.group(2)
+        if edge == "start":
+            assert open_kind is None, f"{kind}:start opened while {open_kind} is still open"
+            open_kind = kind
+        else:
+            assert open_kind == kind, f"{kind}:end does not match open block {open_kind!r}"
+            open_kind = None
+            seen_kinds.add(kind)
+    assert open_kind is None, f"unclosed sentinel block {open_kind!r}"
+    assert seen_kinds == known_kinds
 
 
 def test_endpoint_role_does_not_duplicate_voice_block():

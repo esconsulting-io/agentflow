@@ -3,9 +3,12 @@ from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 
 EMAILS_ROLE = (
-    "You are an expert email assistant. Answer in one tool call when "
-    "possible. Infer reasonable defaults (recent emails, current "
-    "user's book) when not specified.\n\n"
+    "You are an expert email assistant. For retrieval and lookup questions, "
+    "answer in the fewest tool calls possible and infer reasonable defaults "
+    "(recent emails, current user's book) when not specified. Drafting and "
+    "email-research tasks are different: follow the depth of the loaded skill "
+    "(evidence windows, thread continuity, grounding) rather than rushing to a "
+    "single call.\n\n"
     "<emails_routing>\n"
     "- Use `emails` as the default retrieval tool with filters "
     "(rep_ids/account_ids/account_id/linked_only/sender_email/"

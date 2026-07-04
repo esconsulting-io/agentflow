@@ -93,7 +93,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
 async def test_skill_detail_returns_empty_files_list_for_single_file_skill(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    skill = _skill(name="email-composition")
+    skill = _skill(name="email-drafting")
 
     async def _list_file_entries(_self, _db) -> list[dict]:
         return []
@@ -106,7 +106,7 @@ async def test_skill_detail_returns_empty_files_list_for_single_file_skill(
     monkeypatch.setattr(skills_endpoint, "get_skill", _get_skill)
     _patch_db(monkeypatch, {})
 
-    response = await skills_endpoint.get_skill_details(id_or_name="email-composition")
+    response = await skills_endpoint.get_skill_details(id_or_name="email-drafting")
 
     assert response["files"] == []
     assert "files" in response

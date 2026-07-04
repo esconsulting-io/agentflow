@@ -656,6 +656,14 @@ class TestShippedSkillsHaveTags:
         assert "create_html_canvas" in skill.body
         assert "create_motion_html_canvas" in skill.body
 
+    def test_email_drafting_skill_binds_to_main_and_emails_agents(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
+        by_name = {skill.name: skill for skill in skills}
+
+        assert by_name["email-drafting"].default_agents == ["MainAgent", "EmailsAgent"]
+
     def test_redundant_tasks_playbook_is_not_shipped_as_on_demand_skill(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 

@@ -25,7 +25,7 @@ _MAX_BODY_PREVIEW_CHARS = 16 * 1024
     description="An email draft the user can review, edit, and send.",
     agent=["MainAgent", "EmailsAgent"],
 )
-# Keep recipient guidance aligned with skills/emails-agent-playbook/SKILL.md, which carries the fuller decision path.
+# Keep recipient guidance aligned with skills/email-drafting/SKILL.md, which carries the fuller decision path.
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Email Draft:**
     `<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`

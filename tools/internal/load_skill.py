@@ -136,7 +136,7 @@ async def load_skill(
     db = await get_database()
     # Intersect by name OR id against the agent's bound catalog so the LLM
     # can't probe other agents' skills by guessing kebab-case names like
-    # "brand" or "email-composition".
+    # "brand" or "email-drafting".
     skill = next(
         (
             s

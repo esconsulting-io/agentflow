@@ -98,34 +98,48 @@ support tickets), weave in a specific reference when it's relevant — not force
 
 """
 
-# The draft skills are shared with the in-chat agents, where they teach the
-# `<draft_email>` artifact emission and revision flow. These endpoints have a
-# plain-text / JSON output contract instead, so the chat-only sections (marked
-# with the chat-only sentinels in SKILL.md) are stripped before the skill is
-# appended to the endpoint role. The shared sections (context gathering, voice,
-# anti-hallucination, quality checks) remain the single source of truth.
+# The `email-drafting` skill is the single source of truth shared with the
+# in-chat agents, where it teaches the `<draft_email>` artifact emission and
+# revision flow. These endpoints have a plain-text (reply) / JSON (compose)
+# output contract instead, so before appending the skill to the endpoint role we
+# strip the chat-only artifact sections and the opposite variant's sections:
+# the reply endpoint drops the compose-only block, the compose endpoint drops the
+# reply-only block. The shared sections (context gathering, tool reference, voice,
+# anti-hallucination, quality checks) reach both endpoints unchanged.
 _SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 _CHAT_ONLY_RE = re.compile(r"<!-- chat-only:start -->.*?<!-- chat-only:end -->\n*", re.DOTALL)
+_COMPOSE_ONLY_RE = re.compile(r"<!-- compose-only:start -->.*?<!-- compose-only:end -->\n*", re.DOTALL)
+_REPLY_ONLY_RE = re.compile(r"<!-- reply-only:start -->.*?<!-- reply-only:end -->\n*", re.DOTALL)
+_VARIANT_MARKER_RE = re.compile(r"<!-- (?:compose|reply)-only:(?:start|end) -->\n*")
 
 
-def _load_endpoint_skill(name: str) -> str:
-    """Return a draft skill body with YAML frontmatter and chat-only sections removed."""
+def _load_endpoint_skill(name: str, *, variant: str) -> str:
+    """Return a draft skill body for one endpoint variant.
+
+    Strips YAML frontmatter, the chat-only artifact sections, and the opposite
+    variant's block. ``variant`` must be ``"compose"`` or ``"reply"``. The
+    endpoint prompts require the skill content, so a missing skill file or an
+    empty stripped body fails loudly at import time.
+    """
+    if variant not in ("compose", "reply"):
+        raise ValueError(f"unknown draft skill variant: {variant!r}")
     path = _SKILLS_DIR / name / "SKILL.md"
-    if not path.is_file():
-        return ""
     raw = path.read_text(encoding="utf-8")
     if raw.startswith("---"):
         end = raw.find("---", 3)
         if end != -1:
             raw = raw[end + 3 :]
-    return _CHAT_ONLY_RE.sub("", raw).strip()
+    body = _CHAT_ONLY_RE.sub("", raw)
+    body = (_REPLY_ONLY_RE if variant == "compose" else _COMPOSE_ONLY_RE).sub("", body)
+    body = _VARIANT_MARKER_RE.sub("", body).strip()
+    if not body:
+        raise RuntimeError(f"draft skill '{name}' produced an empty {variant} body")
+    return body
 
 
-_DRAFT_REPLY_SKILL_CONTENT = _load_endpoint_skill("email-reply-drafting")
+_DRAFT_REPLY_SKILL_CONTENT = _load_endpoint_skill("email-drafting", variant="reply")
 
-_DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE
-if _DRAFT_REPLY_SKILL_CONTENT:
-    _DRAFT_REPLY_ROLE_FULL += "\n\n" + _DRAFT_REPLY_SKILL_CONTENT
+_DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE + "\n\n" + _DRAFT_REPLY_SKILL_CONTENT
 
 _draft_reply_prompt_result = build_prompt(
     blocks=["role", "tool_guidance", "error_handling"],
@@ -1112,11 +1126,9 @@ Do not send, save, update, delete, or manage emails from this endpoint. Draft JS
 
 """
 
-_DRAFT_EMAIL_SKILL_CONTENT = _load_endpoint_skill("email-composition")
+_DRAFT_EMAIL_SKILL_CONTENT = _load_endpoint_skill("email-drafting", variant="compose")
 
-_DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE
-if _DRAFT_EMAIL_SKILL_CONTENT:
-    _DRAFT_EMAIL_ROLE_FULL += "\n\n" + _DRAFT_EMAIL_SKILL_CONTENT
+_DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE + "\n\n" + _DRAFT_EMAIL_SKILL_CONTENT
 
 _draft_email_prompt_result = build_prompt(
     blocks=["role", "tool_guidance", "error_handling"],

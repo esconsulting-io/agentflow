@@ -3,7 +3,7 @@
 The catalog-level ``available_skills`` prompt block already shows only
 skills bound to the calling agent via ``agent_skills``. The risk is that a
 hallucinating or adversarial LLM could call ``load_skill`` with a guessed
-kebab-case name (e.g. ``"brand"``, ``"email-composition"``) and read the
+kebab-case name (e.g. ``"brand"``, ``"email-drafting"``) and read the
 body / files of a sibling agent's skill. ``load_skill`` must intersect the
 requested name/id against the agent's bound catalog before serving content.
 """
