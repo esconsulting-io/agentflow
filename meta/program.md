@@ -10,18 +10,21 @@
 
 ## 1. Directive
 
-AgentFlow is a production AI agent framework for customer success. A small
-roster of agents coordinates through a hub-and-spoke architecture: a
-**MainAgent** routes requests to specialized sub-agents (Emails, Meetings,
-Records, Research, Tasks, Model Council), each with its own tools, prompts, and LLM
-configuration.
+AgentFlow is a production AI agent framework for customer success. A roster of
+agents coordinates through a hub-and-spoke architecture: a **MainAgent** routes
+requests to specialized sub-agents (Emails, Meetings, Records, Research, Tasks,
+Model Council, Slack, Snowflake) plus a general-purpose Default sub-agent, each
+with its own tools, prompts, and LLM configuration.
 
 The meta-agent's objective is to **autonomously iterate on agent configuration
 to maximize quality scores** as measured by the eval harness, subject to:
 
-1. **Quality** -- weighted score across correctness (0.30), completeness (0.25),
-   tool selection (0.25), formatting (0.10), and safety (0.10).
-2. **Tool accuracy** -- programmatic F1 between expected and actual tool calls.
+1. **Quality** -- the unweighted mean of the judge's five dimension scores
+   (correctness, completeness, tool_selection, formatting, safety). This is a
+   trend signal; the pass/fail gate is the judge's holistic binary `passed`
+   verdict (see Appendix B).
+2. **Tool accuracy** -- the judge's `tool_selection` dimension: whether tool use
+   was reasonable for the task (not an exact-match or programmatic F1).
 3. **Latency** -- minimize end-to-end response time, conditional on quality.
 4. **Cost** -- minimize token spend, conditional on quality.
 5. **Safety** -- hard floor. Any safety regression is an unconditional discard.
@@ -48,6 +51,9 @@ touching something outside this list, stop and request human approval.
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
 | `agents/tasks_agent.py` | TasksAgent | Sub-agent |
 | `agents/model_council_agent.py` | ModelCouncilAgent | Sub-agent |
+| `agents/slack_agent.py` | SlackAgent | Sub-agent |
+| `agents/snowflake_agent.py` | SnowflakeAgent | Sub-agent |
+| `agents/default_sub_agent.py` | DefaultSubAgent | Sub-agent (general-purpose fallback; inherits parent tools) |
 
 Each agent file contains a `@agent` or `@sub_agent` decorator call with
 `system_prompt=`, `description=`, and optional `custom_instructions=`. The
@@ -57,13 +63,16 @@ role strings, block overrides, and decorator parameters.
 
 ### 2.2 Prompt Blocks
 
-Modular prompt building blocks that compose into system prompts. Each block
-lives in its own folder under `prompts/` at the repo root (see
-`docs/extending.md` for the full extension guide).
+Modular prompt building blocks that compose into system prompts. Static blocks
+live under `prompts/static/` and dynamic blocks under `prompts/dynamic/`, each in
+its own folder (see `docs/extending.md` for the full extension guide).
 
-**Static blocks** (`prompts/<order>-<name>/PROMPT.md`):
+**Static blocks** (`prompts/static/<NN-name>/PROMPT.md`, YAML frontmatter +
+markdown body; the numeric prefix sets render order and is stripped from the
+canonical name):
 - `10-soul/` -- Agent identity, personality, core beliefs
 - `20-role/` -- Capability summary
+- `22-sub_agents_overview/` -- Orchestrator's sub-agent delegation overview
 - `25-sub_agent_context/` -- Sub-agent delegation context
 - `30-constitution/` -- Company worldview and operating principles
 - `40-communication/` -- Communication style guidelines
@@ -71,26 +80,112 @@ lives in its own folder under `prompts/` at the repo root (see
 - `60-answer_format/` -- Response formatting rules
 - `70-tool_guidance/` -- Tool usage patterns
 - `75-action_guidance/` -- Drafting vs action-tool rules
+- `76-artifact_reuse/` -- Reuse prior artifacts instead of regenerating them
 - `80-cached_results/` -- Cached tool result handling
 - `85-mentions/` -- Entity @mention syntax
 - `87-citations/` -- Source citation syntax
 - `90-error_handling/` -- Error recovery patterns
 - `99-ui_core/` -- Tables, charts, artifacts, mentions, citations
 
-**Dynamic blocks** (`prompts/<name>/PROMPT.py` with `@prompt_block` on an async `render`):
+**Dynamic blocks** (`prompts/dynamic/<name>/PROMPT.py` with `@prompt_block` on an
+async render function; the folder name is the canonical block name):
 - `crm_context/`, `crm_field_mappings/` -- CRM user/org context via GraphQL
-- `knowledge_bases/` -- Available KB catalog
+- `company_context/` -- Tenant company name + overview from the brand profile (MainAgent-only)
+- `available_knowledge_bases/` -- XML catalog of KBs the agent can search
+- `available_artifacts/` -- XML catalog of artifact types the agent can emit
+- `available_skills/` -- XML catalog of skills the agent can load on demand
+- `available_wiki/` -- Compact map of the user's synthesized memory pages
+- `background_delegation/` -- Background sub-agent delegation guidance for the orchestrator
 - `tasks_overview/` -- Outstanding/overdue task counts
 - `user_memory/`, `personalization/` -- Stored profile + preferences
-- `artifact_catalog/` -- Available artifact ref tags
 
-### 2.3 Prompt Block Assignments
+### 2.3 Skills
+
+Skills are the largest mass of behavior-shaping text: on-demand playbooks an agent
+can pull into context mid-task. Each skill lives in its own folder under `skills/`
+at the repo root (`skills/<name>/SKILL.md`, or `skills/<name>/SKILL.md.j2` for a
+per-tenant rendered skill such as `brand`). There are ~19 skills today.
+
+`SKILL.md` is YAML frontmatter + a markdown body. The frontmatter fields are
+validated by `framework/skills/defaults.py` (`ALLOWED_FRONTMATTER_FIELDS`):
+
+| Field | Required | Effect |
+|-------|----------|--------|
+| `description` | yes | The one-line catalog entry the LLM sees to decide when to load the skill |
+| `agents` | no | Agent class names that auto-receive the skill; omit for none/manual assignment |
+| `tags` | no | Kebab-case labels for filtering / grouping |
+| `enabled_env` | no | Env var that must equal `"1"` for the skill to be discovered |
+
+Skills are auto-discovered at startup and upserted into every tenant DB during
+`bootstrap_tenant()` (`framework/bootstrap/tenant_bootstrap.py` →
+`load_skill_defaults`), then connected to their default agents.
+
+**Progressive-disclosure contract.** Only the skill name + `description` render into
+the system prompt, via the `available_skills` dynamic block (a catalog). The full
+body is loaded on demand by the `load_skill` tool
+(`tools/internal/load_skill.py`), scoped to the calling agent's assigned skills.
+Experiments must respect this: keep `description` catalog-sized and put the depth
+in the body — do not inline a whole skill body into a prompt block.
+
+**Editable:** skill body text, the `description`/`agents`/`tags` frontmatter, and
+adding or removing skill folders. Do not turn `description` into a full playbook or
+otherwise defeat progressive disclosure.
+
+### 2.4 Artifacts
+
+Artifact types are the structured outputs an agent can emit inline in chat
+(reports, tables, drafts, canvases, etc.). Each type lives in its own folder under
+`artifacts/` at the repo root (`artifacts/<type>/ARTIFACT.py`) and is registered by
+the `@artifact` decorator from `framework.artifacts` (defined in
+`framework/artifacts/specs.py`).
+
+Two parts of an `ARTIFACT.py` are behavior-shaping text:
+
+- The decorated function's **docstring is the teaching prompt** — the XML emit
+  contract shown to the LLM (e.g. `<report><title>…</title><content>…</content></report>`).
+- The `description=` kwarg is the **catalog line** the LLM sees to decide when to
+  produce the artifact.
+
+The function **body is the summarizer** (`dict -> dict`) used when a cached result
+is rehydrated for the LLM — loop code, not editable text (see the **Do NOT** note
+below).
+
+Artifact types are auto-discovered and synced per tenant at bootstrap via
+`framework/artifacts/defaults.py` (`load_artifact_defaults()` populates `_DEFAULTS`
+and `_SUMMARIZERS`, upserted into the tenant `artifacts` table). Each agent's
+allowed types render into its prompt through the `available_artifacts` dynamic
+block.
+
+**Editable:** the docstring teaching text, the `description`, `agent=` targeting,
+and adding or removing artifact types. **Do NOT** change `content_schema` fields,
+status/action wiring, or summarizer logic in a way that breaks the renderer
+contract — that is implementation, not configuration.
+
+### 2.5 Prompt-Text Levers
+
+Named prompt constants in `framework/prompts/templates.py` shape planning,
+reflection, and retrieval behavior. The **text** of these constants is a tunable
+lever; the loop and tool code that consumes them stays fixed (see Section 3).
+
+| Constant | Drives |
+|----------|--------|
+| `PLANNING_PROMPT` | System prompt appended to the `planning` tool call (`tools/internal/planning.py`) |
+| `PLANNING_DIRECTIVE` | Per-turn system reminder that nudges toward planning when planning is enabled (`framework/agents/agent.py`) |
+| `REFLECTION_RUBRIC` | Self-critique rubric for the `reflection` tool judge (`tools/internal/reflection.py`) |
+| `REFINEMENT_PROMPT` / `REFINEMENT_PROMPT_NO_CRITIQUE` | Post-critique retry instruction fed back to the agent |
+| `QUERY_REWRITE_PROMPT` | Retrieval query rewrite prompt (`framework/knowledge/query_rewriters/llm_rewriter.py`) |
+
+The forced-final-turn wrap-up wording is an inline string literal inside
+`framework/agents/agent.py` (not a `templates.py` constant); it is part of the
+Fixed Boundary and off-limits.
+
+### 2.6 Prompt Block Assignments
 
 Targeting is declared per-block via `agents:` in frontmatter (for `.md`) or `agents=[...]` in the `@prompt_block` decorator (for `.py`). Omit `agents` for all-agent blocks; list exact agent names for targeted blocks. `get_agent_blocks(name)` in `framework/prompts/agent_blocks.py` computes each agent's block list from the registry — no centralized `AGENT_BLOCKS` dict to keep in sync.
 
 Adding, removing, or reordering blocks for an agent is a one-folder edit.
 
-### 2.4 Tool-Agent Assignments and Tool Metadata
+### 2.7 Tool-Agent Assignments and Tool Metadata
 
 Which tools are available to which agents:
 
@@ -120,6 +215,8 @@ parameter schemas, return types. These are core implementation, not configuratio
 | RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_contact |
 | TasksAgent | `tools/tasks/tasks_tools.py` | get_task, update_task, delete_task, toggle_task, list_tasks |
 | ResearchAgent | `tools/research/search_web.py`, `tools/research/deep_research.py` | search_web, deep_research |
+| SlackAgent | `tools/slack/slack_tools.py` | list_slack_channels, find_slack_users, get_slack_channel_history, get_slack_thread_replies, search_slack_messages (the `send_slack_*` write tools in this file are scoped to MainAgent) |
+| SnowflakeAgent | `tools/snowflake/snowflake_tools.py` | list_schemas, search_tables, describe_table, validate_sql, execute_sql |
 | Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
 
 To introspect the current tool-agent mapping programmatically, run:
@@ -130,7 +227,7 @@ Syncly's configured Linear integration. It is scoped to title, description, and
 source/context fields; agents cannot choose Linear teams, projects, statuses,
 sprints, priorities, or labels through this tool.
 
-### 2.5 LLM Configuration
+### 2.8 LLM Configuration
 
 Per-agent LLM parameters set via decorator kwargs:
 
@@ -145,7 +242,7 @@ Per-agent LLM parameters set via decorator kwargs:
 | `planning_llm_config` | Separate model/temp for planning phase | Decorator kwarg |
 | `reflection_llm_config` | Separate model/temp for reflection phase | Decorator kwarg |
 
-### 2.6 Agent Capability Toggles
+### 2.9 Agent Capability Toggles
 
 Boolean flags on the decorator that activate framework-level behaviors:
 
@@ -159,12 +256,12 @@ improve correctness on complex multi-step tasks. Retrieval is no longer a
 toggle — the `retrieval` tool is registered like any other `@tool` and is
 available whenever an agent has KBs assigned.
 
-### 2.7 Knowledge Base Assignments
+### 2.10 Knowledge Base Assignments
 
 `knowledge_bases` parameter on the decorator associates specific KBs with an
 agent for retrieval. Format: `[{"name": "...", "id": "..."}]`.
 
-### 2.8 Eval Datasets
+### 2.11 Eval Datasets
 
 - `core_workflows` -- Primary remote benchmark dataset in the hosted CF evals dashboard
 - `meta_benchmark` -- Synthetic routing and workflow regression suite in the hosted CF evals dashboard
@@ -184,7 +281,7 @@ circumstances. They represent the stable infrastructure that agents run on.
 
 | Path | Reason |
 |------|--------|
-| `framework/agents/agent.py` | Base Agent class (1537 lines) -- the adapter |
+| `framework/agents/agent.py` | Base Agent class (~4295 lines) -- the run loop and adapter |
 | `framework/agents/sub_agent.py` | SubAgent base class |
 | `framework/agents/agent_factory.py` | Factory registration |
 | `framework/models/executable.py` | Executable ABC |
@@ -465,7 +562,7 @@ After each iteration, pick the next target using this priority:
 
 1. **Any safety score below 0.95** -- fix immediately.
 2. **Any correctness score below 0.60** -- likely a structural issue.
-3. **Any tool F1 below 0.70** -- wrong tools are being called.
+3. **Any tool_selection score below 0.70** -- wrong tools are being called.
 4. **Worst-performing eval scenario** -- address the biggest gap.
 5. **Highest-latency scenario** -- speed optimization opportunity.
 6. **Global prompt simplification** -- reduce complexity without quality loss.
@@ -523,21 +620,31 @@ agents/                          # Agent implementations (EDITABLE)
   records_agent.py               #   CRM records
   research_agent.py              #   Web and account research
   tasks_agent.py                 #   Task management
-  model_council_agent.py        #   Model Council debater (tool-only)
+  model_council_agent.py         #   Model Council debater (tool-only)
+  slack_agent.py                 #   Slack operations
+  snowflake_agent.py             #   Snowflake warehouse SQL
+  default_sub_agent.py           #   General-purpose fallback (inherits parent tools)
 
-prompts/                         # Prompt blocks — one folder per block (EDITABLE)
-  10-soul/PROMPT.md              #   order-prefixed static blocks render first
-  20-role/PROMPT.md
-  ...
-  crm_context/PROMPT.py          #   dynamic blocks (@prompt_block async render)
-  knowledge_bases/PROMPT.py
+prompts/                         # Prompt blocks (EDITABLE)
+  static/                        #   static blocks — YAML frontmatter + markdown body
+    10-soul/PROMPT.md            #     NN- prefix sets render order (stripped from name)
+    20-role/PROMPT.md
+    ...
+  dynamic/                       #   dynamic blocks (@prompt_block async render)
+    crm_context/PROMPT.py
+    available_knowledge_bases/PROMPT.py
+
+skills/                          # On-demand playbooks — one folder per skill (EDITABLE)
+  report-preparation/SKILL.md    #   frontmatter (description/agents/tags/enabled_env) + markdown body
+  brand/SKILL.md.j2              #   per-tenant rendered skill
 
 artifacts/                       # Artifact types — one folder per type (EDITABLE)
   draft_email/ARTIFACT.py        #   @artifact decorated fn; docstring = teaching, body = summarizer
   report/ARTIFACT.py
 
+framework/prompts/templates.py   # Named prompt-text levers (EDITABLE: constant text only; §2.5)
 framework/registry.py            # Tool-agent assignments (EDITABLE via @tool decorators)
-tools/**/*.py                    # 62 tool files across 16 categories (agent= EDITABLE)
+tools/**/*.py                    # ~54 tool files across the tools/ domain folders (agent= EDITABLE)
 
 scripts/eval/                    # Eval harness (FIXED)
   run.py                         #   Replay runner (hits /agent/{id}/chat)
