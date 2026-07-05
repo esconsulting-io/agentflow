@@ -33,11 +33,16 @@ from collections.abc import Callable
 import functools
 import inspect
 import re
+import types
 from typing import (
     Any,
     Generic,
     Optional,
     TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
     overload,
 )
 
@@ -69,6 +74,97 @@ P = ParamSpec("P")  # Captures function parameters
 R = TypeVar("R")  # Captures return type
 ApprovalConfigInput = bool | ApprovalConfig | dict[str, Any] | None
 ClientDependenciesInput = str | list[str] | tuple[str, ...] | set[str] | None
+NONE_TYPE = type(None)
+_MODEL_FACING_RETURN_TYPES = {"string", "integer", "number", "boolean", "array", "object"}
+_RETURN_PROSE_RE = re.compile(r"(?im)(?:^|\n)\s*returns?\b")
+
+
+# === Enhanced Helper Functions ===
+
+
+def _raw_docstring_description(docstring: str, func_name: str) -> str:
+    first_line = docstring.split("\n", 1)[0].strip()
+    return first_line or f"Tool: {func_name}"
+
+
+def _flatten_union_args(args: tuple[Any, ...]) -> list[Any]:
+    flattened: list[Any] = []
+    for arg in args:
+        origin = get_origin(arg)
+        if origin is Union or origin is types.UnionType:
+            flattened.extend(_flatten_union_args(get_args(arg)))
+        else:
+            flattened.append(arg)
+    return flattened
+
+
+def _docstring_documents_return(parsed_docstring: Any | None, docstring: str) -> bool:
+    if getattr(parsed_docstring, "returns", None):
+        return True
+    narrative = (getattr(parsed_docstring, "description", None) or "").strip()
+    if narrative:
+        return bool(_RETURN_PROSE_RE.search(narrative))
+    raw_first_line = docstring.split("\n", 1)[0].strip()
+    return bool(_RETURN_PROSE_RE.search(raw_first_line))
+
+
+def _should_append_return_type_suffix(
+    *,
+    return_type_str: str | None,
+    return_documented_in_docstring: bool,
+) -> bool:
+    return not return_documented_in_docstring and return_type_str in _MODEL_FACING_RETURN_TYPES
+
+
+def _parse_return_documentation(parsed_docstring: Any | None, docstring: str) -> bool:
+    try:
+        return _docstring_documents_return(parsed_docstring, docstring)
+    except (AttributeError, ValueError, TypeError, RuntimeError):
+        return "Returns:" in docstring or bool(_RETURN_PROSE_RE.search(docstring.split("\n", 1)[0]))
+
+
+def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
+    """
+    Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
+    Returns None if the annotation is missing or cannot be determined.
+    """
+    try:
+        if annotation in (inspect.Signature.empty, None):
+            return None
+
+        type_map = {
+            str: "string",
+            int: "integer",
+            float: "number",
+            bool: "boolean",
+            list: "array",
+            dict: "object",
+        }
+
+        if annotation in type_map:
+            return type_map[annotation]
+
+        origin = get_origin(annotation)
+        args = get_args(annotation)
+
+        # Handle Optional/Union for both typing.Union and PEP-604 (X | None) spellings
+        if origin is Union or origin is types.UnionType:
+            non_none = [arg for arg in _flatten_union_args(args) if arg is not NONE_TYPE]
+            if len(non_none) == 1:
+                return _map_return_annotation_to_openai_type(non_none[0])
+            return None
+
+        # Common containers. The model-facing suffix intentionally reports only
+        # the top-level JSON shape; element schemas live in the result payload,
+        # not in this short natural-language description.
+        if origin in (list, tuple, set):
+            return "array"
+        if origin is dict:
+            return "object"
+
+        return None
+    except (ValueError, TypeError, RuntimeError):
+        return None
 
 
 def extract_param_descriptions(docstring: str) -> dict[str, str]:
@@ -299,7 +395,7 @@ def tool(
         func: Function to decorate (when used without parentheses)
         name: Tool name (defaults to function name)
         label: UI-friendly display label (defaults to tool name)
-        description: Tool description (defaults to first line of docstring)
+        description: Tool description (defaults to parsed docstring description)
         agent: Target agent name(s) (optional, for targeting specific agents)
         agent_role: Target agent execution role(s), e.g. "sub_agent" (optional)
         tags: Tags for categorization
@@ -372,23 +468,56 @@ def tool(
         func_name = name or func.__name__
         docstring = inspect.getdoc(func) or ""
 
-        # Get description from docstring first line or parameter
+        parsed_docstring = None
+
+        # Get description from explicit metadata or the docstring's parsed
+        # narrative. ``docstring_parser`` keeps Args/Returns/etc. in structured
+        # metadata and exposes the model-facing summary plus long description
+        # through ``Docstring.description``.
         if description:
             func_description = description
         elif docstring:
-            # Use docstring_parser to get clean description
             try:
-                parsed = docstring_parser.parse(docstring)
-                if parsed.short_description:
-                    func_description = parsed.short_description
-                elif parsed.long_description:
-                    func_description = parsed.long_description.split("\n")[0].strip()
-                else:
-                    func_description = docstring.split("\n")[0].strip()
+                parsed_docstring = docstring_parser.parse(docstring)
+                func_description = (parsed_docstring.description or "").strip()
+                if not func_description:
+                    func_description = (parsed_docstring.short_description or "").strip()
+                if not func_description:
+                    func_description = _raw_docstring_description(docstring, func_name)
             except (ValueError, TypeError, RuntimeError):
-                func_description = docstring.split("\n")[0].strip()
+                func_description = _raw_docstring_description(docstring, func_name)
         else:
             func_description = f"Tool: {func_name}"
+
+        # If docstring lacks an explicit returns section, append return type to description when available
+        try:
+            if docstring and parsed_docstring is None:
+                parsed_docstring = docstring_parser.parse(docstring)
+            return_documented_in_docstring = _parse_return_documentation(parsed_docstring, docstring)
+        except (AttributeError, ValueError, TypeError, RuntimeError):
+            # Fallback: basic substring check
+            return_documented_in_docstring = "Returns:" in docstring or bool(
+                _RETURN_PROSE_RE.search(docstring.split("\n", 1)[0])
+            )
+
+        if not return_documented_in_docstring:
+            # Determine return annotation
+            return_annotation = None
+            try:
+                hints = get_type_hints(func)
+                return_annotation = hints.get("return", inspect.signature(func).return_annotation)
+            except (AttributeError, NameError, ValueError, TypeError, RuntimeError):
+                try:
+                    return_annotation = inspect.signature(func).return_annotation
+                except (AttributeError, ValueError, TypeError, RuntimeError):
+                    return_annotation = None
+
+            return_type_str = _map_return_annotation_to_openai_type(return_annotation)
+            if _should_append_return_type_suffix(
+                return_type_str=return_type_str,
+                return_documented_in_docstring=return_documented_in_docstring,
+            ):
+                func_description = f"{func_description}\n\nReturn type: {return_type_str}"
 
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)

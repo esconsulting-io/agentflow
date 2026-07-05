@@ -67,6 +67,97 @@ class TestToolDecorator:
         assert tool_instance.description == "A basic test tool."
         assert hasattr(tool_instance, "run")
 
+    def test_docstring_long_description_reaches_generated_schema_without_args_section(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="multi_paragraph_docstring_tool")
+        async def multi_paragraph_docstring_tool(topic: str) -> str:
+            """Summarize the implementation.
+
+            Use this when routing guidance matters across paragraphs.
+
+            Args:
+                topic: The topic to inspect. This sentence belongs to the parameter only.
+
+            Returns:
+                A routed result.
+            """
+            return topic
+
+        tool_definition = multi_paragraph_docstring_tool.get().get_tool_definition()
+        description = tool_definition["function"]["description"]
+        parameters = tool_definition["function"]["parameters"]
+
+        assert "Summarize the implementation." in description
+        assert "Use this when routing guidance matters across paragraphs." in description
+        assert "Args:" not in description
+        assert "This sentence belongs to the parameter only." not in description
+        assert (
+            parameters["properties"]["topic"]["description"]
+            == "The topic to inspect. This sentence belongs to the parameter only."
+        )
+
+    def test_auto_return_type_metadata_does_not_use_structured_section_header(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+    ):
+        @tool(name="return_type_description_tool")
+        async def return_type_description_tool() -> str:
+            """Describe only the routing guidance."""
+            return "ok"
+
+        description = return_type_description_tool.get().get_tool_definition()["function"]["description"]
+
+        assert description.startswith("Describe only the routing guidance.")
+        assert description.endswith("Return type: string")
+        assert "Returns:" not in description
+
+    def test_auto_return_type_metadata_skips_return_prose(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="return_prose_description_tool")
+        async def return_prose_description_tool() -> str:
+            """Returns a routed result."""
+            return "ok"
+
+        description = return_prose_description_tool.get().get_tool_definition()["function"]["description"]
+
+        assert description == "Returns a routed result."
+        assert "Return type:" not in description
+
+    def test_numpydoc_long_description_reaches_generated_schema_without_parameters_section(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+    ):
+        @tool(name="numpydoc_description_tool")
+        async def numpydoc_description_tool(query: str) -> str:
+            """Summarize NumPy style behavior.
+
+            Route here when NumPy-style docstrings carry guidance.
+
+            Parameters
+            ----------
+            query : str
+                The query to inspect. This sentence belongs to the parameter only.
+
+            Returns
+            -------
+            str
+                A routed result.
+            """
+            return query
+
+        tool_definition = numpydoc_description_tool.get().get_tool_definition()
+        description = tool_definition["function"]["description"]
+        parameters = tool_definition["function"]["parameters"]
+
+        assert description == (
+            "Summarize NumPy style behavior.\n\nRoute here when NumPy-style docstrings carry guidance."
+        )
+        assert "Parameters" not in description
+        assert "Returns" not in description
+        assert "The query to inspect. This sentence belongs to the parameter only." not in description
+        assert (
+            parameters["properties"]["query"]["description"]
+            == "The query to inspect. This sentence belongs to the parameter only."
+        )
+
     def test_tool_with_parameters(self, isolated_service_registry):  # noqa: ARG002
         """Test tool creation with typed parameters."""
 

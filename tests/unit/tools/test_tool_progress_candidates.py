@@ -219,6 +219,27 @@ async def test_deep_research_compact_sources_keep_identical_url_less_findings() 
     ]
 
 
+async def test_deep_research_schema_description_contains_routing_guidance() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    tool_definition = deep_research_module.deep_research.get().get_tool_definition()
+    description = tool_definition["function"]["description"]
+    normalized_description = " ".join(description.split())
+    parameters = tool_definition["function"]["parameters"]
+
+    assert "Call this tool when you need to perform deep research" in normalized_description
+    assert "prefer search_web for quick lookups" in normalized_description
+    assert "repeated source gathering, extraction" in normalized_description
+    assert "Args:" not in description
+    assert "Returns:" not in description
+    assert "Yields:" not in description
+    assert "Raises:" not in description
+    assert (
+        parameters["properties"]["query"]["description"] == "The research question or topic to investigate thoroughly."
+    )
+    assert "Maximum research cycles" in parameters["properties"]["max_iterations"]["description"]
+
+
 async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

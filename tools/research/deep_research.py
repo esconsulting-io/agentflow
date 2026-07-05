@@ -502,20 +502,14 @@ async def deep_research(
     sources_per_iteration: DeepResearchSourcesPerIteration = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
 ) -> AsyncGenerator[Any, None]:
     """
-    Performs comprehensive iterative web research with AI-driven cognitive phases.
+    Perform deep, iterative web research when a single search is not enough.
 
-    Call this tool when you need to perform a deep research on a complex topic.
-    This tool is good for providing a comprehensive survey and deep analysis of a
-    topic or niche answers that are hard to find with single search. You can also
-    use this tool to gain large amount of context information.
-
-    This tool implements a 5-phase research process:
-
-    1. **Strategic Planning** - Currently disabled by internal fixed policy
-    2. **Web Research Execution** - Enhanced search with quality filtering and metadata extraction
-    3. **Gap Analysis** - AI identifies missing information and contradictions
-    4. **Quality Assessment** - AI evaluates research completeness and confidence when enabled by runtime configuration
-    5. **Synthesis & Citation** - AI combines findings into comprehensive, well-cited responses
+    Call this tool when you need to perform deep research on a complex topic,
+    build broad context across sources, or answer niche questions that are hard
+    to resolve with one web search. It runs repeated source gathering, extraction,
+    reflection, and quality assessment cycles with citations. It is heavier than
+    search_web; prefer search_web for quick lookups and straightforward factual
+    questions.
 
     The research completion quality threshold is fixed at DEFAULT_RESEARCH_QUALITY_THRESHOLD and cannot be
     overridden per call.
