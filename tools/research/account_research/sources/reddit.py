@@ -67,9 +67,9 @@ async def search_company_reddit(
     Args:
         company_name: Company name to search for
         subreddits: Specific subreddits to search (e.g., ['investing', 'stocks'])
-        time_filter: Time period.
+        time_filter: Time window for the search; use "hour" or "day" for breaking chatter.
         limit: Maximum number of posts (max 100)
-        sort: Sort method.
+        sort: Sort method; use "new" for breaking chatter and "top" for strongest historical posts.
         timeout: Request timeout in seconds
 
     Returns:

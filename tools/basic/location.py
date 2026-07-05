@@ -7,7 +7,7 @@ Server-side IP geolocation is intentionally not used because it resolves the
 backend egress IP, not the end user's device location.
 """
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 import httpx
 from pydantic import Field
@@ -20,7 +20,6 @@ from framework.models.agent_models import LocationResult
 
 logger = get_logger()
 
-LocationMethod = Literal["auto", "manual"]
 Latitude = Annotated[float | None, Field(ge=-90, le=90)]
 Longitude = Annotated[float | None, Field(ge=-180, le=180)]
 
@@ -35,7 +34,6 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
     description="Resolve a user location from browser/client-provided coordinates",
 )
 async def get_user_location(
-    method: LocationMethod = "auto",
     latitude: Latitude = None,  # For manual location setting
     longitude: Longitude = None,  # For manual location setting
     **_kwargs,  # Framework-injected context
@@ -51,7 +49,6 @@ async def get_user_location(
     IPs, so reporting that as the user's location would be misleading.
 
     Args:
-        method (str): Detection method - "auto" or "manual".
         latitude (float, optional): Manual latitude for precise location
         longitude (float, optional): Manual longitude for precise location
         **kwargs: Framework-injected context parameters
@@ -62,18 +59,10 @@ async def get_user_location(
     Raises:
         Exception: If location detection fails
     """
-
-    logger.info(f"Starting location detection with method: {method}")
+    logger.info("Starting location detection")
 
     try:
-        if method not in {"auto", "manual"}:
-            raise ToolError(
-                "method must be 'auto' or 'manual'. Server-side IP geolocation is disabled.",
-                tool_name="get_user_location",
-                error_type="INVALID_LOCATION_METHOD",
-                is_retryable=False,
-            )
-        if method == "manual" or latitude is not None or longitude is not None:
+        if latitude is not None or longitude is not None:
             if latitude is None or longitude is None:
                 raise ToolError(
                     "Both latitude and longitude are required to resolve a user location.",

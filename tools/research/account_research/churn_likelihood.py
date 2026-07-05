@@ -75,8 +75,7 @@ async def get_churn_likelihood(
     payload = metrics.get("churnLikelihood") if isinstance(metrics, dict) else None
     if not isinstance(payload, dict):
         raise ToolError(
-            "No churn likelihood score is saved for this account yet. "
-            "Train the churn model and let inference sync scores before requesting the artifact.",
+            "No churn likelihood score is saved for this account yet.",
             tool_name=_TOOL_NAME,
             error_type="NOT_FOUND",
             details={"account_id": account_id},

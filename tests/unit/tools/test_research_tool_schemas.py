@@ -24,7 +24,9 @@ def test_research_source_schemas_expose_provider_enums() -> None:
 
     assert news_props["sort_by"]["enum"] == ["relevancy", "popularity", "publishedAt"]
     assert reddit_props["time_filter"]["enum"] == ["hour", "day", "week", "month", "year", "all"]
+    assert "breaking chatter" in reddit_props["time_filter"]["description"]
     assert reddit_props["sort"]["enum"] == ["relevance", "hot", "top", "new", "comments"]
+    assert "breaking chatter" in reddit_props["sort"]["description"]
     assert tech_props["live_mode"]["enum"] == ["fetch", "browser"]
     assert timeline_props["types"]["anyOf"][0]["items"]["enum"] == ["email", "meeting"]
     assert timeline_props["types"]["anyOf"][0]["minItems"] == 1

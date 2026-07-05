@@ -101,8 +101,10 @@ async def test_get_churn_likelihood_errors_when_score_not_synced(monkeypatch):
 
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="No churn likelihood score is saved"):
+    with pytest.raises(ToolError, match="No churn likelihood score is saved") as exc_info:
         await churn_likelihood.get_churn_likelihood("acct-1")
+
+    assert "Train the churn model" not in exc_info.value.message
 
 
 @pytest.mark.asyncio
