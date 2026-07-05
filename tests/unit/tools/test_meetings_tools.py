@@ -528,10 +528,12 @@ async def test_create_meeting_passes_attachments_to_graphql_input(monkeypatch):
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
-    await meetings_tools.create_meeting(
+    result = await meetings_tools.create_meeting(
         name="Sync",
         start_date_time="2026-05-04T15:00:00Z",
         end_date_time="2026-05-04T15:30:00Z",
+        attendee_emails=["alex@example.com"],
+        send_updates="externalOnly",
         attachments=[
             {"file_id": "file_abc", "name": "Q1 Plan.pdf"},
             {"file_id": "file_def", "name": "Roadmap.docx"},
@@ -545,6 +547,51 @@ async def test_create_meeting_passes_attachments_to_graphql_input(monkeypatch):
         {"fileId": "file_abc", "name": "Q1 Plan.pdf"},
         {"fileId": "file_def", "name": "Roadmap.docx"},
     ]
+    assert result["attendeeEmails"] == ["alex@example.com"]
+    assert result["sendUpdates"] == "externalOnly"
+    assert result["sendUpdatesSource"] == "explicit"
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_raises_when_graphql_returns_no_meeting(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        return {"newMeeting": {"meeting": None}}
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="did not return a meeting"):
+        await meetings_tools.create_meeting(
+            name="Sync",
+            start_date_time="2026-05-04T15:00:00Z",
+            end_date_time="2026-05-04T15:30:00Z",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_meeting_echoes_server_default_send_updates(monkeypatch):
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        return {
+            "newMeeting": {
+                "meeting": {
+                    "uuid": "m_1",
+                    "name": "Sync",
+                    "startDateTime": "2026-05-04T15:00:00+00:00",
+                    "endDateTime": "2026-05-04T15:30:00+00:00",
+                }
+            }
+        }
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.create_meeting(
+        name="Sync",
+        start_date_time="2026-05-04T15:00:00Z",
+        end_date_time="2026-05-04T15:30:00Z",
+    )
+
+    assert result["attendeeEmails"] == []
+    assert result["sendUpdates"] == meetings_tools.DEFAULT_CREATE_MEETING_SEND_UPDATES
+    assert result["sendUpdatesSource"] == "server_default"
 
 
 @pytest.mark.asyncio
@@ -1095,6 +1142,20 @@ async def test_update_meeting_rejects_invalid_attendee_email_before_graphql(monk
 
 
 @pytest.mark.asyncio
+async def test_update_meeting_rejects_empty_attendee_replace_before_graphql(monkeypatch):
+    async def fake_execute_graphql(*args, **kwargs):
+        raise AssertionError("GraphQL should not be called for empty attendee replacement")
+
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="Use add_attendee_emails/remove_attendee_emails"):
+        await meetings_tools.update_meeting(
+            meeting_uuid="meeting-1",
+            attendee_emails=[],
+        )
+
+
+@pytest.mark.asyncio
 async def test_manage_recording_bot_rejects_unknown_action():
     with pytest.raises(ToolError, match="action must be 'schedule' or 'remove'"):
         await meetings_tools.manage_recording_bot("meeting-1", "destroy")
@@ -1259,10 +1320,15 @@ def test_meeting_tool_schemas_advertise_bounds_and_enums():
     assert update_schema["properties"]["scope"]["anyOf"][0]["enum"] == ["INSTANCE", "SERIES"]
     assert update_schema["properties"]["send_updates"]["anyOf"][0]["enum"] == ["all", "externalOnly", "none"]
     attendee_list_schema = _schema_branch(update_schema, "add_attendee_emails", "array")
+    assert attendee_list_schema["minItems"] == 1
     assert attendee_list_schema["maxItems"] == meetings_tools.MAX_ATTENDEE_EMAILS
     assert attendee_list_schema["items"]["pattern"] == meetings_tools.EMAIL_PATTERN
+    attendee_replace_schema = _schema_branch(update_schema, "attendee_emails", "array")
+    assert attendee_replace_schema["minItems"] == 1
 
     create_schema = _schema_for(meetings_tools.create_meeting)
+    create_attendee_schema = _schema_branch(create_schema, "attendee_emails", "array")
+    assert create_attendee_schema["minItems"] == 1
     attachments_schema = _schema_branch(create_schema, "attachments", "array")
     assert attachments_schema["maxItems"] == meetings_tools.MAX_MEETING_ATTACHMENTS
     assert attachments_schema["items"]["additionalProperties"] is False

@@ -30,6 +30,7 @@ CalendarUpdateScope = Literal["INSTANCE", "SERIES"]
 SendUpdates = Literal["all", "externalOnly", "none"]
 ResponseStatus = Literal["needsAction", "declined", "tentative", "accepted"]
 BotAction = Literal["schedule", "remove"]
+DEFAULT_CREATE_MEETING_SEND_UPDATES: SendUpdates = "all"
 SELF_REP_ID = "self"
 GLOBAL_REP_ID = "all"
 MAX_MEETING_UUIDS = 100
@@ -46,7 +47,7 @@ AvailabilityDurationMinutes = Annotated[int, Field(ge=1, le=480)]
 TranscriptSearchLimit = Annotated[int, Field(ge=1, le=50)]
 TranscriptSearchDays = Annotated[int, Field(ge=1, le=365)]
 MeetingUuidList = Annotated[list[str], Field(min_length=1, max_length=MAX_MEETING_UUIDS)]
-AttendeeEmailList = Annotated[list[EmailAddress], Field(max_length=MAX_ATTENDEE_EMAILS)]
+AttendeeEmailList = Annotated[list[EmailAddress], Field(min_length=1, max_length=MAX_ATTENDEE_EMAILS)]
 
 
 class MeetingAttachment(BaseModel):
@@ -130,11 +131,19 @@ def _validate_email_list(
     field_name: str,
     tool_name: str,
     max_count: int = MAX_ATTENDEE_EMAILS,
+    empty_message: str | None = None,
 ) -> list[str] | None:
     if emails is None:
         return None
     if not isinstance(emails, list):
         raise ToolError(f"{field_name} must be a list of email addresses.", tool_name=tool_name)
+    if not emails:
+        raise ToolError(
+            empty_message or f"{field_name} must include at least one email address.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
     if len(emails) > max_count:
         raise ToolError(f"{field_name} cannot include more than {max_count} email addresses.", tool_name=tool_name)
 
@@ -1309,8 +1318,19 @@ async def create_meeting(
     )
     result = extract_graphql_payload(data, "newMeeting", tool_name=tool_name)
     meeting = result.get("meeting") if isinstance(result, dict) else None
+    if not meeting:
+        raise ToolError(
+            "Calendar create did not return a meeting. The meeting was not confirmed as created.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="GRAPHQL_ERROR",
+        )
+    effective_send_updates = send_updates or DEFAULT_CREATE_MEETING_SEND_UPDATES
     return {
-        "meeting": _format_meeting(meeting) if meeting else None,
+        "meeting": _format_meeting(meeting),
+        "attendeeEmails": attendee_emails or [],
+        "sendUpdates": effective_send_updates,
+        "sendUpdatesSource": "explicit" if send_updates is not None else "server_default",
     }
 
 
@@ -1371,8 +1391,16 @@ async def update_meeting(
         _validate_time_range(start_date_time, end_date_time, tool_name=tool_name)
 
     # Resolve add/remove into a full attendee list by fetching current attendees.
-    resolved_attendees = _validate_email_list(attendee_emails, field_name="attendee_emails", tool_name=tool_name)
-    if add_attendee_emails or remove_attendee_emails:
+    resolved_attendees = _validate_email_list(
+        attendee_emails,
+        field_name="attendee_emails",
+        tool_name=tool_name,
+        empty_message=(
+            "attendee_emails must include at least one email address. "
+            "Use add_attendee_emails/remove_attendee_emails to modify attendees without replacing the full list."
+        ),
+    )
+    if add_attendee_emails is not None or remove_attendee_emails is not None:
         if attendee_emails is not None:
             raise ToolError(
                 "Cannot use attendee_emails with add_attendee_emails/remove_attendee_emails. Use one or the other.",
