@@ -318,6 +318,7 @@ DEFAULT_CHAT_REASONING_EFFORT: str | None = "low"
 
 # ============ AGENT EXECUTION DEFAULTS ============
 DEFAULT_MAX_TURNS = 10
+TURN_BUDGET_WARNING_REMAINING_TURNS = 2
 DEFAULT_ENABLE_REFLECTION = False
 # Single source of truth for the per-agent reflection attempt default. Matches
 # the baseline schema's ``server_default="3"`` so no migration is needed; the
@@ -706,6 +707,7 @@ __all__ = [
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_TURNS",
+    "TURN_BUDGET_WARNING_REMAINING_TURNS",
     # Conversation history management
     "HISTORY_COMPACTION_THRESHOLD_PCT",
     "HISTORY_KEEP_MESSAGES",

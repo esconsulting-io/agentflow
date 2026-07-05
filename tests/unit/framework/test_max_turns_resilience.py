@@ -167,6 +167,7 @@ def _stream_chunk(
     content: str | None = None,
     tool_calls: list[SimpleNamespace] | None = None,
     reasoning_content: str | None = None,
+    tool_calls: list[SimpleNamespace] | None = None,
     finish_reason: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
@@ -347,6 +348,72 @@ def captured_persist(monkeypatch):
 
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
     return records
+
+
+@pytest.mark.asyncio
+async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed(monkeypatch, captured_persist):
+    class _ToolToolFinalLLM:
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        async def create_response(self, **kwargs):  # noqa: ANN003
+            self.calls.append(kwargs)
+            call_number = len(self.calls)
+
+            async def _stream():
+                if call_number < 3:
+                    yield _stream_chunk(tool_calls=[_tool_call_delta("lookup", call_id=f"c{call_number}")])
+                    yield _stream_chunk(finish_reason="tool_calls")
+                    return
+                yield _stream_chunk(content="Done.")
+                yield _stream_chunk(finish_reason="stop")
+
+            return _stream()
+
+    llm = _ToolToolFinalLLM()
+    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=3)
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "Do several tool-backed checks."})
+    run_state = _run_state(max_turns=3)
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    _events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    def _budget_notes(history: list[dict]) -> list[str]:
+        return [
+            message["content"]
+            for message in history
+            if message.get("role") == MessageRole.SYSTEM and str(message.get("content", "")).startswith("Budget note:")
+        ]
+
+    sent_messages = [call["messages"] for call in llm.calls]
+    assert len(sent_messages) == 3
+    assert _budget_notes(sent_messages[0]) == []
+    assert _budget_notes(sent_messages[1]) == [agent_module._TURN_BUDGET_WARNING_CONTENT]
+    assert _budget_notes(sent_messages[2]) == []
+    assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history)
+    assert captured_persist == [("final", "Done.")]
+    assert run_state.turn_state.completed is True
+    assert run_state.turn_state.turn == 3
+    assert run_state.turn_state.turn_budget_warning_injected is True
+
+
+def test_turn_budget_warning_cleanup_removes_copied_transient_message():
+    context = _context()
+    warning_message = {
+        "role": MessageRole.SYSTEM,
+        "content": agent_module._TURN_BUDGET_WARNING_CONTENT,
+    }
+    context.conversation_history.append(dict(warning_message))
+
+    Agent._remove_turn_budget_warning_message(context=context, warning_message=warning_message)
+
+    assert context.conversation_history == []
 
 
 @pytest.mark.asyncio

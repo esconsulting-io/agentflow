@@ -25,6 +25,7 @@ from config.settings import (
     DEFAULT_LLM_TIMEOUT,
     DEFAULT_TOOL_TIMEOUT,
     REFLECTION_TRIVIAL_DRAFT_MAX_CHARS,
+    TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
 from framework.agents._models import (
     ChatTurnPayload,
@@ -141,6 +142,11 @@ _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
     litellm.exceptions.BadRequestError,
     litellm.exceptions.BudgetExceededError,
     litellm.exceptions.PermissionDeniedError,
+)
+_TURN_BUDGET_WARNING_CONTENT = (
+    f"Budget note: at most {TURN_BUDGET_WARNING_REMAINING_TURNS} tool-calling turns remain for this request. "
+    "Prioritize completing the user's core ask; batch any remaining independent "
+    "tool calls into this turn, then deliver the answer."
 )
 
 
@@ -2903,28 +2909,38 @@ class Agent(PromptMixin, Executable):
             # seam below, so the rejected text never resurfaces in the active
             # view, stats, or timeline join. The approved path finalizes the
             # row in ``_persist_final_assistant_turn``.
+            turn_budget_warning_message = self._append_turn_budget_warning_message(
+                context=context,
+                run_state=run_state,
+            )
             try:
-                async for event, result in self._process_chat_turn(
-                    context,
-                    durable_stream=True,
-                    params=turn_params,
-                    request_context=run_state.request_context,
-                    response_chain=run_state.response_chain,
-                    system_messages=run_state.system_messages,
-                    tools=run_state.tools,
-                    injection_invariants=run_state.injection_invariants,
-                    allowed_artifact_types=run_state.allowed_artifact_types,
-                    resolved_tenant_model=run_state.resolved_tenant_model,
-                ):
-                    if event is not None:
-                        if will_reflect:
-                            buffered_events.append(event)
-                        else:
-                            if _is_client_visible_content_delta(event):
-                                streamed_visible_content_to_client = True
-                            yield event, None
-                    if result is not None:
-                        turn_result = result
+                try:
+                    async for event, result in self._process_chat_turn(
+                        context,
+                        durable_stream=True,
+                        params=turn_params,
+                        request_context=run_state.request_context,
+                        response_chain=run_state.response_chain,
+                        system_messages=run_state.system_messages,
+                        tools=run_state.tools,
+                        injection_invariants=run_state.injection_invariants,
+                        allowed_artifact_types=run_state.allowed_artifact_types,
+                        resolved_tenant_model=run_state.resolved_tenant_model,
+                    ):
+                        if event is not None:
+                            if will_reflect:
+                                buffered_events.append(event)
+                            else:
+                                if _is_client_visible_content_delta(event):
+                                    streamed_visible_content_to_client = True
+                                yield event, None
+                        if result is not None:
+                            turn_result = result
+                finally:
+                    self._remove_turn_budget_warning_message(
+                        context=context,
+                        warning_message=turn_budget_warning_message,
+                    )
             except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
                 if isinstance(exc, _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS):
                     raise
@@ -3189,6 +3205,57 @@ class Agent(PromptMixin, Executable):
             ),
             TurnOutcome.FAIL,
         )
+
+    def _append_turn_budget_warning_message(
+        self,
+        *,
+        context: ExecutionContext,
+        run_state: _RunState,
+    ) -> dict[str, Any] | None:
+        ts = run_state.turn_state
+        if not run_state.turn_budget.enabled or ts.turn_budget_warning_injected:
+            return None
+        # ``_run_turn`` increments ``ts.turn`` before reaching this helper. Use
+        # the pre-increment value so the count includes the current LLM request;
+        # with ``max_turns=3``, this warns on turn 2, the penultimate turn.
+        turns_available_at_start = run_state.turn_budget.remaining_turns(max(ts.turn - 1, 0))
+        if turns_available_at_start > TURN_BUDGET_WARNING_REMAINING_TURNS:
+            return None
+
+        ts.turn_budget_warning_injected = True
+        warning_message = {
+            "role": MessageRole.SYSTEM,
+            "content": _TURN_BUDGET_WARNING_CONTENT,
+        }
+        context.conversation_history.append(warning_message)
+        return warning_message
+
+    @staticmethod
+    def _remove_turn_budget_warning_message(
+        *,
+        context: ExecutionContext,
+        warning_message: dict[str, Any] | None,
+    ) -> None:
+        if warning_message is None:
+            return
+        history = context.conversation_history
+
+        def _matches_warning_message(message: dict[str, Any]) -> bool:
+            role = message.get("role")
+            is_system = role == MessageRole.SYSTEM or role == "system" or getattr(role, "value", None) == "system"
+            return message is warning_message or (
+                is_system and message.get("content") == _TURN_BUDGET_WARNING_CONTENT and SEQ_KEY not in message
+            )
+
+        warning_index = next((i for i, message in enumerate(history) if _matches_warning_message(message)), None)
+        if warning_index is None:
+            logger.warning(
+                "Skipped turn-budget warning cleanup because the temporary message was not found",
+                event="agent.turn_budget.warning_cleanup_skipped",
+                data={"history_length": len(history)},
+            )
+            return
+        history.pop(warning_index)
 
     async def _dispatch_tool_calls(
         self,

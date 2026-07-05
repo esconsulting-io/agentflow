@@ -182,6 +182,7 @@ class TurnState:
     # False when reflection buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True
+    turn_budget_warning_injected: bool = False
 
     def refund_empty_response_turn(self) -> None:
         self.turn = max(self.turn - 1, 0)
