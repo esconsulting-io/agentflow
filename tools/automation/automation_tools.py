@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
@@ -15,10 +16,14 @@ from framework.agent_request_options import (
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.automation_api_client import (
     create_automation_via_api,
     delete_automation_via_api,
+    get_automation_journey_via_api,
     launch_automation_via_api,
+    list_automation_entry_triggers_via_api,
+    list_automation_journeys_via_api,
     pause_automation_via_api,
     resume_automation_via_api,
     run_automation_now_via_api,
@@ -36,11 +41,21 @@ from framework.services.automation_artifacts import (
 logger = get_logger()
 
 AutomationName = Annotated[str, Field(min_length=1, max_length=255)]
+AutomationJourneyUuid = Annotated[
+    str,
+    Field(
+        min_length=1,
+        description="Exact journey_uuid from list_automations, or from create_automation in the same conversation.",
+    ),
+]
 AutomationInstructions = Annotated[str | None, Field(default=None, max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)]
 AutomationTriggerKind = Literal["ONE_TIME", "RECURRING", "EVENT"]
 AutomationTarget = Literal["current_conversation", "none"]
 AutomationTargetUpdate = Literal["current_conversation", "none", "leave_unchanged"]
 AutomationWorkflowType = Literal["DETERMINISTIC", "AGENTIC_PLAYBOOK"]
+GENERIC_AUTOMATION_SOURCE = "agentflow_workflow"
+GENERIC_AUTOMATION_TRIGGER_KEY = "agent-automation-trigger"
+AUTOMATION_TRIGGER_FETCH_CONCURRENCY = 8
 EVENT_TRIGGER_GUIDANCE = (
     "For EVENT triggers, event_config must use workflow event names exactly, for example "
     '{"source":"slack","eventType":"message_posted"} for Slack messages, '
@@ -586,6 +601,7 @@ async def create_automation(
     label="Update Automation",
     description=(
         "Update an existing workflow-owned automation and refresh its automation artifact when provided. "
+        "Get journey_uuid from list_automations. "
         f"{EVENT_TRIGGER_GUIDANCE}"
     ),
     tags=["automation", "workflow"],
@@ -594,7 +610,7 @@ async def create_automation(
     progress_updates=(("updating_automation", "Updating the automation..."),),
 )
 async def update_automation(
-    journey_uuid: str,
+    journey_uuid: AutomationJourneyUuid,
     artifact_id: str | None = None,
     name: str | None = None,
     trigger_kind: AutomationTriggerKind | None = None,
@@ -622,6 +638,11 @@ async def update_automation(
     verbose: bool | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    """Update an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     tool_name = "update_automation"
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
@@ -691,10 +712,203 @@ async def update_automation(
     return {"message": result.get("message"), "artifact_id": resolved_artifact_id, "automation": automation}
 
 
+def _is_generic_automation_journey(journey: dict[str, Any]) -> bool:
+    metadata = journey.get("metadata")
+    journey_uuid = journey.get("uuid")
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("automation_source") == GENERIC_AUTOMATION_SOURCE
+        and isinstance(journey_uuid, str)
+        and bool(journey_uuid)
+        and journey_uuid.strip() == journey_uuid
+    )
+
+
+def _generic_automation_trigger(triggers: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for trigger in triggers:
+        if trigger.get("key") == GENERIC_AUTOMATION_TRIGGER_KEY:
+            return trigger
+    return None
+
+
+def _automation_trigger_kind(trigger: dict[str, Any] | None) -> str | None:
+    if trigger is None:
+        return None
+    trigger_config = trigger.get("triggerConfig")
+    if isinstance(trigger_config, dict):
+        kind = trigger_config.get("kind")
+        return kind if isinstance(kind, str) else None
+    trigger_type = trigger.get("type")
+    if trigger_type == "SCHEDULE":
+        return None
+    return trigger_type if isinstance(trigger_type, str) else None
+
+
+def _automation_run_at(trigger: dict[str, Any] | None) -> Any:
+    if trigger is None:
+        return None
+    trigger_config = trigger.get("triggerConfig")
+    if isinstance(trigger_config, dict):
+        return trigger_config.get("runAt")
+    return None
+
+
+def _automation_target(metadata: dict[str, Any]) -> Any:
+    target = metadata.get("target")
+    if target is None:
+        return "none"
+    return target
+
+
+def _automation_last_run_at(journey: dict[str, Any], trigger: dict[str, Any] | None) -> Any:
+    journey_last_run_at = journey.get("lastRunAt")
+    if journey_last_run_at is not None:
+        return journey_last_run_at
+    return trigger.get("lastExecutedAt") if trigger else None
+
+
+def _compact_automation_row(
+    journey: dict[str, Any],
+    triggers: list[dict[str, Any]],
+    *,
+    trigger_error: str | None = None,
+) -> dict[str, Any]:
+    metadata = journey.get("metadata") if isinstance(journey.get("metadata"), dict) else {}
+    trigger = _generic_automation_trigger(triggers)
+    row = {
+        "journey_uuid": journey.get("uuid"),
+        "name": journey.get("name"),
+        "trigger_kind": _automation_trigger_kind(trigger),
+        "schedule": trigger.get("schedule") if trigger else None,
+        "run_at": _automation_run_at(trigger),
+        "status": journey.get("status"),
+        "target": _automation_target(metadata),
+        "last_run_at": _automation_last_run_at(journey, trigger),
+    }
+    if trigger_error is not None:
+        row["trigger_error"] = trigger_error
+    return row
+
+
+def _detailed_automation(journey: dict[str, Any], triggers: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        **_compact_automation_row(journey, triggers),
+        "route": f"/agentic-playbooks/{journey.get('uuid')}",
+        "object_type": journey.get("objectType"),
+        "workflow_type": journey.get("workflowType"),
+        "active_version": journey.get("activeVersion"),
+        "metadata": journey.get("metadata") if isinstance(journey.get("metadata"), dict) else {},
+        "triggers": triggers,
+        "nodes": journey.get("nodes") if isinstance(journey.get("nodes"), list) else [],
+        "edges": journey.get("edges") if isinstance(journey.get("edges"), list) else [],
+        "created_at": journey.get("createdAt"),
+        "updated_at": journey.get("updatedAt"),
+    }
+
+
+async def _fetch_automation_triggers(
+    journey_uuid: str,
+    *,
+    semaphore: asyncio.Semaphore,
+    tool_name: str,
+) -> list[dict[str, Any]]:
+    async with semaphore:
+        return await list_automation_entry_triggers_via_api(journey_uuid, tool_name=tool_name)
+
+
+async def _fetch_automation_trigger_lists(
+    automation_journeys: list[dict[str, Any]],
+    *,
+    tool_name: str,
+) -> list[list[dict[str, Any]] | Exception]:
+    semaphore = asyncio.Semaphore(AUTOMATION_TRIGGER_FETCH_CONCURRENCY)
+    results: list[Any] = []
+    fetches = []
+    for journey in automation_journeys:
+        try:
+            journey_uuid = _exact_string(journey.get("uuid"), "journey_uuid", tool_name)
+        except ToolError as exc:
+            results.append(exc)
+            continue
+        results.append(None)
+        fetches.append(
+            (
+                len(results) - 1,
+                _fetch_automation_triggers(journey_uuid, semaphore=semaphore, tool_name=tool_name),
+            )
+        )
+
+    fetched_trigger_lists = await asyncio.gather(
+        *(fetch for _, fetch in fetches),
+        return_exceptions=True,
+    )
+    for (result_index, _), fetched_trigger_list in zip(fetches, fetched_trigger_lists, strict=True):
+        results[result_index] = fetched_trigger_list
+    return results
+
+
+@tool(
+    name="list_automations",
+    agent=["MainAgent"],
+    label="List Automations",
+    description=(
+        "List workflow-owned automations the current user can manage. Use this first when the user names an existing "
+        "automation so mutating tools receive the correct journey_uuid."
+    ),
+    tags=["automation", "workflow"],
+    group="Automation",
+    icon="list",
+)
+async def list_automations() -> dict[str, Any]:
+    tool_name = "list_automations"
+    journeys = await list_automation_journeys_via_api(tool_name=tool_name)
+    automation_journeys = [journey for journey in journeys if _is_generic_automation_journey(journey)]
+    trigger_lists = await _fetch_automation_trigger_lists(automation_journeys, tool_name=tool_name)
+    rows = []
+    partial_failures = []
+    for journey, triggers_or_error in zip(automation_journeys, trigger_lists, strict=True):
+        if isinstance(triggers_or_error, Exception):
+            error = redact_text(str(triggers_or_error))
+            journey_uuid = journey.get("uuid") if isinstance(journey.get("uuid"), str) else None
+            logger.warning(f"Failed to load automation triggers for {journey_uuid or 'unknown journey'}: {error}")
+            partial_failures.append({"journey_uuid": journey_uuid, "error": error})
+            rows.append(_compact_automation_row(journey, [], trigger_error=error))
+        else:
+            rows.append(_compact_automation_row(journey, triggers_or_error))
+    result: dict[str, Any] = {"automations": rows}
+    if partial_failures:
+        result["partial_failures"] = partial_failures
+    return result
+
+
+@tool(
+    name="get_automation",
+    agent=["MainAgent"],
+    label="Get Automation",
+    description="Fetch full detail for one workflow-owned automation. Get journey_uuid from list_automations.",
+    tags=["automation", "workflow"],
+    group="Automation",
+    icon="search",
+)
+async def get_automation(journey_uuid: AutomationJourneyUuid) -> dict[str, Any]:
+    """Get an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations.
+    """
+    tool_name = "get_automation"
+    exact_journey_uuid = _exact_string(journey_uuid, "journey_uuid", tool_name)
+    journey = await get_automation_journey_via_api(exact_journey_uuid, tool_name=tool_name)
+    if journey is None or not _is_generic_automation_journey(journey):
+        raise _tool_error(tool_name, "Automation was not found or is not accessible")
+    triggers = await list_automation_entry_triggers_via_api(exact_journey_uuid, tool_name=tool_name)
+    return {"automation": _detailed_automation(journey, triggers)}
+
+
 async def _automation_lifecycle_tool(
     *,
     tool_name: str,
-    journey_uuid: str,
+    journey_uuid: AutomationJourneyUuid,
     artifact_id: str | None,
     call_id: str,
     operation: str,
@@ -716,12 +930,21 @@ async def _automation_lifecycle_tool(
     name="launch_automation",
     agent=["MainAgent"],
     label="Launch Automation",
-    description="Publish a draft automation so its triggers can run.",
+    description="Publish a draft automation so its triggers can run. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
     group="Automation",
     icon="play",
 )
-async def launch_automation(journey_uuid: str, artifact_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+async def launch_automation(
+    journey_uuid: AutomationJourneyUuid,
+    artifact_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Launch an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "launch_automation")
     return await _automation_lifecycle_tool(
         tool_name="launch_automation",
@@ -737,12 +960,21 @@ async def launch_automation(journey_uuid: str, artifact_id: str | None = None, *
     name="pause_automation",
     agent=["MainAgent"],
     label="Pause Automation",
-    description="Pause an active automation without deleting it.",
+    description="Pause an active automation without deleting it. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
     group="Automation",
     icon="pause",
 )
-async def pause_automation(journey_uuid: str, artifact_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+async def pause_automation(
+    journey_uuid: AutomationJourneyUuid,
+    artifact_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Pause an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "pause_automation")
     return await _automation_lifecycle_tool(
         tool_name="pause_automation",
@@ -758,12 +990,21 @@ async def pause_automation(journey_uuid: str, artifact_id: str | None = None, **
     name="resume_automation",
     agent=["MainAgent"],
     label="Resume Automation",
-    description="Resume a paused automation.",
+    description="Resume a paused automation. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
     group="Automation",
     icon="play",
 )
-async def resume_automation(journey_uuid: str, artifact_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+async def resume_automation(
+    journey_uuid: AutomationJourneyUuid,
+    artifact_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Resume an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "resume_automation")
     return await _automation_lifecycle_tool(
         tool_name="resume_automation",
@@ -779,12 +1020,24 @@ async def resume_automation(journey_uuid: str, artifact_id: str | None = None, *
     name="delete_automation",
     agent=["MainAgent"],
     label="Delete Automation",
-    description="Archive/delete an automation and mark its artifact deleted when provided.",
+    description=(
+        "Archive/delete an automation and mark its artifact deleted when provided. "
+        "Get journey_uuid from list_automations."
+    ),
     tags=["automation", "workflow"],
     group="Automation",
     icon="trash",
 )
-async def delete_automation(journey_uuid: str, artifact_id: str | None = None, **kwargs: Any) -> dict[str, Any]:
+async def delete_automation(
+    journey_uuid: AutomationJourneyUuid,
+    artifact_id: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Delete an automation.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "delete_automation")
     return await _automation_lifecycle_tool(
         tool_name="delete_automation",
@@ -800,17 +1053,22 @@ async def delete_automation(journey_uuid: str, artifact_id: str | None = None, *
     name="run_automation_now",
     agent=["MainAgent"],
     label="Run Automation Now",
-    description="Queue an immediate run for an automation schedule trigger.",
+    description="Queue an immediate run for an automation schedule trigger. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
     group="Automation",
     icon="bolt",
 )
 async def run_automation_now(
-    journey_uuid: str,
+    journey_uuid: AutomationJourneyUuid,
     artifact_id: str | None = None,
     trigger_key: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    """Run an automation now.
+
+    Args:
+        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+    """
     tool_name = "run_automation_now"
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
     result = await run_automation_now_via_api(

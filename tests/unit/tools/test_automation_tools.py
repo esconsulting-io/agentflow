@@ -1,23 +1,32 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from framework.exceptions import ToolError
+from framework.registry import tool_registry
 from tools.automation import automation_tools
 from tools.automation.automation_tools import (
     _artifact_id_from_automation,
+    _automation_trigger_kind,
     _build_agent_request,
     _build_trigger,
+    _compact_automation_row,
     _existing_create_result,
+    _fetch_automation_trigger_lists,
+    _generic_automation_trigger,
+    _is_generic_automation_journey,
     _metadata_update_for_current_conversation,
     _persist_claimed_artifact_or_delete_automation,
     _update_attached_artifact,
     _validate_create_shape,
     _validate_update_shape,
     create_automation,
+    get_automation,
+    list_automations,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -430,6 +439,327 @@ def test_artifact_id_from_automation_rejects_padded_metadata_id():
         )
         is None
     )
+
+
+def test_is_generic_automation_journey_requires_generic_source_and_uuid():
+    assert _is_generic_automation_journey(
+        {"uuid": "journey-1", "metadata": {"automation_source": "agentflow_workflow"}}
+    )
+    assert not _is_generic_automation_journey(
+        {"uuid": "journey-1", "metadata": {"automation_source": "agentflow_artifact"}}
+    )
+    assert not _is_generic_automation_journey({"metadata": {"automation_source": "agentflow_workflow"}})
+
+
+def test_generic_automation_trigger_requires_canonical_key():
+    assert _generic_automation_trigger([{"key": "other-trigger", "type": "SCHEDULE", "schedule": "0 9 * * *"}]) is None
+
+
+def test_compact_automation_row_preserves_empty_last_run_at():
+    row = _compact_automation_row(
+        {
+            "uuid": "journey-digest",
+            "name": "Daily digest",
+            "status": "ACTIVE",
+            "metadata": {"automation_source": "agentflow_workflow"},
+            "lastRunAt": "",
+        },
+        [
+            {
+                "key": "agent-automation-trigger",
+                "type": "SCHEDULE",
+                "triggerConfig": {"kind": "RECURRING"},
+                "schedule": "0 9 * * *",
+                "lastExecutedAt": "2026-07-04T13:00:00.000Z",
+            }
+        ],
+    )
+
+    assert row["last_run_at"] == ""
+
+
+def test_automation_trigger_kind_uses_config_kind_without_guessing_schedule_type():
+    assert _automation_trigger_kind({"type": "SCHEDULE", "triggerConfig": {"kind": "ONE_TIME"}}) == "ONE_TIME"
+    assert _automation_trigger_kind({"type": "SCHEDULE"}) is None
+    assert _automation_trigger_kind({"type": "EVENT"}) == "EVENT"
+
+
+def test_automation_journey_uuid_schema_points_to_list_automations():
+    for tool_name in (
+        "get_automation",
+        "update_automation",
+        "launch_automation",
+        "pause_automation",
+        "resume_automation",
+        "delete_automation",
+        "run_automation_now",
+    ):
+        tool = tool_registry.get_tool(tool_name)
+        description = tool.input_schema_openai["properties"]["journey_uuid"]["description"]
+
+        assert "list_automations" in description
+
+
+@pytest.mark.asyncio
+async def test_list_automations_returns_compact_generic_rows(monkeypatch):
+    trigger_fetch_calls = []
+
+    async def list_journeys(*, tool_name: str):
+        assert tool_name == "list_automations"
+        return [
+            {
+                "uuid": "journey-digest",
+                "name": "Daily digest",
+                "status": "ACTIVE",
+                "metadata": {
+                    "automation_source": "agentflow_workflow",
+                    "target": {"type": "conversation", "id": "conv_123"},
+                },
+                "lastRunAt": "2026-07-04T13:00:00.000Z",
+            },
+            {
+                "uuid": "journey-artifact",
+                "name": "Artifact automation",
+                "status": "ACTIVE",
+                "metadata": {"automation_source": "agentflow_artifact"},
+            },
+            {
+                "uuid": "journey-event",
+                "name": "Slack mention handler",
+                "status": "PAUSED",
+                "metadata": {"automation_source": "agentflow_workflow"},
+                "lastRunAt": None,
+            },
+        ]
+
+    async def list_triggers(journey_uuid: str, *, tool_name: str):
+        trigger_fetch_calls.append((journey_uuid, tool_name))
+        if journey_uuid == "journey-digest":
+            return [
+                {
+                    "key": "agent-automation-trigger",
+                    "type": "SCHEDULE",
+                    "triggerConfig": {"kind": "RECURRING", "runImmediately": False},
+                    "schedule": "0 9 * * *",
+                    "timezone": "America/New_York",
+                    "lastExecutedAt": "2026-07-04T13:00:00.000Z",
+                }
+            ]
+        return [
+            {
+                "key": "agent-automation-trigger",
+                "type": "EVENT",
+                "triggerConfig": {
+                    "kind": "EVENT",
+                    "source": "slack",
+                    "eventType": "agent_mentioned",
+                },
+                "schedule": None,
+                "lastExecutedAt": None,
+            }
+        ]
+
+    monkeypatch.setattr(automation_tools, "list_automation_journeys_via_api", list_journeys)
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", list_triggers)
+
+    result = await list_automations()
+
+    assert trigger_fetch_calls == [
+        ("journey-digest", "list_automations"),
+        ("journey-event", "list_automations"),
+    ]
+    assert result == {
+        "automations": [
+            {
+                "journey_uuid": "journey-digest",
+                "name": "Daily digest",
+                "trigger_kind": "RECURRING",
+                "schedule": "0 9 * * *",
+                "run_at": None,
+                "status": "ACTIVE",
+                "target": {"type": "conversation", "id": "conv_123"},
+                "last_run_at": "2026-07-04T13:00:00.000Z",
+            },
+            {
+                "journey_uuid": "journey-event",
+                "name": "Slack mention handler",
+                "trigger_kind": "EVENT",
+                "schedule": None,
+                "run_at": None,
+                "status": "PAUSED",
+                "target": "none",
+                "last_run_at": None,
+            },
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_automations_returns_partial_rows_when_trigger_fetch_fails(monkeypatch):
+    async def list_journeys(*, tool_name: str):
+        assert tool_name == "list_automations"
+        return [
+            {
+                "uuid": "journey-digest",
+                "name": "Daily digest",
+                "status": "ACTIVE",
+                "metadata": {"automation_source": "agentflow_workflow"},
+                "lastRunAt": None,
+            },
+            {
+                "uuid": "journey-event",
+                "name": "Slack mention handler",
+                "status": "PAUSED",
+                "metadata": {"automation_source": "agentflow_workflow"},
+                "lastRunAt": None,
+            },
+        ]
+
+    async def list_triggers(journey_uuid: str, *, tool_name: str):
+        assert tool_name == "list_automations"
+        if journey_uuid == "journey-event":
+            raise RuntimeError("upstream trigger lookup failed")
+        return [
+            {
+                "key": "agent-automation-trigger",
+                "type": "SCHEDULE",
+                "triggerConfig": {"kind": "RECURRING"},
+                "schedule": "0 9 * * *",
+                "lastExecutedAt": "2026-07-04T13:00:00.000Z",
+            }
+        ]
+
+    monkeypatch.setattr(automation_tools, "list_automation_journeys_via_api", list_journeys)
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", list_triggers)
+
+    result = await list_automations()
+
+    assert result["automations"][0]["trigger_kind"] == "RECURRING"
+    assert result["automations"][1] == {
+        "journey_uuid": "journey-event",
+        "name": "Slack mention handler",
+        "trigger_kind": None,
+        "schedule": None,
+        "run_at": None,
+        "status": "PAUSED",
+        "target": "none",
+        "last_run_at": None,
+        "trigger_error": "upstream trigger lookup failed",
+    }
+    assert result["partial_failures"] == [{"journey_uuid": "journey-event", "error": "upstream trigger lookup failed"}]
+
+
+@pytest.mark.asyncio
+async def test_fetch_automation_trigger_lists_returns_error_for_malformed_journey_uuid(monkeypatch):
+    async def list_triggers(_journey_uuid: str, *, tool_name: str):
+        raise AssertionError("malformed journey uuid should not call trigger API")
+
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", list_triggers)
+
+    trigger_lists = await _fetch_automation_trigger_lists(
+        [{"uuid": " journey-digest ", "metadata": {"automation_source": "agentflow_workflow"}}],
+        tool_name="list_automations",
+    )
+
+    assert len(trigger_lists) == 1
+    assert isinstance(trigger_lists[0], ToolError)
+
+
+@pytest.mark.asyncio
+async def test_fetch_automation_trigger_lists_caps_concurrency(monkeypatch):
+    active_calls = 0
+    max_active_calls = 0
+
+    async def list_triggers(_journey_uuid: str, *, tool_name: str):
+        nonlocal active_calls, max_active_calls
+        assert tool_name == "list_automations"
+        active_calls += 1
+        max_active_calls = max(max_active_calls, active_calls)
+        await asyncio.sleep(0.01)
+        active_calls -= 1
+        return []
+
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", list_triggers)
+    journeys = [
+        {"uuid": f"journey-{index}", "metadata": {"automation_source": "agentflow_workflow"}} for index in range(12)
+    ]
+
+    trigger_lists = await _fetch_automation_trigger_lists(journeys, tool_name="list_automations")
+
+    assert trigger_lists == [[] for _ in journeys]
+    assert max_active_calls == automation_tools.AUTOMATION_TRIGGER_FETCH_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_get_automation_returns_full_detail(monkeypatch):
+    async def get_journey(journey_uuid: str, *, tool_name: str):
+        assert (journey_uuid, tool_name) == ("journey-digest", "get_automation")
+        return {
+            "uuid": "journey-digest",
+            "name": "Daily digest",
+            "objectType": "schedule",
+            "workflowType": "AGENTIC_PLAYBOOK",
+            "status": "ACTIVE",
+            "activeVersion": 3,
+            "metadata": {"automation_source": "agentflow_workflow"},
+            "lastRunAt": None,
+            "nodes": [{"key": "agent_chat"}],
+            "edges": [{"uuid": "edge-1"}],
+            "createdAt": "2026-07-01T12:00:00.000Z",
+            "updatedAt": "2026-07-05T12:00:00.000Z",
+        }
+
+    async def list_triggers(journey_uuid: str, *, tool_name: str):
+        assert (journey_uuid, tool_name) == ("journey-digest", "get_automation")
+        return [
+            {
+                "key": "agent-automation-trigger",
+                "type": "SCHEDULE",
+                "triggerConfig": {"kind": "RECURRING"},
+                "schedule": "0 9 * * *",
+                "timezone": "America/New_York",
+            }
+        ]
+
+    monkeypatch.setattr(automation_tools, "get_automation_journey_via_api", get_journey)
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", list_triggers)
+
+    result = await get_automation("journey-digest")
+
+    assert result["automation"]["journey_uuid"] == "journey-digest"
+    assert result["automation"]["schedule"] == "0 9 * * *"
+    assert result["automation"]["route"] == "/agentic-playbooks/journey-digest"
+    assert result["automation"]["active_version"] == 3
+    assert result["automation"]["metadata"] == {"automation_source": "agentflow_workflow"}
+    assert result["automation"]["triggers"] == [
+        {
+            "key": "agent-automation-trigger",
+            "type": "SCHEDULE",
+            "triggerConfig": {"kind": "RECURRING"},
+            "schedule": "0 9 * * *",
+            "timezone": "America/New_York",
+        }
+    ]
+    assert result["automation"]["nodes"] == [{"key": "agent_chat"}]
+    assert result["automation"]["edges"] == [{"uuid": "edge-1"}]
+    assert result["automation"]["created_at"] == "2026-07-01T12:00:00.000Z"
+    assert result["automation"]["updated_at"] == "2026-07-05T12:00:00.000Z"
+
+
+@pytest.mark.asyncio
+async def test_get_automation_rejects_non_generic_journey(monkeypatch):
+    async def get_journey(_journey_uuid: str, *, tool_name: str):
+        assert tool_name == "get_automation"
+        return {"uuid": "journey-artifact", "metadata": {"automation_source": "agentflow_artifact"}}
+
+    async def fail_list_triggers(*_args, **_kwargs):
+        raise AssertionError("triggers should not load for non-generic journeys")
+
+    monkeypatch.setattr(automation_tools, "get_automation_journey_via_api", get_journey)
+    monkeypatch.setattr(automation_tools, "list_automation_entry_triggers_via_api", fail_list_triggers)
+
+    with pytest.raises(ToolError, match="Automation was not found or is not accessible"):
+        await get_automation("journey-artifact")
 
 
 @pytest.mark.asyncio
