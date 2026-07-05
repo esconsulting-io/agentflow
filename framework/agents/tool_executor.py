@@ -1304,17 +1304,18 @@ class ToolExecutor:
         if not conversation_id:
             return [], None
 
-        setup_task = asyncio.create_task(
-            self._persist_sub_agent_setup(
-                context=context,
-                conversation_id=conversation_id,
-                tool_call_id=tool_call_id,
-                delegated_query=delegated_query,
-                delegated_query_seq=delegated_query_seq,
-                start_part_coro=start_part_coro,
-                execution_part_started=execution_part_started,
+        def _start_setup_task() -> asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]]:
+            return asyncio.create_task(
+                self._persist_sub_agent_setup(
+                    context=context,
+                    conversation_id=conversation_id,
+                    tool_call_id=tool_call_id,
+                    delegated_query=delegated_query,
+                    delegated_query_seq=delegated_query_seq,
+                    start_part_coro=start_part_coro,
+                    execution_part_started=execution_part_started,
+                )
             )
-        )
 
         if _sub_agent_scoped_history_known_empty(
             context,
@@ -1323,8 +1324,31 @@ class ToolExecutor:
             assistant_tool_turn_index=batch.assistant_tool_turn_index,
         ):
             context.add_custom_metric("sub_agent_scoped_history_empty_fast_path", True)
-            return [], setup_task
+            return [], _start_setup_task()
 
+        def _scoped_history_read_error(e: Exception, *, is_retryable: bool) -> ToolExecutionError:
+            _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
+            return ToolExecutionError(
+                message=(
+                    f"Failed to load prior scoped history for sub-agent '{tool_name}' "
+                    f"({type(e).__name__}). The sub-agent was not dispatched."
+                ),
+                tool_name=tool_name,
+                details={
+                    "operation": "get_sub_agent_scoped_history_cached",
+                    "cause_type": type(e).__name__,
+                    "cause_message": redact_text(str(e)),
+                },
+                is_retryable=is_retryable,
+                execution_id=tool_call_id,
+                error_type="SubAgentScopedHistoryReadError",
+            )
+
+        retryable_scoped_history_errors = (ConnectionError, TimeoutError, OSError)
+        # These known rebuild/read failures, including RuntimeError from the
+        # cache/rebuild layer, used to fall through as silent empty history.
+        # They now block dispatch so the parent sees visible amnesia risk.
+        non_retryable_scoped_history_errors = (RuntimeError, ValueError, TypeError, KeyError, AttributeError)
         scoped_history: list[dict[str, Any]] = []
         try:
             scoped_history = await get_sub_agent_scoped_history_cached(
@@ -1332,9 +1356,13 @@ class ToolExecutor:
                 tool_name=tool_name,
                 before_seq=history_before_seq,
             )
-        except (ConnectionError, RuntimeError, OSError, ValueError, TypeError) as e:
-            _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
-        return scoped_history, setup_task
+        except asyncio.CancelledError:
+            raise
+        except retryable_scoped_history_errors as e:
+            raise _scoped_history_read_error(e, is_retryable=True) from e
+        except non_retryable_scoped_history_errors as e:
+            raise _scoped_history_read_error(e, is_retryable=False) from e
+        return scoped_history, _start_setup_task()
 
     def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
         """Persist the already-scoped foreground interaction projection."""
@@ -1421,10 +1449,12 @@ class ToolExecutor:
         # inside it, so the reconciliation in ``_run_single_tool`` still holds.
         delegated_query_seq, child_initial_seq = await self._reserve_child_seq_block(context)
 
-        # Overlap durable setup writes with the scoped-history read. Blocking
-        # sub-agents still await those writes before their runner streams,
-        # preserving replay integrity without putting the history rebuild behind
-        # setup I/O.
+        # Read scoped history before recording the delegated query, except when
+        # the in-memory root history proves first contact. This intentionally
+        # gives up the old read/write overlap: a read failure must not create
+        # sub-agent scope rows for a dispatch that never ran. Blocking
+        # sub-agents still await setup writes before their runner streams,
+        # preserving replay integrity.
         scoped_history, sub_agent_setup_task = await self._prepare_sub_agent_history(
             batch,
             tool_name=tool_name,

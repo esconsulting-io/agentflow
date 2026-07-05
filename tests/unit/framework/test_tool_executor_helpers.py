@@ -8,11 +8,13 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.message_seq import SEQ_KEY
+from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
     ToolExecutor,
     _background_display_config,
@@ -240,6 +242,21 @@ def _make_context(**overrides) -> ExecutionContext:
     defaults = {"call_id": "call_test"}
     defaults.update(overrides)
     return ExecutionContext(**defaults)
+
+
+def _prior_sub_agent_segment(tool_name: str) -> list[dict[str, object]]:
+    return [
+        {"role": "user", "content": "earlier turn", SEQ_KEY: 1},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "prior_call", "type": "function", "function": {"name": tool_name, "arguments": "{}"}}
+            ],
+            SEQ_KEY: 2,
+        },
+        {"role": "tool", "tool_call_id": "prior_call", "name": tool_name, "content": "prior result", SEQ_KEY: 3},
+    ]
 
 
 def test_record_context_error_creates_list_on_first_call():
@@ -1079,6 +1096,24 @@ class _SingleToolManager(_StubToolManager):
         return False
 
 
+class _CapturingSubAgent(SubAgent):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.run_kwargs: dict[str, Any] | None = None
+        self.run_count = 0
+
+    async def execute_as_tool(self, **kwargs):  # noqa: ANN003, ANN202
+        self.run_kwargs = kwargs
+        self.run_count += 1
+        yield Event.end(
+            call_id=kwargs["call_id"],
+            result="ok",
+            parent_call_id=kwargs["parent_call_id"],
+            root_call_id=kwargs["root_call_id"],
+            metadata=EventMetadata(),
+        )
+
+
 def _tool_call(name: str, call_id: str = "call_1", arguments: str = "{}") -> dict:
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
 
@@ -1091,6 +1126,163 @@ class _CapturingToolExecutor(ToolExecutor):
     async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
         await super()._run_single_tool(tool_call, batch)
         self.captured_batch = batch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [True, False])
+@pytest.mark.parametrize(
+    ("history_error", "expected_error_type", "expected_retryable"),
+    [
+        (ConnectionError("scoped history store unavailable"), "SubAgentScopedHistoryReadError", True),
+        (TimeoutError("scoped history read timed out"), "SubAgentScopedHistoryReadError", True),
+        (KeyError("missing scoped history payload key"), "SubAgentScopedHistoryReadError", False),
+        (AttributeError("history object missing role"), "SubAgentScopedHistoryReadError", False),
+        (RuntimeError("history parser exploded"), "SubAgentScopedHistoryReadError", False),
+    ],
+)
+async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
+    monkeypatch,
+    blocking,
+    history_error,
+    expected_error_type,
+    expected_retryable,
+):
+    sub_agent = _CapturingSubAgent(name="ScopedHistoryFailureSub", description="test")
+    setup_call_order: list[str] = []
+
+    async def fail_history_read(*_args, **_kwargs):
+        setup_call_order.append("history_read")
+        raise history_error
+
+    get_history = AsyncMock(side_effect=fail_history_read)
+    create_job = AsyncMock()
+    record_delegated_query = AsyncMock(return_value=None)
+
+    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        record_delegated_query,
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        AsyncMock(return_value=50_000),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.get_status", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.agents.tool_executor.create_job", create_job)
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+
+    async def complete_setup():
+        return False, []
+
+    def create_setup_coro(*_args, **_kwargs):
+        setup_call_order.append("setup")
+        return complete_setup()
+
+    persist_setup = Mock(side_effect=create_setup_coro)
+    monkeypatch.setattr(executor, "_persist_sub_agent_setup", persist_setup)
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id=f"conv_scoped_history_failure_{blocking}",
+        message_id="m1",
+        stream=True,
+        verbose=False,
+        conversation_history=_prior_sub_agent_segment(sub_agent.name),
+    )
+    for _ in range(10):
+        ctx.next_seq()
+    tool_call = _tool_call(
+        sub_agent.name,
+        call_id="call_scoped_history_failure",
+        arguments=json.dumps({"message": "now do the same breakdown for Q2", "blocking": blocking}),
+    )
+
+    events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx, content="")]
+
+    assert sub_agent.run_count == 0
+    create_job.assert_not_awaited()
+    record_delegated_query.assert_not_awaited()
+    persist_setup.assert_not_called()
+    assert setup_call_order == ["history_read"]
+    get_history.assert_awaited_once()
+    assert executor.captured_batch is not None
+    result = executor.captured_batch.tool_results["call_scoped_history_failure"]["result"]
+    assert result["error_type"] == expected_error_type
+    assert result["retryable"] is expected_retryable
+    assert result["error_message"].endswith("The sub-agent was not dispatched.")
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert error_events[0].content["error_type"] == expected_error_type
+    assert executor.captured_batch.tool_results["call_scoped_history_failure"]["success"] is False
+    persistence_errors = ctx.get_custom_metrics().get("persistence_errors", [])
+    assert any(error["op"] == "get_sub_agent_scoped_history_cached" for error in persistence_errors)
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypatch):
+    sub_agent = _CapturingSubAgent(name="ScopedHistoryFirstContactSub", description="test")
+    get_history = AsyncMock(return_value=[{"role": "user", "content": "should not load"}])
+
+    monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
+        AsyncMock(return_value=60_000),
+    )
+
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_scoped_history_first_contact",
+        message_id="m1",
+        stream=True,
+        verbose=False,
+        conversation_history=[{"role": MessageRole.USER, "content": "please delegate"}],
+    )
+    tool_call = _tool_call(
+        sub_agent.name,
+        call_id="call_scoped_history_first_contact",
+        arguments=json.dumps({"message": "please inspect this", "blocking": True}),
+    )
+
+    async for _event in executor.execute(tool_calls=[tool_call], context=ctx, content=""):
+        pass
+
+    assert sub_agent.run_count == 1
+    assert sub_agent.run_kwargs is not None
+    assert sub_agent.run_kwargs["conversation_history"] == []
+    get_history.assert_not_awaited()
+    assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
 
 
 class _TerminalResultTool:
