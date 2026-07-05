@@ -161,6 +161,11 @@ class TurnState:
     # any turn that produces output (content or tool calls), so the cap bounds
     # consecutive empty blips rather than accumulating run-wide.
     empty_response_retries: int = 0
+    # Transient provider stream failures that happen before client-visible
+    # assistant text escaped. Refunded like empty responses because the failed
+    # turn made no user-visible progress.
+    turn_stream_retries: int = 0
+    total_turn_stream_retries: int = 0
     continue_after_parent_message_reply: bool = False
     # Last non-empty assistant text the agent streamed to the user this run
     # (pre-tool preamble before a tool call). Used as the forced-final

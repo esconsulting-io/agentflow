@@ -72,8 +72,10 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
 from framework.llm.litellm_service import (
+    LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS,
     InvalidPreviousResponseIdError,
     LiteLLMService,
+    StreamIdleTimeout,
     fold_thinking_delta,
     split_gemini_thought_signature,
 )
@@ -132,6 +134,14 @@ _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
+_TURN_STREAM_MAX_RETRIES = 2
+_RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
+_NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
+    litellm.exceptions.AuthenticationError,
+    litellm.exceptions.BadRequestError,
+    litellm.exceptions.BudgetExceededError,
+    litellm.exceptions.PermissionDeniedError,
+)
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -2241,6 +2251,8 @@ class Agent(PromptMixin, Executable):
                 {
                     **run_state.turn_budget.to_audit_dict(turn=run_state.turn_state.turn),
                     "empty_response_retries": run_state.turn_state.empty_response_retries,
+                    "turn_stream_retries": run_state.turn_state.turn_stream_retries,
+                    "total_turn_stream_retries": run_state.turn_state.total_turn_stream_retries,
                 },
             )
             fire_and_forget(
@@ -2735,6 +2747,33 @@ class Agent(PromptMixin, Executable):
             return False
         return bool(pending)
 
+    async def _emit_turn_retry_backoff(
+        self,
+        *,
+        context: ExecutionContext,
+        phase_name: str,
+        phase_label: str,
+        status_content: dict[str, Any],
+        attempt: int,
+        backoff_seconds: float,
+        error_type: str | None = None,
+    ) -> AsyncIterator[Event]:
+        input_data = {
+            "attempt": attempt,
+            "backoff_seconds": backoff_seconds,
+        }
+        if error_type is not None:
+            input_data["error_type"] = error_type
+        retry_phase = TracePhase.start(context, phase_name, phase_label, input_data=input_data)
+        yield retry_phase.start_event()
+        yield self._turn_status_event(context, dict(status_content))
+        try:
+            await asyncio.sleep(backoff_seconds)
+        except Exception as exc:
+            yield await _complete_trace_phase(context, retry_phase, success=False, exc=exc)
+            raise
+        yield await _complete_trace_phase(context, retry_phase, result={"attempt": attempt})
+
     async def _run_turn(
         self,
         *,
@@ -2828,6 +2867,23 @@ class Agent(PromptMixin, Executable):
         # path.
         will_reflect = run_state.effective_reflection and ts.reflection_attempts < run_state.max_reflection_attempts
         buffered_events: list[Event] = []
+        streamed_visible_content_to_client = False
+        attempt_start_assistant_part_id = context.assistant_message_state_part_id
+
+        def _is_client_visible_content_delta(event: Event) -> bool:
+            if event.type != EventType.DELTA:
+                return False
+            content_type = getattr(event.metadata, "content_type", None)
+            if is_reasoning_content_type(content_type):
+                return False
+            if isinstance(event.content, str):
+                return bool(event.content)
+            if isinstance(event.content, dict):
+                return bool(get_live_stream_content_type(event.content))
+            # Unknown non-null delta payloads may still have reached a client
+            # through the generic DELTA stream. Treat them as visible so a retry
+            # never replays over a possibly rendered partial answer.
+            return event.content is not None
 
         turn_result: ChatTurnResult | None = None
         with _agent_start_span(
@@ -2847,25 +2903,78 @@ class Agent(PromptMixin, Executable):
             # seam below, so the rejected text never resurfaces in the active
             # view, stats, or timeline join. The approved path finalizes the
             # row in ``_persist_final_assistant_turn``.
-            async for event, result in self._process_chat_turn(
-                context,
-                durable_stream=True,
-                params=turn_params,
-                request_context=run_state.request_context,
-                response_chain=run_state.response_chain,
-                system_messages=run_state.system_messages,
-                tools=run_state.tools,
-                injection_invariants=run_state.injection_invariants,
-                allowed_artifact_types=run_state.allowed_artifact_types,
-                resolved_tenant_model=run_state.resolved_tenant_model,
-            ):
-                if event is not None:
-                    if will_reflect:
-                        buffered_events.append(event)
-                    else:
-                        yield event, None
-                if result is not None:
-                    turn_result = result
+            try:
+                async for event, result in self._process_chat_turn(
+                    context,
+                    durable_stream=True,
+                    params=turn_params,
+                    request_context=run_state.request_context,
+                    response_chain=run_state.response_chain,
+                    system_messages=run_state.system_messages,
+                    tools=run_state.tools,
+                    injection_invariants=run_state.injection_invariants,
+                    allowed_artifact_types=run_state.allowed_artifact_types,
+                    resolved_tenant_model=run_state.resolved_tenant_model,
+                ):
+                    if event is not None:
+                        if will_reflect:
+                            buffered_events.append(event)
+                        else:
+                            if _is_client_visible_content_delta(event):
+                                streamed_visible_content_to_client = True
+                            yield event, None
+                    if result is not None:
+                        turn_result = result
+            except _RETRYABLE_TURN_STREAM_EXCEPTIONS as exc:
+                if isinstance(exc, _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS):
+                    raise
+                if streamed_visible_content_to_client or ts.turn_stream_retries >= _TURN_STREAM_MAX_RETRIES:
+                    raise
+                ts.turn_stream_retries += 1
+                ts.total_turn_stream_retries += 1
+                logger.warning(
+                    f"LLM stream failed before visible content on turn {ts.turn}, "
+                    f"retrying (attempt {ts.turn_stream_retries})",
+                    event="agent.turn_stream_retry",
+                    data={
+                        "agent": self.name,
+                        "attempt": ts.turn_stream_retries,
+                        "error_type": type(exc).__name__,
+                        "turn": ts.turn,
+                    },
+                )
+                failed_part_id = context.assistant_message_state_part_id
+                if failed_part_id == attempt_start_assistant_part_id:
+                    failed_part_id = None
+                if failed_part_id:
+                    try:
+                        await ExecutionService.supersede_assistant_message_state(failed_part_id)
+                    except Exception as cleanup_exc:  # noqa: BLE001 — retry cleanup must not mask the stream error
+                        _record_context_error(context, "Agent.supersede retried stream failure row", cleanup_exc)
+                    context.assistant_message_state_part_id = None
+                    context.assistant_message_state = None
+
+                # ``ts.turn`` was incremented before the LLM call. A retried
+                # stream made no client-visible progress, so reuse the same
+                # budget slot on the next loop iteration.
+                ts.refund_empty_response_turn()
+                backoff_seconds = 0.5 * ts.turn_stream_retries
+                async for retry_event in self._emit_turn_retry_backoff(
+                    context=context,
+                    phase_name="stream_failure_retry",
+                    phase_label="Retry failed model stream",
+                    status_content={
+                        "status": "retrying_stream_failure",
+                        "stream_failure_attempt": ts.turn_stream_retries,
+                        "error_type": type(exc).__name__,
+                    },
+                    attempt=ts.turn_stream_retries,
+                    backoff_seconds=backoff_seconds,
+                    error_type=type(exc).__name__,
+                ):
+                    yield retry_event, None
+                yield None, TurnOutcome.CONTINUE
+                return
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
 
@@ -2874,6 +2983,7 @@ class Agent(PromptMixin, Executable):
         # accumulates across a healthy long run and kills it on the ~3rd blip.
         if turn_result.tool_calls or turn_result.content:
             ts.empty_response_retries = 0
+            ts.turn_stream_retries = 0
 
         if turn_result.tool_calls:
             async for event in self._dispatch_tool_calls(
@@ -3050,39 +3160,15 @@ class Agent(PromptMixin, Executable):
             # silently consuming one of the user's ``max_turns``.
             ts.refund_empty_response_turn()
             backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
-            # Surface a status event before the backoff sleep so the client
-            # isn't staring at a frozen UI with nothing streamed. Mirrors the
-            # reflection REFINEMENT event shape (json, hidden from timeline).
-            retry_phase = TracePhase.start(
-                context,
-                "empty_response_retry",
-                "Retry empty model response",
-                input_data={
-                    "attempt": ts.empty_response_retries,
-                    "backoff_seconds": backoff_seconds,
-                },
-            )
-            yield retry_phase.start_event(), None
-            yield (
-                self._turn_status_event(
-                    context,
-                    _empty_response_retry_status_content(ts.empty_response_retries),
-                ),
-                None,
-            )
-            try:
-                await asyncio.sleep(backoff_seconds)
-            except Exception as exc:
-                yield await _complete_trace_phase(context, retry_phase, success=False, exc=exc), None
-                raise
-            yield (
-                await _complete_trace_phase(
-                    context,
-                    retry_phase,
-                    result={"attempt": ts.empty_response_retries},
-                ),
-                None,
-            )
+            async for retry_event in self._emit_turn_retry_backoff(
+                context=context,
+                phase_name="empty_response_retry",
+                phase_label="Retry empty model response",
+                status_content=_empty_response_retry_status_content(ts.empty_response_retries),
+                attempt=ts.empty_response_retries,
+                backoff_seconds=backoff_seconds,
+            ):
+                yield retry_event, None
             yield None, TurnOutcome.CONTINUE
             return
 
