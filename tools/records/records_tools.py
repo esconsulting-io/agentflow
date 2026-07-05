@@ -108,10 +108,11 @@ RecordOffset = Annotated[int, Field(ge=0, le=RECORD_OFFSET_MAX)]
     name="search_records",
     label="Search Records",
     description=(
-        "Search warehouse-backed records by fuzzy name. You must specify which object types to search. "
-        "Use objects=['accounts'] for account lookups, or objects=['accounts', 'contacts', 'opportunities'] "
-        "when the type is truly unknown. "
-        "Returns {records: [{id, name, object_type, ...}], count: int, counts_by_object: {type: count}}."
+        "Quick fuzzy-name lookup to resolve names to warehouse record IDs, optionally across multiple object types. "
+        "You must specify which object types to search. Use objects=['accounts'] for account lookups, or "
+        "objects=['accounts', 'contacts', 'opportunities'] when the type is truly unknown. For filtered, sorted, "
+        "or paginated listings of one object type, use list_records. "
+        "Returns {records: [{id, display_name, object_type, ...}], count: int, counts_by_object: {type: count}}."
     ),
     tags=["records", "search", "graphql"],
     group="Records",
@@ -193,9 +194,9 @@ async def search_records(
     name="list_records",
     label="List Records",
     description=(
-        "Search or filter warehouse-backed account, opportunity, or contact records. "
-        "`object_type` is one of: accounts, contacts, opportunities. Returns "
-        "{records: [{id, name, fields...}], total: int, has_more: bool}."
+        "Filter, sort, and paginate warehouse-backed records for one object type. Use search_records first when you "
+        "only have a name to resolve. `object_type` is one of: accounts, contacts, opportunities. Returns "
+        "{records: [{id, display_name, ...}], total: int, has_more: bool}."
     ),
     tags=["records", "list", "graphql"],
     group="Records",

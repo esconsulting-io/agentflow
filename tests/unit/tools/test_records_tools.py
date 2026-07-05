@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import ExitStack, contextmanager
+import re
 from unittest.mock import AsyncMock, patch
 
 from graphql import parse
@@ -31,6 +32,7 @@ from tools.records.records_tools import (
     update_contact_account,
     update_record_field,
 )
+from tools.records.search import _compact_search_record
 from tools.records.value_coercion import _validate_temporal_value
 from tools.records.views import _days_from_date_preset
 
@@ -106,6 +108,57 @@ def _collect_schema_enums(node) -> list[list[str]]:
     for value in node.values():
         enums.extend(_collect_schema_enums(value))
     return enums
+
+
+_DOCUMENTED_RECORD_KEYS_PATTERN = re.compile(r"records: \[\{(?P<keys>[^}]*)}]")
+
+
+def _documented_record_keys(tool_func) -> set[str]:
+    description = tool_func._tool.description
+    match = _DOCUMENTED_RECORD_KEYS_PATTERN.search(description)
+    assert match is not None, f"{tool_func._tool.name} description must document records item keys"
+    return {part.strip() for part in match.group("keys").split(",") if part.strip() != "..."}
+
+
+def test_records_tool_descriptions_match_compact_record_keys():
+    compact_records = [
+        _compact_search_record(
+            "accounts",
+            {
+                "accountId": "acct-1",
+                "accountName": "Acme",
+                "website": "https://example.com",
+            },
+        ),
+        _compact_search_record(
+            "contacts",
+            {
+                "contactId": "contact-1",
+                "firstName": "Ada",
+                "lastName": "Lovelace",
+            },
+        ),
+        _compact_search_record(
+            "opportunities",
+            {
+                "opportunityId": "opp-1",
+                "name": "Acme Renewal",
+            },
+        ),
+    ]
+    documented_search_keys = _documented_record_keys(search_records)
+    documented_list_keys = _documented_record_keys(list_records)
+
+    assert documented_search_keys == {"id", "display_name", "object_type"}
+    assert documented_list_keys == {"id", "display_name"}
+    for compact_record in compact_records:
+        compact_keys = set(compact_record)
+        assert documented_search_keys <= compact_keys
+        assert documented_list_keys <= compact_keys
+    assert "display_name" in search_records._tool.description
+    assert "display_name" in list_records._tool.description
+    assert "has_more: bool" in list_records._tool.description
+    assert "hasMore" not in list_records._tool.description
 
 
 def test_records_tool_schema_has_specific_param_descriptions():
