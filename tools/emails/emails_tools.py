@@ -752,7 +752,9 @@ async def get_email_attachment(
     description=(
         "Search and filter emails. Supports keyword search (subject + preview) and structured filters "
         "(rep, account, sender, recipient, direction, date range). "
-        "Returns {emails: [...], count, total, pagination}. Each email has email_id, subject, "
+        "When rep_ids and account filters are all omitted, results are scoped to the current user "
+        "(rep_ids=['self']); pass explicit filters to search team-wide. "
+        "Returns {emails: [...], count, total, scope, scope_filters, pagination}. Each email has email_id, subject, "
         "from, to, direction, timestamp."
     ),
     tags=["emails", "search", "filter", "graphql"],
@@ -777,10 +779,14 @@ async def emails(
 ) -> dict[str, Any]:
     """
     Search and filter emails. Supports keyword search and structured filters.
+    When rep_ids and account filters are all omitted, results are scoped to the current user
+    (rep_ids=["self"]); pass explicit filters to search team-wide.
 
     Args:
         query: Keyword search across email subject and preview text.
         rep_ids: Rep scope. Pass ["self"] for current user, explicit IDs, or ["all"] for managed team.
+            When rep_ids and account filters are all omitted, results are scoped to the current user
+            (rep_ids=["self"]); pass explicit filters to search team-wide.
         account_ids: Account IDs to scope by multiple accounts.
         account_id: Single account ID convenience filter. Use account_ids for multiple.
         linked_only: When true, only return emails linked to a CRM account.
@@ -864,6 +870,15 @@ async def emails(
         "offset": offset,
     }
     input_payload = {k: v for k, v in field_map.items() if v is not None}
+    scope_filters = {
+        key: value
+        for key, value in {
+            "rep_ids": rep_ids,
+            "account_id": account_id,
+            "account_ids": account_ids,
+        }.items()
+        if value is not None
+    }
     if "repIds" not in input_payload and "accountId" not in input_payload and "accountIds" not in input_payload:
         input_payload["repIds"] = ["self"]
 
@@ -884,6 +899,14 @@ async def emails(
         "emails": compact_emails,
         "count": len(compact_emails),
         "total": total if isinstance(total, int) else len(compact_emails),
+        "scope": (
+            "self"
+            if input_payload.get("repIds") == ["self"]
+            and "accountId" not in input_payload
+            and "accountIds" not in input_payload
+            else "filtered"
+        ),
+        "scope_filters": scope_filters,
         "pagination": {
             "offset": offset,
             "limit": limit,

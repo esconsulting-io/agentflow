@@ -40,7 +40,10 @@ def _selection_fields(query: str, field_name: str) -> tuple[str, ...]:
 
 
 def test_email_tool_schemas_advertise_bounds_and_patterns():
+    search_tool = emails_tools.emails.get()
     search_schema = _schema_for(emails_tools.emails)
+    assert "rep_ids=['self']" in search_tool.description
+    assert 'rep_ids=["self"]' in search_schema["properties"]["rep_ids"]["description"]
     assert search_schema["properties"]["limit"]["minimum"] == 1
     assert search_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_SEARCH_LIMIT
     assert search_schema["properties"]["offset"]["minimum"] == 0
@@ -109,11 +112,30 @@ async def test_emails_defaults_unscoped_search_to_current_user_scope(monkeypatch
 
     assert result["count"] == 0
     assert result["total"] == 0
+    assert result["scope"] == "self"
+    assert result["scope_filters"] == {}
     assert result["pagination"] == {"offset": 0, "limit": 25, "has_more": False}
     assert captured["operation_name"] == "SearchSynclyEmails"
     assert captured["kwargs"]["tool_name"] == "emails"
     assert captured["variables"]["input"]["senderEmails"] == ["External@Example.com"]
     assert captured["variables"]["input"]["repIds"] == ["self"]
+
+
+@pytest.mark.asyncio
+async def test_emails_reports_explicit_current_user_rep_filter(monkeypatch):
+    captured: dict = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["variables"] = variables
+        return {"searchSynclyEmails": {"data": [], "pagination": {"total": 0}}}
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.emails(rep_ids=["self"])
+
+    assert captured["variables"]["input"]["repIds"] == ["self"]
+    assert result["scope"] == "self"
+    assert result["scope_filters"] == {"rep_ids": ["self"]}
 
 
 @pytest.mark.asyncio
@@ -126,10 +148,12 @@ async def test_emails_account_scope_does_not_add_current_user_rep_filter(monkeyp
 
     monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
 
-    await emails_tools.emails(account_id="account-1")
+    result = await emails_tools.emails(account_id="account-1")
 
     assert captured["variables"]["input"]["accountId"] == "account-1"
     assert "repIds" not in captured["variables"]["input"]
+    assert result["scope"] == "filtered"
+    assert result["scope_filters"] == {"account_id": "account-1"}
 
 
 @pytest.mark.asyncio
