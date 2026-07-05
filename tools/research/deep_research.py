@@ -35,7 +35,7 @@ from framework.models.enums import RetryStrategy
 from framework.services import ServiceRegistry
 from framework.tools.progress import ToolProgress
 from tools.research.search_web import search_web_text
-from tools.research.validation import require_float_range, require_int_range
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
@@ -50,7 +50,9 @@ MAX_SOURCES_PER_ITERATION = 5
 _URL_PATTERN = re.compile(r'https?://[^\s<>"{}|\\^`\[\]]+')
 DeepResearchIterations = Annotated[int, Field(ge=1, le=MAX_DEEP_RESEARCH_ITERATIONS)]
 DeepResearchSourcesPerIteration = Annotated[int, Field(ge=1, le=MAX_SOURCES_PER_ITERATION)]
-DeepResearchQualityThreshold = Annotated[float, Field(ge=0.0, le=1.0)]
+# Internal fixed policy toggles, intentionally not exposed in the tool schema or runtime config.
+USE_RESEARCH_PLANNING = False
+INCLUDE_SYNTHESIS_CITATIONS = True
 
 
 # Strict JSON schemas for each research-phase LLM call. Using structured
@@ -142,7 +144,6 @@ class ResearchState:
     query: str
     iterations_completed: int = 0
     max_iterations: int = DEFAULT_RESEARCH_MAX_ITERATIONS
-    quality_threshold: float = DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
     # Research data
     all_findings: list[dict[str, Any]] = field(default_factory=list)
@@ -150,10 +151,6 @@ class ResearchState:
     knowledge_gaps: list[str] = field(default_factory=list)
     # None until an assessment phase produces a real score; never fabricated.
     current_quality_score: float | None = None
-
-    # Phase flags
-    use_planning: bool = False
-    use_reflection: bool = DEFAULT_ENABLE_REFLECTION
 
     # Cognitive phase results
     research_plan: dict[str, Any] | None = None
@@ -401,14 +398,80 @@ def _dedupe_urls_for_result(content: Any, metadata: dict[str, Any]) -> list[str]
     return _extract_result_urls(content, metadata)
 
 
-def _format_finding_citation(index: int, finding: dict[str, Any]) -> str:
-    url = _first_source_url(finding)
+def _source_snippet_for_finding(finding: dict[str, Any]) -> str:
+    metadata = finding.get("metadata")
+    if isinstance(metadata, dict):
+        search_result = metadata.get("search_result")
+        if isinstance(search_result, dict):
+            snippet = search_result.get("snippet")
+            if isinstance(snippet, str) and snippet.strip():
+                return snippet.strip()
+    summary = finding.get("summary")
+    if not isinstance(summary, str):
+        return ""
+    snippet = summary.strip()
     title = _source_title_for_finding(finding)
-    label = title or url or f"Search for '{finding.get('search_query', 'query')}'"
-    rank = finding.get("result_rank", 0)
-    if url:
-        return f"Source {index + 1}: {label} - {url} (Rank: {rank})"
-    return f"Source {index + 1}: {label} (Rank: {rank})"
+    title_prefix = f"**{title}**"
+    if title and snippet.startswith(title_prefix):
+        snippet = snippet[len(title_prefix) :].strip()
+    return snippet
+
+
+def _source_date_for_finding(finding: dict[str, Any]) -> str:
+    metadata = finding.get("metadata")
+    if isinstance(metadata, dict):
+        date = metadata.get("source_date")
+        if isinstance(date, str):
+            return date
+    return ""
+
+
+def _compact_source_for_finding(finding: dict[str, Any], url: str) -> dict[str, str]:
+    return {
+        "title": _source_title_for_finding(finding),
+        "url": url,
+        "date": _source_date_for_finding(finding),
+        "snippet": _source_snippet_for_finding(finding),
+        "query": str(finding.get("search_query", "")),
+    }
+
+
+def _compact_source_rows_for_finding(finding: dict[str, Any]) -> list[dict[str, str]]:
+    urls = _source_urls_for_finding(finding)
+    if urls:
+        return [_compact_source_for_finding(finding, url) for url in urls]
+    source = _compact_source_for_finding(finding, "")
+    return [source] if source["title"] or source["snippet"] else []
+
+
+def _is_ai_synthesis_finding(finding: dict[str, Any]) -> bool:
+    metadata = finding.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("source_type") == "ai_synthesis"
+
+
+def _compact_sources_for_findings(findings: list[dict[str, Any]]) -> list[dict[str, str]]:
+    sources: list[dict[str, str]] = []
+    source_indexes: dict[tuple[str, str, str, str, int], int] = {}
+    source_is_ai_synthesis: dict[tuple[str, str, str, str, int], bool] = {}
+    for finding_index, finding in enumerate(findings):
+        is_ai_synthesis = _is_ai_synthesis_finding(finding)
+        for source in _compact_source_rows_for_finding(finding):
+            # URL-backed findings describe the same source; URL-less findings stay distinct.
+            key = (
+                ("url", source["url"], "", "", 0)
+                if source["url"]
+                else ("text", source["title"], source["snippet"], source["query"], finding_index)
+            )
+            existing_index = source_indexes.get(key)
+            if existing_index is None:
+                source_indexes[key] = len(sources)
+                source_is_ai_synthesis[key] = is_ai_synthesis
+                sources.append(source)
+                continue
+            if source_is_ai_synthesis[key] and not is_ai_synthesis:
+                sources[existing_index] = source
+                source_is_ai_synthesis[key] = False
+    return sources
 
 
 async def _run_search_query(search_query: str, sources_per_iteration: int) -> tuple[str, dict[str, Any] | Exception]:
@@ -436,13 +499,7 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
 async def deep_research(
     query: str,
     max_iterations: DeepResearchIterations = DEFAULT_RESEARCH_MAX_ITERATIONS,
-    quality_threshold: DeepResearchQualityThreshold = DEFAULT_RESEARCH_QUALITY_THRESHOLD,
     sources_per_iteration: DeepResearchSourcesPerIteration = DEFAULT_RESEARCH_SOURCES_PER_ITERATION,
-    # Optional cognitive phases
-    use_planning: bool = False,  # Strategic research planning
-    use_reflection: bool = DEFAULT_ENABLE_REFLECTION,  # Quality evaluation and completion assessment
-    # Advanced options
-    include_citations: bool = True,  # Include source citations
 ) -> AsyncGenerator[Any, None]:
     """
     Performs comprehensive iterative web research with AI-driven cognitive phases.
@@ -452,35 +509,29 @@ async def deep_research(
     topic or niche answers that are hard to find with single search. You can also
     use this tool to gain large amount of context information.
 
-    This tool implements a sophisticated 5-phase research process:
+    This tool implements a 5-phase research process:
 
-    1. **Strategic Planning** (optional) - AI generates diverse search strategies tailored to the query
+    1. **Strategic Planning** - Currently disabled by internal fixed policy
     2. **Web Research Execution** - Enhanced search with quality filtering and metadata extraction
     3. **Gap Analysis** - AI identifies missing information and contradictions
-    4. **Quality Assessment** (optional) - AI evaluates research completeness and confidence
+    4. **Quality Assessment** - AI evaluates research completeness and confidence when enabled by runtime configuration
     5. **Synthesis & Citation** - AI combines findings into comprehensive, well-cited responses
 
+    The research completion quality threshold is fixed at DEFAULT_RESEARCH_QUALITY_THRESHOLD and cannot be
+    overridden per call.
+
     Args:
-        query (str): The research question or topic to investigate thoroughly
-        max_iterations (int, optional): Maximum research cycles (1-5).
-        quality_threshold (float, optional): Minimum quality score for completion (0.0-1.0).
-        sources_per_iteration (int, optional): Number of sources to gather per iteration (1-5).
-
-        use_planning (bool, optional): Enable AI-driven strategic research planning.
-        use_reflection (bool, optional): Enable AI-driven quality assessment and completion evaluation.
-
-        include_citations (bool, optional): Generate formatted citations for all sources. Defaults to True.
-
+        query (str): The research question or topic to investigate thoroughly.
+        max_iterations (int, optional): Maximum research cycles (1-5, default 3).
+        sources_per_iteration (int, optional): Number of sources to gather per iteration (1-5, default 3).
 
     Yields:
         Tool progress updates and final research outcome
 
     Returns:
-        The final research outcome contains a comprehensive ResearchOutcome with:
+        The final research outcome contains:
             - summary: AI-synthesized comprehensive response
-            - detailed_findings: List of key findings with source attribution
-            - sources: Detailed source information with confidence scores
-            - citations: Formatted citations for all sources
+            - sources: Citation-ready rows with title, URL, date, snippet, and query
             - confidence_score: Overall research quality score (0.0-1.0), or null when assessment was unavailable
             - iterations_used: Number of research cycles completed
             - search_queries_tried: All search queries attempted
@@ -507,21 +558,12 @@ async def deep_research(
         maximum=MAX_SOURCES_PER_ITERATION,
         field_name="sources_per_iteration",
     )
-    quality_threshold = require_float_range(
-        quality_threshold,
-        minimum=0.0,
-        maximum=1.0,
-        field_name="quality_threshold",
-    )
     logger.info(f"Starting deep research: query='{query[:50]}...', max_iterations={max_iterations}")
 
     # Initialize research state
     state = ResearchState(
         query=query,
         max_iterations=max_iterations,
-        quality_threshold=quality_threshold,
-        use_planning=use_planning,
-        use_reflection=use_reflection,
     )
 
     # Initialize LLM service
@@ -537,7 +579,7 @@ async def deep_research(
         )
 
         # Phase 1: Strategic Planning (Optional)
-        if use_planning:
+        if USE_RESEARCH_PLANNING:
             logger.info("Starting planning phase...")
             yield _tool_progress(
                 phase="planning",
@@ -810,7 +852,7 @@ async def deep_research(
             # Phase 4: Quality Assessment - Evaluate research completeness.
             # Same policy as gap analysis: a failed assessment cannot be papered
             # over with a fabricated score, so stop iterating and synthesize.
-            if use_reflection:
+            if DEFAULT_ENABLE_REFLECTION:
                 try:
                     yield _tool_progress(
                         phase="quality_assessment",
@@ -818,7 +860,7 @@ async def deep_research(
                         state=state,
                     )
                     completion_assessment = await _quality_assessment_phase(
-                        llm_service, state, query, quality_threshold
+                        llm_service, state, query, DEFAULT_RESEARCH_QUALITY_THRESHOLD
                     )
                     state.completion_assessment = completion_assessment
 
@@ -845,7 +887,7 @@ async def deep_research(
                     break
             else:
                 # Reflection disabled: gauge completion from the real gap-analysis score.
-                is_complete = state.current_quality_score >= quality_threshold
+                is_complete = state.current_quality_score >= DEFAULT_RESEARCH_QUALITY_THRESHOLD
 
             # Complete iteration
             logger.info(
@@ -868,32 +910,12 @@ async def deep_research(
 
         # Synthesis is the tool's deliverable — a failure here must surface as a
         # real error (via the outer handler → ToolError), never a canned summary.
-        summary = await _synthesize_final_response(llm_service, state, query, include_citations)
+        summary = await _synthesize_final_response(llm_service, state, query, INCLUDE_SYNTHESIS_CITATIONS)
         logger.info(f"Synthesis completed: {len(summary.split())} words generated")
 
         research_outcome = DeepResearchOutcome(
             summary=summary,
-            detailed_findings=[
-                f"[Query: {f.get('search_query', 'Unknown')}] {f.get('summary', str(f)[:SUMMARY_LIMIT])}"
-                for f in state.all_findings
-            ],
-            sources=[
-                {
-                    "content": f.get("content", ""),
-                    "query_used": f.get("search_query", ""),
-                    "result_rank": f.get("result_rank", 0),
-                    "iteration": f.get("iteration", 0),
-                    "source_url": _first_source_url(f),
-                    "source_urls": _source_urls_for_finding(f),
-                    "source_title": _source_title_for_finding(f),
-                }
-                for f in state.all_findings
-            ],
-            citations=(
-                []
-                if not include_citations
-                else [_format_finding_citation(i, f) for i, f in enumerate(state.all_findings)]
-            ),
+            sources=_compact_sources_for_findings(state.all_findings),
             confidence_score=state.current_quality_score,
             iterations_used=state.iterations_completed,
             search_queries_tried=state.search_queries_tried,
@@ -902,8 +924,8 @@ async def deep_research(
                 "total_findings": len(state.all_findings),
                 "completion_reason": completion_reason,
                 "cognitive_phases_used": {
-                    "planning": use_planning and state.research_plan is not None,
-                    "reflection": use_reflection,
+                    "planning": USE_RESEARCH_PLANNING and state.research_plan is not None,
+                    "reflection": state.completion_assessment is not None,
                 },
                 "average_result_rank": (
                     sum(f.get("result_rank", 0) for f in state.all_findings) / len(state.all_findings)

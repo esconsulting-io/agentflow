@@ -40,6 +40,8 @@ GENERIC_SUMMARY_PREVIEW_KEYS = 20
 GENERIC_SUMMARY_PREVIEW_CHARS = 1200
 GENERIC_SUMMARY_PREVIEW_DEPTH = 3
 MEETING_SUMMARY_ATTENDEE_LIMIT = 12
+DEEP_RESEARCH_SUMMARY_CHARS = 2400
+DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
 
 
 def _unbounded_result(result: Any) -> Any:
@@ -271,6 +273,33 @@ def _summarize_meetings(result: dict) -> dict:
         "fields": fields,
         "preview": [_meeting_summary_preview(item) for item in items[:3]],
     }
+
+
+def _summarize_deep_research(result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return {
+            "title": "Deep research result",
+            "answer_preview": "",
+            "total_sources": 0,
+            "sources": [],
+        }
+    sources = result.get("sources")
+    source_rows = sources if isinstance(sources, list) else []
+    summary = result.get("summary")
+    answer_preview = summary[:DEEP_RESEARCH_SUMMARY_CHARS] if isinstance(summary, str) else ""
+    if isinstance(summary, str) and len(summary) > DEEP_RESEARCH_SUMMARY_CHARS:
+        answer_preview += "... [truncated]"
+    summarized = {
+        "title": "Deep research result",
+        "answer_preview": answer_preview,
+        "total_sources": len(source_rows),
+        "sources": source_rows[:DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT],
+    }
+    for key in ("iterations_used", "confidence_score"):
+        value = result.get(key)
+        if value is not None:
+            summarized[key] = value
+    return summarized
 
 
 def _summarize_task_facets(data: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
@@ -543,6 +572,7 @@ _REGISTRY: dict[str, _CacheConfig] = {
     ),
     "get_contact_information": _CacheConfig(_summarize_contact_info, "contact", TTL_CRM),
     "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
+    "deep_research": _CacheConfig(_summarize_deep_research, "sources", TTL_METADATA),
 }
 
 _ARTIFACT_SUMMARIZERS_INIT_LOCK = threading.Lock()

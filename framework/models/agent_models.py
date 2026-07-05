@@ -175,9 +175,7 @@ class DeepResearchOutcome(BaseModel):
     """Model for research tool outcomes."""
 
     summary: str
-    detailed_findings: list[str]
     sources: list[dict[str, Any]]
-    citations: list[str]
     # None when the research could not be assessed (gap/quality phase failed);
     # a fabricated number would misreport confidence, so unavailable stays null.
     confidence_score: float | None

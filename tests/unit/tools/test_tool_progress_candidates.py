@@ -105,11 +105,126 @@ async def test_deep_research_preserves_provider_urls_with_trailing_parenthesis()
     assert deep_research_module._extract_result_urls("See (https://example.com/docs).") == ["https://example.com/docs"]
 
 
+async def test_deep_research_compact_sources_keep_distinct_urls_with_same_text() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    findings = [
+        {
+            "summary": "**Shared title**\n\nShared snippet.",
+            "search_query": "agentflow",
+            "metadata": {"source_url": "https://example.com/a", "source_title": "Shared title"},
+        },
+        {
+            "summary": "**Shared title**\n\nShared snippet.",
+            "search_query": "agentflow",
+            "metadata": {"source_url": "https://example.com/b", "source_title": "Shared title"},
+        },
+        {
+            "summary": "**Duplicate title**\n\nDuplicate snippet.",
+            "search_query": "agentflow",
+            "metadata": {"source_url": "https://example.com/a", "source_title": "Duplicate title"},
+        },
+    ]
+
+    sources = deep_research_module._compact_sources_for_findings(findings)
+
+    assert [source["url"] for source in sources] == ["https://example.com/a", "https://example.com/b"]
+    assert sources[0]["title"] == "Shared title"
+
+
+async def test_deep_research_compact_sources_drop_empty_uncited_findings() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    sources = deep_research_module._compact_sources_for_findings(
+        [{"summary": "", "search_query": "agentflow", "metadata": {}}]
+    )
+
+    assert sources == []
+
+
+async def test_deep_research_compact_sources_text_key_keeps_pipe_distinctions() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    findings = [
+        {"summary": "**A|B**\n\nC", "search_query": "agentflow", "metadata": {"source_title": "A|B"}},
+        {"summary": "**A**\n\nB|C", "search_query": "agentflow", "metadata": {"source_title": "A"}},
+    ]
+
+    sources = deep_research_module._compact_sources_for_findings(findings)
+
+    assert [(source["title"], source["snippet"]) for source in sources] == [("A|B", "C"), ("A", "B|C")]
+
+
+async def test_deep_research_compact_sources_text_key_includes_query() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    findings = [
+        {
+            "summary": "**Shared**\n\nSame snippet.",
+            "search_query": "first query",
+            "metadata": {"source_title": "Shared"},
+        },
+        {
+            "summary": "**Shared**\n\nSame snippet.",
+            "search_query": "second query",
+            "metadata": {"source_title": "Shared"},
+        },
+    ]
+
+    sources = deep_research_module._compact_sources_for_findings(findings)
+
+    assert [source["query"] for source in sources] == ["first query", "second query"]
+
+
+async def test_deep_research_compact_sources_url_and_text_keys_do_not_collide() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    findings = [
+        {
+            "summary": "**Shared**\n\nSame snippet.",
+            "search_query": "agentflow",
+            "metadata": {"source_title": "Shared", "source_url": "https://example.com/a"},
+        },
+        {"summary": "**Shared**\n\nSame snippet.", "search_query": "agentflow", "metadata": {"source_title": "Shared"}},
+    ]
+
+    sources = deep_research_module._compact_sources_for_findings(findings)
+
+    assert [source["url"] for source in sources] == ["https://example.com/a", ""]
+
+
+async def test_deep_research_compact_sources_keep_identical_url_less_findings() -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    findings = [
+        {
+            "summary": "**Shared**\n\nSame snippet.",
+            "search_query": "agentflow",
+            "iteration": 1,
+            "metadata": {"source_title": "Shared"},
+        },
+        {
+            "summary": "**Shared**\n\nSame snippet.",
+            "search_query": "agentflow",
+            "iteration": 2,
+            "metadata": {"source_title": "Shared"},
+        },
+    ]
+
+    sources = deep_research_module._compact_sources_for_findings(findings)
+
+    assert [(source["title"], source["snippet"], source["query"]) for source in sources] == [
+        ("Shared", "Same snippet.", "agentflow"),
+        ("Shared", "Same snippet.", "agentflow"),
+    ]
+
+
 async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", False)
     monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
     monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
     monkeypatch.setattr(
@@ -165,13 +280,135 @@ async def test_deep_research_keeps_sources_when_synthesis_has_same_citations(
         "Research AgentFlow",
         max_iterations=1,
         sources_per_iteration=1,
-        use_planning=False,
-        use_reflection=False,
     ):
         chunks.append(_as_dict(chunk))
 
-    source_urls = {source["source_url"] for source in chunks[-1]["sources"]}
-    assert {"https://example.com/a", "https://example.com/b"}.issubset(source_urls)
+    assert chunks[-1]["sources"] == [
+        {
+            "title": "Source A",
+            "url": "https://example.com/a",
+            "date": "",
+            "snippet": "First source.",
+            "query": "agentflow",
+        },
+        {
+            "title": "Source B",
+            "url": "https://example.com/b",
+            "date": "",
+            "snippet": "Second source.",
+            "query": "agentflow",
+        },
+    ]
+    assert "detailed_findings" not in chunks[-1]
+    assert "citations" not in chunks[-1]
+    assert all("content" not in source for source in chunks[-1]["sources"])
+
+
+async def test_deep_research_three_iterations_return_each_source_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    def search_result(title: str, url: str) -> dict[str, Any]:
+        return {
+            "content": f"**{title}**\n\nFinding from {title}.",
+            "metadata": {
+                "source_type": "individual_source",
+                "source_url": url,
+                "source_title": title,
+                "result_rank": 1,
+            },
+        }
+
+    async def search_web_text(query: str, **_kwargs: Any) -> dict[str, Any]:
+        results_by_query = {
+            "q1": [search_result("Source A", "https://example.com/a")],
+            "q2": [
+                search_result("Source A duplicate", "https://example.com/a"),
+                search_result("Source B", "https://example.com/b"),
+            ],
+            "q3": [search_result("Source C", "https://example.com/c")],
+        }
+        return {"results": results_by_query[query]}
+
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", False)
+    monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
+    monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["q1"]))
+    monkeypatch.setattr(deep_research_module, "_generate_gap_targeted_queries", AsyncMock(side_effect=[["q2"], ["q3"]]))
+    monkeypatch.setattr(deep_research_module, "search_web_text", search_web_text)
+    monkeypatch.setattr(
+        deep_research_module,
+        "_gap_analysis_phase",
+        AsyncMock(return_value={"knowledge_gaps": ["more"], "quality_score": 0.1, "assessment_notes": "Continue"}),
+    )
+    monkeypatch.setattr(
+        deep_research_module, "_synthesize_final_response", AsyncMock(return_value="Synthesized answer.")
+    )
+
+    chunks: list[dict[str, Any]] = []
+    async for chunk in deep_research_module.deep_research(
+        "Research AgentFlow",
+        max_iterations=3,
+        sources_per_iteration=2,
+    ):
+        chunks.append(_as_dict(chunk))
+
+    result = chunks[-1]
+    assert result["iterations_used"] == 3
+    assert [source["url"] for source in result["sources"]] == [
+        "https://example.com/a",
+        "https://example.com/b",
+        "https://example.com/c",
+    ]
+    assert all("content" not in source for source in result["sources"])
+
+
+async def test_deep_research_title_only_source_has_empty_snippet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deep_research_module = importlib.import_module("tools.research.deep_research")
+
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", False)
+    monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
+    monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
+    monkeypatch.setattr(
+        deep_research_module,
+        "search_web_text",
+        AsyncMock(
+            return_value={
+                "results": [
+                    {
+                        "content": "**Source A**",
+                        "metadata": {
+                            "source_type": "individual_source",
+                            "source_url": "https://example.com/a",
+                            "source_title": "Source A",
+                            "result_rank": 1,
+                        },
+                    }
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        deep_research_module,
+        "_gap_analysis_phase",
+        AsyncMock(return_value={"knowledge_gaps": [], "quality_score": 0.9, "assessment_notes": "Good"}),
+    )
+    monkeypatch.setattr(
+        deep_research_module, "_synthesize_final_response", AsyncMock(return_value="Synthesized answer.")
+    )
+
+    chunks: list[dict[str, Any]] = []
+    async for chunk in deep_research_module.deep_research(
+        "Research AgentFlow",
+        max_iterations=1,
+        sources_per_iteration=1,
+    ):
+        chunks.append(_as_dict(chunk))
+
+    assert chunks[-1]["sources"][0]["snippet"] == ""
+    assert chunks[-1]["research_metadata"]["cognitive_phases_used"]["reflection"] is False
 
 
 async def test_deep_research_rejects_out_of_range_tool_knobs() -> None:
@@ -181,8 +418,8 @@ async def test_deep_research_rejects_out_of_range_tool_knobs() -> None:
         async for _chunk in deep_research_module.deep_research("Research AgentFlow", max_iterations=6):
             pass
 
-    with pytest.raises(ValueError, match="quality_threshold must be between 0 and 1"):
-        async for _chunk in deep_research_module.deep_research("Research AgentFlow", quality_threshold=1.5):
+    with pytest.raises(ValueError, match="sources_per_iteration must be between 1 and 5"):
+        async for _chunk in deep_research_module.deep_research("Research AgentFlow", sources_per_iteration=6):
             pass
 
 
@@ -209,6 +446,7 @@ async def test_deep_research_assessment_failure_stops_and_synthesizes_real_findi
     without fabricating a confidence score."""
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", False)
     monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
     monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
     monkeypatch.setattr(
@@ -229,8 +467,6 @@ async def test_deep_research_assessment_failure_stops_and_synthesizes_real_findi
         "Research AgentFlow",
         max_iterations=3,
         sources_per_iteration=1,
-        use_planning=False,
-        use_reflection=False,
     ):
         chunks.append(_as_dict(chunk))
 
@@ -240,7 +476,7 @@ async def test_deep_research_assessment_failure_stops_and_synthesizes_real_findi
     result = chunks[-1]
     assert result["type"] == "deep_research_result"
     assert result["summary"] == "Answer built from the real finding."
-    assert result["sources"][0]["source_url"] == "https://example.com/a"
+    assert result["sources"][0]["url"] == "https://example.com/a"
     # Stopped after the first iteration instead of looping on unknown numbers.
     assert result["iterations_used"] == 1
     assert result["research_metadata"]["completion_reason"] == "assessment_unavailable"
@@ -256,6 +492,7 @@ async def test_deep_research_synthesis_failure_raises(monkeypatch: pytest.Monkey
 
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", False)
     monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
     monkeypatch.setattr(deep_research_module, "_generate_initial_queries", AsyncMock(return_value=["agentflow"]))
     monkeypatch.setattr(
@@ -279,8 +516,6 @@ async def test_deep_research_synthesis_failure_raises(monkeypatch: pytest.Monkey
             "Research AgentFlow",
             max_iterations=1,
             sources_per_iteration=1,
-            use_planning=False,
-            use_reflection=False,
         ):
             pass
 
@@ -408,18 +643,12 @@ async def test_search_web_text_labels_split_synthesis_sections_as_ai(monkeypatch
 async def test_deep_research_streams_structured_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     deep_research_module = importlib.import_module("tools.research.deep_research")
 
+    monkeypatch.setattr(deep_research_module, "DEFAULT_ENABLE_REFLECTION", True)
     monkeypatch.setattr(deep_research_module.ServiceRegistry, "get", lambda _name: SimpleNamespace())
     monkeypatch.setattr(
         deep_research_module,
-        "_planning_phase",
-        AsyncMock(
-            return_value={
-                "search_strategies": ["agentflow live progress"],
-                "information_areas": ["tool streaming"],
-                "priority_sources": ["docs"],
-                "methodology_notes": "Search primary sources.",
-            }
-        ),
+        "_generate_initial_queries",
+        AsyncMock(return_value=["agentflow live progress"]),
     )
     monkeypatch.setattr(
         deep_research_module,
@@ -470,7 +699,6 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
         "How does AgentFlow stream tool progress?",
         max_iterations=1,
         sources_per_iteration=1,
-        use_planning=True,
     ):
         chunks.append(_as_dict(chunk))
 
@@ -485,7 +713,6 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
     assert "complete" in phases
     progress_statuses = [chunk.get("status", "") for chunk in chunks if chunk.get("type") == "tool_progress"]
     assert not any("knowledge gap" in status.lower() for status in progress_statuses)
-    assert not any("quality" in status.lower() for status in progress_statuses)
     search_progress = next(chunk for chunk in chunks if chunk.get("phase") == "search_result_received")
     assert search_progress["progress_percent"] > chunks[0]["progress_percent"]
     assert "quality_score" not in search_progress
@@ -502,5 +729,11 @@ async def test_deep_research_streams_structured_progress(monkeypatch: pytest.Mon
     assert complete_progress["progress_percent"] == 100
     assert chunks[-1]["type"] == "deep_research_result"
     assert chunks[-1]["summary"] == "AgentFlow now supports live tool progress."
-    assert chunks[-1]["sources"][0]["source_url"] == "https://example.com/progress"
-    assert chunks[-1]["citations"][0] == "Source 1: Progress docs - https://example.com/progress (Rank: 1)"
+    assert chunks[-1]["sources"][0] == {
+        "title": "Progress docs",
+        "url": "https://example.com/progress",
+        "date": "",
+        "snippet": "AgentFlow streams tool progress.",
+        "query": "agentflow live progress",
+    }
+    assert chunks[-1]["research_metadata"]["cognitive_phases_used"]["reflection"] is True

@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 
 from tools.research.account_research.activity_timeline import get_account_activity_timeline
@@ -5,6 +7,7 @@ from tools.research.account_research.sources.news_api import fetch_company_news_
 from tools.research.account_research.sources.reddit import search_company_reddit
 from tools.research.account_research.sources.technology_checker import get_company_technology_stack
 from tools.research.account_research.sources.x_api import search_company_x_mentions
+from tools.research.deep_research import deep_research
 
 pytestmark = pytest.mark.unit
 
@@ -35,3 +38,19 @@ def test_x_mentions_schema_allows_query_or_username_without_company_name() -> No
 
     assert "company_name" not in schema["required"]
     assert schema["properties"]["company_name"]["default"] is None
+
+
+def test_deep_research_schema_only_exposes_user_relevant_size_controls() -> None:
+    schema = deep_research.get().input_schema_openai
+    properties = set(schema["properties"])
+
+    assert properties >= {"query", "max_iterations", "sources_per_iteration"}
+    assert not (properties & {"use_planning", "use_reflection", "quality_threshold", "include_citations"})
+    assert set(schema["required"]) == {"query"}
+    assert "completion quality threshold is fixed at DEFAULT_RESEARCH_QUALITY_THRESHOLD" in inspect.getdoc(
+        deep_research
+    )
+    assert schema["properties"]["max_iterations"]["default"] == 3
+    assert "default 3" in schema["properties"]["max_iterations"]["description"]
+    assert schema["properties"]["sources_per_iteration"]["default"] == 3
+    assert "default 3" in schema["properties"]["sources_per_iteration"]["description"]

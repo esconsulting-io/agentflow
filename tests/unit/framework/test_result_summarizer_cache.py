@@ -297,6 +297,72 @@ async def test_unregistered_oversized_result_bounds_generic_nested_preview(monke
 
 
 @pytest.mark.asyncio
+async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            captured["conversation_id"] = conversation_id
+            captured["encoded_data"] = encoded_data
+            captured["encoded_byte_length"] = encoded_byte_length
+            captured["items_key"] = items_key
+            captured["ttl_seconds"] = ttl_seconds
+            return CachedResultRef(cache_id="cr_deepresearch", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    deep_research_result = {
+        "type": "deep_research_result",
+        "summary": "Answer. " + ("x" * 12_000),
+        "sources": [
+            {
+                "title": "Source A",
+                "url": "https://example.com/a",
+                "date": "2026-07-01",
+                "snippet": "A compact source snippet.",
+                "query": "agentflow",
+            }
+        ],
+        "iterations_used": 3,
+        "confidence_score": 0.91,
+        "research_metadata": {"total_findings": 1},
+    }
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+
+    cached = await result_summarizers.cache_large_result(deep_research_result, "deep_research", "conv_research")
+
+    assert cached is not None
+    assert cached["cache_id"] == "cr_deepresearch"
+    assert captured["items_key"] == "sources"
+    assert captured["ttl_seconds"] == result_summarizers.TTL_METADATA
+    assert cached["summary"]["total_sources"] == 1
+    assert cached["summary"]["sources"] == deep_research_result["sources"]
+    assert "content" not in cached["summary"]["sources"][0]
+    assert "detailed_findings" not in cached["summary"]
+    assert "citations" not in cached["summary"]
+    assert "research_metadata" not in cached["summary"]
+    assert cached["summary"]["answer_preview"].endswith("... [truncated]")
+
+
+def test_deep_research_summary_handles_non_dict_input() -> None:
+    assert result_summarizers._summarize_deep_research(None) == {
+        "title": "Deep research result",
+        "answer_preview": "",
+        "total_sources": 0,
+        "sources": [],
+    }
+
+
+def test_deep_research_summary_handles_empty_dict_input() -> None:
+    assert result_summarizers._summarize_deep_research({}) == {
+        "title": "Deep research result",
+        "answer_preview": "",
+        "total_sources": 0,
+        "sources": [],
+    }
+
+
+@pytest.mark.asyncio
 async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatch):
     class _FailingCache:
         async def store_ref(self, *_args, **_kwargs):
