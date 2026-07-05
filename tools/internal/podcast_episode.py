@@ -10,7 +10,7 @@ import math
 import os
 import re
 import shutil
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 import warnings
 
 import httpx
@@ -631,7 +631,6 @@ async def create_podcast_episode(
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
     language: LanguageCode = _DEFAULT_LANGUAGE,
-    format: Literal["two_host_dialogue"] = "two_host_dialogue",
     **kwargs: Any,
 ) -> AsyncGenerator[Any, None]:
     """
@@ -650,10 +649,7 @@ async def create_podcast_episode(
         voice_b_id: Optional xAI voice id for host B. Built-ins: eve, ara, rex, sal, leo.
             Valid 8-character custom voice ids are also accepted.
         language: BCP-47 language code for xAI TTS.
-        format: Reserved for future formats. V1 supports two_host_dialogue.
     """
-    if format != "two_host_dialogue":
-        raise ToolError("Only format='two_host_dialogue' is supported for podcast episodes.", tool_name=_TOOL_NAME)
     if not isinstance(brief, str) or not brief.strip():
         raise ToolError("brief is required.", tool_name=_TOOL_NAME)
 

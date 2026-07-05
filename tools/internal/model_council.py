@@ -1616,7 +1616,7 @@ async def _stream_rapporteur_synthesis(
         "single perspective is insufficient — strategy, tradeoffs, ambiguous "
         "classifications, recommendations, contested calls. Do NOT use for "
         "factual lookups, simple arithmetic, or questions with a clear one-line "
-        "answer.\n"
+        "answer. Use model_election instead when the desired output is a tallied vote.\n"
         "orchestration_mode — round_robin/directed for debate where members hear "
         "and build on each other; independent for unbiased parallel takes that "
         "avoid anchoring (a Delphi panel, no cross-talk). "

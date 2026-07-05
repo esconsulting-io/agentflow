@@ -297,8 +297,6 @@ async def test_create_task_rejects_invalid_runtime_enums_before_graphql(monkeypa
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="source must be one of"):
-        await tasks_tools.create_task(name="Follow up", source="external")
     with pytest.raises(ToolError, match="priority must be one of"):
         await tasks_tools.create_task(name="Follow up", priority="urgent")
     with pytest.raises(ToolError, match="is_agenda must be"):

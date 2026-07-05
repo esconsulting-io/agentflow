@@ -37,6 +37,8 @@ MAX_TASK_ORDER = 1_000_000
 MAX_LINEAR_ISSUE_SOURCE_URL_CHARS = 2048
 MAX_LINEAR_ISSUE_CONTEXT_CHARS = 512
 ALLOWED_TASK_SOURCES: tuple[Literal["syncly"], ...] = ("syncly",)
+DEFAULT_TASK_ORDER = 0
+DEFAULT_TASK_SOURCE: Literal["syncly"] = "syncly"
 ALLOWED_TASK_PRIORITIES: tuple[TaskPriority, ...] = ("high", "medium", "low")
 ALLOWED_RECORD_TYPES: tuple[Literal["Account", "Opportunity", "Contact", "Lead"], ...] = (
     "Account",
@@ -69,7 +71,6 @@ TaskName = Annotated[str, Field(min_length=1, max_length=MAX_TASK_NAME_CHARS)]
 TaskDescription = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DESCRIPTION_CHARS)]
 TaskId = Annotated[str, Field(min_length=1, max_length=MAX_TASK_ID_CHARS)]
 TaskDate = Annotated[str, Field(min_length=1, max_length=MAX_TASK_DATE_CHARS)]
-TaskOrder = Annotated[int, Field(ge=0, le=MAX_TASK_ORDER)]
 TaskOffset = Annotated[int, Field(ge=0)]
 TaskLimit = Annotated[int, Field(ge=1, le=MAX_TASK_LIMIT)]
 TaskAssigneeIds = Annotated[list[TaskId], Field(min_length=1, max_length=MAX_TASK_ASSIGNEES)]
@@ -845,8 +846,6 @@ async def _require_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any]:
 )
 async def create_task(
     name: TaskName,
-    order: TaskOrder = 0,
-    source: Literal["syncly"] = "syncly",
     description: TaskDescription | None = None,
     dueAt: TaskDate | None = None,
     priority: TaskPriority = "medium",
@@ -862,8 +861,6 @@ async def create_task(
 
     Args:
         name: Task name.
-        order: Display position/order for the task.
-        source: Source system identifier.
         description: Task description or details.
         dueAt: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
         priority: Priority level for the task (high, medium, low).
@@ -876,20 +873,6 @@ async def create_task(
     """
     tool_name = "create_task"
     name = _require_text(name, field_name="name", tool_name=tool_name, max_chars=MAX_TASK_NAME_CHARS)
-    order = require_int_range_tool(
-        order,
-        field_name="order",
-        tool_name=tool_name,
-        minimum=0,
-        maximum=MAX_TASK_ORDER,
-    )
-    source = _validate_choice(
-        source,
-        field_name="source",
-        tool_name=tool_name,
-        allowed=ALLOWED_TASK_SOURCES,
-        required=True,
-    )
     description = _optional_text(
         description,
         field_name="description",
@@ -920,9 +903,9 @@ async def create_task(
     is_follow_up = _validate_optional_bool(is_follow_up, field_name="is_follow_up", tool_name=tool_name)
 
     input_payload: dict[str, Any] = {
-        "order": order,
+        "order": DEFAULT_TASK_ORDER,
         "name": name,
-        "source": source,
+        "source": DEFAULT_TASK_SOURCE,
         "priority": priority,
     }
     if description is not None:

@@ -448,7 +448,8 @@ def _format_answer(tally: dict[str, Any]) -> str:
         "Convene a panel of diverse LLMs, each cast as a historical philosopher, mathematician, scientist, or "
         "polymath persona, to deliberate on a bounded ballot question and then cast explicit votes. Use for "
         "true/false calls, single-choice decisions, multi-choice selections, classifications, or referenda where "
-        "the final output should be a tallied vote rather than an essay."
+        "the final output should be a tallied vote rather than an essay. Use model_council instead when the desired "
+        "output is a synthesized judgment."
     ),
     tags=["reasoning", "multi-llm", "vote", "deliberation"],
     group="Reasoning",

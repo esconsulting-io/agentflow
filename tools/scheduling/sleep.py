@@ -152,6 +152,7 @@ async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> d
     return {
         "status": "scheduled",
         "seconds": seconds,
+        "scheduled_for": scheduled_for.isoformat(),
         "note": note,
         "wakeup_id": wakeup_id,
     }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -42,9 +43,11 @@ async def test_sleep_schedules_wakeup_and_preserves_note():
             call_id="call_123",
         )
 
+    scheduled_for = datetime.fromisoformat(result["scheduled_for"])
     assert result == {
         "status": "scheduled",
         "seconds": 90,
+        "scheduled_for": result["scheduled_for"],
         "note": "  follow   up   with customer  ",
         "wakeup_id": "sleep_task_123",
     }
@@ -57,6 +60,8 @@ async def test_sleep_schedules_wakeup_and_preserves_note():
     assert call_kwargs["scheduled_seconds"] == 90
     assert call_kwargs["max_attempts"] == 5
     assert call_kwargs["run_at"].tzinfo is not None
+    assert call_kwargs["run_at"] == scheduled_for
+    assert timedelta(seconds=80) <= scheduled_for - datetime.now(timezone.utc) <= timedelta(seconds=95)
 
 
 @pytest.mark.asyncio

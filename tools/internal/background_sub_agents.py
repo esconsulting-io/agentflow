@@ -82,6 +82,10 @@ ParentMessageMode = Literal["send_and_continue", "send_and_wait"]
 ProgressQuestion = Annotated[str | None, Field(max_length=_PROGRESS_QUESTION_MAX_CHARS)]
 ParentMessage = Annotated[str, Field(min_length=1, max_length=_MESSAGE_MAX_CHARS)]
 MessageWaitTimeout = Annotated[float, Field(gt=0, le=_MESSAGE_WAIT_MAX_SECONDS)]
+BackgroundTaskId = Annotated[
+    str,
+    Field(description="The task_id returned by the delegation tool result."),
+]
 
 
 def _runtime_conversation_id(kwargs: dict[str, Any]) -> str | None:
@@ -427,7 +431,9 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
         "Completed tasks deliver their result via a pushed follow-up turn; do not poll for completion."
     ),
 )
-async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = None, **kwargs: Any) -> dict[str, Any]:
+async def fetch_sub_agent_progress(
+    task_id: BackgroundTaskId, question: ProgressQuestion = None, **kwargs: Any
+) -> dict[str, Any]:
     """
     Ask for a read-only progress answer from a background sub-agent.
 
@@ -437,7 +443,7 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
     turns are consumed.
 
     Args:
-        task_id: Background task identifier returned by non-blocking sub-agent calls.
+        task_id: The task_id returned by the delegation tool result.
         question: Optional specific progress question from the parent agent.
     """
     job = await get_status(task_id)
@@ -573,7 +579,7 @@ async def fetch_sub_agent_progress(task_id: str, question: ProgressQuestion = No
     ),
 )
 async def message_sub_agent(
-    task_id: str,
+    task_id: BackgroundTaskId,
     message: ParentMessage,
     mode: MessageMode = "send",
     timeout_seconds: MessageWaitTimeout | None = None,
@@ -590,7 +596,7 @@ async def message_sub_agent(
     original delegated task.
 
     Args:
-        task_id: Background task identifier for the target sub-agent.
+        task_id: The task_id returned by the delegation tool result.
         message: The message content to send to the sub-agent.
         mode: "send" to return after the message is saved, or
             "send_and_wait" to wait for the next assistant message in the sub-agent scope.
@@ -952,7 +958,7 @@ async def message_parent(
         "via the same cancellation path the UI uses."
     ),
 )
-async def stop_sub_agent(task_id: str, **kwargs: Any) -> dict[str, Any]:
+async def stop_sub_agent(task_id: BackgroundTaskId, **kwargs: Any) -> dict[str, Any]:
     """
     Cancel a non-blocking background sub-agent.
 
@@ -962,7 +968,7 @@ async def stop_sub_agent(task_id: str, **kwargs: Any) -> dict[str, Any]:
     spurious "completed" turn.
 
     Args:
-        task_id: Background task identifier for the target sub-agent.
+        task_id: The task_id returned by the delegation tool result.
     """
     job = await get_status(task_id)
     if not job:
