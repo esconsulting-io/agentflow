@@ -29,7 +29,7 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
 
 
-async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> None:
+async def test_slack_tool_schemas_expose_bounds_patterns_and_split_reaction_tool() -> None:
     channels_schema = _schema_for(slack_tools.list_slack_channels)
     assert channels_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_CHANNEL_LIMIT
     assert "integration_uuid" not in channels_schema["properties"]
@@ -47,11 +47,18 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> No
 
     send_schema = _schema_for(slack_tools.send_slack_message)
     assert send_schema["properties"]["channel_id"]["pattern"] == "^[CDG]"
-    assert send_schema["properties"]["action"]["enum"] == ["message", "upload_files", "reaction"]
+    assert "action" not in send_schema["properties"]
+    assert "reaction_emoji" not in send_schema["properties"]
+    assert "message_ts" not in send_schema["properties"]
     assert "integration_uuid" not in send_schema["properties"]
     file_ids_schema = _schema_branch(send_schema, "file_ids", "array")
     assert file_ids_schema["minItems"] == 1
     assert file_ids_schema["maxItems"] == slack_tools.MAX_SLACK_FILE_IDS
+
+    reaction_schema = _schema_for(slack_tools.add_slack_reaction)
+    assert reaction_schema["properties"]["channel_id"]["pattern"] == "^[CDG]"
+    assert reaction_schema["properties"]["message_ts"]["pattern"] == slack_tools.SLACK_TS_PATTERN
+    assert reaction_schema["properties"]["emoji"]["maxLength"] == slack_tools.MAX_SLACK_REACTION_CHARS
 
     search_schema = _schema_for(slack_tools.search_slack_messages)
     assert search_schema["properties"]["count"]["maximum"] == slack_tools.MAX_SLACK_SEARCH_LIMIT
@@ -314,7 +321,6 @@ async def test_send_slack_upload_returns_threadable_message_handle(monkeypatch: 
 
     result = await slack_tools.send_slack_message(
         channel_id="C123",
-        action="upload_files",
         text="See attached",
         thread_ts="1737678000.000001",
         file_ids=["file-1"],
@@ -517,42 +523,57 @@ async def test_send_slack_message_rejects_scheduled_at_whitespace() -> None:
         )
 
 
-async def test_send_slack_message_rejects_mixed_reaction_and_message_inputs() -> None:
-    with pytest.raises(ToolError, match="can only be used when action is reaction"):
-        await slack_tools.send_slack_message(
-            channel_id="C123",
-            text="Hello",
-            reaction_emoji="thumbsup",
-            message_ts="1737678000.123456",
-        )
-
-
-async def test_send_slack_message_rejects_colon_wrapped_reaction() -> None:
+async def test_add_slack_reaction_rejects_colon_wrapped_emoji() -> None:
     with pytest.raises(ToolError, match="without colons"):
-        await slack_tools.send_slack_message(
+        await slack_tools.add_slack_reaction(
             channel_id="C123",
-            action="reaction",
-            reaction_emoji=":thumbsup:",
             message_ts="1737678000.123456",
+            emoji=":thumbsup:",
         )
 
 
-async def test_send_slack_message_rejects_reaction_whitespace() -> None:
-    with pytest.raises(ToolError, match="reaction_emoji cannot contain whitespace"):
-        await slack_tools.send_slack_message(
+async def test_add_slack_reaction_rejects_emoji_whitespace() -> None:
+    with pytest.raises(ToolError, match="emoji cannot contain whitespace"):
+        await slack_tools.add_slack_reaction(
             channel_id="C123",
-            action="reaction",
-            reaction_emoji="thumbs up",
             message_ts="1737678000.123456",
+            emoji="thumbs up",
         )
 
 
-async def test_send_slack_message_requires_explicit_upload_action_for_files() -> None:
-    with pytest.raises(ToolError, match="file_ids can only be used when action is upload_files"):
+async def test_add_slack_reaction_calls_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured["operation_name"] = operation_name
+        captured["query"] = query
+        captured["variables"] = variables
+        captured["tool_name"] = tool_name
+        return {"slackAddReaction": {"ok": True}}
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.add_slack_reaction(
+        channel_id="C123",
+        message_ts="1737678000.123456",
+        emoji="thumbsup",
+    )
+
+    assert captured["operation_name"] == "SlackAddReaction"
+    assert captured["tool_name"] == "add_slack_reaction"
+    assert captured["variables"] == {"input": {"channel": "C123", "name": "thumbsup", "timestamp": "1737678000.123456"}}
+    assert result == {
+        "success": True,
+        "conversation_id": "C123",
+        "reaction": "thumbsup",
+        "message_ts": "1737678000.123456",
+    }
+
+
+async def test_send_slack_message_requires_text_or_files() -> None:
+    with pytest.raises(ToolError, match="text is required unless file_ids are provided"):
         await slack_tools.send_slack_message(
             channel_id="C123",
-            text="See attached",
-            file_ids=["file-1"],
         )
 
 
@@ -567,19 +588,16 @@ async def test_send_slack_message_rejects_duplicate_file_ids_before_resolving(
     with pytest.raises(ToolError, match="duplicate file ID"):
         await slack_tools.send_slack_message(
             channel_id="C123",
-            action="upload_files",
             file_ids=["file-1", "file-1"],
         )
     with pytest.raises(ToolError, match="at least one file ID"):
         await slack_tools.send_slack_message(
             channel_id="C123",
-            action="upload_files",
             file_ids=[],
         )
     with pytest.raises(ToolError, match="surrounding whitespace"):
         await slack_tools.send_slack_message(
             channel_id="C123",
-            action="upload_files",
             file_ids=[" file-1 "],
         )
 
@@ -595,7 +613,6 @@ async def test_send_slack_message_rejects_oversized_file_ids_before_resolving(
     with pytest.raises(ToolError, match="file_ids\\[\\] cannot exceed"):
         await slack_tools.send_slack_message(
             channel_id="C123",
-            action="upload_files",
             file_ids=["f" * (slack_tools.MAX_SLACK_FILE_ID_CHARS + 1)],
         )
 
@@ -629,7 +646,6 @@ async def test_send_slack_message_upload_failure_reports_partial_uploads(monkeyp
     with pytest.raises(ToolError, match="after 1 successful upload.*authorization: \\[REDACTED\\]") as exc_info:
         await slack_tools.send_slack_message(
             channel_id="C123",
-            action="upload_files",
             file_ids=["file-1", "file-2"],
         )
 

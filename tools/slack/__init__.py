@@ -5,6 +5,7 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 """
 
 from tools.slack.slack_tools import (
+    add_slack_reaction,
     find_slack_users,
     get_slack_channel_history,
     get_slack_thread_replies,
@@ -16,6 +17,7 @@ from tools.slack.slack_tools import (
 )
 
 __all__ = [
+    "add_slack_reaction",
     "find_slack_users",
     "get_slack_channel_history",
     "get_slack_thread_replies",

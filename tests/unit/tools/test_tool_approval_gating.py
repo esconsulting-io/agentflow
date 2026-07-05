@@ -72,6 +72,7 @@ def test_side_effecting_product_tools_require_approval():
         "update_task",
     }
     approval_not_required = {
+        "add_slack_reaction",
         "check_availability",
         "email_threads",
         "emails",

@@ -64,8 +64,6 @@ from tools.slack._validators import (
     validate_slack_ts,
 )
 
-SlackSendAction = Literal["message", "upload_files", "reaction"]
-
 SlackConversationId = Annotated[
     str,
     Field(
@@ -821,15 +819,14 @@ async def _send_slack_message_via_graphql(
     name="send_slack_message",
     label="Send Slack Message",
     description=(
-        "Send a message, upload files, or add a reaction in a Slack channel or existing DM. "
-        "Set action='message', 'upload_files', or 'reaction' to make the mode explicit. "
-        "For messages: provide channel_id + text. "
-        "For file uploads: set action='upload_files' and provide file_ids from prior tool results. "
-        "For reactions: provide channel_id + reaction_emoji + message_ts (text is ignored). "
+        "Send a message or upload files in a Slack channel or existing DM. "
+        "Provide text for text-only messages. Provide file_ids from prior tool results to upload files; "
+        "text is optional when file_ids are provided. text is required unless file_ids are provided. "
+        "scheduled_at cannot be combined with file_ids because file uploads send immediately. "
         "For 1:1 DMs by person-name, use find_slack_users + send_slack_dm instead. "
-        "Message and upload results include conversation_id, ts, thread_ts, text, and action_handle."
+        "Results include conversation_id, ts, thread_ts, text, and action_handle."
     ),
-    tags=["slack", "message", "send", "reaction", "file", "graphql"],
+    tags=["slack", "message", "send", "file", "graphql"],
     group="Slack",
     icon="slack",
     source_type="slack",
@@ -841,24 +838,18 @@ async def send_slack_message(
     thread_ts: SlackTimestamp | None = None,
     scheduled_at: SlackScheduledAt | None = None,
     file_ids: SlackFileIdList | None = None,
-    reaction_emoji: SlackReactionName | None = None,
-    message_ts: SlackTimestamp | None = None,
-    action: SlackSendAction = "message",
 ) -> dict[str, Any]:
     """
-    Send a message, upload files, or add a reaction in Slack.
+    Send a message or upload files in Slack.
 
     Args:
         channel_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
             to look up the id from a channel name. For 1:1 DMs to a user id, use
             send_slack_dm instead.
-        text: Message content. Supports Slack mrkdwn formatting. Required for messages, optional with file uploads.
+        text: Message content. Supports Slack mrkdwn formatting. Required unless file_ids are provided.
         thread_ts: Thread timestamp to reply to. Use the ts value from a message in channel history.
         scheduled_at: ISO 8601 datetime for future delivery (e.g. "2026-02-13T14:00:00Z").
-        file_ids: File IDs (from prior tool results) to upload alongside the message.
-        reaction_emoji: Emoji name without colons (e.g. "thumbsup") to react to a message. Requires message_ts.
-        message_ts: Timestamp of the message to react to. Required when reaction_emoji is set.
-        action: Operation mode. Use "message" for text messages, "upload_files" for files, or "reaction" for emoji.
+        file_ids: File IDs (from prior tool results) to upload. scheduled_at cannot be combined with file_ids.
     """
     tool_name = "send_slack_message"
     text_value = optional_text(
@@ -868,63 +859,20 @@ async def send_slack_message(
         max_chars=MAX_SLACK_MESSAGE_CHARS,
     )
     thread_value = validate_optional_slack_ts(thread_ts, field_name="thread_ts", tool_name=tool_name)
-    message_ts_value = validate_optional_slack_ts(message_ts, field_name="message_ts", tool_name=tool_name)
     file_values = validate_file_ids(file_ids, tool_name=tool_name)
-    reaction_value = optional_structured_text(
-        reaction_emoji,
-        field_name="reaction_emoji",
-        tool_name=tool_name,
-        max_chars=MAX_SLACK_REACTION_CHARS,
-    )
     scheduled_at_text = optional_structured_text(
         scheduled_at,
         field_name="scheduled_at",
         tool_name=tool_name,
         max_chars=MAX_SLACK_SCHEDULED_AT_CHARS,
     )
-    action_value = action
-    if action_value not in ("message", "upload_files", "reaction"):
-        raise ToolError("action must be one of: message, upload_files, reaction", tool_name=tool_name)
-
-    # --- Reaction mode ---
-    if action_value == "reaction":
-        if text_value or file_values or thread_value or scheduled_at_text:
-            raise ToolError(
-                "reaction mode cannot be combined with text, file_ids, thread_ts, or scheduled_at",
-                tool_name=tool_name,
-            )
-        if not reaction_value:
-            raise ToolError("reaction_emoji is required when action is reaction", tool_name=tool_name)
-        if ":" in reaction_value:
-            raise ToolError("reaction_emoji must be an emoji name without colons", tool_name=tool_name)
-        if any(char.isspace() for char in reaction_value):
-            raise ToolError("reaction_emoji cannot contain whitespace", tool_name=tool_name)
-        if not message_ts_value:
-            raise ToolError("message_ts is required when action is reaction", tool_name=tool_name)
-
-        return await _add_slack_reaction(
-            channel=channel_id,
-            emoji=reaction_value,
-            message_ts=message_ts_value,
-            tool_name=tool_name,
-        )
-
-    if reaction_value or message_ts_value:
-        raise ToolError(
-            "reaction_emoji and message_ts can only be used when action is reaction",
-            tool_name=tool_name,
-        )
 
     # --- Message / file mode ---
     has_files = bool(file_values)
     has_text = bool(text_value)
 
-    if action_value == "message" and has_files:
-        raise ToolError("file_ids can only be used when action is upload_files", tool_name=tool_name)
-    if action_value == "upload_files" and not has_files:
-        raise ToolError("file_ids are required when action is upload_files", tool_name=tool_name)
-    if action_value == "message" and not has_text:
-        raise ToolError("text is required when action is message", tool_name=tool_name)
+    if not has_text and not has_files:
+        raise ToolError("text is required unless file_ids are provided", tool_name=tool_name)
 
     if has_files and scheduled_at_text is not None:
         raise ToolError(
@@ -966,6 +914,55 @@ async def send_slack_message(
         text=text_value,
         thread_ts=thread_value,
         scheduled_at=scheduled_at_value,
+        tool_name=tool_name,
+    )
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=[MAIN_AGENT_NAME],
+    name="add_slack_reaction",
+    label="Add Slack Reaction",
+    description=(
+        "Add an emoji reaction to an existing Slack message. "
+        "Provide channel_id, message_ts, and emoji without surrounding colons. "
+        "Use Slack message history tools to find message_ts when needed."
+    ),
+    tags=["slack", "reaction", "graphql"],
+    group="Slack",
+    icon="slack",
+    source_type="slack",
+)
+async def add_slack_reaction(
+    channel_id: SlackConversationId,
+    message_ts: SlackTimestamp,
+    emoji: SlackReactionName,
+) -> dict[str, Any]:
+    """
+    Add an emoji reaction to a Slack message.
+
+    Args:
+        channel_id: Slack conversation ID (C.../D.../G...) containing the message.
+        message_ts: Timestamp of the message to react to.
+        emoji: Emoji name without colons (e.g. "thumbsup").
+    """
+    tool_name = "add_slack_reaction"
+    message_ts_value = validate_slack_ts(message_ts, field_name="message_ts", tool_name=tool_name)
+    emoji_value = require_structured_text(
+        emoji,
+        field_name="emoji",
+        tool_name=tool_name,
+        max_chars=MAX_SLACK_REACTION_CHARS,
+    )
+    if ":" in emoji_value:
+        raise ToolError("emoji must be an emoji name without colons", tool_name=tool_name)
+    if any(char.isspace() for char in emoji_value):
+        raise ToolError("emoji cannot contain whitespace", tool_name=tool_name)
+
+    return await _add_slack_reaction(
+        channel=channel_id,
+        emoji=emoji_value,
+        message_ts=message_ts_value,
         tool_name=tool_name,
     )
 
