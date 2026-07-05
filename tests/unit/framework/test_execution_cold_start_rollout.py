@@ -878,7 +878,7 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
         yield Event.end(
             call_id="tool_1",
             root_call_id="tool_1",
-            result={"error_message": "malformed output", "error_type": "ToolError"},
+            result={"success": False, "error_message": "malformed output", "error_type": "ToolError"},
             seq=7,
         )
 
@@ -900,9 +900,55 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
             HANDLER_COMPLETE_EXECUTION_PART,
             {
                 "part_id": "tool_1",
-                "output_data": {"error_message": "malformed output", "error_type": "ToolError"},
+                "output_data": {"success": False, "error_message": "malformed output", "error_type": "ToolError"},
                 "error_info": {"error_type": "ToolError", "error_message": "malformed output"},
                 "status": "failed",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_preserves_error_message_success_payload(monkeypatch):
+    from framework.models.executable import Event
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+    result = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        yield Event.end(
+            call_id="tool_1",
+            root_call_id="tool_1",
+            result=result,
+            seq=7,
+        )
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    events = [
+        event
+        async for event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        )
+    ]
+
+    assert len(events) == 1
+    assert payloads == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": result,
+                "error_info": None,
+                "status": "completed",
             },
         )
     ]

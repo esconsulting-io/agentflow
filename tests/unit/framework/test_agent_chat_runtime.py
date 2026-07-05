@@ -372,7 +372,9 @@ def test_derive_run_status_redacts_secrets_in_root_error_message() -> None:
 
 
 def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> None:
-    assert agent_chat_runtime.error_info_from_end_result({"error_type": "ToolError", "error_message": ""}) == {
+    assert agent_chat_runtime.error_info_from_end_result(
+        {"success": False, "error_type": "ToolError", "error_message": ""}
+    ) == {
         "error_type": "ToolError",
         "error_message": "",
     }
@@ -380,6 +382,15 @@ def test_error_info_from_end_result_preserves_explicit_falsy_error_message() -> 
         "error_type": "ToolError",
         "error_message": "0",
     }
+
+
+def test_error_info_from_end_result_ignores_error_message_without_failure_signal() -> None:
+    assert (
+        agent_chat_runtime.error_info_from_end_result(
+            {"error_type": "BusinessField", "error_message": "stored business value"}
+        )
+        is None
+    )
 
 
 def test_derive_run_status_ignores_child_tool_errors() -> None:
@@ -443,7 +454,7 @@ def test_derive_run_status_classifies_operation_cancelled() -> None:
     assert error_info["error_type"] == "OperationCancelled"
 
 
-def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
+def test_derive_run_status_treats_root_end_success_false_as_failed() -> None:
     status, error_info = agent_chat_runtime.derive_run_status_from_events(
         [
             {
@@ -452,6 +463,7 @@ def test_derive_run_status_treats_root_end_error_result_as_failed() -> None:
                 "root_call_id": "root_1",
                 "content": {
                     "result": {
+                        "success": False,
                         "error_message": "tool failed before producing output",
                         "error_type": "ToolError",
                     }

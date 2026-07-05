@@ -27,6 +27,7 @@ MAX_HISTORY_CONTAINER_ITEMS = 50
 MAX_HISTORY_CONTAINER_KEYS = 80
 TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 1
+_COMPACT_ERROR_RESULT_KEYS = frozenset({"error_message", "error_type", "retryable"})
 
 
 def completed_without_output_tool_result(tool_name: str | None) -> dict[str, Any]:
@@ -68,6 +69,15 @@ def _truncate_head_tail(text: str) -> str:
         return text
     omitted = len(text) - (KEEP_CHARS * 2)
     return f"{text[:KEEP_CHARS]}\n\n... [{omitted} characters truncated] ...\n\n{text[-KEEP_CHARS:]}"
+
+
+def _is_compact_error_result(result: Any) -> bool:
+    return (
+        isinstance(result, dict)
+        and "error_message" in result
+        and "error_type" in result
+        and set(result).issubset(_COMPACT_ERROR_RESULT_KEYS)
+    )
 
 
 def tool_result_to_jsonable(result: Any) -> Any:
@@ -184,10 +194,15 @@ def tool_result_to_json_string(
     tool_name: str | None = None,
     tool_call_id: str | None = None,
     include_retrieval_hint: bool = False,
+    error_result: bool = False,
 ) -> str:
     """
     Serialize tool results/errors consistently into a JSON string suitable for
     conversation history.
+
+    ``error_result`` is an explicit executor/rebuilder signal. Without it, dict
+    keys named ``error_message`` or ``error_type`` are treated as ordinary tool
+    output fields.
     """
     try:
         content_to_serialize: Any | None = None
@@ -203,7 +218,7 @@ def tool_result_to_json_string(
                 content_to_serialize = result.result
         elif isinstance(result, Exception):
             error_info = {"error_message": _truncate_head_tail(str(result)), "error_type": type(result).__name__}
-        elif isinstance(result, dict) and "error_message" in result:
+        elif error_result and _is_compact_error_result(result):
             error_info = {
                 "error_message": _truncate_head_tail(str(result["error_message"])),
                 "error_type": result.get("error_type", "ToolError"),

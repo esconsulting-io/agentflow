@@ -200,7 +200,7 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
         ),
         patch(
             "framework.batch.processor._consume_background_runner_events",
-            new=AsyncMock(return_value="sub-agent awake response"),
+            new=AsyncMock(return_value=("sub-agent awake response", False)),
         ),
         patch(
             "framework.batch.processor.ExecutionService.complete_execution_part",

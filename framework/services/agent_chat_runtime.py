@@ -231,9 +231,7 @@ def is_root_error_event(event: Any, root_call_id: str | None) -> bool:
 
 
 def error_info_from_end_result(result: Any) -> dict[str, Any] | None:
-    if not isinstance(result, dict) or "error_message" not in result:
-        return None
-    if "error_type" not in result and result.get("success") is not False:
+    if not isinstance(result, dict) or result.get("success") is not False or "error_message" not in result:
         return None
     return {
         "error_type": redact_text(str(result.get("error_type") or "ToolError"), max_chars=256),

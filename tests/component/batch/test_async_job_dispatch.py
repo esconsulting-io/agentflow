@@ -697,7 +697,7 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     )
     terminal = Event.end(call_id="root_call", result={"ok": True})
 
-    result = await _consume_background_runner_events(
+    result, failed = await _consume_background_runner_events(
         runner=_event_stream(interaction, terminal),
         conversation_id="conv_1",
         root_call_id="root_call",
@@ -707,7 +707,57 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
     )
 
     assert result == {"ok": True}
+    assert failed is False
     assert record_interaction.await_count == int(should_persist)
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_error_message_end_payload_as_success():
+    payload = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
+
+    result, failed = await _consume_background_runner_events(
+        runner=_event_stream(Event.end(call_id="root_call", result=payload)),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == payload
+    assert failed is False
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_error_event_as_failure():
+    result, failed = await _consume_background_runner_events(
+        runner=_event_stream(Event.error(call_id="root_call", error_message="boom", error_type="RuntimeError")),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == {"error_message": "boom", "error_type": "RuntimeError"}
+    assert failed is True
+
+
+@pytest.mark.asyncio
+async def test_background_runner_treats_success_false_end_payload_as_failure():
+    payload = {"success": False, "error_message": "boom", "error_type": "ToolError"}
+
+    result, failed = await _consume_background_runner_events(
+        runner=_event_stream(Event.end(call_id="root_call", result=payload)),
+        conversation_id=None,
+        root_call_id="root_call",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call",
+    )
+
+    assert result == payload
+    assert failed is True
 
 
 @pytest.mark.asyncio

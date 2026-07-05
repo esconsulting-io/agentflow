@@ -79,7 +79,10 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
-from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    tool_result_to_json_string,
+)
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
@@ -384,23 +387,6 @@ def _fallback_tool_result(tool_name: str | None, *, cancelled: bool) -> dict[str
 
 def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
     return content if content is not None else _fallback_tool_result(tool_name, cancelled=False)
-
-
-def _is_tool_error_result(result: Any) -> bool:
-    """Whether a tool result dict represents a failure.
-
-    Error results from the runner's ERROR events, ``_fallback_tool_result``,
-    and the executor's own exception handler all pair the stable
-    ``error_message``/``error_type`` keys (see the ERROR event built in
-    ``framework/models/executable.py``). Requiring both — with a non-empty
-    ``error_message`` string — keeps a success dict that merely carries a
-    benign ``error_message``-named data field from being read as a failure
-    (which would skip caching and mark the call failed).
-    """
-    if not isinstance(result, dict):
-        return False
-    message = result.get("error_message")
-    return isinstance(message, str) and bool(message) and "error_type" in result
 
 
 def _record_context_error(context: ExecutionContext, op: str, exc: BaseException) -> None:
@@ -936,6 +922,7 @@ class ToolExecutor:
                     llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
+                    error_result=not result.get("success", True),
                 )
                 self._append_history_message(
                     context,
@@ -1925,6 +1912,7 @@ class ToolExecutor:
             runner = make_runner()
             terminal_event_seen = False
             terminal_end_seen = False
+            terminal_error_seen = False
             if runner is not None:
                 # Consume events from tool/sub-agent execution.
                 # Use a per-event timeout to prevent indefinite hangs
@@ -2041,6 +2029,7 @@ class ToolExecutor:
                         final_result = _terminal_error_result(event_with_seq.content, tool_name)
                         terminal_part_seq = event_with_seq.seq
                         terminal_event_seen = True
+                        terminal_error_seen = True
                         # A sub-agent-as-tool emits its own terminal ERROR (e.g.
                         # OperationCancelled) on cancel. When verbose forwards that
                         # ERROR to the client under this batch's tool_call_id, the
@@ -2058,8 +2047,9 @@ class ToolExecutor:
                 # an incomplete execution instead.
                 if not terminal_event_seen and final_result is None:
                     final_result = _fallback_tool_result(tool_name, cancelled=False)
+                    terminal_error_seen = True
                 if emit_synthetic_progress:
-                    failed = _is_tool_error_result(final_result)
+                    failed = terminal_error_seen
                     await batch.event_queue.put(
                         _synthetic_progress_event(
                             context=context,
@@ -2077,7 +2067,7 @@ class ToolExecutor:
 
             # Record result
             tool_result_ready_time = time.perf_counter()
-            is_error_result = _is_tool_error_result(final_result)
+            is_error_result = terminal_error_seen
             empty_output_marker = terminal_end_seen and final_result is None
             if final_result is not None:
                 llm_result = final_result

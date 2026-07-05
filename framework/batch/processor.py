@@ -2123,7 +2123,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             selected_tools=[],
             enable_reflection=False,
         )
-        sub_agent_result = await _consume_background_runner_events(
+        sub_agent_result, sub_agent_failed = await _consume_background_runner_events(
             runner=runner,
             conversation_id=conversation_id,
             root_call_id=root_call_id,
@@ -2133,8 +2133,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         )
 
         output_data = _coerce_output_data(sub_agent_result)
-        is_error = isinstance(sub_agent_result, dict) and "error_message" in sub_agent_result
-        if is_error:
+        if sub_agent_failed:
             terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
                 part_id=sub_agent_call_id,
@@ -2356,8 +2355,9 @@ async def _consume_background_runner_events(
     job_id: str,
     role: str,
     tool_call_id: str,
-) -> Any:
+) -> tuple[Any, bool]:
     background_result: Any = None
+    failed = False
     async for event in runner:
         if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
@@ -2384,9 +2384,11 @@ async def _consume_background_runner_events(
                 )
         if event.type == EventType.END and isinstance(event.content, dict):
             background_result = event.content.get("result")
+            failed = isinstance(background_result, dict) and background_result.get("success") is False
         elif event.type == EventType.ERROR:
             background_result = event.content
-    return background_result
+            failed = True
+    return background_result, failed
 
 
 def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
@@ -2488,7 +2490,7 @@ async def _await_background_runner_result(
     tool_call_id: str,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
-) -> Any:
+) -> tuple[Any, bool]:
     runner_task = asyncio.create_task(
         _consume_background_runner_events(
             runner=runner,
@@ -2723,7 +2725,7 @@ async def _execute_background_job(
         name=f"batch_job_heartbeat_{job_id}",
     )
     try:
-        background_result = await _await_background_runner_result(
+        background_result, background_failed = await _await_background_runner_result(
             runner=runner,
             conversation_id=conversation_id,
             root_call_id=root_call_id,
@@ -2733,7 +2735,7 @@ async def _execute_background_job(
             cancellation_token=cancellation_token,
             timeout_seconds=timeout_seconds,
         )
-        success = not (isinstance(background_result, dict) and "error_message" in background_result)
+        success = not background_failed
         if not success:
             logger.error(
                 f"Background {role} job failed via event stream",

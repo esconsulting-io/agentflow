@@ -1140,18 +1140,13 @@ class Executable(ABC):
                     pass
 
             if success:
-                has_error = isinstance(final_result, dict) and "error_message" in final_result
-                was_successful = not has_error
-
                 if self.enable_metrics:
                     llm_metrics = context.get_llm_metrics()
                     terminal_metrics = ExecutionMetrics(
                         duration=duration,
-                        success=was_successful,
-                        error_type="ToolError" if has_error else None,
-                        error_message=str(final_result.get("error_message", ""))
-                        if has_error and isinstance(final_result, dict)
-                        else None,
+                        success=True,
+                        error_type=None,
+                        error_message=None,
                         total_tokens=llm_metrics["total_tokens"],
                         input_tokens=llm_metrics["input_tokens"],
                         output_tokens=llm_metrics["output_tokens"],

@@ -19,7 +19,6 @@ from framework.agents.tool_executor import (
     _build_non_blocking_result,
     _emit_non_blocking_start,
     _get_call_display_metadata,
-    _is_tool_error_result,
     _is_well_formed_tool_call,
     _normalize_background_status,
     _read_max_concurrent_tools_from_env,
@@ -1114,6 +1113,22 @@ class _TerminalResultTool:
         return _events()
 
 
+class _RaisingTool:
+    role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
+
+    def __init__(self, *, name: str) -> None:
+        self.id = f"tool_{name}"
+        self.name = name
+
+    def get_display_metadata(self):
+        return {}
+
+    def run(self, **_kwargs):
+        raise RuntimeError("boom happened")
+
+
 class _TerminalNoneErrorTool(_TerminalResultTool):
     def __init__(self, *, name: str) -> None:
         super().__init__(name=name, result=None)
@@ -1121,6 +1136,14 @@ class _TerminalNoneErrorTool(_TerminalResultTool):
     def run(self, **kwargs):
         async def _events():
             yield Event(EventType.ERROR, call_id=kwargs["call_id"], content=None)
+
+        return _events()
+
+
+class _TerminalErrorPayloadTool(_TerminalResultTool):
+    def run(self, **kwargs):
+        async def _events():
+            yield Event(EventType.ERROR, call_id=kwargs["call_id"], content=self.result)
 
         return _events()
 
@@ -1186,6 +1209,101 @@ async def test_terminal_end_with_empty_string_result_preserves_empty_string(monk
     assert json.loads(tool_messages[0]["content"]) == ""
     assert batch.tool_results["call_1"]["result"] == ""
     assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "payload"),
+    [
+        (
+            "partial_result",
+            {
+                "data": [1],
+                "error_message": "2 of 10 fetches failed",
+                "error_type": "PartialFetchWarning",
+            },
+        ),
+        (
+            "business_result",
+            {
+                "error_message": "stored business value",
+                "error_type": "BusinessField",
+            },
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_terminal_result_with_error_message_payload_remains_success(monkeypatch, tool_name, payload):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name=tool_name,
+        result=payload,
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == payload
+    assert batch.tool_results["call_1"]["result"] == payload
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == [
+        {
+            "result": payload,
+            "tool_name": tool_name,
+            "conversation_id": None,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_raised_tool_exception_serializes_compact_error_without_traceback():
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_RaisingTool(name="raising_tool")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("raising_tool")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    decoded = json.loads(tool_messages[0]["content"])
+    assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
+    assert "Traceback" not in tool_messages[0]["content"]
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_terminal_error_event_with_extra_fields_remains_failure(monkeypatch):
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    payload = {
+        "error_message": "remote service failed",
+        "error_type": "RemoteServiceError",
+        "details": {"request_id": "req_123"},
+    }
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalErrorPayloadTool(name="enriched_error", result=payload)),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("enriched_error")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == payload
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
     assert cache_calls == []
 
 
@@ -1347,10 +1465,10 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
 
 @pytest.mark.asyncio
 async def test_exec_error_persists_error_message_not_repr(monkeypatch):
-    """``exec_error`` carries the dict's ``error_message``, not ``str(result)``.
+    """``exec_error`` carries the error event's message, not ``str(result)``.
 
-    Item 5: the persisted error_info must be the tool's own message, not the
-    repr of the whole result dict.
+    Item 5: the persisted error_info must be the tool's own message, not a repr
+    of the whole result payload.
     """
     captured: dict = {}
 
@@ -1366,7 +1484,7 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
     )
     monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
 
-    class _ErrorResultTool:
+    class _ErrorEventTool:
         id = "tool_error_result"
         name = "error_result"
         role = ExecutionType.TOOL
@@ -1378,15 +1496,16 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
 
         def run(self, **kwargs):
             async def _events():
-                yield Event.end(
+                yield Event.error(
                     call_id=kwargs["call_id"],
-                    result={"error_message": "boom happened", "error_type": "BoomError"},
+                    error_message="boom happened",
+                    error_type="BoomError",
                 )
 
             return _events()
 
     executor = ToolExecutor(
-        tool_manager=_SingleToolManager(_ErrorResultTool()),  # type: ignore[arg-type]
+        tool_manager=_SingleToolManager(_ErrorEventTool()),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
         agent_name="TestAgent",
     )
@@ -1445,29 +1564,3 @@ async def test_end_capture_filters_by_call_id_with_nested_dict_end():
     assert len(tool_messages) == 1
     assert "real-result" in tool_messages[0]["content"]
     assert "do-not-surface" not in tool_messages[0]["content"]
-
-
-# ---------------------------------------------------------------------------
-# _is_tool_error_result
-# ---------------------------------------------------------------------------
-
-
-def test_is_tool_error_result_classifies_real_error():
-    """A framework error result (error_message + error_type) is a failure."""
-    assert _is_tool_error_result({"error_message": "boom", "error_type": "ToolExecutionError"})
-
-
-def test_is_tool_error_result_ignores_benign_error_message_field():
-    """A success dict carrying an ``error_message``-named data field with no
-    ``error_type`` is NOT a failure (so it still caches and reports success)."""
-    assert not _is_tool_error_result({"rows": [{"error_message": "n/a"}], "error_message": "0 errors found"})
-
-
-def test_is_tool_error_result_requires_non_empty_message():
-    assert not _is_tool_error_result({"error_message": "", "error_type": "X"})
-    assert not _is_tool_error_result({"error_message": None, "error_type": "X"})
-
-
-def test_is_tool_error_result_non_dict_is_not_error():
-    assert not _is_tool_error_result("error_message")
-    assert not _is_tool_error_result(None)

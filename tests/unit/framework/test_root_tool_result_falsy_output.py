@@ -114,6 +114,34 @@ def test_completed_none_output_uses_completed_without_output_marker_across_scope
     assert json.loads(root_content) == expected
 
 
+def test_rebuild_preserves_completed_error_message_payload_across_scopes():
+    output_data = {"error_message": "stored business value", "error_type": "BusinessField"}
+
+    root_content = _build_root_result(output_data)
+    sub_content = format_tool_response_content(_tool_response_part(output_data=output_data))
+
+    assert root_content == sub_content
+    assert json.loads(root_content) == output_data
+
+
+def test_rebuild_preserves_failed_diagnostic_error_payload_across_scopes():
+    output_data = {
+        "error_message": "Tool result persistence failed.",
+        "error_type": "ToolPersistenceError",
+        "persistence_op": "ExecutionService.complete_execution_part",
+        "original_error_type": "TimeoutError",
+        "original_error_message": "database unavailable",
+    }
+    req = _tool_request_part(status="failed")
+    resp = _tool_response_part(output_data=output_data, status="failed")
+
+    root_content = _rebuilder([req, resp])._build_tool_result(req)
+    sub_content = format_tool_response_content(resp)
+
+    assert root_content == sub_content
+    assert json.loads(root_content) == output_data
+
+
 def test_root_completed_no_response_row_uses_completed_without_output_marker():
     req = _tool_request_part(status="completed")
     rb = _rebuilder([req])

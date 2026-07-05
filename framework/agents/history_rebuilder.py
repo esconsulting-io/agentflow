@@ -870,6 +870,7 @@ class _HistoryRebuilder:
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
+                error_result=source.status == "failed",
             )
         if source.error_info:
             return tool_result_to_json_string(
@@ -877,6 +878,7 @@ class _HistoryRebuilder:
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
                 include_retrieval_hint=True,
+                error_result=True,
             )
         if source.status in {"running", "queued"} and response_part is None:
             return json.dumps({"status": source.status, "mode": "non_blocking", "tool_call_id": tp.call_id})
@@ -1156,6 +1158,7 @@ def format_tool_response_content(part: Any) -> str:
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
             include_retrieval_hint=True,
+            error_result=part.status == "failed",
         )
     if part.error_info is not None:
         return tool_result_to_json_string(
@@ -1163,6 +1166,7 @@ def format_tool_response_content(part: Any) -> str:
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
             include_retrieval_hint=True,
+            error_result=True,
         )
     return part.content or ""
 

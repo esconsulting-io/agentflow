@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from framework.tools import result_serialization
 from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 
@@ -105,6 +107,7 @@ def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
                 tool_name="oversized_error_fixture",
                 tool_call_id="call_oversized_error_fixture",
                 include_retrieval_hint=True,
+                error_result=True,
             )
         )
 
@@ -137,6 +140,48 @@ def test_tool_history_serialization_preserves_small_success_result():
     payload = {"answer": 42, "items": [{"id": "one"}]}
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="small_fixture")) == payload
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"data": [1], "error_message": "partial"},
+        {
+            "data": [1],
+            "error_message": "2 of 10 fetches failed",
+            "error_type": "PartialFetchWarning",
+            "retryable": False,
+        },
+        {"error_message": "stored business value", "error_type": "BusinessField"},
+    ],
+)
+def test_tool_history_serialization_preserves_error_message_success_payloads(payload):
+
+    assert json.loads(tool_result_to_json_string(payload, tool_name="partial_fixture")) == payload
+
+
+def test_tool_history_serialization_preserves_executor_diagnostic_error_payload():
+    payload = {
+        "error_message": "Tool result persistence failed.",
+        "error_type": "ToolPersistenceError",
+        "persistence_op": "ExecutionService.complete_execution_part",
+        "original_error_type": "TimeoutError",
+        "original_error_message": "database unavailable",
+    }
+
+    assert (
+        json.loads(tool_result_to_json_string(payload, tool_name="persistence_fixture", error_result=True)) == payload
+    )
+
+
+def test_tool_history_serialization_compacts_explicit_framework_error_payload():
+    payload = {
+        "error_message": "boom",
+        "error_type": "ToolError",
+        "retryable": False,
+    }
+
+    assert json.loads(tool_result_to_json_string(payload, tool_name="error_fixture", error_result=True)) == payload
 
 
 def test_completed_without_output_tool_result_handles_missing_tool_name():
